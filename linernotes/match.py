@@ -7,7 +7,10 @@ compared:
 - an exact normalised match scores 1.0;
 - otherwise the share of words in common, which must also agree on every
   number (so "Mega Man 2" never matches "Mega Man 3", and "II" equals "2");
-- the release year breaks ties, and a year more than two apart costs points.
+- the release year breaks ties, and a year more than two apart costs points,
+  but an exact name always ranks above a partial one;
+- a longer title whose extra words mark another edition ("Turbo", "DX",
+  "Deluxe") is a different game, not a containment.
 
 A game matches only when its best candidate clears the threshold and beats
 the runner-up; otherwise it is left unmatched with its near misses kept, so
@@ -23,6 +26,10 @@ ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii":
          "viii": "8", "ix": "9", "x": "10", "xi": "11", "xii": "12", "xiii": "13"}
 STOP = {"the", "a", "an", "of", "and", "edition", "version", "game"}
 THRESHOLD = 0.86
+EDITION = {"turbo", "deluxe", "dx", "plus", "special", "remix", "championship", "hyper", "ex",
+           "gold", "ultimate", "complete", "collection", "anniversary", "remastered", "hd",
+           "redux", "director", "directors", "cut", "arrange", "arranged", "remake", "returns"}
+POSSESSIVE_RE = re.compile(r"^\s*[A-Z][\w.]*(?:\s[A-Z][\w.]*)?['’]s\s+(?=\S)")
 TAG_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
 
 
@@ -75,6 +82,8 @@ def similarity(a: list[str], b: list[str]) -> float:
     # game, not "Metal Gear Solid: The Twin Snakes".
     small, big = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
     if common == len(small) and len(small) >= 2:
+        if (big - small) & EDITION:
+            return 0.8  # "Street Fighter II Turbo" is not "Street Fighter II"
         ratio = len(small) / len(big)
         return 0.88 + 0.1 * ratio if ratio >= 0.6 else 0.5 + 0.3 * ratio
     return common / len(sa | sb)
@@ -93,6 +102,10 @@ def game_names(game: dict) -> list[str]:
     # "Title: Subtitle" and "Title - Subtitle" are often filed as either.
     more = []
     for n in names:
+        # "Disney's Aladdin" is filed as "Aladdin".
+        stripped = POSSESSIVE_RE.sub("", n)
+        if stripped != n:
+            more.append(stripped)
         if " - " in n:
             more.append(n.replace(" - ", ": "))
         if ": " in n:
@@ -150,8 +163,10 @@ class Index:
                 else:
                     adj += 0.01 * (2 - gap)
             out.append({"qid": item["qid"], "label": item["names"][0], "year": iy,
-                        "enwiki": item.get("enwiki"), "score": round(adj, 3)})
-        out.sort(key=lambda c: (-c["score"], c["year"] or 9999))
+                        "enwiki": item.get("enwiki"), "score": round(adj, 3),
+                        "exact": score >= 1.0})
+        # An exact name beats a partial one whatever the years say.
+        out.sort(key=lambda c: (not c["exact"], -c["score"], c["year"] or 9999))
         return out[:limit]
 
     def match(self, game: dict) -> tuple[dict | None, list[dict]]:
@@ -159,12 +174,13 @@ class Index:
         if not cands:
             return None, []
         best = cands[0]
-        if best["score"] < THRESHOLD:
+        if best["score"] < THRESHOLD and not best["exact"]:
             return None, cands
-        if len(cands) > 1 and cands[1]["score"] >= best["score"] - 0.005:
+        peers = [c for c in cands if c["exact"] == best["exact"]]
+        if len(peers) > 1 and peers[1]["score"] >= best["score"] - 0.005:
             # Two items look the same (a remake with the same name, or a
             # duplicate item); prefer the one with an article, else give up.
-            tied = [c for c in cands if c["score"] >= best["score"] - 0.005]
+            tied = [c for c in peers if c["score"] >= best["score"] - 0.005]
             with_article = [c for c in tied if c.get("enwiki")]
             if len(with_article) == 1:
                 return with_article[0], cands
