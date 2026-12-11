@@ -54,6 +54,21 @@ async function api(path, body) {
 }
 
 const media = (key, i = "cover") => `/media?key=${encodeURIComponent(key)}&i=${i}`;
+// Old games are mostly black, and a blurred wash of black pixels is black. Measure a picture's mean brightness
+// (0 to 1, or null if it can't be read) so the wash can be lifted and a dark screenshot blended in.
+function brightness(img) {
+  try {
+    const c = document.createElement("canvas");
+    c.width = c.height = 16;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, 16, 16);
+    const px = ctx.getImageData(0, 0, 16, 16).data;
+    let sum = 0;
+    for (let i = 0; i < px.length; i += 4) sum += (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+    return sum / (px.length / 4);
+  } catch (e) { return null; }
+}
+
 const gameHref = (key) => `#/game/${encodeURIComponent(key)}`;
 const fmtBytes = (n) => {
   if (!n && n !== 0) return "";
@@ -394,9 +409,21 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   document.title = `${g.name} · Liner Notes`;
   const top = h("section", { class: "game-top" });
   if (g.shots || g.cover) {
-    const bd = h("div", { class: "backdrop" });
-    bd.style.backgroundImage = `url("${media(g.key, g.shots ? 0 : "cover")}")`;
-    top.append(bd);
+    // Box art is usually the most colourful picture a game has, so it makes the wash; the screenshot is shown whole.
+    // A wash with next to nothing to lift is hidden, and the amber tint behind it shows instead.
+    const wash = h("img", { class: "wash", src: media(g.key, g.cover ? "cover" : 0), alt: "" });
+    wash.addEventListener("load", () => {
+      const lum = brightness(wash);
+      if (lum === null) return;
+      if (lum < 0.03) wash.classList.add("blank");
+      else wash.style.setProperty("--lift", Math.min(2.6, Math.max(1.1, 0.3 / lum)).toFixed(2));
+    }, { once: true });
+    const art = g.shots ? h("img", { class: "art", src: media(g.key, 0), alt: "" }) : null;
+    art?.addEventListener("load", () => {
+      const lum = brightness(art);
+      if (lum !== null && lum < 0.2) art.classList.add("glow");
+    }, { once: true });
+    top.append(h("div", { class: "backdrop", "aria-hidden": "true" }, wash, art));
   }
   const poster = g.cover ? h("img", { class: "poster", src: media(g.key), alt: `${g.name} box art` })
                          : h("div", { class: "noposter" }, g.name);
