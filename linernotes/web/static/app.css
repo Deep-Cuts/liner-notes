@@ -187,6 +187,7 @@ pre.key { white-space: pre-wrap; word-break: break-all; background: var(--bg2); 
 .card:hover .art, .card:focus-visible .art { transform: translateY(-3px); border-color: var(--line2);
              box-shadow: 0 10px 26px rgba(0,0,0,.45); }
 .card .art img { width: 100%; height: 100%; object-fit: contain; padding: 6px; }
+.card .art.wide img { object-fit: cover; padding: 0; }
 .card .noart { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
                padding: 14px; text-align: center; font: 600 15px/1.25 var(--serif); color: var(--dim); }
 .card .badge { position: absolute; left: 8px; top: 8px; background: rgba(14,12,10,.84); color: var(--label);
