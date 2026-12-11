@@ -178,6 +178,10 @@ def _classify(paths: list[str]) -> tuple[str, list[str]]:
 
 
 INDEX_EXT = {".m3u", ".cue", ".gdi", ".ccd"}
+# Systems whose games are folders of folders (a DOS install, a Wii U title):
+# a folder there is always one game, never a category.
+FOLDER_GAME_SYSTEMS = {"dos", "pc", "windows", "wiiu", "ps3", "switch", "xbox360", "vita",
+                       "scummvm", "ports", "steam", "lutris", "flatpak"}
 GDI_TRACK = re.compile(r'^\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"([^"]+)"|(\S+))', re.M)
 
 
@@ -337,7 +341,13 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
             inner = [n for n in names if is_rom_name(n) and (p / n).is_file()]
             if not inner:
                 # A folder of folders is a category ("Amiga/", "Hacks/"):
-                # look one level in for the games.
+                # look one level in for the games. Not where games are
+                # folders of folders, nor for a name like "Game.pc".
+                category = depth == 0 and system not in FOLDER_GAME_SYSTEMS \
+                    and folder.lower() not in FOLDER_GAME_SYSTEMS and not Path(base).suffix
+                if not category and any((p / n).is_dir() for n in names):
+                    inner = names
+            if not inner:
                 if depth == 0:
                     for n in names:
                         if os.path.splitext(n)[1].lower() in INDEX_EXT:
@@ -362,7 +372,14 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
             screenshots=shots[:12], size=size, mtime=mtime)
 
     for entry in entries:
-        if entry not in gamelist_dirs:
+        if entry in gamelist_dirs:
+            # The gamelist names some games in here; list the rest too.
+            try:
+                for n in sorted(os.listdir(sdir / entry)):
+                    add(f"{entry}/{n}", 1)
+            except OSError:
+                pass
+        else:
             add(entry)
 
     for g in games.values():

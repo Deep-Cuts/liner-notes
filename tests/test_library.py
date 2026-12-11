@@ -95,6 +95,28 @@ class DiscAndFolderTest(unittest.TestCase):
         self.assertEqual([g.path for g in library.scan_system("lib", self.root, "snes")],
                          ["USA/Foo.sfc"])
 
+    def test_games_that_are_folders_of_folders_stay_whole(self):
+        for sysdir, game in (("wiiu", "Moon Racer [ABCD]"), ("dos", "Cave Crawler.pc")):
+            (self.root / sysdir / game / "code").mkdir(parents=True)
+            (self.root / sysdir / game / "code" / "main.rpx").write_bytes(b"x")
+            (self.root / sysdir / game / "content").mkdir()
+            self.assertEqual([g.path for g in library.scan_system("lib", self.root, sysdir)], [game])
+        # In a category, a folder of folders is still one game.
+        (self.root / "amiga500" / "Hacks" / "Big Game" / "disks").mkdir(parents=True)
+        (self.root / "amiga500" / "Hacks" / "Big Game" / "disks" / "a.adf").write_bytes(b"x")
+        self.assertEqual([g.path for g in library.scan_system("lib", self.root, "amiga500")],
+                         ["Hacks/Big Game"])
+
+    def test_unscraped_games_beside_scraped_ones_in_a_subfolder(self):
+        snes = self.root / "snes"
+        (snes / "USA").mkdir(parents=True)
+        (snes / "USA" / "Alpha Quest (USA).sfc").write_bytes(b"x")
+        (snes / "USA" / "Beta Run (USA).sfc").write_bytes(b"x")
+        (snes / "gamelist.xml").write_text("<gameList><game><path>./USA/Alpha Quest (USA).sfc</path>"
+                                           "<name>Alpha Quest</name></game></gameList>")
+        self.assertEqual(sorted(g.path for g in library.scan_system("lib", self.root, "snes")),
+                         ["USA/Alpha Quest (USA).sfc", "USA/Beta Run (USA).sfc"])
+
     def test_a_category_folder_holds_games(self):
         amiga = self.root / "amiga500"
         (amiga / "Hacks" / "Comet Garden AGA").mkdir(parents=True)
