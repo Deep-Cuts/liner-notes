@@ -189,6 +189,75 @@ class AppTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual((t["state"], t["detail"]), ("failed", "Cancelled"))
 
+    def add_game(self, name, system="zxspectrum", qid=None, enwiki=None, facts=None, shots="[]",
+                 year=None):
+        key = f"lib/{system}/{name} ({system}, {qid})"
+        self.svc.store.run(
+            "INSERT INTO games(key, library, folder, system, path, name, sort_name, screenshots, year, "
+            "added_at, seen_at) VALUES(?, 'lib', ?, ?, ?, ?, ?, ?, ?, 0, 0)",
+            (key, system, system, key, name, library.sort_key(name), shots, year))
+        if qid:
+            self.svc.store.run("INSERT OR REPLACE INTO matches(key, qid, method, matched_at) "
+                               "VALUES(?, ?, 'title', 0)", (key, qid))
+            self.svc.store.run(
+                "INSERT OR REPLACE INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,0)",
+                (qid, name, enwiki, json.dumps({"facts": facts or {}, "identifiers": {}})))
+        return key
+
+    def names(self, **kw):
+        return [(g["name"], g["system"]) for g in self.svc.games(**kw)["games"]]
+
+    def test_search_puts_the_exact_title_first(self):
+        self.add_game("Super Tetris")
+        self.add_game("Mega Tetris", qid="Q5", enwiki="Mega Tetris")
+        self.add_game("Tetris 2")
+        self.add_game("Tetris")
+        self.add_game("Tetris", system="gb", qid="Q1", enwiki="Tetris (Game Boy video game)")
+        self.add_game("The Tetris Story")
+        self.assertEqual(self.names(q="tetris"), [
+            ("Tetris", "gb"), ("Tetris", "zxspectrum"),          # the title itself, the one with a history first
+            ("Tetris 2", "zxspectrum"), ("The Tetris Story", "zxspectrum"),  # starts with it (less "The")
+            ("Mega Tetris", "zxspectrum"),                        # has a history
+            ("Super Tetris", "zxspectrum")])
+        # Asked to, it still sorts by name.
+        self.assertEqual(self.names(q="tetris", sort="name")[0], ("Mega Tetris", "zxspectrum"))
+
+    def test_search_finds_games_by_who_made_them(self):
+        self.add_game("Gradius III", system="snes", qid="Q10",
+                      facts={"P86": [{"id": "Q20"}], "P178": [{"id": "Q30"}], "P400": [{"id": "Q40"}]})
+        self.add_game("Parodius", system="snes", qid="Q11", facts={"P123": [{"id": "Q30"}]})
+        self.add_game("Unrelated", system="snes", qid="Q12", facts={"P400": [{"id": "Q40"}]})
+        self.svc.store.many("INSERT INTO labels(qid, label, fetched_at) VALUES(?, ?, 0)",
+                            [("Q20", "Miki Higashino"), ("Q30", "Konami"), ("Q40", "Super Nintendo")])
+        self.assertEqual(self.names(q="Higashino"), [("Gradius III", "snes")])
+        self.assertEqual(self.names(q="miki higashino"), [("Gradius III", "snes")])
+        self.assertEqual(sorted(self.names(q="konami")), [("Gradius III", "snes"), ("Parodius", "snes")])
+        # A platform is not a credit.
+        self.assertEqual(self.names(q="Super Nintendo"), [])
+
+    def test_filters_and_the_letter_index(self):
+        self.add_game("Alpha", shots='["a.png"]')
+        self.add_game("Beta", qid="Q2")
+        self.add_game("Bravo", qid="Q3", facts={"P170": [{"id": "Q9"}]})
+        self.add_game("1942")
+        zx = dict(system="zxspectrum")
+        self.assertEqual(self.names(shots=True, **zx), [("Alpha", "zxspectrum")])
+        self.assertEqual(self.names(matched=True, **zx), [("Beta", "zxspectrum"), ("Bravo", "zxspectrum")])
+        self.assertEqual(self.names(credits=True, **zx), [("Bravo", "zxspectrum")])
+        d = self.svc.games(letter="b", letters=True, **zx)
+        self.assertEqual([g["name"] for g in d["games"]], ["Beta", "Bravo"])
+        self.assertEqual(d["total"], 2)
+        self.assertEqual(d["letters"], ["A", "B", "#"])
+        self.assertEqual(self.names(letter="#", **zx), [("1942", "zxspectrum")])
+        self.assertNotIn("letters", self.svc.games(**zx))
+
+    def test_a_run_of_quiet_years_loads_together(self):
+        self.add_game("Early", year=1972)
+        self.add_game("Later", year=1975)
+        self.add_game("Outside", year=1976)
+        self.assertEqual([g["name"] for g in self.svc.year(1972, 1975)["games"]], ["Early", "Later"])
+        self.assertEqual([g["name"] for g in self.svc.year(1972)["games"]], ["Early"])
+
     def test_settings_validate(self):
         with self.assertRaises(ValueError):
             self.svc.update_settings({"discord": "https://evil.example/hook"})

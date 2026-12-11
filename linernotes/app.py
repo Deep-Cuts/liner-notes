@@ -256,11 +256,27 @@ class Service:
         out.sort(key=lambda s: (s["year"] or 9999, s["name"]))
         return out
 
+    # Wikidata items that credit someone (a person or company) whose name contains the text.
+    CREDITED_SQL = """SELECT i.qid FROM items i, json_each(i.facts, '$.facts') p, json_each(p.value) v
+                      WHERE p.key IN ({props})
+                        AND json_extract(v.value, '$.id') IN (SELECT qid FROM labels WHERE label LIKE ?)"""
+    CREDIT_PROPS = sorted(PEOPLE | COMPANIES)
+    HAS_CREDITS_SQL = "EXISTS (SELECT 1 FROM json_each(i.facts, '$.facts') p WHERE p.key IN ({props}))"
+
     def games(self, system: str = "", q: str = "", decade: int | None = None,
-              notes: bool = False, sort: str = "name", offset: int = 0, limit: int = 120,
-              device: str = "") -> dict:
+              notes: bool = False, sort: str = "", offset: int = 0, limit: int = 120,
+              shots: bool = False, credits: bool = False, matched: bool = False,
+              letter: str = "", letters: bool = False, device: str = "") -> dict:
+        """One page of cards. Without a sort, text is ranked by relevance and the rest by name.
+
+        q matches every word in the name, developer or publisher, or the whole text in the
+        name of anyone Wikidata credits. letter (A-Z, or # for the rest) keeps names that
+        start with it; letters=1 also lists the initials there are, ignoring letter.
+        device ("all" or a device id) keeps games that are on a device.
+        """
         sql = self.CARD_SQL
         args: list = []
+        props = ",".join("?" * len(self.CREDIT_PROPS))
         if device == "all":
             sql += " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
         elif device.isdigit():
@@ -269,22 +285,63 @@ class Service:
         if system:
             sql += " AND g.system = ?"
             args.append(system)
+        q = " ".join(q.split())
         if q:
-            for word in q.split()[:6]:
-                sql += " AND (g.name LIKE ? OR g.developer LIKE ? OR g.publisher LIKE ?)"
-                like = f"%{word}%"
-                args += [like, like, like]
+            words = q.split()[:6]
+            by_name = " AND ".join("(g.name LIKE ? OR g.developer LIKE ? OR g.publisher LIKE ?)"
+                                   for _ in words)
+            for word in words:
+                args += [f"%{word}%"] * 3
+            if len(q) >= 3:
+                sql += f" AND (({by_name}) OR m.qid IN ({self.CREDITED_SQL.format(props=props)}))"
+                args += self.CREDIT_PROPS + [f"%{q}%"]
+            else:
+                sql += f" AND {by_name}"
         if decade:
             sql += " AND g.year >= ? AND g.year < ?"
             args += [decade, decade + 10]
         if notes:
             sql += " AND a.title IS NOT NULL"
+        if shots:
+            sql += " AND g.screenshots NOT IN ('', '[]')"
+        if matched:
+            sql += " AND m.qid IS NOT NULL"
+        if credits:
+            sql += " AND " + self.HAS_CREDITS_SQL.format(props=props)
+            args += self.CREDIT_PROPS
+        initial = "CASE WHEN substr(g.sort_name, 1, 1) BETWEEN 'a' AND 'z' " \
+                  "THEN upper(substr(g.sort_name, 1, 1)) ELSE '#' END"
+        index = None
+        if letters:
+            index = [r["l"] for r in self.store.all(
+                f"SELECT DISTINCT {initial} AS l FROM ({sql.replace('SELECT g.key', 'SELECT g.sort_name, g.key', 1)}) g "
+                "ORDER BY l = '#', l", args)]
+        letter = (letter or "").strip().upper()[:1]
+        if letter and (letter == "#" or "A" <= letter <= "Z"):
+            sql += f" AND {initial} = ?"
+            args.append(letter)
         total = self.store.one(f"SELECT COUNT(*) AS n FROM ({sql})", args)["n"]
-        order = {"name": "g.sort_name", "year": "g.year IS NULL, g.year, g.sort_name",
-                 "added": "g.added_at DESC", "notes": "a.words IS NULL, a.words DESC"}.get(sort, "g.sort_name")
+        if not sort:
+            sort = "relevance" if q else "name"
+        order_args: list = []
+        if sort == "relevance" and q:
+            # The exact title, then titles that start with it, then games with a history.
+            key = library.sort_key(q)
+            order = ("CASE WHEN g.sort_name = ? OR lower(g.name) = lower(?) THEN 0 "
+                     "WHEN g.sort_name LIKE ? THEN 1 ELSE 2 END, "
+                     "a.title IS NULL, i.enwiki IS NULL, m.qid IS NULL, "
+                     "g.screenshots IN ('', '[]'), g.cover = '', g.sort_name, g.system")
+            order_args = [key, q, key + "%"]
+        else:
+            order = {"name": "g.sort_name", "year": "g.year IS NULL, g.year, g.sort_name",
+                     "added": "g.added_at DESC",
+                     "notes": "a.words IS NULL, a.words DESC"}.get(sort, "g.sort_name")
         rows = self.store.all(sql + f" ORDER BY {order} LIMIT ? OFFSET ?",
-                              args + [max(1, min(limit, 500)), max(0, offset)])
-        return {"total": total, "games": self._cards(rows)}
+                              args + order_args + [max(1, min(limit, 500)), max(0, offset)])
+        out = {"total": total, "games": self._cards(rows)}
+        if index is not None:
+            out["letters"] = index
+        return out
 
     def timeline(self) -> dict:
         rows = self.store.all(
@@ -301,10 +358,15 @@ class Service:
                     if s.id in present]
         return {"years": rows, "launches": sorted(launches, key=lambda l: l["year"])}
 
-    def year(self, year: int) -> dict:
-        rows = self.store.all(self.CARD_SQL + " AND g.year = ? ORDER BY g.released, g.sort_name",
-                              (int(year),))
-        return {"year": year, "games": self._cards(rows)}
+    def year(self, year: int, to: int | None = None) -> dict:
+        """The games first released in a year, or in year..to (both included) for a run of quiet years."""
+        to = max(int(year), int(to)) if to else int(year)
+        rows = self.store.all(self.CARD_SQL + " AND g.year BETWEEN ? AND ? ORDER BY g.year, g.released, g.sort_name",
+                              (int(year), to))
+        out = {"year": year, "games": self._cards(rows)}
+        if to != year:
+            out["to"] = to
+        return out
 
     # -- one game -----------------------------------------------------------------------------
 

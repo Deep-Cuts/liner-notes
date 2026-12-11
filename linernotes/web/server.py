@@ -212,13 +212,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.games(
                 system=q.get("system", ""), q=q.get("q", "")[:120],
                 decade=int(decade) if decade and decade.isdigit() else None,
-                notes=q.get("notes") == "1", sort=q.get("sort", "name"),
+                notes=q.get("notes") == "1", sort=q.get("sort", ""),
                 offset=int(q.get("offset", "0") or 0), limit=int(q.get("limit", "120") or 120),
-                device=q.get("device", "")[:12]))
+                shots=q.get("shots") == "1", credits=q.get("credits") == "1",
+                matched=q.get("matched") == "1", letter=q.get("letter", ""),
+                letters=q.get("letters") == "1", device=q.get("device", "")[:12]))
         if path == "/api/timeline":
             return self._json(s.timeline())
         if path == "/api/year":
-            return self._json(s.year(int(q.get("year", "0"))))
+            to = q.get("to", "")
+            return self._json(s.year(int(q.get("year", "0")), int(to) if to.isdigit() else None))
         if path == "/api/game":
             g = s.game(q.get("key", ""))
             return self._json(g) if g else self._error(404, "No such game.")
