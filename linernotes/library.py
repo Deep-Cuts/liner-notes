@@ -424,15 +424,20 @@ def scan_library(library: str, root: Path):
             yield folder, scan_system(library, root, folder)  # None: unreadable
 
 
-def save(store, library: str, root: Path, progress=None) -> dict:
-    """Scan `root` into the store. Returns counts."""
+def save(store, library: str, root: Path, progress=None, folders: list[str] | None = None) -> dict:
+    """Scan `root` into the store, or only the system `folders` named.
+    Returns counts."""
     started = time.time()
     added = updated = 0
     present: list[str] = []
     found = gone = 0
-    scanned = list(scan_library(library, root))
+    if folders is not None:
+        scanned = [(f, scan_system(library, root, f)) for f in folders
+                   if systems.canonical(f) and (root / f).is_dir()]
+    else:
+        scanned = list(scan_library(library, root))
     known = store.one("SELECT COUNT(*) AS n FROM games WHERE library=?", (library,))["n"]
-    if known and not any(games for _f, games in scanned):
+    if folders is None and known and not any(games for _f, games in scanned):
         # An unmounted share looks like an empty folder. Never take that as
         # "every game was deleted".
         store.log("library", f"{root} looks empty or unreadable; kept the {known} games already known")
@@ -477,7 +482,7 @@ def save(store, library: str, root: Path, progress=None) -> dict:
         gone += store.run("DELETE FROM games WHERE library=? AND folder=? AND seen_at < ?",
                           (library, folder, started)) or 0
     # System folders that are gone altogether.
-    if present:
+    if present and folders is None:
         marks = ",".join("?" * len(present))
         gone += store.run(f"DELETE FROM games WHERE library=? AND folder NOT IN ({marks})",
                           (library, *present)) or 0
