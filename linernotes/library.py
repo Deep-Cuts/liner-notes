@@ -307,34 +307,47 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
 
     # Folders the gamelist reaches into ("./USA/Game.sfc") are not games.
     gamelist_dirs = {k.split("/", 1)[0] for k in games if "/" in k}
-    for entry in entries:
-        if entry in games or entry in hidden_parts or entry in gamelist_dirs \
-                or entry.lower() in MEDIA_DIRS or not is_rom_name(entry):
-            continue
-        p = sdir / entry
+
+    def add(rel: str, depth: int = 0) -> None:
+        base = PurePosixPath(rel).name
+        if rel in games or rel in hidden_parts or base.lower() in MEDIA_DIRS or not is_rom_name(base):
+            return
+        p = sdir / rel
         if p.is_dir():
-            # A folder is one game unless it holds only folders (a category).
             try:
-                inner = [n for n in os.listdir(p) if is_rom_name(n) and (p / n).is_file()]
+                names = sorted(os.listdir(p))
             except OSError:
-                continue
+                return
+            inner = [n for n in names if is_rom_name(n) and (p / n).is_file()]
             if not inner:
-                continue
-            stem = entry
+                # A folder of folders is a category ("Amiga/", "Hacks/"):
+                # look one level in for the games.
+                if depth == 0:
+                    for n in names:
+                        if os.path.splitext(n)[1].lower() in INDEX_EXT:
+                            hidden_parts.update(referenced(sdir, f"{rel}/{n}"))
+                    for n in names:
+                        add(f"{rel}/{n}", depth + 1)
+                return
+            stem = base
         else:
-            stem = Path(entry).stem
+            stem = Path(base).stem
             # A .bin beside its .cue is part of the .cue's game.
-            if entry.lower().endswith(".bin") and (sdir / (stem + ".cue")).exists():
-                continue
+            if base.lower().endswith(".bin") and (p.parent / (stem + ".cue")).exists():
+                return
         cover, shots = _classify(images.get(stem, []))
         if not cover and shots:
             cover = shots[0]
         name = name_from_file(stem)
-        size, mtime = size_of(entry)
-        games[entry] = Game(
-            key=f"{library}/{folder}/{entry}", library=library, folder=folder, system=system,
-            path=entry, name=name, sort_name=sort_key(name), cover=cover,
+        size, mtime = size_of(rel)
+        games[rel] = Game(
+            key=f"{library}/{folder}/{rel}", library=library, folder=folder, system=system,
+            path=rel, name=name, sort_name=sort_key(name), cover=cover,
             screenshots=shots[:12], size=size, mtime=mtime)
+
+    for entry in entries:
+        if entry not in gamelist_dirs:
+            add(entry)
 
     for g in games.values():
         g.cover = f"{folder}/{g.cover}" if g.cover else ""

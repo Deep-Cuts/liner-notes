@@ -79,10 +79,19 @@ class DiscAndFolderTest(unittest.TestCase):
         (snes / "USA" / "Foo.sfc").write_bytes(b"x")
         (snes / "gamelist.xml").write_text("<gameList><game><path>./USA/Foo.sfc</path>"
                                            "<name>Foo</name></game></gameList>")
-        (snes / "Category").mkdir()
-        (snes / "Category" / "Inner").mkdir()
+        (snes / "Empty Category" / "Inner").mkdir(parents=True)
         self.assertEqual([g.path for g in library.scan_system("lib", self.root, "snes")],
                          ["USA/Foo.sfc"])
+
+    def test_a_category_folder_holds_games(self):
+        amiga = self.root / "amiga500"
+        (amiga / "Hacks" / "Comet Garden AGA").mkdir(parents=True)
+        (amiga / "Hacks" / "Comet Garden AGA" / "disk1.adf").write_bytes(b"x")
+        (amiga / "Hacks" / "Lantern Moth").mkdir()
+        (amiga / "Hacks" / "Lantern Moth" / "Lantern Moth.adf").write_bytes(b"y")
+        games = {g.path: g.name for g in library.scan_system("lib", self.root, "amiga500")}
+        self.assertEqual(games, {"Hacks/Comet Garden AGA": "Comet Garden AGA",
+                                 "Hacks/Lantern Moth": "Lantern Moth"})
 
     def test_an_empty_or_unmounted_library_removes_nothing(self):
         from linernotes.store import Store
