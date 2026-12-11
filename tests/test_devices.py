@@ -96,6 +96,9 @@ class DeviceTest(unittest.TestCase):
         self.assertEqual(args[-2:], ["--", "192.0.2.10"])
         v6 = k.ssh_args(dict(DEVICE, host="[fe80::1%wlan0]"))
         self.assertEqual(v6[-1], "fe80::1%wlan0")
+        self.assertEqual(k.ssh_args(dict(DEVICE, host="[fe80::1%25wlan0]"))[-1], "fe80::1%wlan0")
+        for ok in ("::1", "[::1]", "::ffff:192.0.2.5", "knulli.local"):
+            k.ssh_args(dict(DEVICE, host=ok))
 
     def test_gamelist_entries_drop_xml_control_characters(self):
         self.assertEqual(devices.XML_UNSAFE.sub("", "Comet\x01 Garden\x1f"), "Comet Garden")

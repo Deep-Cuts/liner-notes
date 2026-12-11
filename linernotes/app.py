@@ -572,6 +572,8 @@ class Service:
                 self.store.run("UPDATE transfers SET state='waiting', detail=?, updated_at=? WHERE id=?",
                                (f"Waiting for {d['name']} to come online ({e})", time.time(), tid))
                 return {"waiting": True}
+            except devices.Cancelled:
+                return {"cancelled": True}  # cancel_transfer already said so
             except devices.DeviceError as e:
                 self._fail_transfer(tid, str(e))
                 self.notify(f"Could not send **{_md(g['name'])}** to **{_md(d['name'])}**: {_md(str(e))}")
@@ -651,17 +653,19 @@ class Service:
         if not self.store.one("SELECT 1 AS x FROM games LIMIT 1"):
             self.scan_library()
             last_scan = time.time()
+        self._last = {"scan": last_scan, "retry": last_retry}
         while not self._stop.wait(60):
             try:
-                last_scan, last_retry = self._tick(last_scan, last_retry)
+                self._tick()
             except Exception as e:  # the schedule must outlive any one bad pass
                 self.store.log("schedule", f"Scheduled work failed: {type(e).__name__}: {e}")
 
-    def _tick(self, last_scan: float, last_retry: float) -> tuple[float, float]:
+    def _tick(self) -> None:
+        # Times live on self, so a pass that fails half way still counts.
         hours = int(self.store.setting("auto_library_hours", 6))
         now = time.time()
-        if hours and now - last_scan > hours * 3600 and not self.jobs.busy("library"):
-            last_scan = now
+        if hours and now - self._last["scan"] > hours * 3600 and not self.jobs.busy("library"):
+            self._last["scan"] = now
             self.scan_library()
             if self.store.setting("auto_history", True) and self.contact() \
                     and not self.jobs.busy("wiki"):
@@ -669,11 +673,10 @@ class Service:
                     self.sync_history()
                 except wclient.ContactMissing:
                     pass
-        if now - last_retry > 300:
-            last_retry = now
+        if now - self._last["retry"] > 300:
+            self._last["retry"] = now
             if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):
                 self.retry_waiting()
-        return last_scan, last_retry
 
     def stop(self):
         self._stop.set()

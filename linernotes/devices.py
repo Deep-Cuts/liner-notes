@@ -20,6 +20,7 @@ home is ``/userdata/system``.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import os
 import re
@@ -36,6 +37,10 @@ CONNECT_TIMEOUT = 8
 
 class DeviceError(RuntimeError):
     pass
+
+
+class Cancelled(DeviceError):
+    """The send was stopped on purpose; the partial copy is gone."""
 
 
 class Offline(DeviceError):
@@ -63,8 +68,15 @@ def check_target(device: dict) -> tuple[str, str, int]:
     host = str(device.get("host") or "").strip()
     if host.startswith("[") and host.endswith("]"):
         host = host[1:-1]
+    host = host.replace("%25", "%")  # a zone id as written in a URL
     user = str(device.get("user") or "root").strip()
-    if not HOST_RE.fullmatch(host):
+    addr, _, zone = host.partition("%")
+    try:
+        ipaddress.ip_address(addr)
+        is_ip = re.fullmatch(r"[A-Za-z0-9_.-]*", zone) is not None and not zone.startswith("-")
+    except ValueError:
+        is_ip = False
+    if not is_ip and not HOST_RE.fullmatch(host):
         raise DeviceError("the address should be a host name or an IP address")
     if not USER_RE.fullmatch(user):
         raise DeviceError("the user should be a plain account name, such as root")
@@ -289,10 +301,24 @@ class Knulli:
             proc.stdin.close()
         except InterruptedError:
             stopped = True
-        except (BrokenPipeError, ValueError, OSError):
-            # The process went away (or was killed by the watcher); its exit
-            # code and stderr say why.
+        except (BrokenPipeError, ConnectionResetError) as e:
+            # ssh went away (or the watcher killed it on Stop): its exit code
+            # and stderr say why. A local read error is not this.
             stopped = stop is not None and stop.is_set()
+            if not stopped and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+                raise DeviceError(f"the copy broke off: {e}") from e
+        except OSError as e:
+            # Reading the game failed here: never let a half-written tar
+            # end in "done".
+            proc.kill()
+            proc.wait()
+            if stop is not None and stop.is_set():
+                stopped = True
+            else:
+                self._clean(device, dest, members, art)
+                raise DeviceError(f"could not read {e.filename or 'a file'}: {e.strerror or e}") from e
         except BaseException:
             proc.kill()
             proc.wait()
@@ -306,11 +332,8 @@ class Knulli:
         if stopped:
             proc.kill()
             proc.wait()
-            try:
-                self.run(device, f"rm -rf -- {shlex.quote(dest + '/' + rel)}", timeout=30)
-            except DeviceError:
-                pass
-            raise DeviceError("stopped; the partial copy was removed")
+            self._clean(device, dest, members, art)
+            raise Cancelled("stopped; the partial copy was removed")
         rc = proc.wait()
         drain.join(5)
         if proc.stderr is not None:
@@ -338,9 +361,35 @@ class Knulli:
         self.reload(device, f"Liner Notes: {entry['name']} is ready")
         return sent[0]
 
+    def _clean(self, device: dict, dest: str, members, art) -> None:
+        """Remove what a broken-off send may have left: the game, the files it
+        points at, and its art. Never a folder above the game (a category
+        folder holds other games)."""
+        rel = members[0][1] if members else ""
+        names = [n for _p, n in members if n == rel or not n.startswith(rel + "/")]
+        paths = [f"{dest}/{safe_rel(n)}" for n in names] + [f"{dest}/{safe_rel(n)}" for _p, n in art]
+        if not paths:
+            return
+        try:
+            self.run(device, "rm -rf -- " + " ".join(shlex.quote(p) for p in paths), timeout=60)
+        except DeviceError:
+            pass
+
     def remove(self, device: dict, game_system: str, library_folder: str, path: str,
                device_folder: str | None = None, parts: list[str] | None = None) -> None:
-        folder = safe_rel(device_folder) if device_folder else folder_for(device, game_system, library_folder)
+        if device_folder:
+            folders = [safe_rel(device_folder)]
+        else:
+            # Sent before devices remembered folders: try today's mapping and
+            # the system's usual folder.
+            s = systems.get(game_system)
+            folders = list(dict.fromkeys([folder_for(device, game_system, library_folder),
+                                          safe_rel(s.knulli if s and s.knulli else library_folder)]))
+        for folder in folders:
+            self._remove_in(device, folder, path, parts)
+        self.reload(device, None)
+
+    def _remove_in(self, device: dict, folder: str, path: str, parts: list[str] | None) -> None:
         rel = safe_rel(path)
         dest = f"{self.roms(device)}/{folder}"
         stem = PurePosixPath(rel).stem if "." in PurePosixPath(rel).name else PurePosixPath(rel).name
@@ -352,7 +401,6 @@ class Knulli:
             self.gamelist(device, folder, remove="./" + rel)
         except DeviceError:
             pass
-        self.reload(device, None)
 
     def reload(self, device: dict, message: str | None) -> None:
         script = ("(curl -s -m 5 http://127.0.0.1:1234/reloadgames"
