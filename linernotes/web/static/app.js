@@ -55,20 +55,6 @@ async function api(path, body) {
 }
 
 const media = (key, i = "cover") => `/media?key=${encodeURIComponent(key)}&i=${i}`;
-// Old games are mostly black, and a blurred wash of black pixels is black. Measure a picture's mean brightness
-// (0 to 1, or null if it can't be read) so the wash can be lifted and a dark screenshot blended in.
-function brightness(img) {
-  try {
-    const c = document.createElement("canvas");
-    c.width = c.height = 16;
-    const ctx = c.getContext("2d", { willReadFrequently: true });
-    ctx.drawImage(img, 0, 0, 16, 16);
-    const px = ctx.getImageData(0, 0, 16, 16).data;
-    let sum = 0;
-    for (let i = 0; i < px.length; i += 4) sum += (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
-    return sum / (px.length / 4);
-  } catch (e) { return null; }
-}
 
 const gameHref = (key) => `#/game/${encodeURIComponent(key)}`;
 const fmtBytes = (n) => {
@@ -188,7 +174,7 @@ async function render({ quiet = false } = {}) {
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
-      main.replaceChildren(loading());
+      main.replaceChildren(path.startsWith("/game/") ? gameSkeleton() : loading());
       try {
         const view = await fn(m.slice(1).map(decodeURIComponent), params);
         if (location.hash !== asked) return; // the reader moved on while this loaded
@@ -542,116 +528,318 @@ route(/^\/year\/(\d{4})(?:-(\d{4}))?$/, async ([y, to]) => {
 });
 
 // -- game ------------------------------------------------------------------------------------------
+// The page opens like an album: title and actions on top, then the box and the game's screen side by side.
 route(/^\/game\/(.+)$/, async ([key]) => {
-  const g = await api(`/api/game?key=${encodeURIComponent(key)}`);
+  const [g, jobs, cover] = await Promise.all([
+    api(`/api/game?key=${encodeURIComponent(key)}`),
+    api("/api/jobs").catch(() => null),
+    loadImage(media(key)), // its shape decides the layout, its colour tints the header
+  ]);
   document.title = `${g.name} · Liner Notes`;
+  const shown = g.cover && cover;
+  // A landscape "cover" (a Spectrum loading screen, a scan of a wide box) is a screen, not a poster.
+  const wide = !!(shown && cover.naturalWidth > cover.naturalHeight);
+  const frames = [];
+  if (wide) frames.push({ src: media(g.key), label: "Cover" });
+  // Shot 0 is usually the title screen, so with two or more the stage opens on the second.
+  const lead = g.shots >= 2 ? 1 : 0;
+  for (let i = 0; i < g.shots; i++) frames.push({ src: media(g.key, i), label: `Screenshot ${i + 1}` });
+  const start = g.shots ? lead + (wide ? 1 : 0) : 0;
+
   const top = h("section", { class: "game-top" });
-  if (g.shots || g.cover) {
-    // Box art is usually the most colourful picture a game has, so it makes the wash; the screenshot is shown whole.
-    // A wash with next to nothing to lift is hidden, and the amber tint behind it shows instead.
-    const wash = h("img", { class: "wash", src: media(g.key, g.cover ? "cover" : 0), alt: "" });
-    wash.addEventListener("load", () => {
-      const lum = brightness(wash);
-      if (lum === null) return;
-      if (lum < 0.03) wash.classList.add("blank");
-      else wash.style.setProperty("--lift", Math.min(2.6, Math.max(1.1, 0.3 / lum)).toFixed(2));
-    }, { once: true });
-    const art = g.shots ? h("img", { class: "art", src: media(g.key, 0), alt: "" }) : null;
-    art?.addEventListener("load", () => {
-      const lum = brightness(art);
-      if (lum !== null && lum < 0.2) art.classList.add("glow");
-    }, { once: true });
-    top.append(h("div", { class: "backdrop", "aria-hidden": "true" }, wash, art));
-  }
-  const poster = g.cover ? h("img", { class: "poster", src: media(g.key), alt: `${g.name} box art` })
-                         : h("div", { class: "noposter" }, g.name);
+  const hue = shown ? tint(cover) : null;
+  if (hue) top.style.setProperty("--tint", hue);
+
   const devs = [g.developer, g.publisher && g.publisher !== g.developer ? g.publisher : null].filter(Boolean).join(" / ");
-  const meta = h("div", { class: "meta" },
+  const meta = h("div", { class: "game-meta" }, h("div", {},
+    h("span", {}, h("a", { href: `#/system/${encodeURIComponent(g.system)}` }, g.system_name)),
     g.released ? h("span", {}, fmtDate(g.released)) : g.year ? h("span", {}, g.year) : null,
     devs ? h("span", {}, devs) : null,
     g.genre ? h("span", {}, g.genre) : null,
-    g.players ? h("span", {}, `${g.players} player${g.players === "1" ? "" : "s"}`) : null);
+    g.players ? h("span", {}, `${g.players} player${g.players === "1" ? "" : "s"}`) : null));
+  // Wikidata's name only when it says something the title doesn't.
+  const known = g.match.label && !sameName(g.match.label, g.name)
+    ? h("div", { class: "wd" }, `Known to Wikidata as ${g.match.label}.`) : null;
   const onChips = g.on_devices.length > 2
     ? [h("span", { class: "chip teal", title: g.on_devices.map((d) => d.name).join(", ") }, svg(ICON.check), `On ${g.on_devices.length} devices`)]
     : g.on_devices.map((d) => h("span", { class: "chip teal" }, svg(ICON.check), `On ${d.name}`));
-  top.append(h("div", { class: "game-head" }, poster,
-    h("div", {},
-      h("a", { class: "chip", href: `#/system/${encodeURIComponent(g.system)}` }, g.system_name),
-      h("h1", {}, g.name), meta,
-      g.match.label && g.match.label !== g.name ? h("div", { class: "wd" }, `Known to Wikidata as ${g.match.label}${g.match.description ? ", " + g.match.description : ""}.`) :
-        g.match.description ? h("div", { class: "wd" }, capital(g.match.description) + ".") : null,
-      h("div", { class: "actions" }, sendMenu(g), ...onChips,
-        h("button", { class: "btn ghost small", onclick: () => picker(g) }, g.match.qid ? "Wrong game?" : "Find its history")))));
+  const mini = shown && !wide ? h("img", { class: "mini", src: media(g.key), alt: "" }) : null;
+  top.append(h("div", { class: "game-band" },
+    h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
+      h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g)),
+      h("div", { class: "actions" }, sendMenu(g), ...onChips)),
+    spread(g, shown && !wide, frames, start),
+    frames.length ? carousel(g, [frames[start], ...frames.filter((f, i) => i !== start)]) : null));
 
-  const shots = g.shots ? h("div", { class: "shots" }, Array.from({ length: g.shots }, (_, i) =>
-    h("button", { "aria-label": `Screenshot ${i + 1}`, onclick: () => lightbox(g, i) },
-      h("img", { src: media(g.key, i), alt: "", loading: "lazy" })))) : null;
-
-  const notes = h("div", { class: "notes" });
-  if (g.article) {
-    const art = g.article;
-    const toc = h("div", { class: "toc" });
-    const body = h("div", { class: "article" });
-    body.append(h("div", { class: "lead", html: art.lead }));
-    art.sections.forEach((s, i) => {
-      const id = `s${i}`;
-      const tag = s.level <= 2 ? "h3" : s.level === 3 ? "h4" : "h5";
-      body.append(h(tag, { id }, s.title));
-      if (s.html) body.append(h("div", { html: s.html }));
-      if (s.level <= 2) toc.append(h("button", { class: "chip", onclick: () => document.getElementById(id).scrollIntoView({ behavior: smooth() }) }, s.title));
-    });
-    for (const a of $$("a", body)) {
-      const t = a.dataset.wiki;
-      if (t && g.local_links[t]) {
-        a.href = gameHref(g.local_links[t]);
-        a.classList.add("local");
-        a.title = "In your library";
-      } else {
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-      }
-    }
-    notes.append(h("h2", { class: "sec" }, "Liner notes"), toc.children.length > 1 ? toc : null, body,
-      h("p", { class: "attrib" }, "From the Wikipedia article ",
-        h("a", { href: art.url, target: "_blank", rel: "noopener noreferrer" }, art.title),
-        art.revid ? [" (", h("a", { href: art.revision_url, target: "_blank", rel: "noopener noreferrer" }, `revision ${art.revid}`), ")"] : null,
-        ", by its contributors, under ",
-        h("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener noreferrer" }, "CC BY-SA 4.0"),
-        `. Read ${ago(art.fetched_at)}; reduced to its prose.`));
-    if (g.description) notes.append(h("h2", { class: "sec", style: "margin-top:34px" }, "From the back of the box"), h("div", { class: "box-copy" }, g.description));
-  } else {
-    if (g.description) notes.append(h("h2", { class: "sec" }, "From the back of the box"), h("div", { class: "box-copy" }, g.description));
-    notes.append(h("div", { class: "panel", style: "margin-top:20px" },
-      h("b", {}, g.match.qid ? "Wikipedia has no English article for this game yet." : "No history is linked to this game yet."),
-      h("p", { class: "muted", style: "margin:6px 0 0" },
-        !g.contact ? "Add a contact on the Settings page, then gather history." :
-        g.match.qid ? "Its Wikidata credits are shown beside this text." :
-        "Liner Notes found no confident match on Wikidata. Use “Find its history” to pick one.")));
-  }
-
-  const side = h("aside", { class: "side" });
   const people = g.facts.filter((f) => f.group === "people");
   const companies = g.facts.filter((f) => f.group === "companies");
   const work = g.facts.filter((f) => f.group === "work");
-  const factList = (fs) => h("dl", { class: "facts" }, fs.map((f) => [h("dt", {}, f.label),
-    h("dd", {}, f.values.map((v, i) => [i ? ", " : "", v.wiki ? h("a", { href: wikiUrl(v.wiki), target: "_blank", rel: "noopener noreferrer" }, v.text) : v.text]))]));
-  if (companies.length || people.length) side.append(h("div", { class: "panel" }, h("h3", {}, "Credits"), factList([...companies, ...people])));
-  if (g.releases.length) side.append(h("div", { class: "panel" }, h("h3", {}, "Releases"),
-    g.releases.map((r) => h("div", { class: "release" }, h("span", {}, fmtDate(r.date)),
-      h("span", { class: "muted" }, [r.places.join(", "), r.platform].filter(Boolean).join(" · ") || "")))));
-  if (work.length) side.append(h("div", { class: "panel" }, h("h3", {}, "The work"), factList(work)));
-  const cart = h("div", { class: "panel" }, h("h3", {}, "The cartridge"), h("p", { class: "muted" }, "Reading the file…"));
-  side.append(cart);
-  loadCartridge(g, cart);
-  side.append(h("div", { class: "panel" }, h("h3", {}, "Further reading"),
+  const credits = [...companies, ...people];
+  const about = g.description ? [h("h2", { class: "sec" }, "About the game"), h("div", { class: "box-copy" }, g.description)] : [];
+  const notes = h("div", { class: "notes" });
+  const side = h("aside", { class: "side" });
+  const panel = (title, ...kids) => h("div", { class: "panel" }, h("h3", {}, title), ...kids);
+  const kind = g.article ? "article" : g.facts.length ? "facts" : "plain";
+
+  if (kind === "article") {
+    notes.append(...article(g).filter(Boolean));
+    if (g.description) notes.append(h("h2", { class: "sec", style: "margin-top:34px" }, "About the game"), h("div", { class: "box-copy" }, g.description));
+    if (credits.length) side.append(panel("Credits", factList(credits, creditLink)));
+  } else if (kind === "facts") {
+    const why = historyNote(g, historyJob(jobs));
+    notes.append(factsSummary(g), ...(why ? [h("p", { class: "note history" }, why)] : []), ...about);
+    if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink)));
+  } else {
+    notes.append(...about);
+    const details = [["Released", g.released ? fmtDate(g.released) : g.year], ["Developer", g.developer],
+      ["Publisher", g.publisher], ["Genre", g.genre], ["Players", g.players]].filter(([, v]) => v);
+    if (details.length) side.append(panel("Details", h("dl", { class: "facts" },
+      details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))));
+  }
+  if (g.releases.length) side.append(releasesPanel(g.releases));
+  if (work.length) side.append(panel("The work", factList(work, workLink)));
+  side.append(panel("Further reading",
     h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
-  if (g.transfers.length) side.append(h("div", { class: "panel" }, h("h3", {}, "Sent to devices"),
+  if (g.transfers.length) side.append(panel("Sent to devices",
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
-  return h("div", {}, top, shots, h("div", { class: "game-body" }, notes, side));
+  return h("div", { class: "game" }, top,
+    h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
+    gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
 
-const capital = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
+function gameSkeleton() {
+  return h("div", { class: "game-skel", "aria-hidden": "true" },
+    h("div", { class: "skeleton t1" }), h("div", { class: "skeleton t2" }),
+    h("div", { class: "skel-spread" }, h("div", { class: "skeleton sk-box" }), h("div", { class: "skeleton sk-stage" })),
+    h("div", { class: "skeleton line" }), h("div", { class: "skeleton line" }), h("div", { class: "skeleton line short" }));
+}
+
+// Resolves with the decoded picture, or null if it fails or takes too long; the page never waits more than that.
+function loadImage(src, ms = 1500) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    const t = setTimeout(() => resolve(null), ms);
+    img.onload = () => { clearTimeout(t); resolve(img); };
+    img.onerror = () => { clearTimeout(t); resolve(null); };
+    img.src = src;
+  });
+}
+
+// The header is a flat, very dark matte in the cover's strongest hue: read from a few pixels, averaged as
+// angles weighted by how colourful each pixel is. A grey or unreadable cover gives null (the CSS falls back).
+function tint(img) {
+  try {
+    const c = document.createElement("canvas");
+    c.width = c.height = 24;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, 24, 24);
+    const px = ctx.getImageData(0, 0, 24, 24).data;
+    let x = 0, y = 0, w = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const r = px[i] / 255, gr = px[i + 1] / 255, b = px[i + 2] / 255;
+      const max = Math.max(r, gr, b), chroma = max - Math.min(r, gr, b);
+      if (chroma < 0.08) continue;
+      const hue = 60 * (max === r ? ((gr - b) / chroma + 6) % 6 : max === gr ? (b - r) / chroma + 2 : (r - gr) / chroma + 4);
+      x += Math.cos(hue * Math.PI / 180) * chroma;
+      y += Math.sin(hue * Math.PI / 180) * chroma;
+      w += chroma;
+    }
+    if (w < 6) return null;
+    const hue = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    const agree = Math.hypot(x, y) / w; // 1 when the whole cover is one hue
+    return `hsl(${Math.round(hue)} ${Math.round(18 + 24 * agree)}% 12%)`;
+  } catch (e) { return null; }
+}
+
+// Old captures (a Game Boy's 160x144, a Spectrum's 256x192) are enlarged by whole steps with crisp pixels;
+// anything else, the scraper's 940x529 JPEGs included, is fitted smoothly at its own shape.
+function fitPixels(img, bw, bh) {
+  const nw = img.naturalWidth, nh = img.naturalHeight;
+  const k = nw && nw <= 640 ? Math.floor(Math.min(bw / nw, bh / nh)) : 0;
+  img.classList.toggle("px", k >= 2);
+  img.style.width = k >= 2 ? `${nw * k}px` : "";
+  img.style.height = k >= 2 ? `${nh * k}px` : "";
+}
+
+function spread(g, poster, frames, start) {
+  if (!poster && !frames.length) return null;
+  const box = poster ? h("div", { class: "game-box" }, h("img", { src: media(g.key), alt: `${g.name} box art` })) : null;
+  if (!frames.length) return h("div", { class: "spread box-only" }, box);
+  let at = start;
+  const img = h("img", { alt: "" });
+  const stage = h("button", { class: "stage", "aria-label": "Show larger", onclick: () => lightbox(g.name, frames, at) }, img);
+  const fit = () => fitPixels(img, stage.clientWidth, stage.clientHeight);
+  img.addEventListener("load", fit);
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);
+  const thumbs = frames.length > 1 ? h("div", { class: "thumbs" }, frames.map((f, i) =>
+    h("button", { "aria-label": f.label, onclick: () => show(i) }, h("img", { src: f.src, alt: "", loading: "lazy" })))) : null;
+  function show(i) {
+    at = i;
+    img.src = frames[i].src;
+    img.alt = frames[i].label;
+    if (thumbs) [...thumbs.children].forEach((b, j) => { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", String(j === i)); });
+  }
+  show(start);
+  return h("div", { class: "spread" + (box ? "" : " solo") }, box, h("div", { class: "gallery" }, stage, thumbs));
+}
+
+// Below 820px the screens are one full-width row to swipe through, the stage's picture first.
+function carousel(g, frames) {
+  const count = h("span", { class: "count", "aria-hidden": "true" }, `1 / ${frames.length}`);
+  const track = h("div", { class: "track" }, frames.map((f, i) =>
+    h("button", { "aria-label": `${f.label}, show larger`, onclick: () => lightbox(g.name, frames, i) },
+      h("img", { src: f.src, alt: "", loading: "lazy" }))));
+  track.addEventListener("scroll", () => {
+    count.textContent = `${Math.round(track.scrollLeft / Math.max(1, track.clientWidth)) + 1} / ${frames.length}`;
+  }, { passive: true });
+  return h("div", { class: "carousel" }, track, frames.length > 1 ? count : null);
+}
+
+// Names compared the way matching does, loosely: case, punctuation and a leading "Disney's" don't count.
+const nameKey = (s) => (s || "").replace(/^\s*[A-Z][\w.]*(?:\s[A-Z][\w.]*)?['’]s\s+(?=\S)/, "").toLowerCase()
+  .normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/^the\s+|,\s*the$/g, "").replace(/[^a-z0-9]+/g, "");
+const sameName = (a, b) => nameKey(a) === nameKey(b);
+
+function alsoLine(g) {
+  if (!g.also || !g.also.length) return null;
+  const per = {};
+  for (const a of g.also) per[a.system_name] = (per[a.system_name] || 0) + 1;
+  const label = (a) => !sameName(a.name, g.name) ? `${a.name} (${a.system_name})`
+    : per[a.system_name] > 1 ? `${a.system_name} (${a.key.split("/").pop()})` : a.system_name;
+  return h("div", { class: "also" }, "Also in your library: ",
+    g.also.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, label(a))]));
+}
+
+const searchHref = (q) => `#/search?q=${encodeURIComponent(q)}`;
+const creditLink = (v) => h("a", { href: searchHref(v.text), title: `${v.text} in your library` }, v.text);
+const workLink = (v) => v.key ? h("a", { class: "local", href: gameHref(v.key), title: "In your library" }, v.text)
+  : v.wiki ? h("a", { href: wikiUrl(v.wiki), target: "_blank", rel: "noopener noreferrer" }, v.text) : v.text;
+const factList = (fs, link) => h("dl", { class: "facts" }, fs.map((f) => [h("dt", {}, f.label),
+  h("dd", {}, f.values.map((v, i) => [i ? ", " : "", link(v)]))]));
+
+function releasesPanel(rs) {
+  const row = (r) => h("div", { class: "release" + (r.here ? " here" : "") }, h("span", {}, fmtDate(r.date)),
+    h("span", {}, [r.places.join(", "), r.platform].filter(Boolean).join(" · "), r.here ? h("span", { class: "this" }, " (this system)") : null));
+  const head = h("h3", {}, "Releases");
+  if (rs.length <= 8) return h("div", { class: "panel" }, head, rs.map(row));
+  const first = rs.filter((r, i) => i === 0 || r.here);
+  return h("div", { class: "panel" }, head, first.map(row),
+    h("details", { class: "more-releases" }, h("summary", {}, `All ${rs.length} releases`), rs.map(row)));
+}
+
+function article(g) {
+  const art = g.article;
+  const toc = h("div", { class: "toc" });
+  const body = h("div", { class: "article" });
+  body.append(h("div", { class: "lead", html: art.lead }));
+  art.sections.forEach((s, i) => {
+    const id = `s${i}`;
+    const tag = s.level <= 2 ? "h3" : s.level === 3 ? "h4" : "h5";
+    body.append(h(tag, { id }, s.title));
+    if (s.html) body.append(h("div", { html: s.html }));
+    if (s.level <= 2) toc.append(h("button", { class: "chip", onclick: () => document.getElementById(id).scrollIntoView({ behavior: smooth() }) }, s.title));
+  });
+  for (const a of $$("a", body)) {
+    const t = a.dataset.wiki;
+    if (t && g.local_links[t]) {
+      a.href = gameHref(g.local_links[t]);
+      a.classList.add("local");
+      a.title = "In your library";
+    } else {
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+    }
+  }
+  return [h("h2", { class: "sec" }, "Liner notes"), toc.children.length > 1 ? toc : null, body,
+    h("p", { class: "attrib" }, "From the Wikipedia article ",
+      h("a", { href: art.url, target: "_blank", rel: "noopener noreferrer" }, art.title),
+      art.revid ? [" (", h("a", { href: art.revision_url, target: "_blank", rel: "noopener noreferrer" }, `revision ${art.revid}`), ")"] : null,
+      ", by its contributors, under ",
+      h("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener noreferrer" }, "CC BY-SA 4.0"),
+      `. Read ${ago(art.fetched_at)}; reduced to its prose.`)];
+}
+
+// A few sentences from Wikidata's facts, and nothing they don't say: who made it, when, what came before and after.
+function factsSummary(g) {
+  const by = Object.fromEntries(g.facts.map((f) => [f.prop, f.values]));
+  const link = (v) => v.key ? h("a", { class: "local", href: gameHref(v.key), title: "In your library" }, v.text)
+    : h("a", { href: searchHref(v.text) }, v.text);
+  const list = (vs, max = 3) => {
+    const items = vs.slice(0, max).map(link);
+    if (vs.length > max) items.push("others");
+    return items.map((x, i) => [i === 0 ? "" : i === items.length - 1 ? " and " : ", ", x]);
+  };
+  const years = g.releases.map((r) => parseInt(r.date, 10)).filter((y) => y > 0);
+  const year = years.length ? Math.min(...years) : g.year;
+  let genre = by.P136 ? by.P136[0].text : "";
+  if (genre && !/(\bgames?|'em up|platformer|shooter|simulator|roguelike)$/i.test(genre)) genre += " game";
+  const what = [year, genre || "game"].filter(Boolean).join(" ");
+  const out = [`${g.name} is ${/^[aeiou]/i.test(what) ? "an" : "a"} ${what}`];
+  const devs = by.P178 || [];
+  const pubs = (by.P123 || []).filter((p) => !devs.some((d) => d.text === p.text));
+  if (devs.length) out.push(" by ", list(devs));
+  if (pubs.length) out.push(devs.length ? ", published by " : " published by ", list(pubs));
+  if (by.P86) out.push(", with music by ", list(by.P86));
+  out.push(".");
+  const roles = [["P170", "created"], ["P287", "designed"], ["P57", "directed"], ["P162", "produced"], ["P943", "programmed"]]
+    .filter(([p]) => by[p]).map(([p, verb]) => [`${verb} by `, list(by[p])]);
+  if (roles.length) out.push(" It was ", roles.map((r, i) => [i === 0 ? "" : i === roles.length - 1 ? " and " : ", ", r]), ".");
+  if (by.P179) {
+    const s = by.P179[0];
+    out.push(" It is part of the ", s.key ? link(s) : s.text, /series$/i.test(s.text) ? "." : " series.");
+  }
+  if (by.P155) out.push(" It follows ", list(by.P155), by.P156 ? [" and is followed by ", list(by.P156)] : null, ".");
+  else if (by.P156) out.push(" It is followed by ", list(by.P156), ".");
+  if (by.P144) out.push(" It is based on ", list(by.P144), ".");
+  return h("p", { class: "summary" }, out);
+}
+
+// What the history sync is doing now, from the jobs list: reading credits, reading articles, or something else.
+function historyJob(jobs) {
+  const j = (jobs || []).find((x) => x.lane === "wiki" && (x.state === "running" || x.state === "queued"));
+  if (!j) return null;
+  const m = /^(Credits and dates|Reading Wikipedia): (\d+) of (\d+)/.exec(j.progress || "");
+  if (!m) return { phase: "other" };
+  return { phase: m[1] === "Credits and dates" ? "credits" : "articles", at: `${(+m[2]).toLocaleString()} of ${(+m[3]).toLocaleString()}` };
+}
+
+// Why there is no history on the page yet, said only as far as the data goes.
+function historyNote(g, job) {
+  const st = g.history || {};
+  if (!st.matched || g.article) return null;
+  const title = g.match.enwiki;
+  const has = title ? `Wikipedia has an article on ${title}.` : "";
+  if (!g.contact) return `${has} Add a contact on the Settings page and Liner Notes will ${title ? "read it" : "gather its credits"}.`.trim();
+  if (!st.facts_fetched) {
+    if (job && job.phase === "credits") return `Credits are on their way (${job.at}).${title ? ` After them, Liner Notes will read Wikipedia's article on ${title}.` : ""}`;
+    if (job) return `Credits are on their way.${title ? ` After them, Liner Notes will read Wikipedia's article on ${title}.` : ""}`;
+    return `${has} Liner Notes will read ${title ? "it and " : ""}the credits the next time it gathers history.`.trim();
+  }
+  if (!title) return `Wikipedia has no English article on ${g.match.label || g.name} yet.`;
+  if (st.article_failed) return `${has} Reading it failed, so Liner Notes will try again later.`;
+  if (job && job.phase === "credits") return `${has} Liner Notes will read it after the credits (${job.at}).`;
+  if (job && job.phase === "articles") return `${has} Liner Notes is reading articles now (${job.at}) and will reach it.`;
+  if (job) return `${has} Liner Notes will read it as it gathers history.`;
+  return `${has} Liner Notes will read it the next time it gathers history.`;
+}
+
+// The quiet end of the page: the file, and where the history came from (or a way to find it).
+function gameFoot(g, why) {
+  const fileBody = h("div", {}, h("p", { class: "muted" }, "Reading the file…"));
+  const file = h("details", { class: "file" },
+    h("summary", {}, "File ", h("span", { class: "faint" }, [g.path, fmtBytes(g.size)].filter(Boolean).join(" · "))), fileBody);
+  file.addEventListener("toggle", () => {
+    if (file.open && !file.dataset.read) { file.dataset.read = "1"; loadCartridge(g, fileBody); }
+  });
+  const find = h("button", { class: "linkish", onclick: () => picker(g) }, g.match.qid ? "Wrong game?" : "Find it");
+  const line = g.match.qid
+    ? h("p", { class: "provenance" }, `Matched to Wikidata as ${g.match.label || g.match.qid}`,
+        g.match.method === "pinned" ? " (chosen by hand)" : "", ". ", find)
+    : h("p", { class: "provenance" }, "Not matched to Wikidata. ", find);
+  return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line, file);
+}
+
 const wikiUrl = (t) => "https://en.wikipedia.org/wiki/" + encodeURIComponent(t.replace(/ /g, "_"));
 
 async function loadCartridge(g, el) {
@@ -662,11 +850,10 @@ async function loadCartridge(g, el) {
     if (c.size) rows.push(["File size", fmtBytes(c.size)]);
     if (c.crc32) rows.push(["CRC32", c.crc32]);
     if (c.sha1) rows.push(["SHA-1", c.sha1]);
-    el.replaceChildren(h("h3", {}, "The cartridge"),
-      rows.length ? h("dl", { class: "facts" }, rows.map(([k, v]) => [h("dt", {}, k), h("dd", { class: /CRC|SHA/.test(k) ? "mono" : "" }, v)]))
-                  : h("p", { class: "muted" }, c.note || "No header to read for this system."));
+    el.replaceChildren(rows.length ? h("dl", { class: "facts mono" }, rows.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))
+                                   : h("p", { class: "muted" }, c.note || "No header to read for this system."));
   } catch (e) {
-    el.replaceChildren(h("h3", {}, "The cartridge"), h("p", { class: "muted" }, e.message));
+    el.replaceChildren(h("p", { class: "muted" }, e.message));
   }
 }
 
@@ -752,34 +939,39 @@ function sendMenu(g) {
   return wrap;
 }
 
-function lightbox(g, i) {
+function lightbox(title, frames, i) {
   const lb = $("#lightbox");
+  const n = frames.length;
   let at = i;
   const img = h("img", { alt: "" });
   const label = h("span", { class: "muted" });
-  const show = () => { img.src = media(g.key, at); label.textContent = `${at + 1} of ${g.shots}`; };
+  const fit = () => fitPixels(img, innerWidth * 0.92, innerHeight * 0.84);
+  img.addEventListener("load", fit);
+  const show = () => { img.src = frames[at].src; img.alt = frames[at].label; label.textContent = `${at + 1} of ${n}`; };
   const back = document.activeElement;
   const close = () => {
     lb.hidden = true; lb.replaceChildren(); document.removeEventListener("keydown", key);
+    removeEventListener("resize", fit);
     overlays.delete(close);
     if (back && back.focus) back.focus();
   };
   const key = (e) => {
     if (e.key === "Escape") close();
     if (e.key === "Tab") trapFocus(e, lb);
-    if (e.key === "ArrowRight") { at = (at + 1) % g.shots; show(); }
-    if (e.key === "ArrowLeft") { at = (at - 1 + g.shots) % g.shots; show(); }
+    if (e.key === "ArrowRight") { at = (at + 1) % n; show(); }
+    if (e.key === "ArrowLeft") { at = (at - 1 + n) % n; show(); }
   };
   lb.replaceChildren(img, h("div", { class: "bar" },
-    g.shots > 1 ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); at = (at - 1 + g.shots) % g.shots; show(); } }, svg(ICON.back), "Previous") : null,
+    n > 1 ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); at = (at - 1 + n) % n; show(); } }, svg(ICON.back), "Previous") : null,
     label,
-    g.shots > 1 ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); at = (at + 1) % g.shots; show(); } }, "Next", svg(ICON.next)) : null,
+    n > 1 ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); at = (at + 1) % n; show(); } }, "Next", svg(ICON.next)) : null,
     h("button", { class: "btn small", onclick: close }, svg(ICON.close), "Close")));
   lb.onclick = (e) => { if (e.target === lb) close(); };
   lb.setAttribute("role", "dialog");
   lb.setAttribute("aria-modal", "true");
-  lb.setAttribute("aria-label", `Screenshots of ${g.name}`);
+  lb.setAttribute("aria-label", `Pictures of ${title}`);
   document.addEventListener("keydown", key);
+  addEventListener("resize", fit);
   overlays.add(close);
   show();
   lb.hidden = false;
@@ -821,11 +1013,16 @@ async function picker(g) {
   const q = h("input", { class: "text", type: "search", placeholder: "Search Wikidata by name", "aria-label": "Search Wikidata by name", value: g.name, style: "flex:1" });
   const close = modal(
     h("h2", {}, "Which game is this?"),
-    h("p", { class: "muted" }, "Liner Notes matched names against Wikidata's games for this system. Pick the right one, search for it, or say there is no article."),
+    h("p", { class: "muted" }, g.match.qid
+      ? "Liner Notes matched names against Wikidata's games for this system. Pick the right one, search for it, or say this game is not on Wikidata."
+      : "Liner Notes found no confident match among Wikidata's games for this system. Pick one, or search for it."),
     h("form", { class: "row", style: "margin:14px 0", onsubmit: (e) => { e.preventDefault(); load(q.value); } }, q, h("button", { class: "btn" }, "Search")),
     list,
     h("div", { class: "row", style: "margin-top:16px" },
-      h("button", { class: "btn ghost", onclick: () => choose(null) }, "It has no article"),
+      // Only when the current match is wrong: it removes the match and the credits that came with it.
+      g.match.qid ? h("button", { class: "btn ghost", onclick: () => {
+        if (confirm(`Say ${g.name} is not on Wikidata? Its match to ${g.match.label || g.match.qid} and the credits from it are removed.`)) choose(null);
+      } }, "Not on Wikidata") : null,
       g.match.method === "pinned" ? h("button", { class: "btn ghost", onclick: () => choose("auto") }, "Let Liner Notes decide") : null,
       h("span", { class: "spacer" }),
       h("button", { class: "btn", onclick: () => close() }, "Close")));
