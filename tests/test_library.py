@@ -127,6 +127,41 @@ class DiscAndFolderTest(unittest.TestCase):
         self.assertEqual(games, {"Hacks/Comet Garden AGA": "Comet Garden AGA",
                                  "Hacks/Lantern Moth": "Lantern Moth"})
 
+    def test_discs_the_gamelist_reaches_into_belong_to_their_playlist(self):
+        psx = self.root / "psx"
+        (psx / "Saga").mkdir(parents=True)
+        (psx / "Saga" / "Saga.m3u").write_text("Saga (Disc 1).chd\nSaga (Disc 2).chd\n")
+        for n in (1, 2):
+            (psx / "Saga" / f"Saga (Disc {n}).chd").write_bytes(b"x")
+        (psx / "Other").mkdir()
+        (psx / "Other" / "Iron Owl.cue").write_text(
+            'FILE "Iron Owl (Track 1).bin" BINARY\nFILE "Iron Owl (Track 2).bin" BINARY\n')
+        for n in (1, 2):
+            (psx / "Other" / f"Iron Owl (Track {n}).bin").write_bytes(b"x")
+        (psx / "gamelist.xml").write_text(
+            "<gameList><game><path>./Saga/Saga (Disc 2).chd</path><name>Disc 2</name></game>"
+            "<game><path>./Saga/Saga.m3u</path><name>Saga</name></game>"
+            "<game><path>./Other/Iron Owl.cue</path><name>Iron Owl</name></game></gameList>")
+        self.assertEqual(sorted(g.path for g in library.scan_system("lib", self.root, "psx")),
+                         ["Other/Iron Owl.cue", "Saga/Saga.m3u"])
+
+    def test_a_cue_sheet_keeps_its_audio_tracks(self):
+        pce = self.root / "pcenginecd"
+        pce.mkdir()
+        (pce / "Comet.cue").write_text('FILE "Comet 01.iso" BINARY\nFILE "Comet 02.wav" WAVE\n'
+                                       'FILE "Comet 03.ogg" OGG\n')
+        for n in ("Comet 01.iso", "Comet 02.wav", "Comet 03.ogg"):
+            (pce / n).write_bytes(b"x")
+        self.assertEqual(library.referenced(pce, "Comet.cue"),
+                         ["Comet 01.iso", "Comet 02.wav", "Comet 03.ogg"])
+
+    def test_a_dot_in_a_category_name_is_still_a_category(self):
+        snes = self.root / "snes"
+        (snes / "Hacks v1.2" / "Tin Knight DX").mkdir(parents=True)
+        (snes / "Hacks v1.2" / "Tin Knight DX" / "Tin Knight DX.sfc").write_bytes(b"x")
+        self.assertEqual([g.path for g in library.scan_system("lib", self.root, "snes")],
+                         ["Hacks v1.2/Tin Knight DX"])
+
     def test_an_empty_or_unmounted_library_removes_nothing(self):
         from linernotes.store import Store
         store = Store(":memory:")

@@ -182,6 +182,10 @@ INDEX_EXT = {".m3u", ".cue", ".gdi", ".ccd"}
 # a folder there is always one game, never a category.
 FOLDER_GAME_SYSTEMS = {"dos", "pc", "windows", "wiiu", "ps3", "switch", "xbox360", "vita",
                        "scummvm", "ports", "steam", "lutris", "flatpak"}
+# Folder names that mark a folder as one game wherever it sits ("Game.pc").
+# Any other dot ("Hacks v1.2") is just part of a name.
+GAME_DIR_EXT = {".pc", ".ps3", ".wiiu", ".psvita", ".vita", ".xbox360", ".game", ".dosbox",
+                ".exe", ".scummvm", ".squashfs", ".daphne", ".singe", ".mugen", ".ports"}
 GDI_TRACK = re.compile(r'^\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"([^"]+)"|(\S+))', re.M)
 
 
@@ -219,9 +223,11 @@ def referenced(sdir: Path, rel: str, _depth: int = 0) -> list[str]:
         if not r or r == rel or r in out:
             continue
         parts = PurePosixPath(r).parts
-        # Only game files: never the gamelist, art folders, or anything a
-        # symlinked folder would reach outside the system folder.
-        if not is_rom_name(parts[-1]) or any(p.lower() in MEDIA_DIRS for p in parts[:-1]):
+        # Never the gamelist, art folders, or anything a symlinked folder
+        # would reach outside the system folder. Audio tracks (.wav, .ogg)
+        # count: a CD game is broken without them.
+        if parts[-1].startswith(".") or parts[-1].lower() in ("gamelist.xml", "gamelist.xml.old") \
+                or any(p.lower() in MEDIA_DIRS for p in parts[:-1]):
             continue
         try:
             real = (sdir / r).resolve()
@@ -253,6 +259,18 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
         if os.path.splitext(e)[1].lower() in INDEX_EXT:
             parts[e] = referenced(sdir, e)
     hidden_parts = {r for refs in parts.values() for r in refs}
+
+    def hide_parts_in(rel_dir: str) -> None:
+        """Discs and tracks named by index files in one subfolder."""
+        try:
+            names = os.listdir(sdir / rel_dir)
+        except OSError:
+            return
+        for n in names:
+            if os.path.splitext(n)[1].lower() in INDEX_EXT:
+                r = f"{rel_dir}/{n}"
+                parts[r] = referenced(sdir, r)
+                hidden_parts.update(parts[r])
 
     def size_of(rel: str) -> tuple[int, float]:
         size, mtime = file_info(rel)
@@ -287,6 +305,13 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
         except (ET.ParseError, OSError):
             tree = None
         if tree is not None:
+            # A playlist or cue sheet the gamelist names hides its discs and
+            # tracks, wherever they sit and in whatever order they appear.
+            for g in tree.getroot().iter("game"):
+                rel = _inside(_text(g, "path"))
+                if rel and os.path.splitext(rel)[1].lower() in INDEX_EXT and rel not in parts:
+                    parts[rel] = referenced(sdir, rel)
+                    hidden_parts.update(parts[rel])
             for g in tree.getroot().iter("game"):
                 rel = _inside(_text(g, "path"))
                 if not rel or rel in games or rel in hidden_parts:
@@ -344,14 +369,13 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
                 # look one level in for the games. Not where games are
                 # folders of folders, nor for a name like "Game.pc".
                 category = depth == 0 and system not in FOLDER_GAME_SYSTEMS \
-                    and folder.lower() not in FOLDER_GAME_SYSTEMS and not Path(base).suffix
+                    and folder.lower() not in FOLDER_GAME_SYSTEMS \
+                    and Path(base).suffix.lower() not in GAME_DIR_EXT
                 if not category and any((p / n).is_dir() for n in names):
                     inner = names
             if not inner:
                 if depth == 0:
-                    for n in names:
-                        if os.path.splitext(n)[1].lower() in INDEX_EXT:
-                            hidden_parts.update(referenced(sdir, f"{rel}/{n}"))
+                    hide_parts_in(rel)
                     for n in names:
                         add(f"{rel}/{n}", depth + 1)
                 return
@@ -374,6 +398,7 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
     for entry in entries:
         if entry in gamelist_dirs:
             # The gamelist names some games in here; list the rest too.
+            hide_parts_in(entry)
             try:
                 for n in sorted(os.listdir(sdir / entry)):
                     add(f"{entry}/{n}", 1)
