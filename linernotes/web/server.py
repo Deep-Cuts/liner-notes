@@ -1,0 +1,282 @@
+"""The HTTP side: a JSON API, the page, and the library's images.
+
+Writes (POST) must send JSON and, when the browser says where the request
+came from, come from this same site: a page elsewhere cannot make a
+visitor's browser send games to their handheld. With LINER_NOTES_PASSWORD
+set, every request needs it (HTTP Basic; any user name).
+"""
+
+from __future__ import annotations
+
+import base64
+import hmac
+import json
+import mimetypes
+import os
+import re
+import traceback
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from ..app import Service
+from ..devices import DeviceError
+from ..wiki.client import ContactMissing, WikiError
+
+STATIC = Path(__file__).parent / "static"
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+       "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+       "form-action 'self'")
+MAX_BODY = 64 * 1024
+
+
+class Handler(BaseHTTPRequestHandler):
+    service: Service = None  # set by serve()
+    server_version = "LinerNotes"
+    sys_version = ""
+
+    # -- plumbing -----------------------------------------------------------------------
+
+    def log_message(self, fmt, *args):  # quiet: the container log is for problems
+        if os.environ.get("LINER_NOTES_ACCESS_LOG"):
+            super().log_message(fmt, *args)
+
+    def _headers(self, status: int, ctype: str, length: int, extra: dict | None = None):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", CSP)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+
+    def _json(self, obj, status: int = 200):
+        body = json.dumps(obj, ensure_ascii=False, default=str).encode()
+        self._headers(status, "application/json; charset=utf-8", len(body),
+                      {"Cache-Control": "no-store"})
+        self.wfile.write(body)
+
+    def _error(self, status: int, message: str):
+        self._json({"error": message}, status)
+
+    def _authorised(self) -> bool:
+        pw = self.service.config.password
+        if not pw:
+            return True
+        h = self.headers.get("Authorization", "")
+        if h.startswith("Basic "):
+            try:
+                _user, _, given = base64.b64decode(h[6:]).decode().partition(":")
+            except (ValueError, UnicodeDecodeError):
+                given = ""
+            if hmac.compare_digest(given.encode(), pw.encode()):
+                return True
+        body = b"Password required"
+        self._headers(401, "text/plain", len(body),
+                      {"WWW-Authenticate": 'Basic realm="Liner Notes", charset="UTF-8"'})
+        self.wfile.write(body)
+        return False
+
+    def _same_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host", "")
+        if origin:
+            o = urllib.parse.urlparse(origin)
+            if o.netloc != host:
+                return False
+        site = self.headers.get("Sec-Fetch-Site")
+        if site and site not in ("same-origin", "none"):
+            return False
+        return True
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_BODY:
+            raise ValueError("request too large")
+        raw = self.rfile.read(n) if n else b"{}"
+        data = json.loads(raw.decode() or "{}")
+        if not isinstance(data, dict):
+            raise ValueError("expected a JSON object")
+        return data
+
+    # -- dispatch -----------------------------------------------------------------------
+
+    def do_GET(self):
+        if not self._authorised():
+            return
+        url = urllib.parse.urlparse(self.path)
+        q = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
+        try:
+            self.route_get(url.path, q)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            self._fail(e)
+
+    def do_POST(self):
+        if not self._authorised():
+            return
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+        if ctype != "application/json" or not self._same_origin():
+            return self._error(403, "Writes must come from this page.")
+        url = urllib.parse.urlparse(self.path)
+        try:
+            body = self._body()
+            self.route_post(url.path, body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as e:
+            self._fail(e)
+
+    def _fail(self, e: Exception):
+        if isinstance(e, KeyError):
+            return self._error(404, "Not found.")
+        if isinstance(e, ContactMissing):
+            return self._error(409, str(e))
+        if isinstance(e, (ValueError, DeviceError, WikiError)):
+            return self._error(400, str(e))
+        traceback.print_exc()
+        return self._error(500, "Something went wrong; the server log has the details.")
+
+    # -- GET ------------------------------------------------------------------------------
+
+    def route_get(self, path: str, q: dict):
+        s = self.service
+        if path == "/health":
+            return self._json({"ok": True})
+        if path == "/api/home":
+            return self._json(s.home())
+        if path == "/api/systems":
+            return self._json(s.systems_list())
+        if path == "/api/games":
+            decade = q.get("decade")
+            return self._json(s.games(
+                system=q.get("system", ""), q=q.get("q", "")[:120],
+                decade=int(decade) if decade and decade.isdigit() else None,
+                notes=q.get("notes") == "1", sort=q.get("sort", "name"),
+                offset=int(q.get("offset", "0") or 0), limit=int(q.get("limit", "120") or 120)))
+        if path == "/api/timeline":
+            return self._json(s.timeline())
+        if path == "/api/year":
+            return self._json(s.year(int(q.get("year", "0"))))
+        if path == "/api/game":
+            g = s.game(q.get("key", ""))
+            return self._json(g) if g else self._error(404, "No such game.")
+        if path == "/api/cartridge":
+            return self._json(s.cartridge(q.get("key", "")))
+        if path == "/api/candidates":
+            return self._json(s.candidates(q.get("key", ""), q.get("q", "")[:120]))
+        if path == "/api/settings":
+            return self._json(s.settings())
+        if path == "/api/jobs":
+            return self._json(s.jobs.list())
+        if path == "/api/events":
+            return self._json(s.store.events(150))
+        if path == "/api/devices":
+            return self._json(s.devices())
+        if path == "/api/devices/key":
+            return self._json({"key": s.keys.public()})
+        if path == "/api/transfers":
+            return self._json(s.transfers())
+        if path == "/media":
+            return self._media(q.get("key", ""), q.get("i", "cover"))
+        return self._static(path)
+
+    def _media(self, key: str, which: str):
+        p = self.service.media(key, which)
+        if not p:
+            return self._error(404, "No image.")
+        st = p.stat()
+        etag = f'"{int(st.st_mtime)}-{st.st_size}"'
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        if not ctype.startswith("image/"):
+            return self._error(404, "No image.")
+        self._headers(200, ctype, st.st_size, {"ETag": etag, "Cache-Control": "private, max-age=86400"})
+        with open(p, "rb") as f:
+            while chunk := f.read(65536):
+                self.wfile.write(chunk)
+
+    def _static(self, path: str):
+        if path in ("", "/") or not path.startswith("/static/"):
+            # The page routes itself (#/game/...); every other path gets the page.
+            if path.startswith("/api/"):
+                return self._error(404, "No such API.")
+            path = "/static/index.html"
+        name = path[len("/static/"):]
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*\.(html|css|js|svg|png|woff2|ico|webmanifest)", name):
+            return self._error(404, "Not found.")
+        p = STATIC / name
+        if not p.is_file():
+            return self._error(404, "Not found.")
+        data = p.read_bytes()
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        if p.suffix == ".webmanifest":
+            ctype = "application/manifest+json"
+        if ctype.startswith("text/") or ctype.endswith("javascript"):
+            ctype += "; charset=utf-8"
+        self._headers(200, ctype, len(data), {"Cache-Control": "no-cache"})
+        self.wfile.write(data)
+
+    # -- POST ----------------------------------------------------------------------------
+
+    def route_post(self, path: str, b: dict):
+        s = self.service
+        if path == "/api/settings":
+            return self._json(s.update_settings(b))
+        if path == "/api/scan":
+            return self._json(s.scan_library().view())
+        if path == "/api/sync":
+            systems_ = b.get("systems") or None
+            return self._json(s.sync_history(systems_, force=bool(b.get("force"))).view())
+        if path == "/api/jobs/cancel":
+            return self._json({"ok": s.jobs.cancel(int(b.get("id", 0)))})
+        if path == "/api/pin":
+            return self._json(s.pin(str(b.get("key", "")), b.get("qid")))
+        if path == "/api/devices":
+            return self._json(s.save_device(b, int(b["id"]) if b.get("id") else None))
+        if path == "/api/devices/delete":
+            s.delete_device(int(b["id"]))
+            return self._json({"ok": True})
+        if path == "/api/devices/probe":
+            return self._json(s.probe_device(int(b["id"])).view())
+        if path == "/api/devices/scan":
+            return self._json(s.scan_device(int(b["id"])).view())
+        if path == "/api/devices/forget-host-key":
+            d = s.store.one("SELECT host, port FROM devices WHERE id=?", (int(b["id"]),))
+            if not d:
+                raise KeyError(b["id"])
+            s.keys.forget(d["host"], d["port"])
+            return self._json({"ok": True})
+        if path == "/api/send":
+            return self._json(s.send(str(b.get("key", "")), int(b.get("device", 0))))
+        if path == "/api/remove":
+            return self._json(s.remove_from_device(str(b.get("key", "")), int(b.get("device", 0))).view())
+        if path == "/api/transfers/cancel":
+            s.cancel_transfer(int(b.get("id", 0)))
+            return self._json({"ok": True})
+        if path == "/api/transfers/retry":
+            s.retry_waiting()
+            return self._json({"ok": True})
+        return self._error(404, "No such API.")
+
+
+def serve(service: Service) -> None:
+    Handler.service = service
+    httpd = ThreadingHTTPServer((service.config.host, service.config.port), Handler)
+    httpd.daemon_threads = True
+    print(f"Liner Notes on http://{service.config.host}:{service.config.port}", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        service.stop()
+        httpd.server_close()

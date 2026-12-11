@@ -1,0 +1,203 @@
+import base64
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from linernotes import history, library
+from linernotes.app import Service
+from linernotes.config import Config, Library
+from linernotes.web import server
+from test_library import make_library
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+class FakeWiki:
+    """Answers the three kinds of request a sync makes, from fixtures."""
+
+    def __init__(self):
+        self.requests = []
+
+    def json(self, url, params=None, data=None):
+        self.requests.append((url, params))
+        if "query.wikidata.org" in url:
+            return {"results": {"bindings": [
+                {"item": {"value": "http://www.wikidata.org/entity/Q100"},
+                 "names": {"value": "Comet Garden\u001fComet Garden DX"}, "year": {"value": "2019"},
+                 "article": {"value": "https://en.wikipedia.org/wiki/Tennis_for_Two"}},
+                {"item": {"value": "http://www.wikidata.org/entity/Q200"},
+                 "names": {"value": "The Orbit"}, "year": {"value": "1990"}}]}}
+        if params.get("action") == "wbgetentities":
+            ents = {}
+            for q in params["ids"].split("|"):
+                ents[q] = {"id": q, "labels": {"en": {"value": f"Label {q}"}},
+                           "sitelinks": {"enwiki": {"title": "Tennis for Two"}} if q == "Q100" else {},
+                           "claims": {"P287": [{"rank": "normal", "mainsnak": {"datavalue": {
+                               "type": "wikibase-entityid", "value": {"id": "Q7"}}}}]} if q == "Q100" else {}}
+            return {"entities": ents}
+        if params.get("action") == "query":
+            return {"query": {"pages": [{"title": t, "lastrevid": 1369467010}
+                                        for t in params["titles"].split("|")]}}
+        raise AssertionError(url)
+
+    def get(self, url, params=None, accept=None, data=None):
+        self.requests.append((url, params))
+        return (FIX / "tennis-for-two.html").read_bytes(), {"content-revision-id": "1369467010"}
+
+
+class AppTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        make_library(root / "lib")
+        self.cfg = Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0)
+        self.svc = Service(self.cfg)
+        library.save(self.svc.store, "lib", root / "lib")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def sync(self):
+        fake = FakeWiki()
+        report = history.sync(self.svc.store, fake, ["gb"])
+        return fake, report
+
+    def test_sync_then_game_page(self):
+        fake, report = self.sync()
+        self.assertEqual(report["systems"]["gb"]["matched"], 2)
+        self.assertEqual(report["articles"]["fetched"], 1)
+        g = self.svc.game("lib/gb/Comet Garden (World).gb")
+        self.assertEqual(g["match"]["qid"], "Q100")
+        self.assertEqual(g["article"]["title"], "Tennis for Two")
+        self.assertEqual(g["article"]["revid"], 1369467010)
+        self.assertEqual(g["facts"][0]["label"], "Designed by")
+        self.assertTrue(any(l["label"] == "Wikipedia" for l in g["links"]))
+        home = self.svc.home()
+        self.assertTrue(home["heroes"])
+
+    def test_second_sync_asks_for_nothing_new(self):
+        self.sync()
+        fake, report = self.sync()
+        self.assertEqual(report["articles"]["fetched"], 0)
+        self.assertEqual(fake.requests, [])
+
+    def test_pins_survive_matching(self):
+        self.sync()
+        key = "lib/gb/Comet Garden (World).gb"
+        self.svc.pin(key, None)
+        history.match_system(self.svc.store, "gb")
+        self.assertIsNone(self.svc.game(key)["match"]["qid"])
+        with self.assertRaises(ValueError):
+            self.svc.pin(key, "Q1; DROP TABLE")
+
+    def test_media_stays_inside_the_library(self):
+        key = "lib/gb/Comet Garden (World).gb"
+        self.assertIsNotNone(self.svc.media(key, "cover"))
+        self.assertIsNone(self.svc.media(key, "9"))
+        self.svc.store.run("UPDATE games SET cover='../../../../etc/passwd' WHERE key=?", (key,))
+        self.assertIsNone(self.svc.media(key, "cover"))
+
+    def test_settings_validate(self):
+        with self.assertRaises(ValueError):
+            self.svc.update_settings({"discord": "https://evil.example/hook"})
+        s = self.svc.update_settings({"contact": "ops@example.org", "interval": 0.1})
+        self.assertEqual(s["contact"], "ops@example.org")
+        self.assertEqual(s["interval"], 0.5)
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        make_library(root / "lib")
+        self.cfg = Config(data=root / "data", libraries=[Library("lib", root / "lib")],
+                          host="127.0.0.1", port=0)
+        self.svc = Service(self.cfg)
+        library.save(self.svc.store, "lib", root / "lib")
+        server.Handler.service = self.svc
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.cfg.password = ""
+        self.tmp.cleanup()
+
+    def get(self, path, headers=None):
+        req = urllib.request.Request(self.base + path, headers=headers or {})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, r.read(), dict(r.headers)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read(), dict(e.headers)
+
+    def post(self, path, body, headers=None):
+        h = {"Content-Type": "application/json"}
+        h.update(headers or {})
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), headers=h)
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"{}")
+
+    def test_page_and_api(self):
+        status, body, headers = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Liner Notes", body)
+        self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+        status, body, _ = self.get("/api/games?system=gb")
+        self.assertEqual(json.loads(body)["total"], 2)  # the hidden one stays out
+
+    def test_static_paths_are_strict(self):
+        for p in ("/static/../store.py", "/static/%2e%2e/app.py", "/static/app.js.bak"):
+            self.assertEqual(self.get(p)[0], 404, p)
+
+    def test_media(self):
+        key = urllib.parse.quote("lib/gb/Comet Garden (World).gb")
+        status, body, headers = self.get(f"/media?key={key}&i=cover")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"img")
+        self.assertEqual(self.get(f"/media?key={key}&i=../../x")[0], 404)
+
+    def test_writes_need_json_from_this_site(self):
+        req = urllib.request.Request(self.base + "/api/settings", data=b"contact=x",
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        e.exception.close()
+        self.assertEqual(e.exception.code, 403)
+        status, _ = self.post("/api/settings", {"contact": "x@example.org"},
+                              {"Origin": "https://evil.example"})
+        self.assertEqual(status, 403)
+        status, _ = self.post("/api/settings", {"contact": "x@example.org"},
+                              {"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(status, 403)
+        status, body = self.post("/api/settings", {"contact": "x@example.org"},
+                                 {"Origin": self.base})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["contact"], "x@example.org")
+
+    def test_sync_without_contact_explains(self):
+        status, body = self.post("/api/sync", {})
+        self.assertEqual(status, 409)
+        self.assertIn("contact", body["error"])
+
+    def test_password(self):
+        self.cfg.password = "hunter2"
+        self.assertEqual(self.get("/api/home")[0], 401)
+        good = base64.b64encode(b"x:hunter2").decode()
+        self.assertEqual(self.get("/api/home", {"Authorization": f"Basic {good}"})[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
