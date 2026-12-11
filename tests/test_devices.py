@@ -188,6 +188,46 @@ class DeviceTest(unittest.TestCase):
         self.assertFalse(t.is_alive(), "send stalled")
         self.assertEqual(result, [2 << 20])
 
+    def _real_send(self, script):
+        lib = self.root / "lib"
+        (lib / "gb").mkdir(parents=True, exist_ok=True)
+        (lib / "gb" / "Big.gb").write_bytes(b"R" * (4 << 20))
+        k = devices.Knulli(self.keys, subprocess)
+        k.ssh_args = lambda d: ["sh", "-c", script, "--"]
+        cleaned = []
+        k._clean = lambda *a: cleaned.append(a)
+        k.gamelist = lambda *a, **kw: None
+        k.reload = lambda *a, **kw: None
+        game = {"system": "gb", "folder": "gb", "path": "Big.gb", "name": "Big", "screenshots": "[]"}
+        return k, game, lib, cleaned
+
+    def test_a_full_disk_removes_the_half_copy(self):
+        k, game, lib, cleaned = self._real_send(
+            "head -c 100000 >/dev/null; echo 'tar: write error: No space left on device' >&2; exit 2")
+        with self.assertRaises(devices.DeviceError) as e:
+            k.send(DEVICE, game, lib)
+        self.assertNotIsInstance(e.exception, devices.Offline)
+        self.assertIn("No space left", str(e.exception))
+        self.assertEqual(len(cleaned), 1)
+
+    def test_a_lost_link_mid_copy_is_offline(self):
+        k, game, lib, cleaned = self._real_send(
+            "exec 0<&-; sleep 0.5; echo 'Connection reset by peer' >&2; exit 255")
+        with self.assertRaises(devices.Offline):
+            k.send(DEVICE, game, lib)
+
+    def test_removing_an_old_record_touches_only_the_folder_that_holds_it(self):
+        sp = FakeSP([Result(0, b""), Result(0, b"yes\n")])
+        k = devices.Knulli(self.keys, sp)
+        k.gamelist = lambda *a, **kw: None
+        k.reload = lambda *a, **kw: None
+        k.remove(DEVICE, "arcade", "fbneo", "sf.zip")
+        scripts = [c[0][-1] for c in sp.calls]
+        self.assertEqual(len(scripts), 3)
+        self.assertIn("rm -rf", scripts[2])
+        self.assertIn("/userdata/roms/mame/sf.zip", scripts[2])
+        self.assertNotIn("/userdata/roms/fbneo/sf.zip", scripts[2])
+
     def test_send_refuses_paths_outside_the_library(self):
         lib = self.root / "lib"
         lib.mkdir()

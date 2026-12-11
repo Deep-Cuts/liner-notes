@@ -273,6 +273,7 @@ class Knulli:
             threading.Thread(target=watch, daemon=True).start()
         sent = [0]
         stopped = False
+        broke = ""
 
         class Counter:
             def __init__(self, f):
@@ -305,10 +306,15 @@ class Knulli:
             # ssh went away (or the watcher killed it on Stop): its exit code
             # and stderr say why. A local read error is not this.
             stopped = stop is not None and stop.is_set()
-            if not stopped and proc.poll() is None:
-                proc.kill()
-                proc.wait()
-                raise DeviceError(f"the copy broke off: {e}") from e
+            if not stopped:
+                # ssh closes its input a moment before it exits; give it time
+                # to say why (a lost link is "offline", a full disk is not).
+                broke = str(e)
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
         except OSError as e:
             # Reading the game failed here: never let a half-written tar
             # end in "done".
@@ -341,8 +347,11 @@ class Knulli:
         err = b"".join(errs).decode("utf-8", "replace").strip()
         if rc == 255:
             raise Offline(err.splitlines()[-1] if err else "connection lost")
-        if rc != 0:
-            raise DeviceError(err.splitlines()[-1] if err else f"tar exit {rc}")
+        if rc != 0 or broke:
+            # A full disk is the usual cause: do not leave the half copy there.
+            self._clean(device, dest, members, art)
+            raise DeviceError(err.splitlines()[-1] if err else
+                              f"the copy broke off: {broke}" if broke else f"tar exit {rc}")
 
         entry = {
             "path": "./" + rel, "name": game.get("name") or stem,
@@ -385,6 +394,18 @@ class Knulli:
             s = systems.get(game_system)
             folders = list(dict.fromkeys([folder_for(device, game_system, library_folder),
                                           safe_rel(s.knulli if s and s.knulli else library_folder)]))
+        if len(folders) > 1:
+            # Only the folder that holds it: the same file name in the other
+            # folder may be a different game sent on its own.
+            rel = safe_rel(path)
+            for folder in folders:
+                target = f"{self.roms(device)}/{folder}/{rel}"
+                if self.run(device, f"[ -e {shlex.quote(target)} ] && echo yes || true",
+                            timeout=30).strip() == "yes":
+                    folders = [folder]
+                    break
+            else:
+                folders = folders[:1]
         for folder in folders:
             self._remove_in(device, folder, path, parts)
         self.reload(device, None)
