@@ -6,7 +6,7 @@ compared:
 
 - an exact normalised match scores 1.0;
 - otherwise the share of words in common, which must also agree on every
-  number (so "Mega Man 2" never matches "Mega Man 3", and "II" equals "2");
+  number (so "Tin Knight 2" never matches "Tin Knight 3", and "II" equals "2");
 - the release year breaks ties, and a year more than two apart costs points,
   but an exact name always ranks above a partial one;
 - a longer title whose extra words mark another edition ("Turbo", "DX",
@@ -48,7 +48,7 @@ def tokens(name: str) -> list[str]:
     for t in s.split():
         t = ROMAN.get(t, t)
         out.append(t)
-    # "The Addams Family" and "Addams Family, The" both lose the article.
+    # "The Hollow Family" and "Hollow Family, The" both lose the article.
     while out and out[0] in ("the", "a", "an"):
         out.pop(0)
     while out and out[-1] in ("the", "a", "an"):
@@ -77,13 +77,13 @@ def similarity(a: list[str], b: list[str]) -> float:
         return 0.0
     common = len(sa & sb)
     # Containment of the shorter title in the longer one counts for most of
-    # it: "Zelda: Link's Awakening" vs "The Legend of Zelda: Link's Awakening".
-    # Only when the shorter one is most of the longer: "Metal Gear" is its own
-    # game, not "Metal Gear Solid: The Twin Snakes".
+    # it: "Wren: Lantern's Wake" vs "The Saga of Wren: Lantern's Wake".
+    # Only when the shorter one is most of the longer: "Iron Owl" is its own
+    # game, not "Iron Owl Solid: The Twin Moons".
     small, big = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
     if common == len(small) and len(small) >= 2:
         if (big - small) & EDITION:
-            return 0.8  # "Street Fighter II Turbo" is not "Street Fighter II"
+            return 0.8  # "Rooftop Fighter II Turbo" is not "Rooftop Fighter II"
         ratio = len(small) / len(big)
         return 0.88 + 0.1 * ratio if ratio >= 0.6 else 0.5 + 0.3 * ratio
     return common / len(sa | sb)
@@ -102,7 +102,7 @@ def game_names(game: dict) -> list[str]:
     # "Title: Subtitle" and "Title - Subtitle" are often filed as either.
     more = []
     for n in names:
-        # "Disney's Aladdin" is filed as "Aladdin".
+        # "Acme's Lamplighter" is filed as "Lamplighter".
         stripped = POSSESSIVE_RE.sub("", n)
         if stripped != n:
             more.append(stripped)

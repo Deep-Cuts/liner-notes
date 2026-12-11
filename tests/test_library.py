@@ -161,27 +161,27 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(library.parse_date("nonsense"), ("", None))
 
     def test_name_from_file(self):
-        self.assertEqual(library.name_from_file("Legend of Zelda, The - Link's Awakening (USA) (Rev 2)"),
-                         "The Legend of Zelda - Link's Awakening")
+        self.assertEqual(library.name_from_file("Saga of Wren, The - Lantern's Wake (USA) (Rev 2)"),
+                         "The Saga of Wren - Lantern's Wake")
 
 
 class MatchTest(unittest.TestCase):
     CAT = [
-        {"qid": "Q1", "names": ["The Legend of Zelda: Link's Awakening"], "year": 1993, "enwiki": "A"},
-        {"qid": "Q2", "names": ["Mega Man II", "Mega Man 2"], "year": 1991, "enwiki": "B"},
-        {"qid": "Q3", "names": ["Mega Man III"], "year": 1992, "enwiki": "C"},
-        {"qid": "Q4", "names": ["The Addams Family"], "year": 1992, "enwiki": "D"},
-        {"qid": "Q5", "names": ["Tetris"], "year": 1989, "enwiki": "Tetris (Game Boy video game)"},
-        {"qid": "Q6", "names": ["Tetris"], "year": 1985, "enwiki": "Tetris"},
-        {"qid": "Q7", "names": ["Pokémon Red and Blue", "Pokemon Red"], "year": 1996, "enwiki": "E"},
+        {"qid": "Q1", "names": ["The Saga of Wren: Lantern's Wake"], "year": 1993, "enwiki": "A"},
+        {"qid": "Q2", "names": ["Tin Knight II", "Tin Knight 2"], "year": 1991, "enwiki": "B"},
+        {"qid": "Q3", "names": ["Tin Knight III"], "year": 1992, "enwiki": "C"},
+        {"qid": "Q4", "names": ["The Hollow Family"], "year": 1992, "enwiki": "D"},
+        {"qid": "Q5", "names": ["Blockfall"], "year": 1989, "enwiki": "Blockfall (Game Boy video game)"},
+        {"qid": "Q6", "names": ["Blockfall"], "year": 1985, "enwiki": "Blockfall"},
+        {"qid": "Q7", "names": ["Étoile Red and Blue", "Etoile Red"], "year": 1996, "enwiki": "E"},
         {"qid": "Q8", "names": ["Same Name"], "year": 1990, "enwiki": None},
         {"qid": "Q9", "names": ["Same Name"], "year": 1990, "enwiki": None},
-        {"qid": "Q10", "names": ["Metal Gear"], "year": 1987, "enwiki": "Metal Gear (video game)"},
-        {"qid": "Q11", "names": ["Mario Bros."], "year": 1983, "enwiki": "Mario Bros."},
-        {"qid": "Q12", "names": ["Super Mario Bros."], "year": 1985, "enwiki": "Super Mario Bros."},
-        {"qid": "Q13", "names": ["Street Fighter II: The World Warrior"], "year": 1991, "enwiki": "SF2"},
-        {"qid": "Q14", "names": ["Street Fighter II Turbo"], "year": 1992, "enwiki": "SF2T"},
-        {"qid": "Q15", "names": ["Aladdin"], "year": 1993, "enwiki": "Disney's Aladdin (video game)"},
+        {"qid": "Q10", "names": ["Iron Owl"], "year": 1987, "enwiki": "Iron Owl (video game)"},
+        {"qid": "Q11", "names": ["Moth Bros."], "year": 1983, "enwiki": "Moth Bros."},
+        {"qid": "Q12", "names": ["Super Moth Bros."], "year": 1985, "enwiki": "Super Moth Bros."},
+        {"qid": "Q13", "names": ["Rooftop Fighter II: The Night Shift"], "year": 1991, "enwiki": "SF2"},
+        {"qid": "Q14", "names": ["Rooftop Fighter II Turbo"], "year": 1992, "enwiki": "SF2T"},
+        {"qid": "Q15", "names": ["Lamplighter"], "year": 1993, "enwiki": "Acme's Lamplighter (video game)"},
     ]
 
     def setUp(self):
@@ -192,42 +192,38 @@ class MatchTest(unittest.TestCase):
         return best and best["qid"]
 
     def test_subtitle_and_article(self):
-        self.assertEqual(self.m(name="Legend of Zelda: Link's Awakening",
-                                path="Legend of Zelda, The - Link's Awakening (USA).gb", year=1993), "Q1")
-        self.assertEqual(self.m(name="Addams Family, The", path="x.gb"), "Q4")
+        self.assertEqual(self.m(name="Saga of Wren: Lantern's Wake",
+                                path="Saga of Wren, The - Lantern's Wake (USA).gb", year=1993), "Q1")
+        self.assertEqual(self.m(name="Hollow Family, The", path="x.gb"), "Q4")
 
     def test_an_exact_name_beats_a_closer_year(self):
-        self.assertEqual(self.m(name="Mario Bros.", path="x.nes", year=1986), "Q11")
+        self.assertEqual(self.m(name="Moth Bros.", path="x.nes", year=1986), "Q11")
 
     def test_edition_words_make_another_game(self):
-        self.assertEqual(self.m(name="Street Fighter II", path="x.sfc", year=1992), "Q13")
+        self.assertEqual(self.m(name="Rooftop Fighter II", path="x.sfc", year=1992), "Q13")
 
     def test_possessive_publisher_prefix(self):
-        self.assertEqual(self.m(name="Disney's Aladdin", path="x.md", year=1993), "Q15")
+        self.assertEqual(self.m(name="Acme's Lamplighter", path="x.md", year=1993), "Q15")
 
     def test_a_short_title_is_not_a_prefix_of_every_sequel(self):
-        self.assertIsNone(self.m(name="Metal Gear Solid: The Twin Snakes", path="x.iso"))
+        self.assertIsNone(self.m(name="Iron Owl Solid: The Twin Moons", path="x.iso"))
 
     def test_numbers_must_agree(self):
-        self.assertEqual(self.m(name="Mega Man II", path="x.gb"), "Q2")
-        self.assertEqual(self.m(name="Mega Man 3", path="x.gb"), "Q3")
-        self.assertIsNone(self.m(name="Mega Man 4", path="x.gb"))
+        self.assertEqual(self.m(name="Tin Knight II", path="x.gb"), "Q2")
+        self.assertEqual(self.m(name="Tin Knight 3", path="x.gb"), "Q3")
+        self.assertIsNone(self.m(name="Tin Knight 4", path="x.gb"))
 
     def test_year_breaks_ties(self):
-        self.assertEqual(self.m(name="Tetris", path="Tetris (World).gb", year=1989), "Q5")
+        self.assertEqual(self.m(name="Blockfall", path="Blockfall (World).gb", year=1989), "Q5")
 
     def test_accents(self):
-        self.assertEqual(self.m(name="Pokemon Red", path="x.gb", year=1998), "Q7")
+        self.assertEqual(self.m(name="Etoile Red", path="x.gb", year=1998), "Q7")
 
     def test_true_ties_are_left_alone(self):
         self.assertIsNone(self.m(name="Same Name", path="x.gb", year=1990))
 
     def test_unrelated_is_unmatched(self):
-        self.assertIsNone(self.m(name="Tetris DX", path="x.gbc"))
-
-
-if __name__ == "__main__":
-    unittest.main()
+        self.assertIsNone(self.m(name="Blockfall DX", path="x.gbc"))
 
 
 class JobsTest(unittest.TestCase):
@@ -243,3 +239,7 @@ class JobsTest(unittest.TestCase):
         again = r.submit("lane", "sync", "Sync", lambda job: "second")
         self.assertIsNot(again, queued)
         gate.set()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -69,8 +69,8 @@ ARTICLE_TAIL_RE = re.compile(r"^(.*?),\s*(The|A|An|Le|La|Les|Der|Die|Das|El)(\s*
 
 
 def name_from_file(stem: str) -> str:
-    """'Legend of Zelda, The - Link's Awakening (USA) (Rev 2)' ->
-    'The Legend of Zelda - Link's Awakening'."""
+    """'Saga of Wren, The - Lantern's Wake (USA) (Rev 2)' ->
+    'The Saga of Wren - Lantern's Wake'."""
     name = TAG_RE.sub("", stem).strip()
     name = name.replace("_", " ").strip()
     m = ARTICLE_TAIL_RE.match(name)

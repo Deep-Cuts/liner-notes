@@ -299,7 +299,7 @@ class WikidataTest(unittest.TestCase):
                      {"rank": "normal",
                       "mainsnak": {"datavalue": {"type": "time", "value": {
                           "time": "+1990-00-00T00:00:00Z", "precision": 9}}}}],
-            "P5794": [{"mainsnak": {"datavalue": {"type": "string", "value": "tetris--1"}}}],
+            "P5794": [{"mainsnak": {"datavalue": {"type": "string", "value": "comet-garden--1"}}}],
             "P999999": [{"mainsnak": {"datavalue": {"type": "string", "value": "ignored"}}}],
         }}
         facts, refs, ids = wikidata.facts_of(ent)
@@ -308,7 +308,7 @@ class WikidataTest(unittest.TestCase):
         self.assertEqual(facts["P577"][0], {"date": "1989-04-21", "places": ["Q17"]})
         self.assertEqual(facts["P577"][1], {"date": "1990"})
         self.assertEqual(refs, {"Q1", "Q17"})
-        self.assertEqual(ids, {"P5794": "tetris--1"})
+        self.assertEqual(ids, {"P5794": "comet-garden--1"})
 
     def test_article_title(self):
         self.assertEqual(wikidata.article_title("https://en.wikipedia.org/wiki/Link%27s_Awakening"),
