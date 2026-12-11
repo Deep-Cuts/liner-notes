@@ -204,6 +204,13 @@ pre.key { white-space: pre-wrap; word-break: break-all; background: var(--bg2); 
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 20px; }
 .filters input.text { min-width: 220px; }
 .toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--dim); font-size: 14px; cursor: pointer; }
+.letters { display: flex; flex-wrap: wrap; gap: 2px; margin: -6px 0 20px; }
+.letters button { min-width: 30px; padding: 4px 7px; border: 1px solid transparent; border-radius: 6px; background: none;
+                  color: var(--dim); font-size: 13px; font-weight: 600; cursor: pointer; }
+.letters button:hover:not([disabled]) { color: var(--text); border-color: var(--line2); }
+.letters button[aria-pressed="true"] { color: var(--text); background: var(--panel2); border-color: var(--line2); }
+.letters button[disabled] { color: var(--faint); opacity: .4; cursor: default; }
+.empty .next { justify-content: center; margin-top: 18px; }
 
 /* -- game page ------------------------------------------------------------------------- */
 .game-top { position: relative; margin: -6px -28px 0; padding: 60px 28px 30px; min-height: 380px; isolation: isolate; }
@@ -373,6 +380,7 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
   .hero p { -webkit-line-clamp: 2; }
   .welcome { grid-template-columns: 1fr; }
   .year { grid-template-columns: 1fr; gap: 10px; }
+  .letters { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

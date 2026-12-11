@@ -354,7 +354,7 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   const sys = all.find((s) => s.id === id);
   if (!sys) return h("div", { class: "empty" }, h("h2", {}, "No such system in the library"),
     h("p", {}, h("a", { href: "#/systems" }, "See every system")));
-  return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, params });
+  return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
 });
 
 route(/^\/on-devices$/, async (_m, params) => {
@@ -363,53 +363,122 @@ route(/^\/on-devices$/, async (_m, params) => {
     sub: "Games from your library that are on a device now, as of each device's last look.", params, devices });
 });
 
-route(/^\/search$/, async (_m, params) => browse({ title: `Search: ${params.get("q") || ""}`, q: params.get("q") || "", params }));
+route(/^\/search$/, async (_m, params) => {
+  const q = params.get("q") || "";
+  if (document.activeElement !== $("#q")) $("#q").value = q;
+  const all = await api("/api/systems");
+  return browse({ title: `Search: ${q}`, q, notes: all.reduce((n, s) => n + s.notes, 0), params });
+});
 
-function browse({ title, sub, system = "", q = "", params, devices = null }) {
-  const state = { q, decade: params.get("decade") || "", notes: params.get("notes") === "1", sort: params.get("sort") || "name", offset: 0 };
+const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
+
+// A grid of games with filters: one system (with an A to Z index), or the results of a search.
+// The filters are kept in the address, so going back to the list finds it as it was.
+function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null }) {
+  const own = !!(system || devices); // a list with its own filter box, not search results
+  const searching = !own;
+  const withNotes = noteCount > 0; // notes-based controls only once some game has them
+  const state = { offset: 0, letter: system ? (params.get("letter") || "") : "" };
   const grid = h("div", { class: "grid" });
   const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
   const count = h("span", { class: "muted" });
-  const search = h("input", { class: "text", type: "search", placeholder: "Filter by name or maker", "aria-label": "Filter by name or maker", value: system ? state.q : "" });
+  const search = own ? h("input", { class: "text", type: "search", placeholder: "Filter by name, maker or credit", "aria-label": "Filter by name, maker or credit", value: params.get("q") || "" }) : null;
   const decade = h("select", { "aria-label": "Decade" }, h("option", { value: "" }, "Any decade"),
-    [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020].map((d) => h("option", { value: d, selected: String(d) === state.decade }, `${d}s`)));
-  const sort = h("select", { "aria-label": "Sort" },
-    [["name", "By name"], ["year", "By year"], ["added", "Recently added"], ["notes", "Longest notes"]]
-      .map(([v, l]) => h("option", { value: v, selected: v === state.sort }, l)));
-  const notes = h("input", { type: "checkbox", checked: state.notes });
+    [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020].map((d) => h("option", { value: d, selected: String(d) === params.get("decade") }, `${d}s`)));
+  const sorts = [searching ? ["relevance", "Best match"] : null, ["name", "By name"], ["year", "By year"],
+    ["added", "Recently added"], withNotes ? ["notes", "Longest notes"] : null].filter(Boolean);
+  const defaultSort = sorts[0][0];
+  const asked = sorts.some(([v]) => v === params.get("sort")) ? params.get("sort") : defaultSort;
+  const sort = h("select", { "aria-label": "Sort" }, sorts.map(([v, l]) => h("option", { value: v, selected: v === asked }, l)));
+  const flags = [["shots", "Has screenshots", "Games with at least one screenshot"],
+    ["credits", "Has credits", "Games whose Wikidata entry credits people or companies"],
+    ["matched", "Matched", "Games matched to Wikidata"],
+    withNotes ? ["notes", "Only games with liner notes", "Games with a Wikipedia history"] : null]
+    .filter(Boolean).map(([name, label, hint]) => {
+      const box = h("input", { type: "checkbox", checked: params.get(name) === "1" });
+      return { name, box, el: h("label", { class: "toggle", title: hint }, box, label) };
+    });
   const devSel = devices && devices.length > 1 ? h("select", { "aria-label": "Device" }, h("option", { value: "all" }, "Any device"),
-    devices.map((d) => h("option", { value: d.id }, d.name))) : null;
-  if (devSel) devSel.addEventListener("change", () => load(true));
+    devices.map((d) => h("option", { value: d.id, selected: String(d.id) === params.get("device") }, d.name))) : null;
+  const letters = system ? h("nav", { class: "letters", "aria-label": "Games by first letter" }) : null;
+  const paintLetters = (have) => {
+    const on = new Set(have);
+    letters.replaceChildren(...["", ...LETTERS].map((l) => h("button", {
+      type: "button", "aria-pressed": String(state.letter === l), disabled: !!l && !on.has(l) && state.letter !== l,
+      "aria-label": l === "" ? "All letters" : l === "#" ? "Names starting with a number or symbol" : `Names starting with ${l}`,
+      onclick: () => { state.letter = l; changed(); },
+    }, l || "All")));
+  };
+  const text = () => (own ? search.value.trim() : q);
+  const filtered = () => !!(decade.value || state.letter || flags.some((f) => f.box.checked));
+  const query = () => {
+    const p = new URLSearchParams();
+    if (text()) p.set("q", text());
+    if (decade.value) p.set("decade", decade.value);
+    if (sort.value !== defaultSort) p.set("sort", sort.value);
+    for (const f of flags) if (f.box.checked) p.set(f.name, "1");
+    if (state.letter) p.set("letter", state.letter);
+    if (devSel && devSel.value !== "all") p.set("device", devSel.value);
+    return p;
+  };
   let seq = 0;
   async function load(reset) {
     const mine = ++seq; // only the latest request may touch the grid
     if (reset) state.offset = 0;
     more.disabled = true;
-    const p = new URLSearchParams({ system, q: system || devices ? search.value : state.q, decade: decade.value, notes: notes.checked ? "1" : "", sort: sort.value, offset: state.offset, limit: 120 });
-    if (devices) p.set("device", devSel ? devSel.value : "all");
+    const p = query();
+    if (system) p.set("system", system);
+    if (devices && !p.has("device")) p.set("device", "all");
+    p.set("sort", sort.value);
+    p.set("offset", state.offset);
+    p.set("limit", 120);
+    if (reset && letters) p.set("letters", "1");
     let d;
     try { d = await api("/api/games?" + p); }
     finally { if (mine === seq) more.disabled = false; }
     if (mine !== seq) return;
     if (reset) grid.replaceChildren();
+    if (d.letters) paintLetters(d.letters);
     grid.append(...d.games.map(card));
     state.offset += d.games.length;
     count.textContent = plural(d.total, "game");
     more.style.display = state.offset < d.total ? "flex" : "none";
-    if (!d.total) grid.replaceChildren(h("div", { class: "empty", style: "grid-column:1/-1" }, "No games match."));
+    if (!d.total) grid.replaceChildren(nothing());
+  }
+  // An empty result says what to try next rather than only "no".
+  function nothing() {
+    const t = text();
+    const steps = [];
+    if (filtered()) steps.push(h("button", { class: "btn", onclick: () => {
+      decade.value = ""; state.letter = "";
+      for (const f of flags) f.box.checked = false;
+      changed();
+    } }, "Clear the filters"));
+    if (system && t) steps.push(h("a", { class: "btn", href: `#/search?q=${encodeURIComponent(t)}` }, "Search every system"));
+    if (t && requestsOn) steps.push(h("a", { class: "btn primary", href: `#/requests?${new URLSearchParams(system ? { title: t, system } : { title: t })}` }, `Request ${t}`));
+    if (t) steps.push(h("a", { class: "btn ghost", href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(t)}`, target: "_blank", rel: "noopener noreferrer" }, "Find it on Wikidata", svg(ICON.ext)));
+    return h("div", { class: "empty", style: "grid-column:1/-1" },
+      h("h2", {}, t ? `Nothing in the library matches “${t}”` : "No games match"),
+      h("p", {}, filtered() ? "The filters may be hiding it." : t ? "It may be under another name, or not in the library yet." : "Try fewer filters."),
+      steps.length ? h("div", { class: "row next" }, steps) : null);
+  }
+  function changed() {
+    const p = query();
+    const path = system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : "/search";
+    history.replaceState(history.state, "", `#${path}${p.toString() ? "?" + p : ""}`);
+    load(true).catch((e) => grid.replaceChildren(failed(e)));
   }
   let t;
-  search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true), 250); });
-  for (const el of [decade, sort, notes]) el.addEventListener("change", () => load(true));
-  more.addEventListener("click", () => { if (!more.disabled) load(false); });
+  if (search) search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(changed, 250); });
+  for (const el of [decade, sort, devSel, ...flags.map((f) => f.box)].filter(Boolean)) el.addEventListener("change", changed);
+  more.addEventListener("click", () => { if (!more.disabled) load(false).catch((e) => toast(e.message)); });
   load(true).catch((e) => grid.replaceChildren(failed(e)));
   return h("div", {},
     h("h1", { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
     system && requestsOn ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
-    h("div", { class: "filters" }, system || devices ? search : null, devSel, decade, sort,
-      h("label", { class: "toggle" }, notes, "Only games with liner notes"), h("span", { class: "spacer" }), count),
-    grid, more);
+    h("div", { class: "filters" }, search, devSel, decade, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
+    letters, grid, more);
 }
 
 // -- timeline -------------------------------------------------------------------------------------
@@ -749,7 +818,7 @@ let requestsTimer = null;
 // One timer for the Requests page: while something is on its way it
 // reloads the list (only the list, so a half-typed request survives), and
 // waits while a dialog is open rather than giving up.
-function watchRequests(reload, still = () => location.hash === "#/requests") {
+function watchRequests(reload, still = () => location.hash.split("?")[0] === "#/requests") {
   clearTimeout(requestsTimer);
   requestsTimer = setTimeout(() => {
     if (!still()) return;
@@ -783,13 +852,13 @@ function busyButton(attrs, label, fn) {
   return b;
 }
 
-route(/^\/requests$/, async () => {
+route(/^\/requests$/, async (_m, params) => {
   if (!requestsOn) return requestsOff();
   const [list, syslist, devices] = await Promise.all([api("/api/requests"), api("/api/requests/systems"), api("/api/devices")]);
   const sys = h("select", { name: "system", "aria-label": "System" },
     h("option", { value: "" }, "Pick a system"),
-    syslist.map((s) => h("option", { value: s.id }, s.name)));
-  const title = h("input", { class: "text", name: "title", placeholder: "The game's name", "aria-label": "The game's name", autocomplete: "off" });
+    syslist.map((s) => h("option", { value: s.id, selected: s.id === params.get("system") }, s.name)));
+  const title = h("input", { class: "text", name: "title", placeholder: "The game's name", "aria-label": "The game's name", autocomplete: "off", value: params.get("title") || null });
   const form = h("form", { class: "request-form", onsubmit: (e) => {
     e.preventDefault();
     if (!sys.value) return toast("Pick a system first");
@@ -1115,6 +1184,11 @@ function selectIn(el) {
 }
 
 // -- start ----------------------------------------------------------------------------------------------
+// The long placeholder doesn't fit beside the menu button on a phone.
+const narrow = matchMedia("(max-width: 820px)");
+const placeholder = () => { $("#q").placeholder = narrow.matches ? "Search" : "Search games, people and companies"; };
+narrow.addEventListener("change", placeholder);
+placeholder();
 $("#search").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("#q").value.trim();
