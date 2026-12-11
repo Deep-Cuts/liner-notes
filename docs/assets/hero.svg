@@ -1,0 +1,754 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-label="Liner Notes: game history, screenshots and a send to a Knulli handheld">
+<defs><linearGradient id="heroglow" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#141a28"/><stop offset=".6" stop-color="#101622"/><stop offset="1" stop-color="#2a1d12"/></linearGradient><linearGradient id="tennistone" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0c2418"/><stop offset="1" stop-color="#101a1f"/></linearGradient><linearGradient id="gbtone" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#1c3311"/><stop offset="1" stop-color="#141c18"/></linearGradient><linearGradient id="fadeout" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0b0d12" stop-opacity="0"/><stop offset="1" stop-color="#0b0d12"/></linearGradient><linearGradient id="moth" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b1d3d"/><stop offset="1" stop-color="#55304a"/></linearGradient><radialGradient id="glass" cx=".35" cy=".3" r=".9"><stop offset="0" stop-color="#fff" stop-opacity=".09"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".35"/></radialGradient><filter id="phosphor" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="1.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="shadow" x="-20%" y="-20%" width="140%" height="160%"><feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000" flood-opacity=".5"/></filter><clipPath id="typing"><rect class="typing" x="296" y="76" width="60" height="28"/></clipPath></defs>
+<rect width="1200" height="700" fill="#07080b"/>
+<rect x="24" y="20" width="1152" height="660" rx="14" fill="#0b0d12" stroke="#262c3c"/>
+<path d="M24 56V34a14 14 0 0 1 14 -14H1162a14 14 0 0 1 14 14V56z" fill="#10131a"/>
+<circle cx="46" cy="38" r="6" fill="#e5797b" opacity=".85"/>
+<circle cx="66" cy="38" r="6" fill="#f2c35a" opacity=".85"/>
+<circle cx="86" cy="38" r="6" fill="#8fc98b" opacity=".85"/>
+<rect x="450.0" y="27" width="300" height="22" rx="11" fill="#151925" />
+<text x="600.0" y="42" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="12" fill="#6c7385" font-weight="400" text-anchor="middle" >localhost:8460</text>
+<path d="M24 56.5H1176" stroke="#262c3c"/>
+<path d="M24 57H234V680H38a14 14 0 0 1 -14 -14z" fill="#10131a"/>
+<path d="M234 57V680" stroke="#262c3c"/>
+<g transform="translate(44 75) scale(.5)"><rect x="4" y="8" width="42" height="48" rx="5" fill="#f2e8d5"/><path d="M11 20h22M11 27h26M11 34h18M11 41h24" stroke="#c9b48e" stroke-width="2.6" stroke-linecap="round"/><circle cx="42" cy="32" r="18" fill="#14171f" stroke="#2c3343" stroke-width="2"/><circle cx="42" cy="32" r="13" fill="none" stroke="#232938" stroke-width="1.4"/><circle cx="42" cy="32" r="9" fill="none" stroke="#232938" stroke-width="1.4"/><circle cx="42" cy="32" r="5.2" fill="#f2a65a"/><circle cx="42" cy="32" r="1.6" fill="#14171f"/></g>
+<text x="84" y="97" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="17" fill="#ece7dc" font-weight="700" text-anchor="start" >Liner Notes</text>
+<rect x="36" y="129" width="186" height="34" rx="8" fill="rgba(242,166,90,.14)" />
+<path d="M0 0h6v6h-6zM9 0h6v6h-6zM0 9h6v6h-6zM9 9h6v6h-6z" transform="translate(50 138)" fill="none" stroke="#f2a65a" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="78" y="151" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="600" text-anchor="start" >Discover</text>
+<path d="M0 3h15v10h-15zM4 0h7" transform="translate(50 178)" fill="none" stroke="#a1a6b3" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="78" y="191" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#a1a6b3" font-weight="500" text-anchor="start" >Systems</text>
+<path d="M0 8h15M3 4v8M7.5 2v12M12 5v6" transform="translate(50 218)" fill="none" stroke="#a1a6b3" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="78" y="231" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#a1a6b3" font-weight="500" text-anchor="start" >Timeline</text>
+<path d="M2 0h11v15h-11zM5 12h5" transform="translate(50 258)" fill="none" stroke="#a1a6b3" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="78" y="271" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#a1a6b3" font-weight="500" text-anchor="start" >Devices</text>
+<path d="M7.5 4a3.5 3.5 0 1 1 0 7a3.5 3.5 0 1 1 0-7M7.5 0v2.5M7.5 12.5v2.5M0 7.5h2.5M12.5 7.5h2.5" transform="translate(50 298)" fill="none" stroke="#a1a6b3" stroke-width="1.6" stroke-linejoin="round"/>
+<text x="78" y="311" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#a1a6b3" font-weight="500" text-anchor="start" >Settings</text>
+<rect x="36" y="606" width="186" height="56" rx="10" fill="#151925" stroke="#262c3c"/>
+<circle cx="52" cy="626" r="4" fill="#8fc98b"/>
+<text x="64" y="630" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#ece7dc" font-weight="600" text-anchor="start" >History is up to date</text>
+<text x="52" y="648" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="11.5" fill="#6c7385" font-weight="400" text-anchor="start" >one request a second</text>
+<clipPath id="main"><rect x="235" y="57" width="941" height="623" rx="0"/></clipPath>
+<g clip-path="url(#main)">
+<g class="a1" >
+<rect x="258" y="124" width="894" height="250" rx="14" fill="url(#heroglow)" stroke="#262c3c"/>
+<circle cx="463.3" cy="259.6" r="0.58" fill="#cfe9e6" opacity="0.68"/>
+<circle cx="556.4" cy="144.7" r="0.41" fill="#cfe9e6" opacity="0.81"/>
+<circle cx="468.4" cy="185.2" r="0.90" fill="#cfe9e6" opacity="0.61"/>
+<circle cx="607.0" cy="243.3" r="0.72" fill="#cfe9e6" opacity="0.43"/>
+<circle cx="558.6" cy="337.3" r="0.66" fill="#cfe9e6" opacity="0.76"/>
+<circle cx="567.3" cy="144.4" r="0.78" fill="#cfe9e6" opacity="0.68"/>
+<circle cx="613.9" cy="242.5" r="0.76" fill="#cfe9e6" opacity="0.83"/>
+<circle cx="577.6" cy="350.1" r="0.60" fill="#cfe9e6" opacity="0.79"/>
+<circle cx="512.9" cy="353.5" r="0.84" fill="#cfe9e6" opacity="0.40"/>
+<circle cx="438.8" cy="181.1" r="0.88" fill="#cfe9e6" opacity="0.59"/>
+<circle cx="556.6" cy="201.2" r="0.65" fill="#cfe9e6" opacity="0.56"/>
+<circle cx="490.4" cy="269.4" r="0.69" fill="#cfe9e6" opacity="0.85"/>
+<circle cx="569.9" cy="351.9" r="0.83" fill="#cfe9e6" opacity="0.90"/>
+<circle cx="567.3" cy="168.1" r="0.83" fill="#cfe9e6" opacity="0.88"/>
+<circle cx="623.3" cy="265.6" r="0.76" fill="#cfe9e6" opacity="0.47"/>
+<circle cx="605.8" cy="266.6" r="0.54" fill="#cfe9e6" opacity="0.38"/>
+<circle cx="504.7" cy="165.2" r="0.55" fill="#cfe9e6" opacity="0.77"/>
+<circle cx="553.7" cy="139.8" r="0.76" fill="#cfe9e6" opacity="0.53"/>
+<circle cx="480.5" cy="147.5" r="0.70" fill="#cfe9e6" opacity="0.37"/>
+<circle cx="453.6" cy="226.9" r="0.71" fill="#cfe9e6" opacity="0.44"/>
+<circle cx="621.4" cy="219.7" r="0.63" fill="#cfe9e6" opacity="0.64"/>
+<circle cx="560.7" cy="272.0" r="0.68" fill="#cfe9e6" opacity="0.69"/>
+<circle cx="631.9" cy="250.7" r="0.62" fill="#cfe9e6" opacity="0.75"/>
+<circle cx="463.2" cy="201.3" r="0.89" fill="#cfe9e6" opacity="0.64"/>
+<circle cx="505.9" cy="268.2" r="0.41" fill="#cfe9e6" opacity="0.69"/>
+<circle cx="557.9" cy="143.4" r="0.71" fill="#cfe9e6" opacity="0.61"/>
+<text x="290" y="176" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#f2a65a" font-weight="700" text-anchor="start" letter-spacing="1.6">RELEASED IN 1962  ·  PDP-1</text>
+<text x="288" y="236" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="56" fill="#ece7dc" font-weight="700" text-anchor="start" >Spacewar!</text>
+<text x="290" y="268" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="15" fill="#a1a6b3" font-weight="400" text-anchor="start" >Steve Russell, Martin Graetz and Wayne Wiitanen  ·  MIT</text>
+<text x="290" y="302" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="17" fill="#ece7dc" font-weight="400" text-anchor="start" >Two ships duel around a star on a DEC PDP-1, one of the</text>
+<text x="290" y="326" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="17" fill="#ece7dc" font-weight="400" text-anchor="start" >first games ever played on a computer screen.</text>
+<rect x="290" y="338" width="174.0" height="26" rx="13" fill="#f2a65a" stroke="#f2a65a"/>
+<text x="377.0" y="355.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#1b1206" font-weight="400" text-anchor="middle" >Read the liner notes</text>
+<rect x="476.0" y="338" width="121.5" height="26" rx="13" fill="#1b2030" stroke="#323a4e"/>
+<text x="536.75" y="355.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#a1a6b3" font-weight="400" text-anchor="middle" >3 screenshots</text>
+<circle cx="1002" cy="249.0" r="107" fill="#1a1f24" stroke="#2a3138" stroke-width="2"/>
+<circle cx="1002" cy="249.0" r="100" fill="#04080a"/>
+<circle cx="931.1" cy="240.0" r="0.94" fill="#cfe9e6" opacity="0.74"/>
+<circle cx="1048.4" cy="235.7" r="0.96" fill="#cfe9e6" opacity="0.64"/>
+<circle cx="918.0" cy="240.2" r="0.43" fill="#cfe9e6" opacity="0.86"/>
+<circle cx="1091.4" cy="216.1" r="0.62" fill="#cfe9e6" opacity="0.77"/>
+<circle cx="942.8" cy="184.7" r="0.53" fill="#cfe9e6" opacity="0.54"/>
+<circle cx="1013.1" cy="329.2" r="0.97" fill="#cfe9e6" opacity="0.44"/>
+<circle cx="1031.7" cy="173.8" r="0.40" fill="#cfe9e6" opacity="0.57"/>
+<circle cx="1056.7" cy="262.2" r="0.53" fill="#cfe9e6" opacity="0.81"/>
+<circle cx="991.6" cy="276.6" r="1.03" fill="#cfe9e6" opacity="0.42"/>
+<circle cx="1012.8" cy="342.7" r="0.83" fill="#cfe9e6" opacity="0.74"/>
+<circle cx="1057.0" cy="250.4" r="0.60" fill="#cfe9e6" opacity="0.67"/>
+<circle cx="1007.6" cy="217.7" r="1.00" fill="#cfe9e6" opacity="0.55"/>
+<circle cx="998.7" cy="301.3" r="0.97" fill="#cfe9e6" opacity="0.84"/>
+<circle cx="1032.3" cy="199.5" r="0.99" fill="#cfe9e6" opacity="0.85"/>
+<circle cx="1044.9" cy="302.4" r="0.76" fill="#cfe9e6" opacity="0.62"/>
+<circle cx="1018.5" cy="178.4" r="0.87" fill="#cfe9e6" opacity="0.82"/>
+<circle cx="934.9" cy="299.8" r="0.89" fill="#cfe9e6" opacity="0.42"/>
+<circle cx="912.1" cy="268.1" r="0.55" fill="#cfe9e6" opacity="0.52"/>
+<circle cx="1026.2" cy="279.2" r="0.92" fill="#cfe9e6" opacity="0.66"/>
+<circle cx="1007.1" cy="293.0" r="0.55" fill="#cfe9e6" opacity="0.56"/>
+<circle cx="1089.3" cy="229.1" r="0.90" fill="#cfe9e6" opacity="0.69"/>
+<circle cx="1033.9" cy="244.3" r="0.78" fill="#cfe9e6" opacity="0.74"/>
+<circle cx="934.2" cy="308.8" r="1.01" fill="#cfe9e6" opacity="0.38"/>
+<circle cx="941.6" cy="198.8" r="0.47" fill="#cfe9e6" opacity="0.43"/>
+<circle cx="1030.3" cy="173.6" r="0.45" fill="#cfe9e6" opacity="0.87"/>
+<circle cx="982.4" cy="257.1" r="0.73" fill="#cfe9e6" opacity="0.54"/>
+<circle cx="992.8" cy="187.8" r="0.81" fill="#cfe9e6" opacity="0.49"/>
+<circle cx="931.1" cy="190.7" r="0.69" fill="#cfe9e6" opacity="0.86"/>
+<circle cx="982.2" cy="201.1" r="0.90" fill="#cfe9e6" opacity="0.45"/>
+<circle cx="956.3" cy="203.3" r="0.61" fill="#cfe9e6" opacity="0.87"/>
+<circle cx="918.0" cy="208.6" r="0.85" fill="#cfe9e6" opacity="0.69"/>
+<circle cx="1072.7" cy="313.2" r="0.65" fill="#cfe9e6" opacity="0.72"/>
+<circle cx="990.9" cy="294.6" r="0.53" fill="#cfe9e6" opacity="0.89"/>
+<circle cx="972.5" cy="309.1" r="0.50" fill="#cfe9e6" opacity="0.84"/>
+<circle cx="1042.7" cy="250.5" r="0.52" fill="#cfe9e6" opacity="0.56"/>
+<circle cx="991.3" cy="191.5" r="0.51" fill="#cfe9e6" opacity="0.81"/>
+<circle cx="1011.9" cy="203.2" r="0.84" fill="#cfe9e6" opacity="0.70"/>
+<circle cx="929.2" cy="265.9" r="0.81" fill="#cfe9e6" opacity="0.41"/>
+<circle cx="962.2" cy="321.6" r="0.81" fill="#cfe9e6" opacity="0.47"/>
+<circle cx="980.7" cy="240.7" r="0.90" fill="#cfe9e6" opacity="0.82"/>
+<circle cx="919.7" cy="274.1" r="0.47" fill="#cfe9e6" opacity="0.66"/>
+<circle cx="1053.8" cy="265.8" r="0.52" fill="#cfe9e6" opacity="0.87"/>
+<circle cx="1049.3" cy="224.9" r="1.02" fill="#cfe9e6" opacity="0.41"/>
+<circle cx="1068.7" cy="317.5" r="0.48" fill="#cfe9e6" opacity="0.85"/>
+<circle cx="958.3" cy="296.7" r="0.95" fill="#cfe9e6" opacity="0.54"/>
+<circle cx="1003.3" cy="258.6" r="0.49" fill="#cfe9e6" opacity="0.70"/>
+<circle cx="912.4" cy="244.6" r="0.76" fill="#cfe9e6" opacity="0.46"/>
+<circle cx="1072.5" cy="266.6" r="0.42" fill="#cfe9e6" opacity="0.64"/>
+<circle cx="1017.7" cy="195.5" r="1.09" fill="#cfe9e6" opacity="0.36"/>
+<circle cx="946.5" cy="325.0" r="0.48" fill="#cfe9e6" opacity="0.52"/>
+<circle cx="963.3" cy="325.3" r="0.89" fill="#cfe9e6" opacity="0.86"/>
+<circle cx="970.7" cy="302.2" r="0.83" fill="#cfe9e6" opacity="0.86"/>
+<circle cx="1044.6" cy="165.4" r="0.62" fill="#cfe9e6" opacity="0.46"/>
+<circle cx="955.5" cy="282.3" r="0.71" fill="#cfe9e6" opacity="0.77"/>
+<circle cx="934.5" cy="297.5" r="0.99" fill="#cfe9e6" opacity="0.37"/>
+<g class="a21"><path d="M993.0 249.0h18.0M1002 240.0v18.0M995.7 242.7l12.6 12.6M1008.3 242.7l-12.6 12.6" stroke="#e9fffb" stroke-width="1.7" stroke-linecap="round"/></g>
+<g class="a22">
+<path d="M1060.0 218.0l3.0 22.0h-6.0z" fill="#dffaf6" transform="rotate(-20 1060.0 231.0)"/>
+<circle cx="1034.0" cy="201.0" r="1.60" fill="#dffaf6"/>
+<path d="M940.0 291.0l-8.0 -20.0l16.0 0z" fill="#dffaf6" transform="rotate(160 940.0 279.0)"/>
+</g>
+<circle cx="1002" cy="249.0" r="100" fill="url(#glass)"/>
+<circle cx="678.0" cy="390" r="3.5" fill="#f2a65a"/>
+<circle cx="696.0" cy="390" r="3.5" fill="#323a4e"/>
+<circle cx="714.0" cy="390" r="3.5" fill="#323a4e"/>
+<circle cx="732.0" cy="390" r="3.5" fill="#323a4e"/>
+<text x="258" y="432" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="19" fill="#ece7dc" font-weight="700" text-anchor="start" >Long liner notes</text>
+<text x="1152" y="432" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#a1a6b3" font-weight="400" text-anchor="end" >See all</text>
+<clipPath id="pc258x448"><rect x="258.0" y="448" width="160" height="112" rx="10"/></clipPath>
+<g clip-path="url(#pc258x448)">
+<rect x="258.0" y="448" width="160" height="112" rx="0" fill="#071013" />
+<circle cx="338.0" cy="504.0" r="49.56" fill="#1a1f24" stroke="#2a3138" stroke-width="2"/>
+<circle cx="338.0" cy="504.0" r="42.56" fill="#04080a"/>
+<circle cx="316.8" cy="535.1" r="0.98" fill="#cfe9e6" opacity="0.56"/>
+<circle cx="312.2" cy="521.7" r="0.84" fill="#cfe9e6" opacity="0.67"/>
+<circle cx="336.9" cy="506.1" r="1.08" fill="#cfe9e6" opacity="0.39"/>
+<circle cx="342.4" cy="507.0" r="0.50" fill="#cfe9e6" opacity="0.57"/>
+<circle cx="373.5" cy="499.6" r="1.02" fill="#cfe9e6" opacity="0.58"/>
+<circle cx="326.0" cy="485.1" r="1.00" fill="#cfe9e6" opacity="0.37"/>
+<circle cx="338.6" cy="506.1" r="1.07" fill="#cfe9e6" opacity="0.38"/>
+<circle cx="324.9" cy="538.1" r="1.02" fill="#cfe9e6" opacity="0.80"/>
+<circle cx="348.0" cy="498.6" r="0.52" fill="#cfe9e6" opacity="0.73"/>
+<circle cx="359.6" cy="514.0" r="0.96" fill="#cfe9e6" opacity="0.79"/>
+<circle cx="340.2" cy="537.7" r="0.98" fill="#cfe9e6" opacity="0.54"/>
+<circle cx="348.6" cy="481.9" r="0.45" fill="#cfe9e6" opacity="0.58"/>
+<circle cx="337.9" cy="510.3" r="0.94" fill="#cfe9e6" opacity="0.46"/>
+<circle cx="338.1" cy="477.0" r="0.46" fill="#cfe9e6" opacity="0.76"/>
+<circle cx="347.9" cy="506.6" r="0.74" fill="#cfe9e6" opacity="0.45"/>
+<circle cx="316.1" cy="492.8" r="0.86" fill="#cfe9e6" opacity="0.39"/>
+<circle cx="309.8" cy="523.7" r="0.78" fill="#cfe9e6" opacity="0.76"/>
+<circle cx="316.3" cy="488.0" r="0.50" fill="#cfe9e6" opacity="0.75"/>
+<circle cx="345.9" cy="531.9" r="0.93" fill="#cfe9e6" opacity="0.58"/>
+<circle cx="325.9" cy="506.0" r="1.08" fill="#cfe9e6" opacity="0.53"/>
+<circle cx="365.8" cy="501.6" r="0.97" fill="#cfe9e6" opacity="0.75"/>
+<circle cx="329.6" cy="518.6" r="0.43" fill="#cfe9e6" opacity="0.65"/>
+<circle cx="349.4" cy="469.2" r="0.83" fill="#cfe9e6" opacity="0.87"/>
+<g class=""><path d="M334.1696 504.0h7.6608M338.0 500.1696v7.6608M335.31872 501.31872l5.362559999999999 5.362559999999999M340.68128 501.31872l-5.362559999999999 5.362559999999999" stroke="#e9fffb" stroke-width="1.0" stroke-linecap="round"/></g>
+<g class="">
+<path d="M362.6848 490.8064l1.2768000000000002 9.3632h-2.5536000000000003z" fill="#dffaf6" transform="rotate(-20 362.6848 496.3392)"/>
+<circle cx="351.6192" cy="483.5712" r="0.68" fill="#dffaf6"/>
+<path d="M311.6128 521.8752000000001l-3.4048000000000003 -8.512l6.8096000000000005 0z" fill="#dffaf6" transform="rotate(160 311.6128 516.768)"/>
+</g>
+<circle cx="338.0" cy="504.0" r="42.56" fill="url(#glass)"/>
+</g>
+<rect x="266.0" y="456" width="50" height="18" rx="5" fill="#f2a65a" />
+<text x="291.0" y="469" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10" fill="#1b1206" font-weight="800" text-anchor="middle" letter-spacing="1">NOTES</text>
+<text x="260.0" y="582" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14.5" fill="#ece7dc" font-weight="650" text-anchor="start" >Spacewar!</text>
+<text x="260.0" y="601" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#6c7385" font-weight="400" text-anchor="start" >1962 · PDP-1</text>
+<clipPath id="pc441x448"><rect x="441.5" y="448" width="160" height="112" rx="10"/></clipPath>
+<g clip-path="url(#pc441x448)">
+<rect x="441.5" y="448" width="160" height="112" rx="0" fill="#06160d" />
+<circle cx="521.5" cy="504.0" r="50" fill="#1b2220" stroke="#2c3733" stroke-width="2"/>
+<circle cx="521.5" cy="504.0" r="42" fill="#031109"/>
+<path d="M479.5 462.0h84M479.5 462.0v84M479.5 472.0h84M489.5 462.0v84M479.5 482.0h84M499.5 462.0v84M479.5 492.0h84M509.5 462.0v84M479.5 502.0h84M519.5 462.0v84M479.5 512.0h84M529.5 462.0v84M479.5 522.0h84M539.5 462.0v84M479.5 532.0h84M549.5 462.0v84M479.5 542.0h84M559.5 462.0v84" stroke="#0f2a1c" stroke-width="1" clip-path="url(#scope42)"/>
+<clipPath id="scope42"><circle cx="521.5" cy="504.0" r="42"/></clipPath>
+<path d="M487.9 519.96H555.1M521.5 519.96v-8.4" stroke="#7dffb0" stroke-width="1.5" stroke-linecap="round" filter="url(#phosphor)"/>
+<circle cx="498.4" cy="516.0" r="1.2" fill="#7dffb0" opacity="0.20"/><circle cx="503.0" cy="508.4" r="1.2" fill="#7dffb0" opacity="0.27"/><circle cx="507.6" cy="502.5" r="1.2" fill="#7dffb0" opacity="0.34"/><circle cx="512.3" cy="498.3" r="1.2" fill="#7dffb0" opacity="0.41"/><circle cx="516.9" cy="495.8" r="1.2" fill="#7dffb0" opacity="0.48"/><circle cx="521.5" cy="495.0" r="1.2" fill="#7dffb0" opacity="0.55"/><circle cx="526.1" cy="495.8" r="1.2" fill="#7dffb0" opacity="0.62"/><circle cx="530.7" cy="498.3" r="1.2" fill="#7dffb0" opacity="0.69"/><circle cx="535.4" cy="502.5" r="1.2" fill="#7dffb0" opacity="0.76"/><circle cx="540.0" cy="508.4" r="1.2" fill="#7dffb0" opacity="0.83"/><circle cx="544.6" cy="516.0" r="1.2" fill="#7dffb0" opacity="0.90"/>
+</g>
+<rect x="449.5" y="456" width="50" height="18" rx="5" fill="#f2a65a" />
+<text x="474.5" y="469" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10" fill="#1b1206" font-weight="800" text-anchor="middle" letter-spacing="1">NOTES</text>
+<rect class="a23" x="438.5" y="445" width="166" height="118" rx="12" fill="none" stroke="#f2a65a" stroke-width="2.5"/>
+<text x="443.5" y="582" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14.5" fill="#ece7dc" font-weight="650" text-anchor="start" >Tennis for Two</text>
+<text x="443.5" y="601" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#6c7385" font-weight="400" text-anchor="start" >1958 · Oscilloscope</text>
+<clipPath id="pc625x448"><rect x="625.0" y="448" width="160" height="112" rx="10"/></clipPath>
+<g clip-path="url(#pc625x448)">
+<rect x="625.0" y="448" width="160" height="112" rx="0" fill="#0f380f" />
+<rect x="641.0" y="456.96" width="128.0" height="94.08" rx="4" fill="#9bbc0f" />
+<rect x="709.0" y="468.15999999999997" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="702.6" y="471.35999999999996" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="705.8" y="471.35999999999996" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="709.0" y="471.35999999999996" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="696.2" y="474.56" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="699.4" y="474.56" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="702.6" y="474.56" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="705.8" y="474.56" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="709.0" y="474.56" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="667.4" y="477.76" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="686.6" y="477.76" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="689.8" y="477.76" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="693.0" y="477.76" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="696.2" y="477.76" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="699.4" y="477.76" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="702.6" y="477.76" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="705.8" y="477.76" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="709.0" y="477.76" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="683.4" y="480.96" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="686.6" y="480.96" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="689.8" y="480.96" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="693.0" y="480.96" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="696.2" y="480.96" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="699.4" y="480.96" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="702.6" y="480.96" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="705.8" y="480.96" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="680.2" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="683.4" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="686.6" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="689.8" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="693.0" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#0f380f" />
+<rect x="696.2" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="699.4" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="718.6" y="484.15999999999997" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="677.0" y="487.35999999999996" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="680.2" y="487.35999999999996" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="686.6" y="487.35999999999996" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="689.8" y="487.35999999999996" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="693.0" y="487.35999999999996" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="673.8" y="490.56" width="3.2" height="3.2" rx="0" fill="#306230" />
+<rect x="686.6" y="490.56" width="3.2" height="3.2" rx="0" fill="#306230" />
+<text x="705.0" y="515.2896" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="10.4" fill="#0f380f" font-weight="800" text-anchor="middle" >COMET GARDEN</text>
+<text x="705.0" y="534.1056" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="7.2" fill="#306230" font-weight="700" text-anchor="middle" >PRESS START</text>
+</g>
+<text x="627.0" y="582" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14.5" fill="#ece7dc" font-weight="650" text-anchor="start" >Comet Garden</text>
+<text x="627.0" y="601" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#6c7385" font-weight="400" text-anchor="start" >2019 · Game Boy</text>
+<clipPath id="pc808x448"><rect x="808.5" y="448" width="160" height="112" rx="10"/></clipPath>
+<g clip-path="url(#pc808x448)">
+<rect x="808.5" y="448" width="160" height="112" fill="url(#moth)"/>
+<circle cx="888.5" cy="512.0" r="31" fill="#f6c46b" opacity=".18"/>
+<path d="M888.5 500.0c-26 -30 -50 -8 -36 14c-14 10 4 28 36 0c32 28 50 10 36 0c14 -22 -10 -44 -36 -14z" fill="#e8d6b4" opacity=".9"/>
+<path d="M888.5 494.0v28" stroke="#3a2a4a" stroke-width="3" stroke-linecap="round"/>
+</g>
+<text x="810.5" y="582" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14.5" fill="#ece7dc" font-weight="650" text-anchor="start" >Lantern Moth</text>
+<text x="810.5" y="601" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#6c7385" font-weight="400" text-anchor="start" >2021 · Game Boy Color</text>
+<clipPath id="pc992x448"><rect x="992.0" y="448" width="160" height="112" rx="10"/></clipPath>
+<g clip-path="url(#pc992x448)">
+<rect x="992.0" y="448" width="160" height="112" rx="0" fill="#0b1630" />
+<circle cx="1032.5" cy="425.8" r="0.86" fill="#cfe9e6" opacity="0.39"/>
+<circle cx="1080.0" cy="473.9" r="0.44" fill="#cfe9e6" opacity="0.63"/>
+<circle cx="968.4" cy="489.1" r="0.45" fill="#cfe9e6" opacity="0.40"/>
+<circle cx="1055.1" cy="577.2" r="0.49" fill="#cfe9e6" opacity="0.47"/>
+<circle cx="1100.5" cy="604.3" r="0.80" fill="#cfe9e6" opacity="0.57"/>
+<circle cx="1152.3" cy="456.9" r="0.50" fill="#cfe9e6" opacity="0.41"/>
+<circle cx="1029.1" cy="574.8" r="0.53" fill="#cfe9e6" opacity="0.67"/>
+<circle cx="1103.1" cy="475.4" r="0.78" fill="#cfe9e6" opacity="0.38"/>
+<circle cx="1112.4" cy="487.8" r="0.62" fill="#cfe9e6" opacity="0.67"/>
+<circle cx="1061.5" cy="459.1" r="0.96" fill="#cfe9e6" opacity="0.73"/>
+<circle cx="1014.7" cy="520.7" r="0.77" fill="#cfe9e6" opacity="0.83"/>
+<circle cx="1123.4" cy="456.5" r="1.09" fill="#cfe9e6" opacity="0.41"/>
+<circle cx="1053.7" cy="561.6" r="0.51" fill="#cfe9e6" opacity="0.62"/>
+<circle cx="1131.3" cy="520.4" r="1.01" fill="#cfe9e6" opacity="0.52"/>
+<circle cx="1115.7" cy="525.1" r="0.81" fill="#cfe9e6" opacity="0.60"/>
+<circle cx="1066.2" cy="540.8" r="0.44" fill="#cfe9e6" opacity="0.74"/>
+<circle cx="1144.1" cy="455.7" r="0.67" fill="#cfe9e6" opacity="0.72"/>
+<circle cx="965.1" cy="495.4" r="0.52" fill="#cfe9e6" opacity="0.41"/>
+<circle cx="989.0" cy="447.5" r="0.67" fill="#cfe9e6" opacity="0.83"/>
+<circle cx="978.1" cy="492.6" r="0.78" fill="#cfe9e6" opacity="0.84"/>
+<circle cx="1022.4" cy="485.0" r="0.65" fill="#cfe9e6" opacity="0.84"/>
+<circle cx="999.5" cy="444.0" r="0.56" fill="#cfe9e6" opacity="0.62"/>
+<circle cx="1092.0" cy="450.9" r="0.40" fill="#cfe9e6" opacity="0.58"/>
+<circle cx="1042.7" cy="518.9" r="1.07" fill="#cfe9e6" opacity="0.73"/>
+<circle cx="1075.5" cy="530.3" r="0.87" fill="#cfe9e6" opacity="0.38"/>
+<circle cx="1155.9" cy="570.7" r="0.67" fill="#cfe9e6" opacity="0.57"/>
+<circle cx="983.2" cy="534.1" r="0.44" fill="#cfe9e6" opacity="0.39"/>
+<circle cx="1006.8" cy="428.4" r="0.64" fill="#cfe9e6" opacity="0.38"/>
+<circle cx="982.7" cy="473.4" r="0.42" fill="#cfe9e6" opacity="0.83"/>
+<circle cx="1097.6" cy="425.3" r="0.58" fill="#cfe9e6" opacity="0.54"/>
+<circle cx="1064.0" cy="512.96" r="25" fill="#4f7fd8"/>
+<ellipse cx="1064.0" cy="512.96" rx="43" ry="9" fill="none" stroke="#b6cdf7" stroke-width="2.5" transform="rotate(-14 1064.0 512.96)"/>
+<rect x="1110.4" y="470.4" width="14" height="8" rx="1" fill="#e9eef9" />
+</g>
+<text x="994.0" y="582" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14.5" fill="#ece7dc" font-weight="650" text-anchor="start" >Orbit Relay</text>
+<text x="994.0" y="601" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#6c7385" font-weight="400" text-anchor="start" >2018 · NES</text>
+</g>
+<g class="a2" >
+<rect x="235" y="57" width="941" height="280" fill="url(#tennistone)"/>
+<rect x="235" y="57" width="941" height="280" fill="url(#fadeout)"/>
+<text x="1152" y="96" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#a1a6b3" font-weight="400" text-anchor="end" >‹  Back to Discover</text>
+<text x="454" y="188" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="46" fill="#ece7dc" font-weight="700" text-anchor="start" >Tennis for Two</text>
+<text x="456" y="218" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14.5" fill="#a1a6b3" font-weight="400" text-anchor="start" >1958  ·  Analog computer and oscilloscope  ·  Brookhaven National Laboratory</text>
+<rect x="456" y="232" width="69.0" height="26" rx="13" fill="#1b2030" stroke="#323a4e"/>
+<text x="490.5" y="249.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#a1a6b3" font-weight="400" text-anchor="middle" >Sports</text>
+<rect x="533.0" y="232" width="106.5" height="26" rx="13" fill="#1b2030" stroke="#323a4e"/>
+<text x="586.25" y="249.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#a1a6b3" font-weight="400" text-anchor="middle" >Two players</text>
+<rect x="647.5" y="232" width="121.5" height="26" rx="13" fill="#1b2030" stroke="#323a4e"/>
+<text x="708.25" y="249.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#a1a6b3" font-weight="400" text-anchor="middle" >United States</text>
+<rect x="258" y="116" width="172" height="172" rx="12" fill="#06160d" stroke="#323a4e"/>
+<circle cx="344" cy="202" r="76" fill="#1b2220" stroke="#2c3733" stroke-width="2"/>
+<circle cx="344" cy="202" r="68" fill="#031109"/>
+<path d="M276 134h136M276 134v136M276 151h136M293 134v136M276 168h136M310 134v136M276 185h136M327 134v136M276 202h136M344 134v136M276 219h136M361 134v136M276 236h136M378 134v136M276 253h136M395 134v136M276 270h136M412 134v136" stroke="#0f2a1c" stroke-width="1" clip-path="url(#scope68)"/>
+<clipPath id="scope68"><circle cx="344" cy="202" r="68"/></clipPath>
+<path d="M289.6 227.84H398.4M344 227.84v-13.600000000000001" stroke="#7dffb0" stroke-width="2.3" stroke-linecap="round" filter="url(#phosphor)"/>
+<g class="a24"><circle cx="344" cy="224.84" r="2.4" fill="#c8ffd9" filter="url(#phosphor)"/></g>
+<circle cx="344" cy="202" r="68" fill="url(#glass)"/>
+<rect x="456" y="270" width="111.4" height="34" rx="9" fill="#1b2030" stroke="#323a4e"/>
+<text x="511.7" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#ece7dc" font-weight="600" text-anchor="middle" >Wikipedia ↗</text>
+<rect x="577.4" y="270" width="104.0" height="34" rx="9" fill="#1b2030" stroke="#323a4e"/>
+<text x="629.4" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#ece7dc" font-weight="600" text-anchor="middle" >Wikidata ↗</text>
+<rect x="691.4" y="270" width="111.4" height="34" rx="9" fill="#1b2030" stroke="#323a4e"/>
+<text x="747.1" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#ece7dc" font-weight="600" text-anchor="middle" >MobyGames ↗</text>
+<text x="258" y="340" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#f2a65a" font-weight="800" text-anchor="start" letter-spacing="2">LINER NOTES</text>
+<clipPath id="lead"><rect class="a4" x="254" y="350" width="600" height="192"/></clipPath>
+<g clip-path="url(#lead)">
+<text x="258" y="376" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="16.5" fill="#ece7dc" font-weight="400" text-anchor="start" >Tennis for Two (also known as Computer Tennis) is a 1958 sports video game</text>
+<text x="258" y="402" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="16.5" fill="#ece7dc" font-weight="400" text-anchor="start" >designed by the American physicist William Higinbotham at the Brookhaven</text>
+<text x="258" y="428" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="16.5" fill="#ece7dc" font-weight="400" text-anchor="start" >National Laboratory. One of the first games developed in the early history of</text>
+<text x="258" y="454" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="16.5" fill="#ece7dc" font-weight="400" text-anchor="start" >video games, it simulates a game of tennis. Higinbotham designed the game for</text>
+<text x="258" y="480" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="16.5" fill="#ece7dc" font-weight="400" text-anchor="start" >display at the Brookhaven National Laboratory's annual public exhibition after</text>
+<text x="258" y="506" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="16.5" fill="#ece7dc" font-weight="400" text-anchor="start" >learning that the government research institution's Donner Model 30 analog</text>
+<text x="258" y="532" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="16.5" fill="#ece7dc" font-weight="400" text-anchor="start" >computer could simulate trajectories with wind resistance.</text>
+</g>
+<text x="258" y="568" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#6c7385" font-weight="400" text-anchor="start" >From Wikipedia's “Tennis for Two”, revision 1369467010, CC BY-SA 4.0</text>
+<rect x="858" y="322" width="294" height="300" rx="12" fill="#151925" stroke="#262c3c"/>
+<text x="878" y="352" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="15" fill="#ece7dc" font-weight="700" text-anchor="start" >Credits and facts</text>
+<g class="a5">
+<text x="878" y="384" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10.5" fill="#6c7385" font-weight="700" text-anchor="start" letter-spacing="1.2">DESIGNED BY</text>
+<text x="878" y="402" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="550" text-anchor="start" >William Higinbotham</text>
+</g>
+<g class="a6">
+<text x="878" y="422" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10.5" fill="#6c7385" font-weight="700" text-anchor="start" letter-spacing="1.2">BUILT WITH</text>
+<text x="878" y="440" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="550" text-anchor="start" >Robert V. Dvorak</text>
+</g>
+<g class="a7">
+<text x="878" y="460" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10.5" fill="#6c7385" font-weight="700" text-anchor="start" letter-spacing="1.2">DEVELOPER</text>
+<text x="878" y="478" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="550" text-anchor="start" >Brookhaven National Laboratory</text>
+</g>
+<g class="a8">
+<text x="878" y="498" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10.5" fill="#6c7385" font-weight="700" text-anchor="start" letter-spacing="1.2">FIRST SHOWN</text>
+<text x="878" y="516" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="550" text-anchor="start" >18 October 1958</text>
+</g>
+<g class="a9">
+<text x="878" y="536" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10.5" fill="#6c7385" font-weight="700" text-anchor="start" letter-spacing="1.2">GENRE</text>
+<text x="878" y="554" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="550" text-anchor="start" >sports video game</text>
+</g>
+<g class="a10">
+<text x="878" y="574" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="10.5" fill="#6c7385" font-weight="700" text-anchor="start" letter-spacing="1.2">HARDWARE</text>
+<text x="878" y="592" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="550" text-anchor="start" >Donner Model 30</text>
+</g>
+</g>
+<g class="a3" >
+<rect x="235" y="57" width="941" height="280" fill="url(#gbtone)"/>
+<rect x="235" y="57" width="941" height="280" fill="url(#fadeout)"/>
+<text x="1152" y="96" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#a1a6b3" font-weight="400" text-anchor="end" >‹  Back to Discover</text>
+<text x="454" y="188" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="46" fill="#ece7dc" font-weight="700" text-anchor="start" >Comet Garden</text>
+<text x="456" y="218" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14.5" fill="#a1a6b3" font-weight="400" text-anchor="start" >2019  ·  Game Boy  ·  Lantern Works</text>
+<rect x="456" y="232" width="69.0" height="26" rx="13" fill="#1b2030" stroke="#323a4e"/>
+<text x="490.5" y="249.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#a1a6b3" font-weight="400" text-anchor="middle" >Puzzle</text>
+<rect x="533.0" y="232" width="99.0" height="26" rx="13" fill="#1b2030" stroke="#323a4e"/>
+<text x="582.5" y="249.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#a1a6b3" font-weight="400" text-anchor="middle" >One player</text>
+<rect x="640.0" y="232" width="84.0" height="26" rx="13" fill="#1b2030" stroke="#323a4e"/>
+<text x="682.0" y="249.5" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12.5" fill="#a1a6b3" font-weight="400" text-anchor="middle" >Homebrew</text>
+<clipPath id="pc258x116"><rect x="258" y="116" width="172" height="172" rx="10"/></clipPath>
+<g clip-path="url(#pc258x116)">
+<rect x="258" y="116" width="172" height="172" rx="0" fill="#0f380f" />
+<rect x="275.2" y="129.76" width="137.6" height="144.48" rx="4" fill="#9bbc0f" />
+<rect x="348.3" y="141.79999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="341.41999999999996" y="145.23999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="344.86" y="145.23999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="348.3" y="145.23999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="334.53999999999996" y="148.67999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="337.98" y="148.67999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="341.41999999999996" y="148.67999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="344.86" y="148.67999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="348.3" y="148.67999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="303.58" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="324.21999999999997" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="327.65999999999997" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="331.09999999999997" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="334.53999999999996" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="337.98" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="341.41999999999996" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="344.86" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="348.3" y="152.11999999999998" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="320.78" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="324.21999999999997" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="327.65999999999997" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="331.09999999999997" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="334.53999999999996" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="337.98" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="341.41999999999996" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="344.86" y="155.55999999999997" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="317.34" y="159.0" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="320.78" y="159.0" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="324.21999999999997" y="159.0" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="327.65999999999997" y="159.0" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="331.09999999999997" y="159.0" width="3.44" height="3.44" rx="0" fill="#0f380f" />
+<rect x="334.53999999999996" y="159.0" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="337.98" y="159.0" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="358.62" y="159.0" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="313.9" y="162.44" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="317.34" y="162.44" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="324.21999999999997" y="162.44" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="327.65999999999997" y="162.44" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="331.09999999999997" y="162.44" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="310.46" y="165.88" width="3.44" height="3.44" rx="0" fill="#306230" />
+<rect x="324.21999999999997" y="165.88" width="3.44" height="3.44" rx="0" fill="#306230" />
+<text x="344.0" y="219.33759999999998" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="11.18" fill="#0f380f" font-weight="800" text-anchor="middle" >COMET GARDEN</text>
+<text x="344.0" y="248.23359999999997" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="7.74" fill="#306230" font-weight="700" text-anchor="middle" >PRESS START</text>
+</g>
+<rect x="456" y="270" width="170" height="34" rx="9" fill="#f2a65a" />
+<text x="541.0" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#1b1206" font-weight="700" text-anchor="middle" >Send to device  ▾</text>
+<rect x="636" y="270" width="118.80000000000001" height="34" rx="9" fill="#1b2030" stroke="#323a4e"/>
+<text x="695.4" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#ece7dc" font-weight="600" text-anchor="middle" >Which match?</text>
+<rect x="258" y="326" width="176" height="158" rx="4" fill="#9bbc0f" />
+<rect x="368.0" y="342.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="357.0" y="348.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="362.5" y="348.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="368.0" y="348.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="353.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="351.5" y="353.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="357.0" y="353.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="362.5" y="353.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="368.0" y="353.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="296.5" y="359.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="329.5" y="359.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="335.0" y="359.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="340.5" y="359.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="359.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="351.5" y="359.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="357.0" y="359.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="362.5" y="359.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="368.0" y="359.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="324.0" y="364.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="329.5" y="364.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="335.0" y="364.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="340.5" y="364.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="364.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="351.5" y="364.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="357.0" y="364.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="362.5" y="364.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="318.5" y="370.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="324.0" y="370.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="329.5" y="370.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="335.0" y="370.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="340.5" y="370.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="370.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="351.5" y="370.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="384.5" y="370.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="313.0" y="375.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="318.5" y="375.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="329.5" y="375.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="335.0" y="375.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="340.5" y="375.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="307.5" y="381.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="329.5" y="381.0" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="302.0" y="392.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="392.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="384.5" y="392.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="296.5" y="397.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="302.0" y="397.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="307.5" y="397.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="340.5" y="397.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="397.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="351.5" y="397.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="379.0" y="397.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="384.5" y="397.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="390.0" y="397.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="302.0" y="403.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="324.0" y="403.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="403.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="368.0" y="403.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="384.5" y="403.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="302.0" y="408.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="318.5" y="408.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="324.0" y="408.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="329.5" y="408.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="408.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="362.5" y="408.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="368.0" y="408.5" width="5.5" height="5.5" rx="0" fill="#306230" />
+<rect x="373.5" y="408.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="384.5" y="408.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="302.0" y="414.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="324.0" y="414.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="346.0" y="414.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="368.0" y="414.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />
+<rect x="384.5" y="414.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="285.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="291.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="296.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="302.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="307.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="313.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="318.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="324.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="329.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="335.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="340.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="346.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="351.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="357.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="362.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="368.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="373.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="379.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="384.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="390.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="395.5" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="401.0" y="419.5" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="285.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="291.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="296.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="302.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="307.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="313.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="318.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="324.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="329.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="335.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="340.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="346.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="351.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="357.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="362.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="368.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="373.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="379.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="384.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="390.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="395.5" y="425.0" width="5.5" height="5.5" rx="0" fill="#8bac0f" />
+<rect x="401.0" y="425.0" width="5.5" height="5.5" rx="0" fill="#9bbc0f" />
+<rect x="448" y="326" width="176" height="158" rx="4" fill="#9bbc0f" />
+<rect x="470.0" y="337.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="492.0" y="337.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="514.0" y="337.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="536.0" y="337.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="558.0" y="337.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="580.0" y="337.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="470.0" y="359.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="492.0" y="359.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="514.0" y="359.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="536.0" y="359.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="558.0" y="359.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="580.0" y="359.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="470.0" y="381.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="492.0" y="381.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="514.0" y="381.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="536.0" y="381.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="558.0" y="381.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="580.0" y="381.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="470.0" y="403.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="492.0" y="403.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="514.0" y="403.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="536.0" y="403.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="558.0" y="403.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="580.0" y="403.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="470.0" y="425.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="492.0" y="425.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="514.0" y="425.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="536.0" y="425.0" width="18.7" height="18.7" rx="3.3" fill="#0f380f" />
+<rect x="558.0" y="425.0" width="18.7" height="18.7" rx="3.3" fill="#306230" />
+<rect x="580.0" y="425.0" width="18.7" height="18.7" rx="3.3" fill="#8bac0f" />
+<rect x="464.5" y="452.5" width="143.0" height="16.5" rx="5.5" fill="#306230" />
+<rect x="464.5" y="452.5" width="82.5" height="16.5" rx="5.5" fill="#0f380f" />
+<rect x="638" y="326" width="176" height="158" rx="4" fill="#9bbc0f" />
+<rect x="731.5" y="341.4" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="722.7" y="345.8" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="727.1" y="345.8" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="731.5" y="345.8" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="713.9" y="350.2" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="718.3" y="350.2" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="722.7" y="350.2" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="727.1" y="350.2" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="731.5" y="350.2" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="674.3" y="354.6" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="700.7" y="354.6" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="705.1" y="354.6" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="709.5" y="354.6" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="713.9" y="354.6" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="718.3" y="354.6" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="722.7" y="354.6" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="727.1" y="354.6" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="731.5" y="354.6" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="696.3" y="359.0" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="700.7" y="359.0" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="705.1" y="359.0" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="709.5" y="359.0" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="713.9" y="359.0" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="718.3" y="359.0" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="722.7" y="359.0" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="727.1" y="359.0" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="691.9" y="363.4" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="696.3" y="363.4" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="700.7" y="363.4" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="705.1" y="363.4" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="709.5" y="363.4" width="4.4" height="4.4" rx="0" fill="#0f380f" />
+<rect x="713.9" y="363.4" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="718.3" y="363.4" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="744.7" y="363.4" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="687.5" y="367.8" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="691.9" y="367.8" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="700.7" y="367.8" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="705.1" y="367.8" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="709.5" y="367.8" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="683.1" y="372.2" width="4.4" height="4.4" rx="0" fill="#306230" />
+<rect x="700.7" y="372.2" width="4.4" height="4.4" rx="0" fill="#306230" />
+<text x="726.0" y="423.96" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="14.3" fill="#0f380f" font-weight="800" text-anchor="middle" >COMET GARDEN</text>
+<text x="726.0" y="455.56" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="9.9" fill="#306230" font-weight="700" text-anchor="middle" >PRESS START</text>
+<text x="258" y="512" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#f2a65a" font-weight="800" text-anchor="start" letter-spacing="2">CARTRIDGE</text>
+<text x="258" y="540" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#6c7385" font-weight="400" text-anchor="start" >Header title</text>
+<text x="388" y="540" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="13" fill="#ece7dc" font-weight="400" text-anchor="start" >COMETGARDEN</text>
+<text x="258" y="562" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#6c7385" font-weight="400" text-anchor="start" >Mapper</text>
+<text x="388" y="562" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="13" fill="#ece7dc" font-weight="400" text-anchor="start" >MBC1 + RAM + battery</text>
+<text x="258" y="584" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#6c7385" font-weight="400" text-anchor="start" >ROM</text>
+<text x="388" y="584" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="13" fill="#ece7dc" font-weight="400" text-anchor="start" >64 KiB  ·  header checksum OK</text>
+<text x="258" y="606" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#6c7385" font-weight="400" text-anchor="start" >CRC32</text>
+<text x="388" y="606" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="13" fill="#ece7dc" font-weight="400" text-anchor="start" >5be1f00d</text>
+<rect x="858" y="326" width="294" height="150" rx="12" fill="#151925" stroke="#262c3c"/>
+<text x="878" y="356" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="15" fill="#ece7dc" font-weight="700" text-anchor="start" >On devices</text>
+<g class="a18">
+<text x="878" y="388" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#a1a6b3" font-weight="400" text-anchor="start" >Not on a device yet.</text>
+</g>
+<g class="a19">
+<circle cx="884" cy="384" r="4.5" fill="#8fc98b"/>
+<text x="898" y="389" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="650" text-anchor="start" >Knulli handheld</text>
+<text x="898" y="409" font-family="JetBrains Mono, DejaVu Sans Mono, Menlo, Consolas, monospace" font-size="12" fill="#6c7385" font-weight="400" text-anchor="start" >/userdata/roms/gb</text>
+<text x="898" y="429" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#6c7385" font-weight="400" text-anchor="start" >sent just now</text>
+</g>
+<rect x="858" y="492" width="294" height="150" rx="12" fill="#151925" stroke="#262c3c"/>
+<text x="878" y="522" font-family="Iowan Old Style, Palatino Linotype, Palatino, Book Antiqua, Georgia, serif" font-size="15" fill="#ece7dc" font-weight="700" text-anchor="start" >History</text>
+<text x="878" y="550" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#a1a6b3" font-weight="400" text-anchor="start" >No Wikipedia article yet.</text>
+<text x="878" y="572" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#a1a6b3" font-weight="400" text-anchor="start" >Pin one from Wikidata, or</text>
+<text x="878" y="594" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#a1a6b3" font-weight="400" text-anchor="start" >keep it as a local legend.</text>
+<g class="a15">
+<text x="786" y="282" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13" fill="#a1a6b3" font-weight="400" text-anchor="start" >Sending to Knulli handheld</text>
+<rect x="786" y="292" width="180" height="6" rx="3" fill="#323a4e" />
+<rect class="a16" x="786" y="292" width="180" height="6" rx="3" fill="#f2a65a"/>
+</g>
+<g class="a17">
+<circle cx="792" cy="287" r="4.5" fill="#8fc98b"/>
+<text x="804" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#8fc98b" font-weight="650" text-anchor="start" >On Knulli handheld</text>
+</g>
+<g class="a14">
+<rect x="456" y="310" width="250" height="92" rx="10" fill="#1b2030" stroke="#323a4e" filter="url(#shadow)"/>
+<rect x="462" y="316" width="238" height="46" rx="7" fill="rgba(242,166,90,.12)" />
+<circle cx="478" cy="332" r="4" fill="#8fc98b"/>
+<text x="490" y="336" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="650" text-anchor="start" >Knulli handheld</text>
+<text x="490" y="353" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#6c7385" font-weight="400" text-anchor="start" >online  ·  roms/gb</text>
+<text x="474" y="386" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#a1a6b3" font-weight="400" text-anchor="start" >Add a device…</text>
+</g>
+</g>
+</g>
+<rect x="258" y="72" width="420" height="36" rx="10" fill="#151925" stroke="#323a4e"/>
+<circle cx="278" cy="89" r="6" fill="none" stroke="#6c7385" stroke-width="1.6"/><path d="M282.5 93.5l5 5" stroke="#6c7385" stroke-width="1.6" stroke-linecap="round"/>
+<g class="a12">
+<text x="298" y="95" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#6c7385" font-weight="400" text-anchor="start" >Search the shelves</text>
+</g>
+<g class="a11">
+<text x="298" y="95" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="400" text-anchor="start" clip-path="url(#typing)">comet</text>
+</g>
+<g class="a13">
+<rect x="258" y="114" width="420" height="50" rx="10" fill="#1b2030" stroke="#323a4e" filter="url(#shadow)"/>
+<rect x="266" y="121" width="36" height="36" rx="4" fill="#8bac0f" />
+<text x="314" y="136" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="14" fill="#ece7dc" font-weight="650" text-anchor="start" >Comet Garden</text>
+<text x="314" y="154" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#6c7385" font-weight="400" text-anchor="start" >Game Boy  ·  2019</text>
+</g>
+<g class="a20">
+<rect x="812" y="602" width="340" height="60" rx="10" fill="#1b2030" stroke="#323a4e" filter="url(#shadow)"/>
+<circle cx="834" cy="625" r="4.5" fill="#8fc98b"/>
+<text x="848" y="630" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#ece7dc" font-weight="650" text-anchor="start" >Comet Garden is on Knulli handheld</text>
+<text x="848" y="649" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="12" fill="#6c7385" font-weight="400" text-anchor="start" >and its games list was reloaded</text>
+</g>
+<g class="a25">
+<path d="M0 0v19l5-4.6 3.4 7.6 3.3-1.5-3.3-7.4h6.6z" fill="#fff" stroke="#111" stroke-width="1.3" stroke-linejoin="round"/>
+</g>
+<circle class="a26" cx="521.5" cy="504" r="16" fill="none" stroke="#f2a65a" stroke-width="2.5"/>
+<circle class="a27" cx="378" cy="90" r="16" fill="none" stroke="#f2a65a" stroke-width="2.5"/>
+<circle class="a28" cx="378" cy="138" r="16" fill="none" stroke="#f2a65a" stroke-width="2.5"/>
+<circle class="a29" cx="541" cy="287" r="16" fill="none" stroke="#f2a65a" stroke-width="2.5"/>
+<circle class="a30" cx="576" cy="340" r="16" fill="none" stroke="#f2a65a" stroke-width="2.5"/>
+<style>@keyframes a1 { 0.000% { opacity: 1 } 25.000% { opacity: 1 } 26.667% { opacity: 0 } 96.667% { opacity: 0 } 98.333% { opacity: 1 } 100.000% { opacity: 1 } }
+.a1 { opacity: 0; animation: a1 18.0s linear infinite;  }
+@keyframes a2 { 0.000% { opacity: 0 } 25.000% { opacity: 0 } 26.667% { opacity: 1 } 58.889% { opacity: 1 } 60.556% { opacity: 0 } 100.000% { opacity: 0 } }
+.a2 { opacity: 1; animation: a2 18.0s linear infinite;  }
+@keyframes a3 { 0.000% { opacity: 0 } 58.889% { opacity: 0 } 60.556% { opacity: 1 } 96.111% { opacity: 1 } 97.778% { opacity: 0 } 100.000% { opacity: 0 } }
+.a3 { opacity: 0; animation: a3 18.0s linear infinite;  }
+@keyframes a4 { 0.000% { transform: scaleY(0) } 29.444% { transform: scaleY(0) } 46.111% { transform: scaleY(1) } 100.000% { transform: scaleY(1) } }
+.a4 {  animation: a4 18.0s linear infinite; transform-box: fill-box; transform-origin: top; }
+@keyframes a5 { 0.000% { opacity: 0 } 30.000% { opacity: 0 } 31.667% { opacity: 1 } 100.000% { opacity: 1 } }
+.a5 { opacity: 1; animation: a5 18.0s linear infinite;  }
+@keyframes a6 { 0.000% { opacity: 0 } 31.389% { opacity: 0 } 33.056% { opacity: 1 } 100.000% { opacity: 1 } }
+.a6 { opacity: 1; animation: a6 18.0s linear infinite;  }
+@keyframes a7 { 0.000% { opacity: 0 } 32.778% { opacity: 0 } 34.444% { opacity: 1 } 100.000% { opacity: 1 } }
+.a7 { opacity: 1; animation: a7 18.0s linear infinite;  }
+@keyframes a8 { 0.000% { opacity: 0 } 34.167% { opacity: 0 } 35.833% { opacity: 1 } 100.000% { opacity: 1 } }
+.a8 { opacity: 1; animation: a8 18.0s linear infinite;  }
+@keyframes a9 { 0.000% { opacity: 0 } 35.556% { opacity: 0 } 37.222% { opacity: 1 } 100.000% { opacity: 1 } }
+.a9 { opacity: 1; animation: a9 18.0s linear infinite;  }
+@keyframes a10 { 0.000% { opacity: 0 } 36.944% { opacity: 0 } 38.611% { opacity: 1 } 100.000% { opacity: 1 } }
+.a10 { opacity: 1; animation: a10 18.0s linear infinite;  }
+@keyframes a11 { 0.000% { opacity: 0 } 53.611% { opacity: 0 } 53.889% { opacity: 1 } 59.722% { opacity: 1 } 60.000% { opacity: 0 } 100.000% { opacity: 0 } }
+.a11 { opacity: 0; animation: a11 18.0s linear infinite;  }
+@keyframes a12 { 0.000% { opacity: 1 } 53.333% { opacity: 1 } 53.611% { opacity: 0 } 59.722% { opacity: 0 } 60.000% { opacity: 1 } 100.000% { opacity: 1 } }
+.a12 { opacity: 1; animation: a12 18.0s linear infinite;  }
+@keyframes typekf { 53.889% { transform: scaleX(0.00) } 54.444% { transform: scaleX(0.20) } 55.000% { transform: scaleX(0.40) } 55.556% { transform: scaleX(0.60) } 56.111% { transform: scaleX(0.80) } 56.667% { transform: scaleX(1.00) } 0% { transform: scaleX(0) } 100% { transform: scaleX(1) } }
+.typing { animation: typekf 18.0s steps(1, end) infinite; transform-box: fill-box; transform-origin: left; }
+@keyframes a13 { 0.000% { opacity: 0 } 55.556% { opacity: 0 } 56.111% { opacity: 1 } 59.722% { opacity: 1 } 60.278% { opacity: 0 } 100.000% { opacity: 0 } }
+.a13 { opacity: 0; animation: a13 18.0s linear infinite;  }
+@keyframes a14 { 0.000% { opacity: 0 } 66.944% { opacity: 0 } 67.500% { opacity: 1 } 71.944% { opacity: 1 } 72.500% { opacity: 0 } 100.000% { opacity: 0 } }
+.a14 { opacity: 0; animation: a14 18.0s linear infinite;  }
+@keyframes a15 { 0.000% { opacity: 0 } 71.667% { opacity: 0 } 72.222% { opacity: 1 } 84.444% { opacity: 1 } 85.000% { opacity: 0 } 100.000% { opacity: 0 } }
+.a15 { opacity: 0; animation: a15 18.0s linear infinite;  }
+@keyframes a16 { 0.000% { transform: scaleX(0) } 72.500% { transform: scaleX(0) } 83.889% { transform: scaleX(1) } 100.000% { transform: scaleX(1) } }
+.a16 {  animation: a16 18.0s linear infinite; transform-box: fill-box; transform-origin: left; }
+@keyframes a17 { 0.000% { opacity: 0 } 83.889% { opacity: 0 } 85.000% { opacity: 1 } 100.000% { opacity: 1 } }
+.a17 { opacity: 0; animation: a17 18.0s linear infinite;  }
+@keyframes a18 { 0.000% { opacity: 1 } 84.444% { opacity: 1 } 85.556% { opacity: 0 } 100.000% { opacity: 0 } }
+.a18 { opacity: 1; animation: a18 18.0s linear infinite;  }
+@keyframes a19 { 0.000% { opacity: 0 } 84.444% { opacity: 0 } 85.556% { opacity: 1 } 100.000% { opacity: 1 } }
+.a19 { opacity: 0; animation: a19 18.0s linear infinite;  }
+@keyframes a20 { 0.000% { opacity: 0 } 84.167% { opacity: 0 } 85.556% { opacity: 1 } 95.556% { opacity: 1 } 96.944% { opacity: 0 } 100.000% { opacity: 0 } }
+.a20 { opacity: 0; animation: a20 18.0s linear infinite;  }
+@keyframes a21 { 0.000% { transform: scale(0.8) } 4.167% { transform: scale(1.25) } 8.333% { transform: scale(0.8) } 12.500% { transform: scale(1.25) } 16.667% { transform: scale(0.8) } 20.833% { transform: scale(1.25) } 25.000% { transform: scale(0.8) } 29.167% { transform: scale(1.25) } 33.333% { transform: scale(0.8) } 37.500% { transform: scale(1.25) } 41.667% { transform: scale(0.8) } 45.833% { transform: scale(1.25) } 50.000% { transform: scale(0.8) } 54.167% { transform: scale(1.25) } 58.333% { transform: scale(0.8) } 62.500% { transform: scale(1.25) } 66.667% { transform: scale(0.8) } 70.833% { transform: scale(1.25) } 75.000% { transform: scale(0.8) } 79.167% { transform: scale(1.25) } 83.333% { transform: scale(0.8) } 87.500% { transform: scale(1.25) } 91.667% { transform: scale(0.8) } 95.833% { transform: scale(1.25) } 100.000% { transform: scale(0.8) } }
+.a21 {  animation: a21 18.0s linear infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes a22 { 0.000% { transform: rotate(0deg) } 100.000% { transform: rotate(-720deg) } }
+.a22 {  animation: a22 18.0s linear infinite; transform-origin: 1002px 249.0px; }
+@keyframes a23 { 0.000% { opacity: 0 } 18.333% { opacity: 0 } 19.444% { opacity: 1 } 24.444% { opacity: 1 } 26.111% { opacity: 0 } 100.000% { opacity: 0 } }
+.a23 { opacity: 0; animation: a23 18.0s linear infinite;  }
+@keyframes a24 { 0.000% { transform: translate(-42.2px, -28.6px) } 0.641% { transform: translate(-33.5px, -34.1px) } 1.282% { transform: translate(-24.8px, -37.3px) } 1.923% { transform: translate(-16.2px, -38.1px) } 2.564% { transform: translate(-7.5px, -36.7px) } 3.205% { transform: translate(1.1px, -33.0px) } 3.846% { transform: translate(9.8px, -27.0px) } 4.487% { transform: translate(18.4px, -18.6px) } 5.128% { transform: translate(27.1px, -8.0px) } 5.769% { transform: translate(34.0px, -4.3px) } 6.410% { transform: translate(37.6px, -10.8px) } 7.051% { transform: translate(41.2px, -9.4px) } 7.692% { transform: translate(44.9px, -0.0px) } 8.333% { transform: translate(42.2px, -28.6px) } 8.974% { transform: translate(33.5px, -34.1px) } 9.615% { transform: translate(24.8px, -37.3px) } 10.256% { transform: translate(16.2px, -38.1px) } 10.897% { transform: translate(7.5px, -36.7px) } 11.538% { transform: translate(-1.1px, -33.0px) } 12.179% { transform: translate(-9.8px, -27.0px) } 12.821% { transform: translate(-18.4px, -18.6px) } 13.462% { transform: translate(-27.1px, -8.0px) } 14.103% { transform: translate(-34.0px, -4.3px) } 14.744% { transform: translate(-37.6px, -10.8px) } 15.385% { transform: translate(-41.2px, -9.4px) } 16.026% { transform: translate(-44.9px, -0.0px) } 16.667% { transform: translate(-42.2px, -28.6px) } 17.308% { transform: translate(-33.5px, -34.1px) } 17.949% { transform: translate(-24.8px, -37.3px) } 18.590% { transform: translate(-16.2px, -38.1px) } 19.231% { transform: translate(-7.5px, -36.7px) } 19.872% { transform: translate(1.1px, -33.0px) } 20.513% { transform: translate(9.8px, -27.0px) } 21.154% { transform: translate(18.4px, -18.6px) } 21.795% { transform: translate(27.1px, -8.0px) } 22.436% { transform: translate(34.0px, -4.3px) } 23.077% { transform: translate(37.6px, -10.8px) } 23.718% { transform: translate(41.2px, -9.4px) } 24.359% { transform: translate(44.9px, -0.0px) } 25.000% { transform: translate(42.2px, -28.6px) } 25.641% { transform: translate(33.5px, -34.1px) } 26.282% { transform: translate(24.8px, -37.3px) } 26.923% { transform: translate(16.2px, -38.1px) } 27.564% { transform: translate(7.5px, -36.7px) } 28.205% { transform: translate(-1.1px, -33.0px) } 28.846% { transform: translate(-9.8px, -27.0px) } 29.487% { transform: translate(-18.4px, -18.6px) } 30.128% { transform: translate(-27.1px, -8.0px) } 30.769% { transform: translate(-34.0px, -4.3px) } 31.410% { transform: translate(-37.6px, -10.8px) } 32.051% { transform: translate(-41.2px, -9.4px) } 32.692% { transform: translate(-44.9px, -0.0px) } 33.333% { transform: translate(-42.2px, -28.6px) } 33.974% { transform: translate(-33.5px, -34.1px) } 34.615% { transform: translate(-24.8px, -37.3px) } 35.256% { transform: translate(-16.2px, -38.1px) } 35.897% { transform: translate(-7.5px, -36.7px) } 36.538% { transform: translate(1.1px, -33.0px) } 37.179% { transform: translate(9.8px, -27.0px) } 37.821% { transform: translate(18.4px, -18.6px) } 38.462% { transform: translate(27.1px, -8.0px) } 39.103% { transform: translate(34.0px, -4.3px) } 39.744% { transform: translate(37.6px, -10.8px) } 40.385% { transform: translate(41.2px, -9.4px) } 41.026% { transform: translate(44.9px, -0.0px) } 41.667% { transform: translate(42.2px, -28.6px) } 42.308% { transform: translate(33.5px, -34.1px) } 42.949% { transform: translate(24.8px, -37.3px) } 43.590% { transform: translate(16.2px, -38.1px) } 44.231% { transform: translate(7.5px, -36.7px) } 44.872% { transform: translate(-1.1px, -33.0px) } 45.513% { transform: translate(-9.8px, -27.0px) } 46.154% { transform: translate(-18.4px, -18.6px) } 46.795% { transform: translate(-27.1px, -8.0px) } 47.436% { transform: translate(-34.0px, -4.3px) } 48.077% { transform: translate(-37.6px, -10.8px) } 48.718% { transform: translate(-41.2px, -9.4px) } 49.359% { transform: translate(-44.9px, -0.0px) } 50.000% { transform: translate(-42.2px, -28.6px) } 50.641% { transform: translate(-33.5px, -34.1px) } 51.282% { transform: translate(-24.8px, -37.3px) } 51.923% { transform: translate(-16.2px, -38.1px) } 52.564% { transform: translate(-7.5px, -36.7px) } 53.205% { transform: translate(1.1px, -33.0px) } 53.846% { transform: translate(9.8px, -27.0px) } 54.487% { transform: translate(18.4px, -18.6px) } 55.128% { transform: translate(27.1px, -8.0px) } 55.769% { transform: translate(34.0px, -4.3px) } 56.410% { transform: translate(37.6px, -10.8px) } 57.051% { transform: translate(41.2px, -9.4px) } 57.692% { transform: translate(44.9px, -0.0px) } 58.333% { transform: translate(42.2px, -28.6px) } 58.974% { transform: translate(33.5px, -34.1px) } 59.615% { transform: translate(24.8px, -37.3px) } 60.256% { transform: translate(16.2px, -38.1px) } 60.897% { transform: translate(7.5px, -36.7px) } 61.538% { transform: translate(-1.1px, -33.0px) } 62.179% { transform: translate(-9.8px, -27.0px) } 62.821% { transform: translate(-18.4px, -18.6px) } 63.462% { transform: translate(-27.1px, -8.0px) } 64.103% { transform: translate(-34.0px, -4.3px) } 64.744% { transform: translate(-37.6px, -10.8px) } 65.385% { transform: translate(-41.2px, -9.4px) } 66.026% { transform: translate(-44.9px, -0.0px) } 66.667% { transform: translate(-42.2px, -28.6px) } 67.308% { transform: translate(-33.5px, -34.1px) } 67.949% { transform: translate(-24.8px, -37.3px) } 68.590% { transform: translate(-16.2px, -38.1px) } 69.231% { transform: translate(-7.5px, -36.7px) } 69.872% { transform: translate(1.1px, -33.0px) } 70.513% { transform: translate(9.8px, -27.0px) } 71.154% { transform: translate(18.4px, -18.6px) } 71.795% { transform: translate(27.1px, -8.0px) } 72.436% { transform: translate(34.0px, -4.3px) } 73.077% { transform: translate(37.6px, -10.8px) } 73.718% { transform: translate(41.2px, -9.4px) } 74.359% { transform: translate(44.9px, -0.0px) } 75.000% { transform: translate(42.2px, -28.6px) } 75.641% { transform: translate(33.5px, -34.1px) } 76.282% { transform: translate(24.8px, -37.3px) } 76.923% { transform: translate(16.2px, -38.1px) } 77.564% { transform: translate(7.5px, -36.7px) } 78.205% { transform: translate(-1.1px, -33.0px) } 78.846% { transform: translate(-9.8px, -27.0px) } 79.487% { transform: translate(-18.4px, -18.6px) } 80.128% { transform: translate(-27.1px, -8.0px) } 80.769% { transform: translate(-34.0px, -4.3px) } 81.410% { transform: translate(-37.6px, -10.8px) } 82.051% { transform: translate(-41.2px, -9.4px) } 82.692% { transform: translate(-44.9px, -0.0px) } 83.333% { transform: translate(-42.2px, -28.6px) } 83.974% { transform: translate(-33.5px, -34.1px) } 84.615% { transform: translate(-24.8px, -37.3px) } 85.256% { transform: translate(-16.2px, -38.1px) } 85.897% { transform: translate(-7.5px, -36.7px) } 86.538% { transform: translate(1.1px, -33.0px) } 87.179% { transform: translate(9.8px, -27.0px) } 87.821% { transform: translate(18.4px, -18.6px) } 88.462% { transform: translate(27.1px, -8.0px) } 89.103% { transform: translate(34.0px, -4.3px) } 89.744% { transform: translate(37.6px, -10.8px) } 90.385% { transform: translate(41.2px, -9.4px) } 91.026% { transform: translate(44.9px, -0.0px) } 91.667% { transform: translate(42.2px, -28.6px) } 92.308% { transform: translate(33.5px, -34.1px) } 92.949% { transform: translate(24.8px, -37.3px) } 93.590% { transform: translate(16.2px, -38.1px) } 94.231% { transform: translate(7.5px, -36.7px) } 94.872% { transform: translate(-1.1px, -33.0px) } 95.513% { transform: translate(-9.8px, -27.0px) } 96.154% { transform: translate(-18.4px, -18.6px) } 96.795% { transform: translate(-27.1px, -8.0px) } 97.436% { transform: translate(-34.0px, -4.3px) } 98.077% { transform: translate(-37.6px, -10.8px) } 98.718% { transform: translate(-41.2px, -9.4px) } 99.359% { transform: translate(-44.9px, -0.0px) } 100.000% { transform: translate(-42.2px, -28.6px) } }
+.a24 { transform: translate(-6.8px, -34.0px); animation: a24 18.0s linear infinite;  }
+@keyframes a25 { 0.000% { transform: translate(760px, 640px) } 6.667% { transform: translate(760px, 640px) } 18.889% { transform: translate(521.5px, 504px) } 26.111% { transform: translate(521.5px, 504px) } 38.889% { transform: translate(558px, 440px) } 48.889% { transform: translate(578px, 320px) } 52.778% { transform: translate(378px, 90px) } 56.667% { transform: translate(378px, 90px) } 57.778% { transform: translate(378px, 138px) } 60.556% { transform: translate(378px, 138px) } 66.111% { transform: translate(541px, 287px) } 68.333% { transform: translate(541px, 287px) } 70.000% { transform: translate(576px, 340px) } 73.333% { transform: translate(576px, 340px) } 81.111% { transform: translate(898px, 450px) } 94.444% { transform: translate(898px, 450px) } 100.000% { transform: translate(760px, 640px) } }
+.a25 { opacity: 0; animation: a25 18.0s ease-in-out infinite;  }
+.a25 { animation-name: a25, a25v; }
+@keyframes a25v { from, to { opacity: 1; } }
+@keyframes a26 { 0.000% { opacity: 0; transform: scale(.3) } 22.222% { opacity: 0; transform: scale(.3) } 22.500% { opacity: .9; transform: scale(.4) } 25.000% { opacity: 0; transform: scale(1.6) } 100.000% { opacity: 0; transform: scale(1.6) } }
+.a26 { opacity: 0; animation: a26 18.0s linear infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes a27 { 0.000% { opacity: 0; transform: scale(.3) } 53.056% { opacity: 0; transform: scale(.3) } 53.333% { opacity: .9; transform: scale(.4) } 55.833% { opacity: 0; transform: scale(1.6) } 100.000% { opacity: 0; transform: scale(1.6) } }
+.a27 { opacity: 0; animation: a27 18.0s linear infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes a28 { 0.000% { opacity: 0; transform: scale(.3) } 58.333% { opacity: 0; transform: scale(.3) } 58.611% { opacity: .9; transform: scale(.4) } 61.111% { opacity: 0; transform: scale(1.6) } 100.000% { opacity: 0; transform: scale(1.6) } }
+.a28 { opacity: 0; animation: a28 18.0s linear infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes a29 { 0.000% { opacity: 0; transform: scale(.3) } 66.944% { opacity: 0; transform: scale(.3) } 67.222% { opacity: .9; transform: scale(.4) } 69.722% { opacity: 0; transform: scale(1.6) } 100.000% { opacity: 0; transform: scale(1.6) } }
+.a29 { opacity: 0; animation: a29 18.0s linear infinite; transform-box: fill-box; transform-origin: center; }
+@keyframes a30 { 0.000% { opacity: 0; transform: scale(.3) } 71.111% { opacity: 0; transform: scale(.3) } 71.389% { opacity: .9; transform: scale(.4) } 73.889% { opacity: 0; transform: scale(1.6) } 100.000% { opacity: 0; transform: scale(1.6) } }
+.a30 { opacity: 0; animation: a30 18.0s linear infinite; transform-box: fill-box; transform-origin: center; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }</style>
+</svg>

@@ -1,0 +1,228 @@
+<p align="center">
+  <img src="docs/assets/mark.svg" width="34" alt="">
+</p>
+
+<h1 align="center">Liner Notes</h1>
+
+<p align="center">
+  <img src="docs/assets/hero.svg" width="100%" alt="Liner Notes in a browser window. Discover opens on Spacewar! from 1962: two ships circle the star on a round PDP-1 screen beside its credits and a button to read the liner notes. Below is the Long liner notes shelf with Spacewar!, Tennis for Two, Comet Garden, Lantern Moth and Orbit Relay. The cursor picks Tennis for Two. Its page opens with the ball bouncing over the net on its oscilloscope, links to Wikipedia, Wikidata and MobyGames, and the Wikipedia lead appearing line by line, signed with its revision number and CC BY-SA 4.0. Credits and facts from Wikidata land in the side panel: designed by William Higinbotham, built with Robert V. Dvorak, Brookhaven National Laboratory, first shown 18 October 1958. A search for comet opens Comet Garden, a made-up Game Boy homebrew, with three screenshots and its cartridge header: MBC1 with battery, 64 KiB, header checksum OK. Send to device opens a menu with Knulli handheld, online. A click on it fills a progress bar, the page says On Knulli handheld, the devices panel shows the folder it went to, and a toast says the handheld's games list was reloaded.">
+</p>
+
+<p align="center">
+  <b>The history behind the games on your shelf.</b><br>
+  Credits, release dates and the Wikipedia article for every game in your library,<br>
+  read from Wikimedia one polite request at a time, and a button that puts a game on your handheld.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/status-early%20(0.1)-f2a65a" alt="Early, version 0.1">
+  <img src="https://img.shields.io/badge/python-3.11%2B%2C%20no%20dependencies-7cc4c0" alt="Python 3.11 or later, no dependencies">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-b48ead" alt="MIT license"></a>
+</p>
+
+## Why
+
+I ran RomM for one reason: to see gameplay screenshots next to my games. What
+I actually do with a game library is read about the games. Who made this, what
+else did they make, what was the studio like, why does the sequel play so
+differently. Every library manager I tried treats that as metadata for a tile
+grid. Liner Notes treats it as the point.
+
+It reads your library the way your handheld does (EmulationStation
+`gamelist.xml` and its images), matches each game to Wikidata, and keeps the
+Wikipedia article and the credits in a local database. 99% of the time you're
+browsing and reading. The other 1% you press **Send to device** and the game
+is on your Knulli handheld.
+
+## What it does
+
+- **Game pages.** Box art, every screenshot your scraper saved, the Wikipedia
+  article with its sections (prose only; no infobox, navboxes or reference
+  lists), and the credits from Wikidata: developer, publisher, designers,
+  directors, programmers, composers, engine, series, what it was based on,
+  what came before and after, and release dates per region and platform.
+  Links in the article that point to another game in your library open that
+  game's page instead.
+- **Discover.** "Released on this day", the games with the longest notes,
+  what you added recently, and a hero carousel of games with both screenshots
+  and a long article.
+- **Timeline.** Your library by year, from the 1950s on, with each console's
+  launch on the line.
+- **Cartridge headers.** For NES, Game Boy, GBA, SNES, Mega Drive, Master
+  System, N64, Lynx and Atari 7800 dumps: the header's own title, mapper or
+  memory controller, save type, coprocessors, checksums, and the No-Intro name
+  when you give it DAT files.
+- **Devices.** Register a Knulli handheld, and Liner Notes sends games to it
+  over SSH with its art, adds them to the device's `gamelist.xml` without
+  touching your existing entries (after one backup), and asks EmulationStation
+  to reload. It scans what's on each device, so a game page tells you which
+  handheld has it. If the handheld is asleep, the send waits and goes through
+  when it's back.
+- **Discord.** Optional: a webhook message when a send finishes or fails.
+
+Matching uses names, years and the system. When it guesses wrong, **Which
+match?** shows the candidates from Wikidata and you pin the right one; pins
+are never overwritten.
+
+## Being a good guest on Wikimedia
+
+The history comes from [Wikidata](https://www.wikidata.org) and
+[English Wikipedia](https://en.wikipedia.org), which are run by a nonprofit on
+donations. Liner Notes follows the
+[Wikimedia API etiquette](https://www.mediawiki.org/wiki/API:Etiquette) and
+the [robot policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy):
+
+- **It won't run without a contact.** Every request carries a User-Agent
+  naming Liner Notes and the contact you set (an email address or a URL), so
+  Wikimedia can reach you instead of blocking you. Set it on the Settings page
+  or with `LINER_NOTES_CONTACT`.
+- **One request at a time**, at most one a second by default (never faster
+  than two a second). Wikimedia allows 200 a minute to identified clients;
+  Liner Notes uses under a third of that.
+- **It backs off.** A 429 or 5xx waits for `Retry-After` or an exponential
+  delay. Wikidata calls send `maxlag=5` and wait when the servers are behind.
+- **It asks for a system at a time, in bulk.** One SPARQL query lists every
+  game on a platform; credits come 50 items per call; article freshness is
+  checked 50 titles per call.
+- **It remembers.** Articles are stored with their revision id and only
+  fetched again when Wikipedia has a newer revision, checked at most every 30
+  days. A second sync of an unchanged library sends no requests for it.
+
+A first sync of a few thousand games takes an hour or two at the default pace.
+That's on purpose.
+
+[The Cutting Room Floor](https://tcrf.net) gets a link on every game page and
+is never fetched: it asks automated clients to stay away.
+
+If Liner Notes goes public in a bigger way, the plan is a shared history
+dataset that installs download, so new users don't each send their own
+thousands of requests. See [Roadmap](#roadmap).
+
+## Running it
+
+Python 3.11 or later, standard library only. `ssh` and `ssh-keygen` for
+devices.
+
+```sh
+git clone https://github.com/NathanielInman/liner-notes
+cd liner-notes
+LINER_NOTES_LIBRARY=/path/to/roms LINER_NOTES_CONTACT=you@example.org python3 -m linernotes
+```
+
+Open <http://localhost:8460>. The first scan starts on its own; press
+**Gather history** on the Settings page (or wait for the schedule) to start
+reading Wikimedia.
+
+The library is a folder of system folders, the layout Knulli, Batocera and
+RetroPie use:
+
+```
+roms/
+  gb/
+    gamelist.xml
+    Comet Garden (World).gb
+    images/Comet Garden (World)-image.png
+  pdp1/
+    Spacewar! (1962).zip
+```
+
+Liner Notes only reads the library. Games without a `gamelist.xml` entry are
+still listed, named from their file.
+
+From the command line:
+
+```sh
+python3 -m linernotes scan          # read the library and exit
+python3 -m linernotes sync gb nes   # gather history for some systems and exit
+python3 -m linernotes key           # print the SSH key to put on devices
+```
+
+There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml).
+
+### Settings
+
+| Variable | Default | |
+|---|---|---|
+| `LINER_NOTES_LIBRARY` | `./library` | library folder; several with `:` |
+| `LINER_NOTES_DATA` | `./data` | database and SSH key |
+| `LINER_NOTES_CONTACT` | | your email or URL for the Wikimedia User-Agent |
+| `LINER_NOTES_HOST` | `127.0.0.1` | address to listen on |
+| `LINER_NOTES_PORT` | `8460` | |
+| `LINER_NOTES_PASSWORD` | | ask for this password (HTTP Basic, any user name) |
+| `LINER_NOTES_DATS` | | folder of No-Intro DAT files |
+
+Or put them in `data/config.json`, where the environment still wins:
+
+```json
+{
+  "libraries": [{"name": "handhelds", "path": "/srv/roms"}, "/srv/more-roms"],
+  "contact": "you@example.org",
+  "host": "0.0.0.0",
+  "port": 8460,
+  "password": "change me",
+  "dats": "/srv/dats"
+}
+```
+
+The page's Settings hold the rest: request pace, rescan schedule, automatic
+history, and the Discord webhook.
+
+Liner Notes has no user accounts. Keep it on your own network, and set a
+password if anyone else is on it.
+
+## Knulli devices
+
+1. On the handheld: **System settings > Services**, turn on **SSH**, and note
+   its address from **Network settings**.
+2. In Liner Notes: **Devices > Add a device** with that address.
+3. Copy the key the page shows onto the device (Knulli's root password is
+   `linux` until you change it):
+
+   ```sh
+   ssh root@HANDHELD 'mkdir -p /userdata/system/.ssh && cat >> /userdata/system/.ssh/authorized_keys' < data/ssh/id_ed25519.pub
+   ```
+
+4. **Check** the device. Liner Notes remembers its host key the first time
+   and refuses to talk to it if the key changes.
+
+Games go to `/userdata/roms/<system>` with the same folder names Knulli uses
+(`mame` for arcade, `amiga500` for Amiga, and so on). A device can override a
+system's folder.
+
+SteamOS devices are on the roadmap.
+
+## Licences and credit
+
+The code is MIT. What Liner Notes downloads is not its own: Wikipedia text is
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and every
+article on a game page is signed with its title, revision and licence, linking
+to its history. Wikidata is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+Box art and screenshots are whatever your scraper saved; they stay in your
+library and are never copied into the database.
+
+The repository holds no ROMs and no game art. Tests use headers built in code,
+one Wikipedia article (Tennis for Two, with attribution in
+[tests/fixtures](tests/fixtures/README.md)) and Wikidata results for the
+PDP-1's games. The hero shows Spacewar! and Tennis for Two; Comet Garden,
+Lantern Moth and Orbit Relay are made up.
+
+## Roadmap
+
+- **Requests.** Ask for a game, let your download tools fetch it, get a
+  Discord message when it lands, then send it to a device.
+- **SteamOS devices.**
+- **A shared history dataset**, built with one well-behaved crawl and
+  published as a download, so a new install reads it instead of Wikimedia.
+- More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).
+
+## Development
+
+```sh
+make test    # unit tests, no network
+make check   # tests, byte-compile, and a syntax check of the page script
+make hero    # regenerate docs/assets/hero.svg
+```
+
+## License
+
+[MIT](LICENSE)
