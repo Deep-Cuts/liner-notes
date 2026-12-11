@@ -467,7 +467,9 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     devs ? h("span", {}, devs) : null,
     g.genre ? h("span", {}, g.genre) : null,
     g.players ? h("span", {}, `${g.players} player${g.players === "1" ? "" : "s"}`) : null);
-  const onChips = g.on_devices.map((d) => h("span", { class: "chip teal" }, svg(ICON.check), `On ${d.name}`));
+  const onChips = g.on_devices.length > 2
+    ? [h("span", { class: "chip teal", title: g.on_devices.map((d) => d.name).join(", ") }, svg(ICON.check), `On ${g.on_devices.length} devices`)]
+    : g.on_devices.map((d) => h("span", { class: "chip teal" }, svg(ICON.check), `On ${d.name}`));
   top.append(h("div", { class: "game-head" }, poster,
     h("div", {},
       h("a", { class: "chip", href: `#/system/${encodeURIComponent(g.system)}` }, g.system_name),
@@ -580,19 +582,29 @@ function sendMenu(g) {
     const on = new Set(g.on_devices.map((d) => d.id));
     open = h("div", { class: "dropdown" },
       g.devices.length ? h("div", { class: "h" }, "Send to") : null,
-      g.devices.map((d) => h("button", { onclick: async () => {
+      g.devices.map((d) => h("button", { "data-name": d.name, onclick: async () => {
         close();
         try { await api("/api/send", { key: g.key, device: d.id }); toast(`Sending to ${d.name}`); pollJobs(true); }
         catch (err) { toast(err.message); }
       } }, svg(on.has(d.id) ? ICON.check : ICON.send), d.name, on.has(d.id) ? h("span", { class: "faint" }, " (again)") : null)),
       g.on_devices.length ? h("div", { class: "h" }, "Remove from") : null,
-      g.on_devices.map((d) => h("button", { class: "danger", onclick: async () => {
+      g.on_devices.map((d) => h("button", { class: "danger", "data-name": d.name, onclick: async () => {
         close();
         if (!confirm(`Remove ${g.name} from ${d.name}? The file is deleted from the device.`)) return;
         try { await api("/api/remove", { key: g.key, device: d.id }); toast(`Removing from ${d.name}`); pollJobs(true); }
         catch (err) { toast(err.message); }
       } }, svg(ICON.trash), d.name)),
       h("a", { href: "#/devices" }, svg(ICON.scan), g.devices.length ? "Manage devices" : "Add a device first"));
+    if (g.devices.length > 8) {
+      const filter = h("input", { class: "text", type: "search", placeholder: "Filter devices", "aria-label": "Filter devices" });
+      filter.addEventListener("click", (e) => e.stopPropagation());
+      filter.addEventListener("input", () => {
+        const q = filter.value.trim().toLowerCase();
+        for (const b of open.querySelectorAll("button[data-name]")) b.hidden = !!q && !b.dataset.name.toLowerCase().includes(q);
+      });
+      open.prepend(filter);
+      setTimeout(() => filter.focus(), 0);
+    }
     wrap.append(open);
     btn.setAttribute("aria-expanded", "true");
     overlays.add(close);

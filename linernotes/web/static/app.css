@@ -370,3 +370,6 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .card.req.choose .badge.st { color: var(--accent); }
 .card.req .s.state { margin-top: -4px; }
 .state.queued { color: var(--faint); }
+.dropdown { max-height: min(70vh, 480px); overflow-y: auto; }
+.dropdown input.text { width: calc(100% - 12px); margin: 6px; }
+.dropdown [hidden] { display: none; }
