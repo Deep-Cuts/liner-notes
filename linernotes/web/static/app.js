@@ -1040,10 +1040,11 @@ route(/^\/devices$/, async () => {
   const wrap = h("div", {},
     h("h1", { class: "page-title" }, "Devices"),
     h("p", { class: "lede" }, "Knulli handhelds on your network. Liner Notes sees what is on each one and can send games to it, with box art, over SSH."));
-  const cards = h("div", { class: "devices" });
-  for (const d of list) cards.append(deviceCard(d));
-  cards.append(h("div", { class: "panel" }, h("h3", { style: "font:600 20px var(--serif);margin-bottom:12px" }, "Add a Knulli device"), deviceForm({}, key.key)));
-  wrap.append(cards);
+  // Devices down the wide column, the form to add one beside them.
+  wrap.append(h("div", { class: "devices" },
+    h("div", { class: "device-list" }, list.length ? list.map(deviceCard) :
+      h("div", { class: "panel" }, h("p", { class: "muted", style: "margin:0" }, "No devices yet. Set one up with the steps below, then add it with the form."))),
+    h("div", { class: "panel" }, h("h3", { style: "font:600 20px var(--serif);margin-bottom:12px" }, "Add a Knulli device"), deviceForm({}, key.key))));
   wrap.append(h("div", { class: "panel", style: "margin-top:22px" },
     h("h3", { style: "font:600 20px var(--serif);margin-bottom:14px" }, "Setting up a device"),
     h("ol", { class: "steps" },
@@ -1079,7 +1080,8 @@ function deviceCard(d) {
     h("div", { class: "row" }, h("h3", {}, d.name), h("span", { class: "spacer" }), status),
     h("p", { class: "muted", style: "margin:6px 0 12px" }, `${d.user}@${d.host}:${d.port} · ${d.roms_path}${d.has_password ? " · signs in with a password" : ""}`),
     st.free ? h("p", { class: "note" }, `${fmtBytes(st.free)} free · last seen ${ago(d.seen_at)}`) : null,
-    d.systems.length ? h("div", { class: "row", style: "margin:10px 0" }, d.systems.slice(0, 16).map((s) => h("span", { class: "chip", title: `${s.known} match the library` }, `${s.name} ${s.games}`))) :
+    d.systems.length ? h("ul", { class: "sys-counts", "aria-label": "Games on it by system" }, d.systems.map((s) =>
+      h("li", { title: `${s.known} of them match the library` }, h("span", {}, s.name), h("span", { class: "n" }, s.games.toLocaleString())))) :
       h("p", { class: "note" }, d.scanned_at ? "No games found on it." : "Not looked at yet."),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "btn small", onclick: act("/api/devices/probe", "Checking") }, "Check"),
