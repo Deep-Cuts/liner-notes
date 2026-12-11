@@ -85,6 +85,11 @@ class ClientTest(unittest.TestCase):
                 client.user_agent(bad)
         client.user_agent("https://example.org/about")
         client.user_agent("User:Comet Gardener")
+        self.assertIn("(User:Comet Gardener; ops@example.org)",
+                      client.user_agent("User:Comet Gardener;ops@example.org"))
+        for bad in ("User:A; nobody", "a@b.org; ; c@d.org", "a@b.org;b@c.org;c@d.org;d@e.org"):
+            with self.assertRaises(ValueError, msg=bad):
+                client.user_agent(bad)
 
     def test_gzip(self):
         import gzip

@@ -90,11 +90,16 @@ def user_agent(contact: str) -> str:
             "for one.")
     if any(c in contact for c in "\r\n()"):
         raise ValueError("The contact must be one line without parentheses.")
-    if not (re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", contact)
-            or re.fullmatch(r"https?://[^\s]+\.[^\s]+", contact)
-            or re.fullmatch(r"User:\S.{0,80}", contact)):
+    # One contact, or several joined by ";" ("User:Name; you@example.org").
+    parts = [c.strip() for c in contact.split(";")]
+    if len(parts) > 3 or not all(
+            re.fullmatch(r"[^@\s;]+@[^@\s;]+\.[^@\s;]+", c)
+            or re.fullmatch(r"https?://[^\s;]+\.[^\s;]+", c)
+            or re.fullmatch(r"User:[^\s;][^;]{0,80}", c) for c in parts):
         raise ValueError("The contact should be an email address, a full web address "
-                         "(https://...) or a wiki user page (User:Name), so Wikimedia can reach you.")
+                         "(https://...) or a wiki user page (User:Name), or up to three "
+                         "of them separated by ';', so Wikimedia can reach you.")
+    contact = "; ".join(parts)
     # The contact is the operator's: this program never adds an address or a
     # URL of its own, so each install is identified by whoever runs it.
     return (f"LinerNotes/{__version__} ({contact}) "
