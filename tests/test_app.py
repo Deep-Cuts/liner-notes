@@ -133,6 +133,64 @@ class AppTest(unittest.TestCase):
         self.assertNotIn(comets[0]["system_name"], comets[0]["also"])
         self.assertEqual([g["also"] for g in recent if g is not comets[0]], [[]] * (len(recent) - 1))
 
+    def test_game_page_says_what_has_been_read(self):
+        key = "lib/gb/Comet Garden (World).gb"
+        store = self.svc.store
+        g = self.svc.game(key)
+        self.assertEqual(g["history"], {"matched": False, "facts_fetched": False,
+                                        "article_fetched": False, "article_failed": False})
+        self.assertIsNone(g["match"]["enwiki"])
+        # Matched from the catalogue, credits not read yet: the catalogue knows the article.
+        store.run("INSERT INTO catalog(system, qid, label, enwiki) VALUES('gb', 'Q100', 'Comet Garden', 'Comet Garden')")
+        history.pin(store, key, "Q100")
+        g = self.svc.game(key)
+        self.assertTrue(g["history"]["matched"])
+        self.assertFalse(g["history"]["facts_fetched"])
+        self.assertEqual(g["match"]["enwiki"], "Comet Garden")
+        # Credits read, article not yet.
+        store.run("INSERT INTO items(qid, label, description, enwiki, facts, fetched_at) VALUES(?,?,?,?,?,?)",
+                  ("Q100", "Comet Garden", "2019 video game", "Comet Garden", "{}", time.time()))
+        g = self.svc.game(key)
+        self.assertTrue(g["history"]["facts_fetched"])
+        self.assertFalse(g["history"]["article_fetched"])
+        self.assertEqual(g["match"]["enwiki"], "Comet Garden")
+        history.record_failure(store, "article", "Comet Garden", RuntimeError("timeout"))
+        self.assertTrue(self.svc.game(key)["history"]["article_failed"])
+
+    def test_game_page_links_the_library(self):
+        store = self.svc.store
+        comet, orbit = "lib/gb/Comet Garden (World).gb", "lib/gb/Orbit, The (USA).gb"
+        # The same game on another system, by Wikidata item and by name.
+        now = time.time()
+        for k, system, name in [("lib/nes/Comet Garden.nes", "nes", "Comet Garden"),
+                                ("lib/gba/Comet Garden.gba", "gba", "Someone's Comet Garden"),
+                                ("lib/snes/Comet Garden 2.sfc", "snes", "Comet Garden 2")]:
+            store.run("""INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at)
+                         VALUES(?, 'lib', ?, ?, ?, ?, ?, ?, ?)""", (k, system, system, k, name, name.lower(), now, now))
+        history.pin(store, comet, "Q100")
+        history.pin(store, "lib/nes/Comet Garden.nes", "Q100")
+        history.pin(store, orbit, "Q200")
+        also = [a["key"] for a in self.svc.game(comet)["also"]]
+        self.assertEqual(sorted(also), ["lib/gba/Comet Garden.gba", "lib/nes/Comet Garden.nes"])
+        # Facts: a sequel in the library gets its key, a publisher named twice is listed once,
+        # and a release on this game's own system is marked.
+        facts = {"facts": {"P156": [{"id": "Q200"}], "P123": [{"id": "Q9"}, {"id": "Q9"}],
+                           "P577": [{"date": "2019", "platform": "Q186437"},
+                                    {"date": "2020", "platform": "Q172742"}]},
+                 "identifiers": {}}
+        store.run("INSERT INTO items(qid, label, description, enwiki, facts, fetched_at) VALUES(?,?,?,?,?,?)",
+                  ("Q100", "Comet Garden", "", None, json.dumps(facts), now))
+        g = self.svc.game(comet)
+        by = {f["prop"]: f["values"] for f in g["facts"]}
+        self.assertEqual(by["P156"][0]["key"], orbit)
+        self.assertEqual(len(by["P123"]), 1)
+        self.assertNotIn("key", by["P123"][0])
+        self.assertEqual([r["here"] for r in g["releases"]], [True, False])
+        self.assertEqual(g["releases"][0]["platform_qid"], "Q186437")
+        labels = [l["label"] for l in g["links"]]
+        self.assertIn("MobyGames (search)", labels)
+        self.assertNotIn("Spectrum Computing (search)", labels)
+
     def test_second_sync_asks_for_nothing_new(self):
         self.sync()
         fake, report = self.sync()

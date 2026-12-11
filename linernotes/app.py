@@ -379,6 +379,7 @@ class Service:
         facts: list[dict] = []
         links: list[dict] = []
         releases: list[dict] = []
+        sysdef = systems.get(g["system"])
         if m and m["qid"]:
             item = self.store.one("SELECT * FROM items WHERE qid=?", (m["qid"],))
         if item:
@@ -390,22 +391,33 @@ class Service:
                 if prop not in raw or prop == "P577":
                     continue
                 vals = []
+                seen = set()
                 for v in raw[prop]:
                     if "id" in v:
                         lab = names.get(v["id"], {})
-                        vals.append({"text": lab.get("label") or v["id"], "qid": v["id"],
-                                     "wiki": lab.get("enwiki")})
+                        val = {"text": lab.get("label") or v["id"], "qid": v["id"],
+                               "wiki": lab.get("enwiki")}
                     elif "text" in v:
-                        vals.append({"text": v["text"]})
+                        val = {"text": v["text"]}
+                    else:
+                        continue
+                    # One statement per release often names the same publisher again.
+                    if (val.get("qid"), val["text"]) not in seen:
+                        seen.add((val.get("qid"), val["text"]))
+                        vals.append(val)
                 if vals:
                     facts.append({"prop": prop, "label": wikidata.FACTS[prop], "values": vals,
                                   "group": "people" if prop in PEOPLE else
                                   "companies" if prop in COMPANIES else "work"})
+            here = set(sysdef.platforms) if sysdef else set()
             for v in raw.get("P577", []):
                 if v.get("date"):
                     places = [names.get(p, {}).get("label") or p for p in v.get("places", [])]
                     plat = names.get(v.get("platform"), {}).get("label") if v.get("platform") else None
-                    releases.append({"date": v["date"], "places": places, "platform": plat})
+                    releases.append({"date": v["date"], "places": places, "platform": plat,
+                                     "platform_qid": v.get("platform"),
+                                     "here": bool(v.get("platform")) and v.get("platform") in here})
+            self._local_values(facts, key, g["system"])
             releases.sort(key=lambda r: r["date"])
             links.append({"label": "Wikidata", "url": f"https://www.wikidata.org/wiki/{m['qid']}"})
             for prop, (label, fmt) in wikidata.IDENTIFIERS.items():
@@ -415,9 +427,16 @@ class Service:
                 article = self.store.one("SELECT * FROM articles WHERE title=?", (item["enwiki"],))
         if article:
             links.insert(0, {"label": "Wikipedia", "url": wikipedia.page_url(article["title"])})
-        tcrf_title = (item or {}).get("label") or g["name"]
+        title = (item or {}).get("label") or g["name"]
+        quoted = urllib.request.quote(title)
+        if not any(l["label"] == "MobyGames" for l in links):
+            links.append({"label": "MobyGames (search)", "url": "https://www.mobygames.com/search/?q=" + quoted})
+        if g["system"] == "zxspectrum":
+            links.append({"label": "Spectrum Computing (search)",
+                          "url": "https://spectrumcomputing.co.uk/list?title=" + quoted})
+            links.append({"label": "ZXInfo (search)", "url": "https://zxinfo.dk/search/" + quoted})
         links.append({"label": "The Cutting Room Floor (search)",
-                      "url": "https://tcrf.net/index.php?search=" + urllib.request.quote(tcrf_title)})
+                      "url": "https://tcrf.net/index.php?search=" + quoted})
         cands = json.loads(m["candidates"]) if m and m["candidates"] else []
         on = self.store.all(
             """SELECT d.id, d.name, f.path FROM device_files f JOIN devices d ON d.id=f.device_id
@@ -451,7 +470,6 @@ class Service:
                             WHERE i.enwiki IN ({qmarks}) GROUP BY i.enwiki""", list(titles)):
                     if r["key"] != key:
                         local[r["enwiki"]] = r["key"]
-        sysdef = systems.get(g["system"])
         devices_ = [{"id": d["id"], "name": d["name"]} for d in self.store.all(
             "SELECT id, name FROM devices ORDER BY name")]
         return {
@@ -464,12 +482,82 @@ class Service:
             "match": {"qid": m["qid"] if m else None, "method": m["method"] if m else None,
                       "score": m["score"] if m else None, "candidates": cands,
                       "label": item["label"] if item else None,
-                      "description": item["description"] if item else None},
+                      "description": item["description"] if item else None,
+                      "enwiki": self._enwiki(g["system"], m, item, cands)},
+            "history": self._history_state(m, item, article),
+            "also": self._also(g, m["qid"] if m else None),
             "facts": facts, "releases": releases, "article": art, "links": links,
             "local_links": local, "on_devices": on, "transfers": transfers,
             "devices": devices_, "has_header": bool(sysdef and sysdef.header),
             "contact": bool(self.contact()),
         }
+
+    def _enwiki(self, system: str, m: dict | None, item: dict | None, cands: list[dict]) -> str | None:
+        """The English Wikipedia title of the matched item, from whatever has been read so far."""
+        if not m or not m["qid"]:
+            return None
+        if item and item.get("fetched_at") and item.get("label") is not None:
+            return item["enwiki"]  # the item itself, once read, is the last word
+        row = self.store.one("SELECT enwiki FROM catalog WHERE system=? AND qid=?", (system, m["qid"]))
+        if row and row["enwiki"]:
+            return row["enwiki"]
+        return next((c.get("enwiki") for c in cands if c.get("qid") == m["qid"] and c.get("enwiki")), None)
+
+    def _history_state(self, m: dict | None, item: dict | None, article: dict | None) -> dict:
+        """What has been read for this game so far, so the page never claims more or less."""
+        enwiki = item["enwiki"] if item else None
+        return {
+            "matched": bool(m and m["qid"]),
+            "facts_fetched": bool(item),
+            "article_fetched": bool(article),
+            "article_failed": bool(enwiki and not article and
+                                   history.failed_recently(self.store, "article", enwiki)),
+        }
+
+    def _local_values(self, facts: list[dict], key: str, system: str) -> None:
+        """Give fact values that are games in this library (a sequel, a source) the key of one."""
+        qids = {v["qid"] for f in facts for v in f["values"] if v.get("qid")}
+        if not qids:
+            return
+        q = ",".join("?" * len(qids))
+        found: dict[str, str] = {}
+        rows = self.store.all(
+            f"""SELECT m.qid, g.key, g.system FROM matches m JOIN games g ON g.key=m.key
+                WHERE g.hidden=0 AND g.key != ? AND m.qid IN ({q})
+                ORDER BY g.system != ?, g.sort_name, g.key""", [key, *qids, system])
+        for r in rows:
+            found.setdefault(r["qid"], r["key"])
+        for f in facts:
+            for v in f["values"]:
+                if v.get("qid") in found:
+                    v["key"] = found[v["qid"]]
+
+    def _also(self, g: dict, qid: str | None, limit: int = 24) -> list[dict]:
+        """The same game elsewhere in the library: the same Wikidata item, or the same name."""
+        from . import match
+        rows = []
+        if qid:
+            rows += self.store.all(
+                """SELECT g.key, g.name, g.system, g.year, g.cover FROM matches m JOIN games g ON g.key=m.key
+                   WHERE m.qid=? AND g.key != ? AND g.hidden=0""", (qid, g["key"]))
+        name = match.POSSESSIVE_RE.sub("", g["name"])
+        want = match.key(name)
+        words = sorted(match.tokens(name), key=len, reverse=True)
+        if want and words and len(words[0]) >= 3:
+            for r in self.store.all(
+                    """SELECT key, name, system, year, cover FROM games
+                       WHERE hidden=0 AND key != ? AND name LIKE ?""", (g["key"], f"%{words[0]}%")):
+                if match.key(match.POSSESSIVE_RE.sub("", r["name"])) == want:
+                    rows.append(r)
+        out, seen = [], set()
+        for r in sorted(rows, key=lambda r: (systems.display(r["system"]), r["key"])):
+            if r["key"] in seen:
+                continue
+            seen.add(r["key"])
+            out.append({"key": r["key"], "name": r["name"], "system": r["system"],
+                        "system_name": systems.display(r["system"]), "year": r["year"],
+                        "cover": bool(r["cover"])})
+        return out[:limit]
 
     def _labels(self, raw: dict) -> list[dict]:
         ids = set()
