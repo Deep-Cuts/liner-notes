@@ -3,7 +3,7 @@ FROM python:3.13-slim
 # e.g. --build-arg UID=568 on TrueNAS, so filed games and sends work.
 ARG UID=1000
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-client \
+ && apt-get install -y --no-install-recommends openssh-client tini \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid "$UID" --create-home liner
 WORKDIR /app
@@ -17,4 +17,7 @@ ENV LINER_NOTES_DATA=/data \
 EXPOSE 8460
 VOLUME ["/data"]
 HEALTHCHECK --interval=60s --timeout=5s CMD python3 -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('LINER_NOTES_PORT', '8460'))"
+# tini reaps the shared ssh connections once they close; Python as process 1
+# would leave them behind as zombies.
+ENTRYPOINT ["tini", "--"]
 CMD ["python3", "-m", "linernotes"]

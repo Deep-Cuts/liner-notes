@@ -126,6 +126,24 @@ class DeviceTest(unittest.TestCase):
             k.probe(DEVICE)
         self.assertNotIsInstance(e.exception, devices.Offline)
 
+    def test_commands_share_one_connection(self):
+        # Five connections in two minutes trip common router intrusion rules.
+        sp = FakeSP([Result(0, b"Knulli\n@@knulli\n@@")])
+        k = devices.Knulli(self.keys, sp)
+        k.probe(DEVICE)
+        args = sp.calls[0][0]
+        self.assertIn("ControlMaster=auto", args)
+        self.assertIn(f"ControlPersist={devices.SHARE_SECONDS}", args)
+        self.assertTrue((self.root / "data" / "ssh" / "cm").is_dir())
+        k.disconnect(DEVICE)
+        self.assertEqual(sp.calls[-1][0][-8:-5], ["-O", "exit", "-l"])
+        # A data folder too deep for a socket path just doesn't share.
+        deep = FakeKeys(self.root / ("d" * 90))
+        self.assertIsNone(deep.control_path())
+        sp = FakeSP([Result(0, b"Knulli\n@@knulli\n@@")])
+        devices.Knulli(deep, sp).probe(DEVICE)
+        self.assertFalse(any("ControlMaster" in a for a in sp.calls[0][0]))
+
     def test_password_for_cards_that_refuse_keys(self):
         keys = devices.Keys(self.root / "data")
         sp = FakeSP([Result(0, b"Knulli\n@@knulli\n@@/dev/x 1 1 1024 1% /userdata")])

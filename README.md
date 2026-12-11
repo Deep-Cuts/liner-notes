@@ -270,6 +270,14 @@ its root password instead. Liner Notes keeps it in its database, beside its
 own key, and hands it to ssh through a helper so it never shows on a command
 line. The page never gets it back.
 
+All the commands of a send (and a check or a scan right after it) share one
+SSH connection, held open for five minutes. Routers with intrusion prevention
+(UniFi, pfSense and OPNsense run the same Emerging Threats rules) block a
+computer that opens about five SSH connections in two minutes, which a send
+used to do on its own. The Docker image runs under `tini` so those
+connections are cleaned up once they close. Without Docker, any normal service
+manager does this already.
+
 Games go to `/userdata/roms/<system>` with the same folder names Knulli uses
 (`mame` for arcade, `amiga500` for Amiga, and so on). A device can override a
 system's folder.

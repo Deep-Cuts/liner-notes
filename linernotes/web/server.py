@@ -316,6 +316,7 @@ class Handler(BaseHTTPRequestHandler):
             d = s.store.one("SELECT host, port FROM devices WHERE id=?", (int(b["id"]),))
             if not d:
                 raise KeyError(b["id"])
+            s.knulli.disconnect(s._device(int(b["id"])))
             s.keys.forget(d["host"], d["port"])
             return self._json({"ok": True})
         if path == "/api/send":

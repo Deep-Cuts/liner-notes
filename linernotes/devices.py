@@ -33,6 +33,11 @@ from pathlib import Path, PurePosixPath
 from . import library, systems
 
 CONNECT_TIMEOUT = 8
+# One send is several ssh commands (look, copy, edit the games list, reload).
+# They share one connection, kept open this long after the last use: routers
+# running the common intrusion rules ("ET SCAN Potential SSH Scan") block a
+# computer that opens about five SSH connections in two minutes.
+SHARE_SECONDS = 300
 
 
 class DeviceError(RuntimeError):
@@ -133,6 +138,17 @@ class Keys:
                 os.chmod(path, 0o700)
         return path
 
+    def control_path(self) -> str | None:
+        """Where shared connections keep their sockets, or None when the
+        data folder's path is too long for a Unix socket."""
+        d = self.dir / "cm"
+        if len(str(d)) + 42 > 104:
+            return None
+        if not d.is_dir():
+            d.mkdir(parents=True, exist_ok=True)
+            os.chmod(d, 0o700)
+        return str(d / "%C")
+
     def forget(self, host: str, port: int) -> None:
         """Drop a device's remembered host key (after it was reinstalled)."""
         if self.known.exists():
@@ -159,14 +175,39 @@ class Knulli:
         auth = (["-o", "BatchMode=no", "-o", "PreferredAuthentications=publickey,password",
                  "-o", "NumberOfPasswordPrompts=1"] if device.get("password")
                 else ["-o", "BatchMode=yes"])
+        share = self._share()
         return ["ssh", "-F", "/dev/null", "-i", str(self.keys.key), "-o", "IdentitiesOnly=yes",
-                *auth, "-o", "StrictHostKeyChecking=accept-new",
+                *auth, *share, "-o", "StrictHostKeyChecking=accept-new",
                 "-o", f'UserKnownHostsFile="{self.keys.known}"',  # quoted: the path may hold spaces
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PermitLocalCommand=no",
                 "-o", f"ConnectTimeout={CONNECT_TIMEOUT}", "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR",
                 "-l", user, "-p", str(port), "--", host]
+
+    def _share(self) -> list[str]:
+        path = self.keys.control_path()
+        if not path:
+            return []
+        return ["-o", "ControlMaster=auto", "-o", f'ControlPath="{path}"',
+                "-o", f"ControlPersist={SHARE_SECONDS}"]
+
+    def disconnect(self, device: dict) -> None:
+        """Close a device's shared connection, if one is open: after its
+        address, password or host key changed, the next command starts afresh."""
+        path = self.keys.control_path()
+        try:
+            host, user, port = check_target(device)
+        except DeviceError:
+            return
+        if not path:
+            return
+        try:
+            self._sp.run(["ssh", "-F", "/dev/null", "-o", f'ControlPath="{path}"', "-O", "exit",
+                          "-l", user, "-p", str(port), "--", host],
+                         capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def ssh_env(self, device: dict) -> dict:
         """Extra keyword arguments for starting ssh: the environment that

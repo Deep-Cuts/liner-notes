@@ -494,6 +494,9 @@ class Service:
         self.knulli.ssh_args(probe)
         self.knulli.roms(probe)
         if device_id:
+            old = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
+            if old:
+                self.knulli.disconnect(old)
             self.store.run("UPDATE devices SET name=?, host=?, port=?, user=?, roms_path=?, folders=? "
                            "WHERE id=?", (name, host, port, user, roms, json.dumps(folders), device_id))
             if body.get("forget_password"):
@@ -508,6 +511,9 @@ class Service:
         return {"id": device_id}
 
     def delete_device(self, device_id: int) -> None:
+        old = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
+        if old:
+            self.knulli.disconnect(old)
         self.store.run("DELETE FROM device_files WHERE device_id=?", (device_id,))
         self.store.run("DELETE FROM transfers WHERE device_id=?", (device_id,))
         self.store.run("DELETE FROM devices WHERE id=?", (device_id,))
