@@ -1,0 +1,315 @@
+import io
+import json
+import os
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.parse
+from pathlib import Path
+
+from linernotes import downloads, history, library
+from linernotes.app import Service
+from linernotes.config import Config, Library
+from test_app import FakeWiki
+from test_library import make_library
+
+
+def result(title, size=40_000, cats=(1000,), protocol="usenet", indexer="Example"):
+    return {"title": title, "size": size, "protocol": protocol, "indexer": indexer,
+            "categories": [{"id": c} for c in cats], "age": 3, "grabs": 1, "guid": title,
+            "downloadUrl": f"http://prowlarr.lan/1/download?apikey=SECRET&t={title}"}
+
+
+class Answer(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.close()
+
+
+class Opener:
+    """Stands in for urlopen: records each request and answers from `fn`."""
+
+    def __init__(self, fn):
+        self.fn, self.seen = fn, []
+
+    def __call__(self, req, timeout=None):
+        self.seen.append(req)
+        return Answer(json.dumps(self.fn(req)).encode())
+
+
+class RankTest(unittest.TestCase):
+    def test_single_games_for_the_system_come_first(self):
+        found = downloads.rank([
+            result("Comet Garden OST FLAC", cats=(3000,)),
+            result("Comet.Garden.2019.1080p.WEB", cats=(2000, 5000)),
+            result("Comet Garden Collection Every Game Boy Game", size=900 << 20),
+            result("Comet Garden Deluxe PC", cats=(4000,)),
+            result("Game Boy - Comet Garden (World)"),
+            result("Comet Garden", protocol="torrent"),
+            result("Lantern Moth (World)"),
+        ], "Comet Garden", "gb")
+        titles = [r["title"] for r in found]
+        self.assertEqual(titles[0], "Game Boy - Comet Garden (World)")
+        self.assertNotIn("Comet Garden OST FLAC", titles)
+        self.assertNotIn("Comet.Garden.2019.1080p.WEB", titles)
+        self.assertNotIn("Lantern Moth (World)", titles)
+        self.assertEqual(len(titles), 3)
+        pack = next(r for r in found if "Collection" in r["title"])
+        self.assertTrue(any("collection" in w for w in pack["warnings"]))
+        self.assertTrue(all(r["_url"].startswith("http://prowlarr.lan/") for r in found))
+
+    def test_sequel_numbers_are_flagged(self):
+        found = downloads.rank([result("Game Boy - Iron Owl 2 (USA)")], "Iron Owl 3", "gb")
+        self.assertTrue(found[0]["warnings"])
+
+
+class ClientTest(unittest.TestCase):
+    def test_prowlarr_sends_the_key_as_a_header(self):
+        op = Opener(lambda req: [result("Game Boy - Comet Garden")])
+        p = downloads.Prowlarr("http://prowlarr.lan:9696/", "KEY", opener=op)
+        self.assertEqual(len(p.search("Comet Garden")), 1)
+        req = op.seen[0]
+        self.assertEqual(req.get_header("X-api-key"), "KEY")
+        self.assertNotIn("KEY", req.full_url)
+
+    def test_errors_never_carry_the_address(self):
+        def boom(req, timeout=None):
+            raise urllib.error.URLError("connection refused")
+        s = downloads.Sabnzbd("http://sab.lan:8080", "SABKEY", opener=boom)
+        with self.assertRaises(downloads.DownloadError) as e:
+            s.add("http://x/nzb", "Comet Garden")
+        self.assertNotIn("SABKEY", str(e.exception))
+        with self.assertRaises(ValueError):
+            downloads.Sabnzbd("file:///etc", "k")
+
+    def test_sabnzbd_add_and_status(self):
+        def answer(req):
+            q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(req.full_url).query))
+            if q["mode"] == "addurl":
+                self.assertEqual(q["cat"], "liner-notes")
+                return {"status": True, "nzo_ids": ["SABnzbd_nzo_1"]}
+            if q["mode"] == "queue":
+                return {"queue": {"slots": [{"nzo_id": "SABnzbd_nzo_1", "status": "Downloading",
+                                             "percentage": "42", "timeleft": "0:01:00"}]}}
+            return {"history": {"slots": [{"nzo_id": "SABnzbd_nzo_2", "status": "Completed",
+                                           "storage": "/dl/x"}]}}
+        s = downloads.Sabnzbd("http://sab.lan:8080", "K", opener=Opener(answer))
+        self.assertEqual(s.add("http://x/nzb", "Comet"), "SABnzbd_nzo_1")
+        jobs = s.jobs(["SABnzbd_nzo_1", "SABnzbd_nzo_2"])
+        self.assertEqual(jobs["SABnzbd_nzo_1"]["percentage"], 42.0)
+        self.assertEqual(jobs["SABnzbd_nzo_2"]["storage"], "/dl/x")
+
+
+class FilingTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.dl = self.root / "downloads"
+        self.dl.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_only_downloads_inside_the_folder(self):
+        (self.dl / "job").mkdir()
+        self.assertEqual(downloads.local_folder("/sab/complete/job", self.dl, "/sab/complete"),
+                         (self.dl / "job").resolve())
+        self.assertEqual(downloads.local_folder(str(self.dl / "job"), self.dl), (self.dl / "job").resolve())
+        for bad in ("/etc", "/sab/complete/../../etc", "/sab/complete", str(self.dl), ""):
+            self.assertIsNone(downloads.local_folder(bad, self.dl, "/sab/complete"), bad)
+        os.symlink("/etc", self.dl / "sneaky")
+        self.assertIsNone(downloads.local_folder(str(self.dl / "sneaky"), self.dl))
+
+    def test_only_game_files_are_taken(self):
+        job = self.dl / "job"
+        (job / "extras").mkdir(parents=True)
+        for n in ("Comet Garden (World).gb", "setup.exe", "readme.nfo", "job.par2", "job.r00",
+                  "job.rar", "sample-comet.gb", "extras/Lantern Moth.gb", "Comet.sfv"):
+            (job / n).write_bytes(b"x")
+        os.symlink("/etc/hostname", job / "link.gb")
+        self.assertEqual(downloads.game_files(job), ["Comet Garden (World).gb", "extras/Lantern Moth.gb"])
+
+    def test_a_cue_sheet_brings_its_tracks(self):
+        job = self.dl / "job"
+        job.mkdir()
+        (job / "Iron Owl.cue").write_text('FILE "Iron Owl 01.bin" BINARY\nFILE "Iron Owl 02.wav" WAVE\n')
+        (job / "Iron Owl 01.bin").write_bytes(b"1")
+        (job / "Iron Owl 02.wav").write_bytes(b"2")
+        self.assertEqual(downloads.game_files(job), ["Iron Owl.cue"])
+        dest = self.root / "lib" / "segacd"
+        self.assertEqual(downloads.file_into(job, "Iron Owl.cue", dest, stem="Ignored For Cue"), "Iron Owl.cue")
+        self.assertEqual(sorted(p.name for p in dest.iterdir()),
+                         ["Iron Owl 01.bin", "Iron Owl 02.wav", "Iron Owl.cue"])
+
+    def test_filing_never_overwrites_and_takes_the_dat_name(self):
+        job = self.dl / "job"
+        job.mkdir()
+        (job / "comet.GB").write_bytes(b"new")
+        dest = self.root / "lib" / "gb"
+        dest.mkdir(parents=True)
+        self.assertEqual(downloads.file_into(job, "comet.GB", dest, stem="Comet Garden (World)"),
+                         "Comet Garden (World).gb")
+        with self.assertRaises(FileExistsError):
+            downloads.file_into(job, "comet.GB", dest, stem="Comet Garden (World)")
+        self.assertEqual(downloads.safe_stem('A/B: "C"?'), "A-B- -C--")
+        self.assertEqual(sorted(os.listdir(dest)), ["Comet Garden (World).gb"])
+
+    def test_pick(self):
+        one = [{"path": "x.gb", "dat": None}]
+        self.assertEqual(downloads.pick(one, "Anything"), "x.gb")
+        two = [{"path": "Comet Garden (World).gb", "dat": None}, {"path": "Lantern Moth (USA).gb", "dat": None}]
+        self.assertEqual(downloads.pick(two, "Comet Garden"), "Comet Garden (World).gb")
+        self.assertIsNone(downloads.pick(two, "Orbit Relay"))
+
+
+class FakeProwlarr:
+    def __init__(self, results):
+        self.results = results
+
+    def search(self, query):
+        return self.results
+
+
+class FakeSab:
+    def __init__(self):
+        self.added, self.deleted, self.state = [], [], {}
+
+    def add(self, url, name):
+        self.added.append((url, name))
+        return f"nzo{len(self.added)}"
+
+    def jobs(self, ids):
+        return {i: self.state[i] for i in ids if i in self.state}
+
+    def delete(self, nzo):
+        self.deleted.append(nzo)
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        make_library(root / "lib")
+        self.dl = root / "downloads"
+        self.dl.mkdir()
+        self.cfg = Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0,
+                          prowlarr="http://p.lan", prowlarr_key="PROWLARR-SECRET",
+                          sabnzbd="http://s.lan", sabnzbd_key="SAB-SECRET", downloads=self.dl, sab_downloads="/sab/complete")
+        self.sab = FakeSab()
+        self.svc = Service(self.cfg, prowlarr=FakeProwlarr([result("Game Boy - Lantern Moth (World)")]),
+                           sabnzbd=self.sab)
+        library.save(self.svc.store, "lib", root / "lib")
+        self.lib = root / "lib"
+
+    def tearDown(self):
+        for _ in range(250):  # let background jobs finish before their files go
+            if not any(j["state"] in ("queued", "running") for j in self.svc.jobs.list()):
+                break
+            time.sleep(0.02)
+        self.tmp.cleanup()
+
+    def wait(self, rid, states):
+        for _ in range(200):
+            r = self.svc.store.one("SELECT * FROM requests WHERE id=?", (rid,))
+            if r["state"] in states:
+                return r
+            time.sleep(0.02)
+        self.fail(f"request stayed {r['state']}: {r['detail']}")
+
+    def ask(self, title="Lantern Moth"):
+        found = self.svc.find_releases("gb", title)
+        self.assertNotIn("_url", json.dumps(found))
+        self.assertNotIn("SECRET", json.dumps(found))
+        return self.svc.request({"token": found[0]["token"], "title": title, "qid": "Q300"})["id"]
+
+    def test_request_download_and_file(self):
+        rid = self.ask()
+        self.assertIn("SECRET", self.sab.added[0][0])  # the link goes to SABnzbd, not the page
+        with self.assertRaises(ValueError):
+            self.ask()  # already on its way
+        self.sab.state["nzo1"] = {"where": "queue", "status": "Downloading", "percentage": 50.0,
+                                  "timeleft": "0:00:10"}
+        self.svc.poll_requests()
+        self.assertEqual(self.svc.store.one("SELECT progress FROM requests WHERE id=?", (rid,))["progress"], 50)
+        job = self.dl / "Lantern Moth (Game Boy)"
+        job.mkdir()
+        (job / "lantern.gb").write_bytes(b"\0" * 32768)
+        (job / "lantern.nfo").write_text("hi")
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
+                                  "storage": "/sab/complete/Lantern Moth (Game Boy)"}
+        self.svc.poll_requests()
+        r = self.wait(rid, ("done", "failed"))
+        self.assertEqual(r["state"], "done", r["detail"])
+        self.assertEqual(r["game_key"], "lib/gb/lantern.gb")
+        self.assertTrue((self.lib / "gb" / "lantern.gb").is_file())
+        self.assertFalse(job.exists())  # the finished download is cleared away
+        m = self.svc.store.one("SELECT qid, method FROM matches WHERE key='lib/gb/lantern.gb'")
+        self.assertEqual((m["qid"], m["method"]), ("Q300", "pinned"))
+        # Done ones clear from the list.
+        self.svc.cancel_request(rid)
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM requests WHERE id=?", (rid,)))
+
+    def test_several_games_wait_for_a_pick(self):
+        rid = self.ask()
+        job = self.dl / "pack"
+        job.mkdir()
+        (job / "Orbit Relay (USA).gb").write_bytes(b"1")
+        (job / "Tin Knight (USA).gb").write_bytes(b"2")
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed", "storage": "/sab/complete/pack"}
+        self.svc.poll_requests()
+        r = self.wait(rid, ("choose", "failed"))
+        self.assertEqual(r["state"], "choose", r["detail"])
+        with self.assertRaises(ValueError):
+            self.svc.choose_file(rid, "../../etc/passwd")
+        self.svc.choose_file(rid, "Tin Knight (USA).gb")
+        r = self.wait(rid, ("done", "failed"))
+        self.assertEqual(r["state"], "done", r["detail"])
+        self.assertTrue((self.lib / "gb" / "Tin Knight (USA).gb").is_file())
+        self.assertFalse((self.lib / "gb" / "Orbit Relay (USA).gb").exists())
+
+    def test_a_download_outside_the_folder_is_refused(self):
+        rid = self.ask()
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed", "storage": "/etc"}
+        self.svc.poll_requests()
+        r = self.wait(rid, ("done", "failed"))
+        self.assertEqual(r["state"], "failed")
+        self.assertIn("downloads folder", r["detail"])
+
+    def test_failed_and_cancelled(self):
+        rid = self.ask()
+        self.sab.state["nzo1"] = {"where": "history", "status": "Failed", "fail": "Out of retention"}
+        self.svc.poll_requests()
+        self.assertEqual(self.svc.store.one("SELECT detail FROM requests WHERE id=?", (rid,))["detail"],
+                         "SABnzbd: Out of retention")
+        rid = self.ask("Lantern Moth")
+        self.svc.cancel_request(rid)
+        self.assertEqual(self.sab.deleted, ["nzo2"])
+        self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"], "cancelled")
+
+    def test_expired_tokens_and_folder_systems(self):
+        with self.assertRaises(ValueError):
+            self.svc.request({"token": "made-up"})
+        with self.assertRaises(ValueError):
+            self.svc.find_releases("dos", "Cave Crawler")
+
+    def test_missing_lists_what_the_library_lacks(self):
+        history.sync(self.svc.store, FakeWiki(), ["gb"])
+        self.assertEqual(self.svc.missing("gb")["total"], 0)  # both catalog games are here
+        history.pin(self.svc.store, "lib/gb/Orbit, The (USA).gb", None)
+        d = self.svc.missing("gb")
+        self.assertEqual([g["label"] for g in d["games"]], ["The Orbit"])
+        self.assertTrue(d["catalog"])
+
+    def test_off_without_settings(self):
+        svc = Service(Config(data=self.cfg.data, libraries=self.cfg.libraries, port=0))
+        self.assertFalse(svc.settings()["requests"]["on"])
+        with self.assertRaises(ValueError):
+            svc.find_releases("gb", "Lantern Moth")
+        self.assertNotIn("SECRET", json.dumps(self.svc.settings()))
+
+
+if __name__ == "__main__":
+    unittest.main()

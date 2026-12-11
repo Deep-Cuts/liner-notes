@@ -335,6 +335,7 @@ function browse({ title, sub, system = "", q = "", params }) {
   return h("div", {},
     h("h1", { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
+    system && requestsOn ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
     h("div", { class: "filters" }, system ? search : null, decade, sort,
       h("label", { class: "toggle" }, notes, "Only games with liner notes"), h("span", { class: "spacer" }), count),
     grid, more);
@@ -645,6 +646,151 @@ async function picker(g) {
   load("");
 }
 
+// -- requests ---------------------------------------------------------------------------------------
+// Off unless the server has Prowlarr and SABnzbd set up; the page asks once.
+let requestsOn = false;
+
+route(/^\/requests$/, async () => {
+  if (!requestsOn) return requestsOff();
+  const [list, syslist, devices] = await Promise.all([api("/api/requests"), api("/api/requests/systems"), api("/api/devices")]);
+  const sys = h("select", { name: "system", "aria-label": "System" },
+    h("option", { value: "" }, "Pick a system"),
+    syslist.map((s) => h("option", { value: s.id }, s.name)));
+  const title = h("input", { class: "text", name: "title", placeholder: "The game's name", "aria-label": "The game's name", autocomplete: "off" });
+  const form = h("form", { class: "request-form", onsubmit: (e) => {
+    e.preventDefault();
+    if (!sys.value) return toast("Pick a system first");
+    if (title.value.trim().length < 2) return toast("Type the game's name");
+    findRelease({ system: sys.value, title: title.value.trim(), devices });
+  } },
+    h("label", { class: "field" }, "System", sys),
+    h("label", { class: "field" }, "Game", title),
+    h("button", { class: "btn primary" }, "Find it"));
+  form.addEventListener("input", () => { form.dataset.dirty = "1"; });
+  const live = list.some((r) => ["downloading", "importing"].includes(r.state));
+  if (live) setTimeout(() => { if (location.hash === "#/requests") refresh(); }, 4000);
+  return h("div", {},
+    h("h1", { class: "page-title" }, "Requests"),
+    h("p", { class: "lede" }, "Ask for a game you don't have. Liner Notes looks for it with your Prowlarr, fetches it with your SABnzbd, checks it against the No-Intro DATs and files it in the library, then sends it on to a device if you like."),
+    h("div", { class: "panel" }, form,
+      h("p", { class: "note", style: "margin-top:10px" }, "Or open a system and choose ", h("b", {}, "Games you don't have"), " to pick from everything Wikidata lists for it.")),
+    h("div", { class: "panel", style: "margin-top:22px" },
+      h("h3", { style: "font:600 20px var(--serif);margin-bottom:10px" }, "On the way and done"),
+      list.length ? h("table", { class: "list" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, ""))),
+        h("tbody", {}, list.map(requestRow))) :
+        h("p", { class: "muted" }, "Nothing requested yet.")));
+});
+
+function requestRow(r) {
+  const act = (label, cls, fn) => h("button", { class: `btn small ${cls}`, onclick: async () => {
+    try { if (await fn() !== false) render({ quiet: true }); } catch (e) { toast(e.message); }
+  } }, label);
+  const finished = ["done", "failed", "cancelled"].includes(r.state);
+  return h("tr", {},
+    h("td", {},
+      r.game_key ? h("a", { href: gameHref(r.game_key) }, r.game || r.title) : h("b", {}, r.title),
+      h("div", { class: "note" }, [r.system_name, r.device ? `then to ${r.device}` : ""].filter(Boolean).join(" · ")),
+      r.release ? h("div", { class: "note" }, `${r.release}${r.size ? " · " + fmtBytes(r.size) : ""}${r.indexer ? " · " + r.indexer : ""}`) : null),
+    h("td", {},
+      h("span", { class: `state ${r.state}` }, r.state === "choose" ? "pick a file" : r.state),
+      r.detail ? h("div", { class: "note" }, r.detail) : null,
+      r.state === "downloading" ? h("div", { class: "progress", role: "progressbar", "aria-valuenow": Math.round(r.progress), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
+        h("i", { style: `width:${Math.max(2, Math.min(100, r.progress))}%` })) : null,
+      r.state === "choose" ? h("div", { style: "margin-top:8px" }, r.files.map((f) => h("div", { class: "cand" },
+        h("div", { class: "grow" }, h("b", {}, f.dat || f.path), h("div", { class: "note" }, [f.dat ? f.path : "", fmtBytes(f.size), f.dat ? "verified dump" : ""].filter(Boolean).join(" · "))),
+        h("button", { class: "btn small", onclick: async () => {
+          try { await api("/api/requests/choose", { id: r.id, path: f.path }); toast("Filing it"); pollJobs(true); setTimeout(refresh, 2000); }
+          catch (e) { toast(e.message); }
+        } }, "Take this")))) : null,
+      h("div", { class: "note" }, ago(r.updated_at))),
+    h("td", {}, finished ? act("Clear", "ghost", () => api("/api/requests/cancel", { id: r.id }))
+      : r.state === "importing" ? null
+      : act("Cancel", "ghost", async () => {
+        if (!confirm(`Stop fetching ${r.title}? What was downloaded is deleted.`)) return false;
+        await api("/api/requests/cancel", { id: r.id });
+      })));
+}
+
+function requestsOff() {
+  return h("div", { class: "empty" }, h("h2", {}, "Requests are off"),
+    h("p", {}, "They need your own Prowlarr and SABnzbd. The README's Requests section says how to set them up."));
+}
+
+route(/^\/system\/([^/]+)\/missing$/, async ([id]) => {
+  if (!requestsOn) return requestsOff();
+  const devices = await api("/api/devices");
+  const list = h("div", { class: "missing-list" });
+  const count = h("span", { class: "muted" });
+  const more = h("button", { class: "btn", style: "margin:20px auto 0;display:none" }, "Show more");
+  const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
+  let offset = 0, seq = 0, sysName = id;
+  async function load(reset) {
+    const mine = ++seq;
+    if (reset) offset = 0;
+    const d = await api(`/api/missing?system=${encodeURIComponent(id)}&q=${encodeURIComponent(search.value)}&offset=${offset}`);
+    if (mine !== seq) return;
+    sysName = d.system.name;
+    title.textContent = `${d.system.name}: games you don't have`;
+    if (reset) list.replaceChildren();
+    if (!d.catalog) list.replaceChildren(h("p", { class: "muted" }, "Liner Notes hasn't read Wikidata's list for this system yet. Gather history on the Settings page first, or request a game by name on the Requests page."));
+    list.append(...d.games.map((g) => h("div", { class: "cand" },
+      h("span", { class: "yr" }, g.year || ""),
+      h("div", { class: "grow" }, h("b", {}, g.label), g.enwiki ? h("div", { class: "note" }, h("a", { href: wikiUrl(g.enwiki), target: "_blank", rel: "noopener" }, "Wikipedia")) : null),
+      g.requested && !["failed", "cancelled"].includes(g.requested) ? h("span", { class: "chip accent" }, g.requested === "done" ? "Requested" : "On the way") :
+        h("button", { class: "btn small", onclick: () => findRelease({ system: id, title: g.label, qid: g.qid, devices }) }, "Request"))));
+    offset += d.games.length;
+    count.textContent = plural(d.total, "game");
+    more.style.display = offset < d.total ? "flex" : "none";
+    if (d.catalog && !d.total) list.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : "You have every game Wikidata lists for it."));
+  }
+  const title = h("h1", { class: "page-title" }, "Games you don't have");
+  let t;
+  search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
+  more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
+  await load(true);
+  return h("div", {}, title,
+    h("p", { class: "lede" }, `Every ${sysName} game Wikidata knows of that the library doesn't have, by name. `, h("a", { href: `#/system/${encodeURIComponent(id)}` }, "Back to the library")),
+    h("div", { class: "filters" }, search, h("span", { class: "spacer" }), count), list, more);
+});
+
+function findRelease({ system, title, qid, devices }) {
+  const results = h("div", {}, h("p", { class: "muted" }, "Asking Prowlarr… this can take a minute."));
+  const q = h("input", { class: "text", type: "search", value: title, "aria-label": "Search for", style: "flex:1" });
+  const dev = h("select", { "aria-label": "Then send it to" }, h("option", { value: "" }, "Just the library"),
+    (devices || []).map((d) => h("option", { value: d.id }, `Then send it to ${d.name}`)));
+  const close = modal(
+    h("h2", {}, `Find ${title}`),
+    h("p", { class: "muted" }, "Pick the release that is this one game. Single games for this system come first; collections and other systems are marked."),
+    h("form", { class: "row", style: "margin:14px 0", onsubmit: (e) => { e.preventDefault(); load(); } }, q, h("button", { class: "btn" }, "Search")),
+    h("div", { class: "row", style: "margin-bottom:6px" }, dev),
+    results,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => close() }, "Close")));
+  let seq = 0;
+  async function load() {
+    const mine = ++seq;
+    results.replaceChildren(h("p", { class: "muted" }, "Asking Prowlarr… this can take a minute."));
+    try {
+      const list = await api("/api/requests/search", { system, title: q.value });
+      if (mine !== seq) return;
+      results.replaceChildren(...(list.length ? list.map((r) => h("div", { class: "cand" },
+        h("div", { class: "grow" }, h("b", {}, r.title),
+          h("div", { class: "note" }, [fmtBytes(r.size), r.indexer, r.category, r.age ? `${r.age} days old` : ""].filter(Boolean).join(" · ")),
+          r.warnings.map((w) => h("div", { class: "warn" }, w))),
+        h("button", { class: "btn small", onclick: async () => {
+          try {
+            await api("/api/requests", { token: r.token, title, qid, device: dev.value || null });
+            close();
+            toast(`Requested ${title}`);
+            if (location.hash === "#/requests") render({ quiet: true }); else location.hash = "#/requests";
+          } catch (e) { toast(e.message); }
+        } }, "Request"))) :
+        [h("p", { class: "muted" }, "Nothing that looks like this game. Try a shorter or different name.")]));
+    } catch (e) { if (mine === seq) results.replaceChildren(h("p", { class: "muted" }, e.message)); }
+  }
+  load();
+}
+
 // -- devices ----------------------------------------------------------------------------------------
 route(/^\/devices$/, async () => {
   const [list, key, transfers] = await Promise.all([api("/api/devices"), api("/api/devices/key"), api("/api/transfers")]);
@@ -746,7 +892,7 @@ route(/^\/settings$/, async () => {
       h("div", { class: "panel" },
         h("h2", {}, "History from Wikipedia"),
         h("p", { class: "muted" }, "Wikimedia asks every program that reads its sites to say who runs it, so they can get in touch if something goes wrong. Liner Notes sends only this contact, one request at a time, at most one per the pause below, and reads each article once (later only articles that changed)."),
-        h("label", { class: "field" }, "Your contact (an email address or a web page)", contact),
+        h("label", { class: "field" }, "Your contact: an email address, a web page or a User: page (several joined with ;)", contact),
         h("div", { class: "row", style: "margin-top:12px" },
           h("label", { class: "field" }, "Seconds between requests", interval),
           h("span", { class: "spacer" }),
@@ -760,7 +906,7 @@ route(/^\/settings$/, async () => {
         h("p", { class: "note", style: "margin-top:14px" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped.")),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
-        h("p", { class: "muted" }, "Read-only. Liner Notes never changes files in the library."),
+        h("p", { class: "muted" }, s.requests.on ? `Liner Notes writes to the library only to file a requested game, into ${s.requests.library}, and never replaces a file.` : "Read-only. Liner Notes never changes files in the library."),
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path))),
         s.dats ? h("p", { class: "note" }, "No-Intro DATs: ", h("code", {}, s.dats)) : null,
         h("div", { class: "row", style: "margin-top:12px" },
@@ -769,8 +915,18 @@ route(/^\/settings$/, async () => {
           h("button", { class: "btn", onclick: () => save({ auto_library_hours: +hours.value }) }, "Save"),
           h("button", { class: "btn primary", onclick: async () => { await api("/api/scan", {}); toast("Reading the library"); pollJobs(true); } }, svg(ICON.scan), "Read now"))),
       h("div", { class: "panel" },
+        h("h2", {}, "Requests"),
+        s.requests.on ? [
+          h("p", { class: "muted" }, "On. Searches go to your Prowlarr, downloads to your SABnzbd; the keys stay on the server."),
+          h("p", { class: "note" }, `Prowlarr ${s.requests.prowlarr} · SABnzbd ${s.requests.sabnzbd}, category `, h("code", {}, s.requests.category)),
+          h("p", { class: "note" }, "Finished downloads: ", h("code", {}, s.requests.downloads)),
+        ] : [
+          h("p", { class: "muted" }, "Off. To ask for games you don't have, give Liner Notes your own Prowlarr and SABnzbd (see the README)."),
+          s.requests.missing.length < 5 ? h("p", { class: "note" }, "Still missing: ", s.requests.missing.join(", ")) : null,
+        ]),
+      h("div", { class: "panel" },
         h("h2", {}, "Discord"),
-        h("p", { class: "muted" }, "A webhook to tell a channel when a game reaches a device."),
+        h("p", { class: "muted" }, "A webhook to tell a channel when a game reaches a device, or a request arrives."),
         h("label", { class: "field" }, "Webhook URL", discord),
         h("div", { class: "row", style: "margin-top:12px" },
           h("span", { class: "spacer" }),
@@ -797,7 +953,7 @@ async function pollJobs(soon) {
       h("div", { class: "bar" }, h("i", {})))),
       ...recentFail.slice(0, 1).map((j) => h("div", { class: "job" }, h("b", { style: "color:var(--bad)" }, j.title), j.error)));
     if (live.length) next = 2500;
-    if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
+    if (pollJobs.wasLive && !live.length && (location.hash.startsWith("#/devices") || location.hash === "#/requests")) refresh();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
   jobsTimer = setTimeout(pollJobs, soon ? 1200 : next);
@@ -838,5 +994,11 @@ document.addEventListener("click", (e) => {
 });
 $(".skip").addEventListener("click", (e) => { e.preventDefault(); $("#main").focus(); });
 window.addEventListener("hashchange", () => { document.title = "Liner Notes"; render(); });
+// Requests show up only when the server has them set up.
+api("/api/settings").then((s) => {
+  requestsOn = !!(s.requests && s.requests.on);
+  $('.rail nav a[data-nav="requests"]').hidden = !requestsOn;
+  if (requestsOn && /^#\/(requests|system\/)/.test(location.hash)) render({ quiet: true });
+}).catch(() => {});
 render();
 pollJobs();

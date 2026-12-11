@@ -330,3 +330,14 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* requests */
+.state.downloading, .state.importing { color: var(--teal); }
+.state.choose { color: var(--accent); }
+.state.cancelled { color: var(--faint); }
+.progress { height: 4px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; max-width: 220px; }
+.progress i { display: block; height: 100%; background: var(--teal); }
+.warn { color: var(--accent); font-size: 12.5px; }
+.missing-list .cand .yr { color: var(--faint); font-variant-numeric: tabular-nums; min-width: 3.2em; }
+.request-form { display: grid; grid-template-columns: minmax(160px, 260px) 1fr auto; gap: 12px; align-items: end; }
+@media (max-width: 640px) { .request-form { grid-template-columns: 1fr; } }

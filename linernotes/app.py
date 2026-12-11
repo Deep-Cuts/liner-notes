@@ -5,12 +5,14 @@ from __future__ import annotations
 import datetime as dt
 import json
 import random
+import re
+import secrets
 import threading
 import time
 import urllib.request
 from pathlib import Path
 
-from . import cartridge, dat, devices, history, library, systems
+from . import cartridge, dat, devices, downloads, history, library, systems
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -23,7 +25,8 @@ COMPANIES = {"P178", "P123"}
 
 
 class Service:
-    def __init__(self, config: Config, store: Store | None = None, knulli=None):
+    def __init__(self, config: Config, store: Store | None = None, knulli=None,
+                 prowlarr=None, sabnzbd=None):
         self.config = config
         self.store = store or Store(config.db)
         self.jobs = Runner(self.store)
@@ -35,6 +38,15 @@ class Service:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
+        self.prowlarr = prowlarr
+        self.sabnzbd = sabnzbd
+        if config.requests:
+            self.prowlarr = prowlarr or downloads.Prowlarr(config.prowlarr, config.prowlarr_key)
+            self.sabnzbd = sabnzbd or downloads.Sabnzbd(config.sabnzbd, config.sabnzbd_key,
+                                                        config.sab_category)
+        self._found: dict[str, tuple[float, dict]] = {}  # search token -> (expires, result)
+        self._poll_lock = threading.Lock()
+        self._polled = 0.0
 
     # -- settings ----------------------------------------------------------------------
 
@@ -51,6 +63,7 @@ class Service:
             "auto_history": bool(self.store.setting("auto_history", True)),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
             "dats": str(self.config.dats) if self.config.dats else "",
+            "requests": self._requests_info(),
             "version": __import__("linernotes").__version__,
         }
 
@@ -631,6 +644,286 @@ class Service:
                JOIN devices d ON d.id=t.device_id LEFT JOIN games g ON g.key=t.game_key
                ORDER BY t.id DESC LIMIT 50""")
 
+    # -- requests -----------------------------------------------------------------------------
+
+    def requests_on(self) -> bool:
+        return bool(self.prowlarr and self.sabnzbd and self.config.downloads)
+
+    def _requests_info(self) -> dict:
+        import urllib.parse as up
+        c = self.config
+        missing = [n for n, v in (("LINER_NOTES_PROWLARR", c.prowlarr),
+                                  ("LINER_NOTES_PROWLARR_KEY", c.prowlarr_key),
+                                  ("LINER_NOTES_SABNZBD", c.sabnzbd),
+                                  ("LINER_NOTES_SABNZBD_KEY", c.sabnzbd_key),
+                                  ("LINER_NOTES_DOWNLOADS", c.downloads)) if not v]
+        return {"on": self.requests_on(), "missing": missing,
+                "prowlarr": up.urlparse(c.prowlarr).netloc if c.prowlarr else "",
+                "sabnzbd": up.urlparse(c.sabnzbd).netloc if c.sabnzbd else "",
+                "category": c.sab_category, "downloads": str(c.downloads or ""),
+                "library": c.libraries[0].name if c.libraries else ""}
+
+    def _need_requests(self) -> None:
+        if not self.requests_on():
+            raise ValueError("Requests are off: set up Prowlarr and SABnzbd first (see the README).")
+
+    def requestable_systems(self) -> list[dict]:
+        return [{"id": s.id, "name": s.name, "year": s.year} for s in
+                sorted(systems.SYSTEMS, key=lambda s: (s.year, s.name))
+                if s.id not in library.FOLDER_GAME_SYSTEMS]
+
+    def _request_system(self, sid: str) -> systems.System:
+        sysdef = systems.get(sid)
+        if not sysdef:
+            raise ValueError("Pick a system.")
+        if sysdef.id in library.FOLDER_GAME_SYSTEMS:
+            raise ValueError(f"{sysdef.name} games are folders of files; requests take single games only.")
+        return sysdef
+
+    def find_releases(self, sid: str, title: str) -> list[dict]:
+        self._need_requests()
+        sysdef = self._request_system(sid)
+        title = " ".join(str(title or "").split())[:120]
+        if len(title) < 2:
+            raise ValueError("Type the game's name.")
+        results = downloads.rank(self.prowlarr.search(title), title, sysdef.id)
+        now = time.time()
+        with self._lock:
+            for k in [k for k, (exp, _r) in self._found.items() if exp < now]:
+                del self._found[k]
+            while len(self._found) > 2000:
+                self._found.pop(next(iter(self._found)))
+            out = []
+            for r in results:
+                token = secrets.token_urlsafe(12)
+                self._found[token] = (now + 3600, {**r, "system": sysdef.id})
+                out.append({k: v for k, v in r.items() if not k.startswith("_")} | {"token": token})
+        return out
+
+    def request(self, body: dict) -> dict:
+        self._need_requests()
+        token = str(body.get("token") or "")
+        with self._lock:
+            hit = self._found.get(token)
+        if not hit or hit[0] < time.time():
+            raise ValueError("That search result has expired: search again.")
+        r = hit[1]
+        sysdef = self._request_system(r["system"])
+        title = " ".join(str(body.get("title") or "").split())[:120] or r["title"]
+        qid = str(body.get("qid") or "") or None
+        if qid and not re.fullmatch(r"Q\d+", qid):
+            raise ValueError("That is not a Wikidata id.")
+        device_id = int(body["device"]) if body.get("device") else None
+        if device_id is not None:
+            self._device(device_id)
+        busy = self.store.one(
+            "SELECT id FROM requests WHERE system=? AND lower(title)=lower(?) AND state IN "
+            "('downloading','importing','choose')", (sysdef.id, title))
+        if busy:
+            raise ValueError("That game is already on its way.")
+        now = time.time()
+        rid = self.store.insert(
+            "INSERT INTO requests(system, title, qid, release, indexer, size, state, detail, "
+            "device_id, created_at, updated_at) VALUES(?,?,?,?,?,?, 'downloading', 'Sent to SABnzbd', ?,?,?)",
+            (sysdef.id, title, qid, r["title"], r["indexer"], r["size"], device_id, now, now))
+        try:
+            nzo = self.sabnzbd.add(r["_url"], downloads.safe_stem(f"{title} ({sysdef.name})"))
+        except downloads.DownloadError as e:
+            self._request_state(rid, "failed", str(e))
+            raise ValueError(f"SABnzbd did not take it: {e}") from e
+        self.store.run("UPDATE requests SET nzo_id=?, updated_at=? WHERE id=?", (nzo, time.time(), rid))
+        with self._lock:
+            self._found.pop(token, None)
+        self.store.log("requests", f"Requested {title} ({sysdef.name}): {r['title']}")
+        self.notify(f"Requested **{_md(title)}** ({systems.display(sysdef.id)}).")
+        return {"id": rid}
+
+    def _request_state(self, rid: int, state: str, detail: str = "", **more) -> None:
+        cols = ", ".join(f"{k}=?" for k in more)
+        self.store.run(f"UPDATE requests SET state=?, detail=?, updated_at=?{', ' + cols if cols else ''} "
+                       "WHERE id=?", (state, detail[:500], time.time(), *more.values(), rid))
+
+    def requests(self) -> list[dict]:
+        if self.requests_on() and time.time() - self._polled > 4:
+            try:
+                self.poll_requests()
+            except downloads.DownloadError as e:
+                self.store.log("requests", f"Could not ask SABnzbd: {e}")
+        rows = self.store.all(
+            """SELECT r.*, d.name AS device, g.name AS game FROM requests r
+               LEFT JOIN devices d ON d.id=r.device_id LEFT JOIN games g ON g.key=r.game_key
+               ORDER BY r.id DESC LIMIT 100""")
+        for r in rows:
+            r["files"] = json.loads(r["files"] or "[]")
+            r["system_name"] = systems.display(r["system"])
+        return rows
+
+    def poll_requests(self) -> None:
+        """Ask SABnzbd how the downloads are doing; file the finished ones."""
+        if not self.requests_on() or not self._poll_lock.acquire(blocking=False):
+            return
+        try:
+            self._polled = time.time()
+            live = self.store.all("SELECT * FROM requests WHERE state='downloading' AND nzo_id IS NOT NULL")
+            if not live:
+                return
+            jobs = self.sabnzbd.jobs([r["nzo_id"] for r in live])
+            now = time.time()
+            for r in live:
+                j = jobs.get(r["nzo_id"])
+                if j is None:
+                    if now - r["updated_at"] > 600:
+                        self._request_state(r["id"], "failed", "SABnzbd no longer has this download.")
+                    continue
+                if j["where"] == "queue":
+                    left = f", {j['timeleft']} left" if j.get("timeleft") and j["status"] == "Downloading" else ""
+                    self.store.run("UPDATE requests SET progress=?, detail=?, updated_at=? WHERE id=?",
+                                   (j["percentage"], f"{j['status']}{left}", now, r["id"]))
+                elif j["status"] == "Completed":
+                    self._request_state(r["id"], "importing", "Downloaded; filing it", progress=100,
+                                        storage=j.get("storage", ""))
+                    self._queue_import(r["id"])
+                elif j["status"] == "Failed":
+                    why = j.get("fail") or "the download failed"
+                    self._request_state(r["id"], "failed", f"SABnzbd: {why}")
+                    self.notify(f"Could not fetch **{_md(r['title'])}**: {_md(why)}")
+                else:  # verifying, repairing, extracting, moving
+                    self.store.run("UPDATE requests SET progress=100, detail=?, updated_at=? WHERE id=?",
+                                   (j["status"], now, r["id"]))
+        finally:
+            self._poll_lock.release()
+
+    def _queue_import(self, rid: int, chosen: str | None = None):
+        def work(job):
+            return self._import(rid, chosen)
+        # A pick is its own job: the look that asked for it may still be finishing.
+        name = f"import:{rid}" if chosen is None else f"import:{rid}:{chosen}"
+        return self.jobs.submit("library", name, "Filing a requested game", work)
+
+    def _import(self, rid: int, chosen: str | None) -> dict:
+        r = self.store.one("SELECT * FROM requests WHERE id=?", (rid,))
+        if not r or r["state"] not in ("importing", "choose"):
+            return {"skipped": True}
+        sysdef = systems.get(r["system"])
+        folder = downloads.local_folder(r["storage"], self.config.downloads, self.config.sab_downloads)
+        if folder is None:
+            self._request_state(rid, "failed", "The finished download is not inside the downloads "
+                                "folder Liner Notes was given (LINER_NOTES_DOWNLOADS).")
+            return {"failed": True}
+        try:
+            names = downloads.game_files(folder)
+            files = []
+            for rel in names[:200]:
+                p = folder / rel if folder.is_dir() else folder
+                dat_name = None
+                if self.dats and sysdef and sysdef.dat and len(names) <= 60:
+                    with self._cartridges:
+                        facts = cartridge.describe(p, sysdef.header)
+                    if facts.get("crc32"):
+                        dat_name = self.dats.lookup(sysdef.dat, facts)
+                files.append({"path": rel, "size": p.stat().st_size, "dat": dat_name})
+            if not files:
+                self._request_state(rid, "failed", f"No {sysdef.name if sysdef else ''} game files came "
+                                    "in that download.")
+                self.notify(f"**{_md(r['title'])}** arrived with no game files in it.")
+                return {"failed": True}
+            choice = chosen or downloads.pick(files, r["title"])
+            if choice is None:
+                self._request_state(rid, "choose", f"{len(files)} games came in that download: pick one.",
+                                    files=json.dumps(files))
+                self.notify(f"**{_md(r['title'])}** arrived with {len(files)} games in it: "
+                            "pick the one you wanted on the Requests page.")
+                return {"choose": len(files)}
+            f = next((x for x in files if x["path"] == choice), None)
+            if f is None:
+                raise ValueError("That file is not in the download.")
+            return self._file(r, folder, f)
+        except Exception as e:
+            self._request_state(rid, "failed", f"{type(e).__name__}: {e}" if not isinstance(
+                e, (ValueError, OSError)) else str(e))
+            self.notify(f"Could not file **{_md(r['title'])}**: {_md(str(e))}")
+            raise
+
+    def _file(self, r: dict, folder: Path, f: dict) -> dict:
+        lib = self.config.libraries[0]
+        sid = r["system"]
+        row = self.store.one("SELECT folder, COUNT(*) n FROM games WHERE library=? AND system=? "
+                             "GROUP BY folder ORDER BY n DESC LIMIT 1", (lib.name, sid))
+        sys_folder = row["folder"] if row else sid
+        dest = lib.path / sys_folder
+        try:
+            dest.resolve().relative_to(lib.path.resolve())
+        except ValueError as e:
+            raise ValueError("The system folder is outside the library.") from e
+        name = downloads.file_into(folder, f["path"], dest, stem=f["dat"])
+        library.save(self.store, lib.name, lib.path, folders=[sys_folder])
+        key = f"{lib.name}/{sys_folder}/{name}"
+        if not self.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)):
+            key = None  # filed, but the scan does not see it as a game on its own
+        history.match_system(self.store, sid, only_new=True)
+        if key and r.get("qid"):
+            history.pin(self.store, key, r["qid"])
+        verdict = ("A verified No-Intro dump." if f["dat"] else
+                   "Not in the No-Intro DAT." if self.dats and systems.get(sid).dat else "")
+        self._request_state(r["id"], "done", verdict, game_key=key, files="[]")
+        downloads.remove_job(folder, self.config.downloads)
+        self.store.log("requests", f"Filed {name} in {sys_folder}")
+        self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
+        if self.contact() and not self.jobs.busy("wiki"):
+            try:
+                self.sync_history([sid])
+            except wclient.ContactMissing:
+                pass
+        if key and r.get("device_id"):
+            try:
+                self.send(key, r["device_id"])
+            except KeyError:
+                pass  # the device was forgotten meanwhile
+        return {"filed": name, "key": key}
+
+    def choose_file(self, rid: int, path: str) -> None:
+        r = self.store.one("SELECT * FROM requests WHERE id=?", (rid,))
+        if not r or r["state"] != "choose":
+            raise KeyError(rid)
+        if path not in {f["path"] for f in json.loads(r["files"] or "[]")}:
+            raise ValueError("That file is not in the download.")
+        self._queue_import(rid, path)
+
+    def cancel_request(self, rid: int) -> None:
+        r = self.store.one("SELECT * FROM requests WHERE id=?", (rid,))
+        if not r:
+            raise KeyError(rid)
+        if r["state"] in ("done", "failed", "cancelled"):
+            self.store.run("DELETE FROM requests WHERE id=?", (rid,))  # clears it from the list
+            return
+        if r["nzo_id"] and self.sabnzbd:
+            self.sabnzbd.delete(r["nzo_id"])  # also removes what it downloaded
+        self.store.run("UPDATE requests SET state='cancelled', detail='Cancelled', updated_at=? "
+                       "WHERE id=? AND state IN ('downloading','choose')", (time.time(), rid))
+
+    def missing(self, sid: str, q: str = "", offset: int = 0) -> dict:
+        """Games Wikidata lists for a system that the library does not have."""
+        sysdef = systems.get(sid)
+        if not sysdef:
+            raise KeyError(sid)
+        args: list = [sid, sid]
+        where = ""
+        if q.strip():
+            where = " AND (c.label LIKE ? OR c.aliases LIKE ?)"
+            args += [f"%{q.strip()}%"] * 2
+        base = f"""FROM catalog c WHERE c.system=? AND c.qid NOT IN (
+                     SELECT m.qid FROM matches m JOIN games g ON g.key=m.key
+                     WHERE g.system=? AND m.qid IS NOT NULL){where}"""
+        total = self.store.one(f"SELECT COUNT(*) n {base}", args)["n"]
+        rows = self.store.all(f"SELECT c.qid, c.label, c.year, c.enwiki {base} "
+                              "ORDER BY c.label COLLATE NOCASE LIMIT 120 OFFSET ?", args + [max(0, offset)])
+        asked = {r["qid"]: r["state"] for r in self.store.all(
+            "SELECT qid, state FROM requests WHERE system=? AND qid IS NOT NULL ORDER BY id", (sid,))}
+        for r in rows:
+            r["requested"] = asked.get(r["qid"])
+        return {"system": {"id": sysdef.id, "name": sysdef.name}, "total": total, "games": rows,
+                "catalog": bool(self.store.one("SELECT 1 AS x FROM catalog_state WHERE system=?", (sid,)))}
+
     # -- notifications --------------------------------------------------------------------------
 
     def notify(self, message: str) -> None:
@@ -677,6 +970,11 @@ class Service:
                     self.sync_history()
                 except wclient.ContactMissing:
                     pass
+        if self.requests_on() and now - self._polled > 50:
+            try:
+                self.poll_requests()
+            except downloads.DownloadError as e:
+                self.store.log("requests", f"Could not ask SABnzbd: {e}")
         if now - self._last["retry"] > 300:
             self._last["retry"] = now
             if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):

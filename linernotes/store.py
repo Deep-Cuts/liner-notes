@@ -146,6 +146,26 @@ CREATE TABLE IF NOT EXISTS transfers (
     updated_at REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    system TEXT NOT NULL,
+    title TEXT NOT NULL,
+    qid TEXT,                        -- the Wikidata game asked for, when known
+    release TEXT DEFAULT '',         -- the release chosen in Prowlarr
+    indexer TEXT DEFAULT '',
+    size INTEGER DEFAULT 0,
+    nzo_id TEXT,                     -- SABnzbd's id for the download
+    state TEXT NOT NULL,             -- downloading, importing, choose, done, failed, cancelled
+    detail TEXT DEFAULT '',
+    progress REAL DEFAULT 0,
+    storage TEXT DEFAULT '',         -- the finished folder, as SABnzbd names it
+    files TEXT DEFAULT '[]',         -- when several games arrived: [{path, size, dat}]
+    device_id INTEGER,               -- send it here once it is in the library
+    game_key TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT

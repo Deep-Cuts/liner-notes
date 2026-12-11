@@ -19,6 +19,22 @@ data are, and where to listen.
     LINER_NOTES_OPEN       set to 1 to listen beyond this computer without
                            a password (anyone on the network can then send
                            games to and delete games from your devices)
+
+Requests (optional; on only when all four of the first are set):
+
+    LINER_NOTES_PROWLARR          Prowlarr's address, one SABnzbd can reach too
+                                  (its download links point back at it)
+    LINER_NOTES_PROWLARR_KEY      Prowlarr's API key
+    LINER_NOTES_SABNZBD           SABnzbd's address
+    LINER_NOTES_SABNZBD_KEY       SABnzbd's API key
+    LINER_NOTES_DOWNLOADS         SABnzbd's finished-downloads folder, as seen
+                                  from here (required for requests)
+    LINER_NOTES_SABNZBD_DOWNLOADS the same folder as SABnzbd names it, when
+                                  the two differ (containers)
+    LINER_NOTES_SABNZBD_CATEGORY  SABnzbd category for requests (liner-notes)
+
+Requested games are filed into the first library, which must then be
+writable. Keys are read only from here, never from the web page.
 """
 
 from __future__ import annotations
@@ -46,6 +62,18 @@ class Config:
     contact: str = ""
     hostnames: list[str] = field(default_factory=list)
     open: bool = False
+    prowlarr: str = ""
+    prowlarr_key: str = ""
+    sabnzbd: str = ""
+    sabnzbd_key: str = ""
+    sab_category: str = "liner-notes"
+    downloads: Path | None = None
+    sab_downloads: str = ""
+
+    @property
+    def requests(self) -> bool:
+        return bool(self.prowlarr and self.prowlarr_key and self.sabnzbd and self.sabnzbd_key
+                    and self.downloads)
 
     @property
     def db(self) -> Path:
@@ -78,6 +106,10 @@ def load(env=os.environ) -> Config:
     if len(set(names)) != len(names) or any("/" in n for n in names):
         raise ValueError("library names must be unique and contain no '/'")
     dats = env.get("LINER_NOTES_DATS") or file.get("dats")
+    dl = env.get("LINER_NOTES_DOWNLOADS") or file.get("downloads")
+
+    def opt(name: str, key: str, default: str = "") -> str:
+        return str(env.get(name) or file.get(key) or default).strip()
     return Config(
         data=data,
         libraries=libs,
@@ -88,6 +120,13 @@ def load(env=os.environ) -> Config:
         contact=env.get("LINER_NOTES_CONTACT") or file.get("contact") or "",
         hostnames=_names(env.get("LINER_NOTES_HOSTNAMES") or file.get("hostnames") or []),
         open=str(env.get("LINER_NOTES_OPEN") or file.get("open") or "").lower() in ("1", "true", "yes"),
+        prowlarr=opt("LINER_NOTES_PROWLARR", "prowlarr"),
+        prowlarr_key=opt("LINER_NOTES_PROWLARR_KEY", "prowlarr_key"),
+        sabnzbd=opt("LINER_NOTES_SABNZBD", "sabnzbd"),
+        sabnzbd_key=opt("LINER_NOTES_SABNZBD_KEY", "sabnzbd_key"),
+        sab_category=opt("LINER_NOTES_SABNZBD_CATEGORY", "sabnzbd_category", "liner-notes"),
+        downloads=Path(dl).resolve() if dl else None,
+        sab_downloads=opt("LINER_NOTES_SABNZBD_DOWNLOADS", "sabnzbd_downloads"),
     )
 
 

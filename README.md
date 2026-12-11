@@ -58,7 +58,13 @@ is on your Knulli handheld.
   to reload. It scans what's on each device, so a game page tells you which
   handheld has it. If the handheld is asleep, the send waits and goes through
   when it's back.
-- **Discord.** Optional: a webhook message when a send finishes or fails.
+- **Requests.** Optional: ask for a game you don't have, by name or from the
+  list of every game Wikidata knows for a system. Liner Notes searches your
+  own Prowlarr, you pick the release, your own SABnzbd fetches it, and Liner
+  Notes files it in the library (named after its No-Intro entry when the DATs
+  know it), then sends it on to a handheld if you asked.
+- **Discord.** Optional: a webhook message when a request is made, arrives
+  or fails, and when a send finishes or fails.
 
 Matching uses names, years and the system. When it guesses wrong, **Wrong
 game?** shows the candidates from Wikidata and you pin the right one; pins
@@ -164,6 +170,13 @@ There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml)
 | `LINER_NOTES_DATS` | | folder of No-Intro DAT files |
 | `LINER_NOTES_HOSTNAMES` | | names you reach the page by, comma separated, besides an IP address or `localhost` (a `.local` name, or a reverse proxy's) |
 | `LINER_NOTES_OPEN` | | `1` to listen beyond this computer without a password |
+| `LINER_NOTES_PROWLARR` | | Prowlarr's address, for requests |
+| `LINER_NOTES_PROWLARR_KEY` | | Prowlarr's API key |
+| `LINER_NOTES_SABNZBD` | | SABnzbd's address |
+| `LINER_NOTES_SABNZBD_KEY` | | SABnzbd's API key |
+| `LINER_NOTES_DOWNLOADS` | | SABnzbd's finished-downloads folder, as Liner Notes sees it |
+| `LINER_NOTES_SABNZBD_DOWNLOADS` | | that folder as SABnzbd names it, when the two differ |
+| `LINER_NOTES_SABNZBD_CATEGORY` | `liner-notes` | SABnzbd category for requests |
 
 Or put them in `data/config.json`, where the environment still wins:
 
@@ -194,6 +207,36 @@ minute. Behind a reverse proxy every visitor shares the proxy's address, so
 one guesser locks everyone out for that minute: let the proxy limit login
 attempts itself. The password travels in the clear over plain HTTP, so put a TLS
 reverse proxy in front if it crosses a network you don't trust.
+
+## Requests (optional)
+
+Requests stay off, and their pages hidden, until the first five request
+settings above (both addresses, both keys and the downloads folder) are set. Liner Notes ships with no indexer and no download
+site: it talks only to the Prowlarr and SABnzbd you point it at, and what you
+fetch through them, and whether you may, is up to you.
+
+1. In SABnzbd, add a category named `liner-notes` (or set
+   `LINER_NOTES_SABNZBD_CATEGORY` to one you have), so these downloads land
+   in their own folder.
+2. Give Liner Notes that finished-downloads folder as `LINER_NOTES_DOWNLOADS`.
+   If SABnzbd runs in a container and calls it something else (say
+   `/downloads/complete`), put SABnzbd's name for it in
+   `LINER_NOTES_SABNZBD_DOWNLOADS`.
+3. Give `LINER_NOTES_PROWLARR` an address SABnzbd can reach too: Prowlarr's
+   download links point back at the address it was asked at, and SABnzbd
+   fetches them.
+4. Make the first library writable. Requested games are filed there, in the
+   system's folder.
+
+Then open **Requests**, or a system's **Games you don't have**, and choose
+**Request**. Prowlarr's results come back ranked: single games labelled for
+that system first, collections and other systems marked. Once SABnzbd
+finishes, Liner Notes takes only the game files from the download (never
+programs, scripts, NFOs or leftover archives), copies them into the library
+without ever replacing a file, reads that system folder again, and deletes
+the finished download. When a download holds several games, the Requests page
+asks which one you wanted. The API keys stay on the server: the page never
+sees them, nor Prowlarr's download links.
 
 ## Knulli devices
 
@@ -234,8 +277,6 @@ Lantern Moth and Orbit Relay are made up.
 
 ## Roadmap
 
-- **Requests.** Ask for a game, let your download tools fetch it, get a
-  Discord message when it lands, then send it to a device.
 - **SteamOS devices.**
 - **A shared history dataset**, built with one well-behaved crawl and
   published as a download, so a new install reads it instead of Wikimedia.

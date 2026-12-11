@@ -29,6 +29,7 @@ from pathlib import Path
 from .. import config as configmod
 from ..app import Service
 from ..devices import DeviceError
+from ..downloads import DownloadError
 from ..wiki.client import ContactMissing, Unavailable, WikiError
 
 STATIC = Path(__file__).parent / "static"
@@ -189,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(409, str(e))
         if isinstance(e, Unavailable):
             return self._error(503, str(e))
+        if isinstance(e, DownloadError):
+            return self._error(502, str(e))
         if isinstance(e, (ValueError, DeviceError, WikiError)):
             return self._error(400, str(e))
         traceback.print_exc()
@@ -234,6 +237,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"key": s.keys.public()})
         if path == "/api/transfers":
             return self._json(s.transfers())
+        if path == "/api/requests":
+            return self._json(s.requests())
+        if path == "/api/requests/systems":
+            return self._json(s.requestable_systems())
+        if path == "/api/missing":
+            return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
+                                        int(q.get("offset", "0") or 0)))
         if path == "/media":
             return self._media(q.get("key", ""), q.get("i", "cover"))
         return self._static(path)
@@ -314,6 +324,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.remove_from_device(str(b.get("key", "")), int(b.get("device", 0))).view())
         if path == "/api/transfers/cancel":
             s.cancel_transfer(int(b.get("id", 0)))
+            return self._json({"ok": True})
+        if path == "/api/requests/search":
+            return self._json(s.find_releases(str(b.get("system", "")), str(b.get("title", ""))))
+        if path == "/api/requests":
+            return self._json(s.request(b))
+        if path == "/api/requests/choose":
+            s.choose_file(int(b.get("id", 0)), str(b.get("path", "")))
+            return self._json({"ok": True})
+        if path == "/api/requests/cancel":
+            s.cancel_request(int(b.get("id", 0)))
             return self._json({"ok": True})
         if path == "/api/transfers/retry":
             s.retry_waiting()
