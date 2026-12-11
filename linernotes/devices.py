@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shlex
 import subprocess
 import tarfile
@@ -49,6 +50,31 @@ def safe_rel(path: str) -> str:
     if any(c in path for c in "\0\n\r"):
         raise DeviceError("unsafe characters in path")
     return str(p)
+
+
+HOST_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%:-]{0,252})")
+USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,31}")
+
+
+def check_target(device: dict) -> tuple[str, str, int]:
+    """The host, user and port of a device, or DeviceError. Both names come
+    from the web page and end up on ssh's command line, so they must not be
+    able to look like options."""
+    host = str(device.get("host") or "").strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    user = str(device.get("user") or "root").strip()
+    if not HOST_RE.fullmatch(host):
+        raise DeviceError("the address should be a host name or an IP address")
+    if not USER_RE.fullmatch(user):
+        raise DeviceError("the user should be a plain account name, such as root")
+    try:
+        port = int(device.get("port") or 22)
+    except (TypeError, ValueError):
+        port = 0
+    if not 0 < port < 65536:
+        raise DeviceError("the SSH port should be between 1 and 65535")
+    return host, user, port
 
 
 def folder_for(device: dict, system_id: str, library_folder: str) -> str:
@@ -92,17 +118,18 @@ class Knulli:
     # -- plumbing ------------------------------------------------------------------
 
     def ssh_args(self, device: dict) -> list[str]:
+        host, user, port = check_target(device)
         self.keys.public()
-        host = str(device["host"]).strip()
-        user = str(device.get("user") or "root").strip()
-        if not host or host.startswith("-") or any(c.isspace() for c in host + user) or "@" in host:
-            raise DeviceError("invalid host or user")
-        return ["ssh", "-i", str(self.keys.key), "-o", "IdentitiesOnly=yes",
+        # -F /dev/null: the operator's own ~/.ssh/config (agent forwarding,
+        # ProxyJump, LocalCommand) never applies to a handheld.
+        return ["ssh", "-F", "/dev/null", "-i", str(self.keys.key), "-o", "IdentitiesOnly=yes",
                 "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
                 "-o", f"UserKnownHostsFile={self.keys.known}",
+                "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
+                "-o", "PermitLocalCommand=no",
                 "-o", f"ConnectTimeout={CONNECT_TIMEOUT}", "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR",
-                "-p", str(int(device.get("port") or 22)), f"{user}@{host}", "--"]
+                "-l", user, "-p", str(port), "--", host]
 
     def run(self, device: dict, script: str, stdin: bytes | None = None,
             timeout: float = 60) -> str:
@@ -266,6 +293,7 @@ class Knulli:
         }
         for _p, n in art:
             entry["thumbnail" if "-thumb" in n else "image"] = "./" + n
+        entry = {k: XML_UNSAFE.sub("", v) for k, v in entry.items()}
         try:
             self.gamelist(device, folder, add=entry)
         except DeviceError:
@@ -311,10 +339,14 @@ class Knulli:
         self.run(device, script, timeout=30)
 
 
+# Characters XML 1.0 cannot hold; one in a gamelist breaks the whole file.
+XML_UNSAFE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
 # Runs on the device. Keeps a one-time backup, writes atomically.
 GAMELIST_EDIT = r"""
-import base64, json, os, sys, shutil
+import base64, json, os, re, sys, shutil
 import xml.etree.ElementTree as ET
+bad = re.compile('[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]')
 path, payload = sys.argv[1], json.loads(base64.b64decode(sys.argv[2]))
 if os.path.exists(path):
     tree = ET.parse(path); root = tree.getroot()
@@ -330,7 +362,7 @@ if rem:
 if add and not any(norm(g.findtext('path') or '') == norm(add['path']) for g in root.findall('game')):
     g = ET.SubElement(root, 'game')
     for k in ('path','name','desc','image','thumbnail','releasedate','developer','publisher','genre','players'):
-        if add.get(k): ET.SubElement(g, k).text = add[k]
+        if add.get(k): ET.SubElement(g, k).text = bad.sub('', add[k])
 tmp = path + '.tmp'
 tree.write(tmp, encoding='utf-8', xml_declaration=True)
 os.replace(tmp, path)

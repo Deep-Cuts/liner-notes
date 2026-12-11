@@ -23,7 +23,7 @@ class FakeWiki:
     def __init__(self):
         self.requests = []
 
-    def json(self, url, params=None, data=None):
+    def json(self, url, params=None, data=None, retry=None):
         self.requests.append((url, params))
         if "query.wikidata.org" in url:
             return {"results": {"bindings": [
@@ -85,6 +85,22 @@ class AppTest(unittest.TestCase):
         fake, report = self.sync()
         self.assertEqual(report["articles"]["fetched"], 0)
         self.assertEqual(fake.requests, [])
+
+    def test_a_failed_article_is_not_fetched_again_tomorrow(self):
+        fake = FakeWiki()
+        fake.get = lambda *a, **k: (_ for _ in ()).throw(history.WikiError("HTTP 500"))
+        report = history.sync(self.svc.store, fake, ["gb"])
+        self.assertEqual(report["articles"]["failed"], 1)
+        again = FakeWiki()
+        report = history.sync(self.svc.store, again, ["gb"])
+        self.assertEqual(report["articles"]["fetched"], 0)
+        self.assertEqual(again.requests, [])
+
+    def test_unavailable_stops_the_sync(self):
+        fake = FakeWiki()
+        fake.get = lambda *a, **k: (_ for _ in ()).throw(history.Unavailable("closed"))
+        with self.assertRaises(history.Unavailable):
+            history.sync(self.svc.store, fake, ["gb"])
 
     def test_pins_survive_matching(self):
         self.sync()
@@ -148,7 +164,11 @@ class ServerTest(unittest.TestCase):
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             with e:
-                return e.code, json.loads(e.read() or b"{}")
+                raw = e.read()
+            try:
+                return e.code, json.loads(raw or b"{}")
+            except ValueError:
+                return e.code, {"error": raw.decode()}
 
     def test_page_and_api(self):
         status, body, headers = self.get("/")
@@ -191,6 +211,36 @@ class ServerTest(unittest.TestCase):
         status, body = self.post("/api/sync", {})
         self.assertEqual(status, 409)
         self.assertIn("contact", body["error"])
+
+    def test_unknown_host_names_are_turned_away(self):
+        # A site that points its own name at this computer (DNS rebinding).
+        self.assertEqual(self.get("/api/home", {"Host": "evil.example:8460"})[0], 421)
+        status, _ = self.post("/api/settings", {"contact": "x@example.org"},
+                              {"Host": "evil.example:8460", "Origin": "http://evil.example:8460"})
+        self.assertEqual(status, 421)
+        self.assertEqual(self.get("/api/home", {"Host": "localhost:8460"})[0], 200)
+        self.assertEqual(self.get("/api/home", {"Host": "[::1]:8460"})[0], 200)
+        self.cfg.hostnames = ["notes.home.arpa"]
+        self.assertEqual(self.get("/api/home", {"Host": "notes.home.arpa"})[0], 200)
+        self.cfg.hostnames = []
+
+    def test_writes_need_an_honest_length(self):
+        import http.client
+        port = self.httpd.server_address[1]
+        for length in ("-1", "abc"):
+            c = http.client.HTTPConnection("127.0.0.1", port)
+            c.putrequest("POST", "/api/settings")
+            c.putheader("Content-Type", "application/json")
+            c.putheader("Content-Length", length)
+            c.endheaders()
+            c.send(b'{"contact": "x@example.org"}')
+            self.assertEqual(c.getresponse().status, 400, length)
+            c.close()
+
+    def test_refuses_to_listen_openly_without_a_password(self):
+        cfg = Config(data=self.cfg.data, host="0.0.0.0", port=0)
+        with self.assertRaises(SystemExit):
+            server.serve(Service(cfg))
 
     def test_password(self):
         self.cfg.password = "hunter2"

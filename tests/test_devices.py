@@ -80,12 +80,24 @@ class DeviceTest(unittest.TestCase):
 
     def test_ssh_args_reject_option_injection(self):
         k = devices.Knulli(self.keys, FakeSP())
-        for host in ("-oProxyCommand=x", "a b", "root@host"):
-            with self.assertRaises(devices.DeviceError):
+        for host in ("-oProxyCommand=x", "a b", "root@host", "", "x;id"):
+            with self.assertRaises(devices.DeviceError, msg=host):
                 k.ssh_args(dict(DEVICE, host=host))
+        for user in ("-oProxyCommand=id>/tmp/x;#", "a b", "-l", "r@x"):
+            with self.assertRaises(devices.DeviceError, msg=user):
+                k.ssh_args(dict(DEVICE, user=user))
+        with self.assertRaises(devices.DeviceError):
+            k.ssh_args(dict(DEVICE, port=70000))
         args = k.ssh_args(DEVICE)
         self.assertIn("BatchMode=yes", args)
-        self.assertEqual(args[-2:], ["root@192.0.2.10", "--"])
+        self.assertEqual(args[1:3], ["-F", "/dev/null"])
+        self.assertEqual(args[-5:], ["-l", "root", "-p", "22", "--", "192.0.2.10"][-5:])
+        self.assertEqual(args[-2:], ["--", "192.0.2.10"])
+        v6 = k.ssh_args(dict(DEVICE, host="[fe80::1%wlan0]"))
+        self.assertEqual(v6[-1], "fe80::1%wlan0")
+
+    def test_gamelist_entries_drop_xml_control_characters(self):
+        self.assertEqual(devices.XML_UNSAFE.sub("", "Comet\x01 Garden\x1f"), "Comet Garden")
 
     def test_scan(self):
         out = ("f\t32768\tgb/Comet Garden (World).gb\n"

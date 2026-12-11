@@ -2,14 +2,18 @@
 
 Writes (POST) must send JSON and, when the browser says where the request
 came from, come from this same site: a page elsewhere cannot make a
-visitor's browser send games to their handheld. With LINER_NOTES_PASSWORD
-set, every request needs it (HTTP Basic; any user name).
+visitor's browser send games to their handheld. Every request must name
+this server by an IP address, localhost, or a name in LINER_NOTES_HOSTNAMES,
+so a site that points its own name at this computer (DNS rebinding) is
+turned away. With LINER_NOTES_PASSWORD set, every request needs it (HTTP
+Basic; any user name).
 """
 
 from __future__ import annotations
 
 import base64
 import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -20,6 +24,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from .. import config as configmod
 from ..app import Service
 from ..devices import DeviceError
 from ..wiki.client import ContactMissing, WikiError
@@ -93,7 +98,10 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _body(self) -> dict:
-        n = int(self.headers.get("Content-Length") or 0)
+        raw_n = (self.headers.get("Content-Length") or "").strip()
+        if not raw_n.isdigit():
+            raise ValueError("a write needs a Content-Length")
+        n = int(raw_n)
         if n > MAX_BODY:
             raise ValueError("request too large")
         raw = self.rfile.read(n) if n else b"{}"
@@ -104,10 +112,39 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- dispatch -----------------------------------------------------------------------
 
+    def _known_host(self) -> bool:
+        cfg = self.service.config
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):
+            name = host[1:host.find("]")] if "]" in host else ""
+        else:
+            name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        name = name.rstrip(".")
+        ok = bool(name) and (
+            name == "localhost" or name.endswith(".localhost") or name in cfg.hostnames
+            or bool(cfg.password))
+        if not ok and name:
+            try:
+                ipaddress.ip_address(name.split("%", 1)[0])
+                ok = True
+            except ValueError:
+                ok = False
+        if not ok:
+            body = (f"Liner Notes does not answer to the name {name or '(none)'!r}. If that is how "
+                    "you reach it, add it to LINER_NOTES_HOSTNAMES.").encode()
+            self._headers(421, "text/plain; charset=utf-8", len(body))
+            self.wfile.write(body)
+        return ok
+
     def do_GET(self):
-        if not self._authorised():
+        if not self._known_host() or not self._authorised():
             return
         url = urllib.parse.urlparse(self.path)
+        if url.path.startswith(("/api/", "/media")) and \
+                self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
+            # Another site's <img> or <script> must not read the library or
+            # start a Wikidata search under the operator's contact.
+            return self._error(403, "Only this page can use the API.")
         q = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         try:
             self.route_get(url.path, q)
@@ -117,7 +154,7 @@ class Handler(BaseHTTPRequestHandler):
             self._fail(e)
 
     def do_POST(self):
-        if not self._authorised():
+        if not self._known_host() or not self._authorised():
             return
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
         if ctype != "application/json" or not self._same_origin():
@@ -269,6 +306,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(service: Service) -> None:
+    cfg = service.config
+    if not configmod.is_loopback(cfg.host) and not cfg.password and not cfg.open:
+        raise SystemExit(
+            f"Liner Notes would listen on {cfg.host}, where anyone on the network could send games "
+            "to and delete games from your devices. Set LINER_NOTES_PASSWORD, or set "
+            "LINER_NOTES_OPEN=1 if the network is yours alone.")
     Handler.service = service
     httpd = ThreadingHTTPServer((service.config.host, service.config.port), Handler)
     httpd.daemon_threads = True

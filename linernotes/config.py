@@ -13,6 +13,12 @@ data are, and where to listen.
     LINER_NOTES_DATS       folder of No-Intro DAT files (optional)
     LINER_NOTES_CONTACT    contact for the Wikimedia User-Agent (optional;
                            can also be set on the Settings page)
+    LINER_NOTES_HOSTNAMES  names the page is reached by besides an IP
+                           address or localhost, comma separated (needed
+                           behind a reverse proxy or with a .local name)
+    LINER_NOTES_OPEN       set to 1 to listen beyond this computer without
+                           a password (anyone on the network can then send
+                           games to and delete games from your devices)
 """
 
 from __future__ import annotations
@@ -38,6 +44,8 @@ class Config:
     password: str = ""
     dats: Path | None = None
     contact: str = ""
+    hostnames: list[str] = field(default_factory=list)
+    open: bool = False
 
     @property
     def db(self) -> Path:
@@ -78,4 +86,16 @@ def load(env=os.environ) -> Config:
         password=env.get("LINER_NOTES_PASSWORD") or file.get("password") or "",
         dats=Path(dats).resolve() if dats else None,
         contact=env.get("LINER_NOTES_CONTACT") or file.get("contact") or "",
+        hostnames=_names(env.get("LINER_NOTES_HOSTNAMES") or file.get("hostnames") or []),
+        open=str(env.get("LINER_NOTES_OPEN") or file.get("open") or "").lower() in ("1", "true", "yes"),
     )
+
+
+def _names(value) -> list[str]:
+    if isinstance(value, str):
+        value = value.split(",")
+    return [str(v).strip().lower().rstrip(".") for v in value if str(v).strip()]
+
+
+def is_loopback(host: str) -> bool:
+    return host in ("127.0.0.1", "::1", "localhost") or host.startswith("127.")
