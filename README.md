@@ -60,8 +60,8 @@ is on your Knulli handheld.
   when it's back.
 - **Discord.** Optional: a webhook message when a send finishes or fails.
 
-Matching uses names, years and the system. When it guesses wrong, **Which
-match?** shows the candidates from Wikidata and you pin the right one; pins
+Matching uses names, years and the system. When it guesses wrong, **Wrong
+game?** shows the candidates from Wikidata and you pin the right one; pins
 are never overwritten.
 
 ## Being a good guest on Wikimedia
@@ -193,7 +193,7 @@ reverse proxy in front if it crosses a network you don't trust.
 
 1. On the handheld: **System settings > Services**, turn on **SSH**, and note
    its address from **Network settings**.
-2. In Liner Notes: **Devices > Add a device** with that address.
+2. In Liner Notes: **Devices**, fill in **Add a Knulli device** with that address.
 3. Copy the key the page shows onto the device (Knulli's root password is
    `linux` until you change it):
 
@@ -216,7 +216,7 @@ SteamOS devices are on the roadmap.
 The code is MIT. What Liner Notes downloads is not its own: Wikipedia text is
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and every
 article on a game page is signed with its title, revision and licence, linking
-to its history. Wikidata is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+to the revision it came from. Wikidata is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
 Box art and screenshots are whatever your scraper saved; they stay in your
 library and are never copied into the database.
 

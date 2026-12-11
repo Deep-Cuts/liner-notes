@@ -418,8 +418,8 @@
 </g>
 <rect x="456" y="270" width="170" height="34" rx="9" fill="#f2a65a" />
 <text x="541.0" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#1b1206" font-weight="700" text-anchor="middle" >Send to device  ▾</text>
-<rect x="636" y="270" width="118.80000000000001" height="34" rx="9" fill="#1b2030" stroke="#323a4e"/>
-<text x="695.4" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#ece7dc" font-weight="600" text-anchor="middle" >Which match?</text>
+<rect x="636" y="270" width="111.4" height="34" rx="9" fill="#1b2030" stroke="#323a4e"/>
+<text x="691.7" y="292" font-family="Inter, Segoe UI, system-ui, Helvetica Neue, Arial, sans-serif" font-size="13.5" fill="#ece7dc" font-weight="600" text-anchor="middle" >Wrong game?</text>
 <rect x="258" y="326" width="176" height="158" rx="4" fill="#9bbc0f" />
 <rect x="368.0" y="342.5" width="5.5" height="5.5" rx="0" fill="#0f380f" />
 <rect x="357.0" y="348.0" width="5.5" height="5.5" rx="0" fill="#0f380f" />

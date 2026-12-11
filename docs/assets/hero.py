@@ -466,7 +466,7 @@ def scene_comet(menu_cls, bar_cls, sending_cls, done_cls, nodev_cls, ondev_cls):
     poster(MX, WY + 96, 172, 172, "comet")
     bx = MX + 198
     sw = button(bx, WY + 250, "Send to device  ▾", primary=True, w=170)
-    button(bx + sw + 10, WY + 250, "Which match?")
+    button(bx + sw + 10, WY + 250, "Wrong game?")
     # screenshots
     y = WY + 306
     for i, kind in enumerate(("garden", "puzzle", "title")):
