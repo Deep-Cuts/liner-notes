@@ -115,9 +115,11 @@ function card(g) {
   }
   if (g.notes) art.append(h("span", { class: "badge", title: "Has a Wikipedia history" }, "NOTES"));
   if (g.on) art.append(h("span", { class: "badge dev", title: `On ${g.on_names}` }, g.on === 1 ? "ON HANDHELD" : `ON ${g.on} HANDHELDS`));
+  const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
   return h("a", { class: "card", href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
-    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · ")));
+    h("div", { class: "s", title: also ? `Also on ${also.join(", ")}` : null },
+      [g.year, g.system_name].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : "")));
 }
 
 const plural = (n, word) => `${Number(n).toLocaleString()} ${word}${n === 1 ? "" : "s"}`;

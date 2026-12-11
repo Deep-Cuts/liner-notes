@@ -149,6 +149,22 @@ class Service:
             })
         return out
 
+    def _shelf_cards(self, rows: list[dict]) -> list[dict]:
+        """One card per game on a shelf: the same name on several systems (TaleSpin on Game Boy and NES)
+        becomes the first one's card, which names the other systems in `also`."""
+        first, keep = {}, []
+        for r in rows:
+            name = re.sub(r"[^0-9a-z]+", "", r["name"].casefold()) or r["key"]
+            if name in first:
+                first[name].setdefault("also", []).append(systems.display(r["system"]))
+            else:
+                first[name] = dict(r)
+                keep.append(first[name])
+        cards = self._cards(keep)
+        for card, r in zip(cards, keep):
+            card["also"] = [s for s in dict.fromkeys(r.get("also", [])) if s != card["system_name"]]
+        return cards
+
     # on_count/on_names: the devices a game is on, for the tag on its card.
     CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, a.title AS article_title, a.words,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
@@ -198,10 +214,10 @@ class Service:
                LEFT JOIN articles a ON a.title=i.enwiki WHERE g.hidden=0""")
         shelves = [
             {"id": "today", "title": f"Released on this day, {today.strftime('%B')} {today.day}",
-             "games": self._cards(on_day)},
-            {"id": "rich", "title": "Long liner notes", "games": self._cards(rich)},
-            {"id": "recent", "title": "Recently added", "games": self._cards(recent)},
-            {"id": "random", "title": "Pulled from the shelf", "games": self._cards(random_)},
+             "games": self._shelf_cards(on_day)},
+            {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(rich)},
+            {"id": "recent", "title": "Recently added", "games": self._shelf_cards(recent)},
+            {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(random_)},
         ]
         return {"heroes": heroes, "shelves": [s for s in shelves if s["games"]],
                 "counts": counts, "needs_contact": not self.contact(),

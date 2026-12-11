@@ -117,6 +117,20 @@ class AppTest(unittest.TestCase):
         home = self.svc.home()
         self.assertTrue(home["heroes"])
 
+    def test_home_shelves_show_a_game_on_two_systems_once(self):
+        st = self.svc.store
+        row = st.one("SELECT * FROM games WHERE name='Comet Garden'")
+        row.update(key="lib/nes/Comet Garden (USA).nes", folder="nes", system="nes",
+                   path="Comet Garden (USA).nes", name="Comet garden")
+        st.run(f"INSERT INTO games ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+               tuple(row.values()))
+        recent = next(s for s in self.svc.home()["shelves"] if s["id"] == "recent")["games"]
+        comets = [g for g in recent if g["name"].lower() == "comet garden"]
+        self.assertEqual(len(comets), 1)
+        self.assertEqual(len(comets[0]["also"]), 1)
+        self.assertNotIn(comets[0]["system_name"], comets[0]["also"])
+        self.assertEqual([g["also"] for g in recent if g is not comets[0]], [[]] * (len(recent) - 1))
+
     def test_second_sync_asks_for_nothing_new(self):
         self.sync()
         fake, report = self.sync()
