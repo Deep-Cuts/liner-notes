@@ -832,7 +832,8 @@ route(/^\/devices$/, async () => {
       h("li", {}, "Install this key on it, once. From any computer on your network (Knulli's root password is ", h("code", {}, "linux"), " unless you changed it):",
         h("pre", { class: "key" }, `ssh root@<handheld address> "mkdir -p /userdata/system/.ssh && echo '${key.key}' >> /userdata/system/.ssh/authorized_keys"`),
         h("button", { class: "btn small", onclick: (e) => copyText(key.key, e.currentTarget.previousElementSibling) }, "Copy the key")),
-      h("li", {}, "Add it here and press ", h("b", {}, "Check"), ", then ", h("b", {}, "Look at games"), "."))));
+      h("li", {}, "Add it here and press ", h("b", {}, "Check"), ", then ", h("b", {}, "Look at games"), "."),
+      h("li", {}, "If Check says the key was refused and the handheld's card is exFAT (Knulli's SHARE partition, readable from Windows), ssh can't use keys kept there. Edit the device and give its root password instead."))));
   wrap.append(h("div", { class: "panel", style: "margin-top:22px" },
     h("div", { class: "row", style: "margin-bottom:10px" }, h("h3", { style: "font:600 20px var(--serif)" }, "Transfers"), h("span", { class: "spacer" }),
       transfers.some((t) => t.state === "waiting") ? h("button", { class: "btn small", onclick: async () => { await api("/api/transfers/retry", {}); pollJobs(true); toast("Trying again"); } }, "Try waiting ones now") : null),
@@ -857,7 +858,7 @@ function deviceCard(d) {
   };
   const el = h("div", { class: "panel device" },
     h("div", { class: "row" }, h("h3", {}, d.name), h("span", { class: "spacer" }), status),
-    h("p", { class: "muted", style: "margin:6px 0 12px" }, `${d.user}@${d.host}:${d.port} · ${d.roms_path}`),
+    h("p", { class: "muted", style: "margin:6px 0 12px" }, `${d.user}@${d.host}:${d.port} · ${d.roms_path}${d.has_password ? " · signs in with a password" : ""}`),
     st.free ? h("p", { class: "note" }, `${fmtBytes(st.free)} free · last seen ${ago(d.seen_at)}`) : null,
     d.systems.length ? h("div", { class: "row", style: "margin:10px 0" }, d.systems.slice(0, 16).map((s) => h("span", { class: "chip", title: `${s.known} match the library` }, `${s.name} ${s.games}`))) :
       h("p", { class: "note" }, d.scanned_at ? "No games found on it." : "Not looked at yet."),
@@ -893,6 +894,9 @@ function deviceForm(d, key, done) {
     f("user", "User", d.user || "root"),
     f("port", "SSH port", d.port || 22, { type: "number", min: 1, max: 65535 }),
     f("roms_path", "ROM folder", d.roms_path || "/userdata/roms"),
+    f("password", "Password (only if the key is refused)", "", { type: "password", autocomplete: "new-password",
+      placeholder: d.has_password ? "Saved (type a new one to replace it)" : "Leave empty to use the key" }),
+    d.has_password ? h("label", { class: "toggle", style: "align-self:end" }, h("input", { type: "checkbox", name: "forget_password" }), "Forget the saved password") : null,
     h("label", { class: "field", style: "grid-column:1/-1" }, "Folder overrides (optional, JSON: system id to folder name)", folders),
     h("div", { class: "row", style: "grid-column:1/-1" }, h("button", { class: "btn primary" }, d.id ? "Save" : "Add device"),
       d.id ? h("button", { class: "btn ghost", type: "button", onclick: async () => { await api("/api/devices/forget-host-key", { id: d.id }); toast("Host key forgotten"); } }, "Forget host key") : null));

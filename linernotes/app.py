@@ -467,6 +467,7 @@ class Service:
             d["systems"] = [{"id": c["system"], "name": systems.display(c["system"]), "games": c["n"],
                              "known": c["known"]} for c in counts]
             d["folders"] = json.loads(d["folders"] or "{}")
+            d["has_password"] = bool(d.pop("password", ""))
             d["status"] = json.loads(d["status"] or "{}") if (d["status"] or "").startswith("{") else {}
             out.append(d)
         return out
@@ -484,17 +485,26 @@ class Service:
             raise ValueError("folders must be an object")
         for v in folders.values():
             devices.safe_rel(str(v))
+        # The page never gets a password back: an empty field keeps the
+        # saved one, forget_password clears it.
+        password = str(body.get("password") or "")
+        if len(password) > 200 or any(c in password for c in "\0\r\n"):
+            raise ValueError("The password should be one line, at most 200 characters.")
         probe = {"host": host, "user": user, "port": port, "roms_path": roms}
         self.knulli.ssh_args(probe)
         self.knulli.roms(probe)
         if device_id:
             self.store.run("UPDATE devices SET name=?, host=?, port=?, user=?, roms_path=?, folders=? "
                            "WHERE id=?", (name, host, port, user, roms, json.dumps(folders), device_id))
+            if body.get("forget_password"):
+                self.store.run("UPDATE devices SET password='' WHERE id=?", (device_id,))
+            elif password:
+                self.store.run("UPDATE devices SET password=? WHERE id=?", (password, device_id))
         else:
             device_id = self.store.insert(
-                "INSERT INTO devices(name, kind, host, port, user, roms_path, folders, added_at) "
-                "VALUES(?, 'knulli', ?, ?, ?, ?, ?, ?)",
-                (name, host, port, user, roms, json.dumps(folders), time.time()))
+                "INSERT INTO devices(name, kind, host, port, user, roms_path, folders, added_at, password) "
+                "VALUES(?, 'knulli', ?, ?, ?, ?, ?, ?, ?)",
+                (name, host, port, user, roms, json.dumps(folders), time.time(), password))
         return {"id": device_id}
 
     def delete_device(self, device_id: int) -> None:

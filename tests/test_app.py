@@ -68,6 +68,24 @@ class AppTest(unittest.TestCase):
         report = history.sync(self.svc.store, fake, ["gb"])
         return fake, report
 
+    def test_device_password_is_kept_and_never_shown(self):
+        d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10", "password": "linux"})
+        row = lambda: self.svc.store.one("SELECT password FROM devices WHERE id=?", (d["id"],))["password"]
+        self.assertEqual(row(), "linux")
+        listed = self.svc.devices()[0]
+        self.assertNotIn("password", listed)
+        self.assertTrue(listed["has_password"])
+        # Saving the form again with the field empty keeps it.
+        self.svc.save_device({"name": "Pocket 2", "host": "192.0.2.10", "password": ""}, d["id"])
+        self.assertEqual(row(), "linux")
+        self.svc.save_device({"name": "Pocket", "host": "192.0.2.10", "password": "new"}, d["id"])
+        self.assertEqual(row(), "new")
+        self.svc.save_device({"name": "Pocket", "host": "192.0.2.10", "forget_password": "on"}, d["id"])
+        self.assertEqual(row(), "")
+        self.assertFalse(self.svc.devices()[0]["has_password"])
+        with self.assertRaises(ValueError):
+            self.svc.save_device({"name": "P", "host": "192.0.2.10", "password": "a\nb"})
+
     def test_sync_then_game_page(self):
         fake, report = self.sync()
         self.assertEqual(report["systems"]["gb"]["matched"], 2)

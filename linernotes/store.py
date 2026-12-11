@@ -122,7 +122,8 @@ CREATE TABLE IF NOT EXISTS devices (
     added_at REAL NOT NULL,
     seen_at REAL,
     scanned_at REAL,
-    status TEXT DEFAULT ''
+    status TEXT DEFAULT '',
+    password TEXT DEFAULT ''         -- only for devices that can't use the key
 );
 CREATE TABLE IF NOT EXISTS device_files (
     device_id INTEGER NOT NULL,
@@ -195,6 +196,9 @@ class Store:
             cols = {r[1] for r in db.execute("PRAGMA table_info(device_files)")}
             if "folder" not in cols:
                 db.execute("ALTER TABLE device_files ADD COLUMN folder TEXT")
+            cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
+            if "password" not in cols:
+                db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")
 
     @contextmanager
     def connect(self):

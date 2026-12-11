@@ -262,6 +262,14 @@ sees them, nor Prowlarr's download links.
    time, so do this on your own network, and from then on refuses to talk to
    the device if the key changes. Your own `~/.ssh/config` is ignored.
 
+Some cards can't use a key. When `/userdata` is exFAT (the SHARE partition
+some Knulli images make, so Windows can read the card), every file on it
+reads as writable by anyone, and Knulli's ssh server (dropbear) ignores keys
+kept there. **Check** then says the key was refused. Edit the device and give
+its root password instead. Liner Notes keeps it in its database, beside its
+own key, and hands it to ssh through a helper so it never shows on a command
+line. The page never gets it back.
+
 Games go to `/userdata/roms/<system>` with the same folder names Knulli uses
 (`mame` for arcade, `amiga500` for Amiga, and so on). A device can override a
 system's folder.

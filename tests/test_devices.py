@@ -41,13 +41,16 @@ class FakeSP:
         self.calls = []
         self.outputs = list(outputs or [])
         self.procs = []
+        self.kws = []
 
-    def run(self, args, input=None, capture_output=True, timeout=None):
+    def run(self, args, input=None, capture_output=True, timeout=None, **kw):
         self.calls.append((args, input))
+        self.kws.append(kw)
         return self.outputs.pop(0) if self.outputs else Result()
 
     def Popen(self, args, **kw):
         p = FakeProc(args)
+        p.kw = kw
         self.procs.append(p)
         return p
 
@@ -122,6 +125,45 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(devices.DeviceError) as e:
             k.probe(DEVICE)
         self.assertNotIsInstance(e.exception, devices.Offline)
+
+    def test_password_for_cards_that_refuse_keys(self):
+        keys = devices.Keys(self.root / "data")
+        sp = FakeSP([Result(0, b"Knulli\n@@knulli\n@@/dev/x 1 1 1024 1% /userdata")])
+        k = devices.Knulli(keys, sp)
+        dev = dict(DEVICE, password="it's \"linux\" $HOME")
+        k.probe(dev)
+        args, kw = sp.calls[0][0], sp.kws[0]
+        self.assertIn("BatchMode=no", args)
+        self.assertNotIn("BatchMode=yes", args)
+        self.assertNotIn(dev["password"], " ".join(args))
+        env = kw["env"]
+        self.assertEqual(env["SSH_ASKPASS_REQUIRE"], "force")
+        # The helper prints the password exactly, whatever it holds.
+        out = subprocess.run([env["SSH_ASKPASS"], "password:"], env=env, capture_output=True)
+        self.assertEqual(out.stdout.decode(), dev["password"] + "\n")
+        # Without a password nothing changes: batch mode, no extra environment.
+        sp = FakeSP([Result(0, b"Knulli\n@@knulli\n@@")])
+        devices.Knulli(keys, sp).probe(DEVICE)
+        self.assertIn("BatchMode=yes", sp.calls[0][0])
+        self.assertEqual(sp.kws[0], {})
+        # A refusal says which one was refused.
+        sp = FakeSP([Result(255, b"", b"root@x: Permission denied (publickey,password).")])
+        with self.assertRaisesRegex(devices.DeviceError, "refused the password"):
+            devices.Knulli(keys, sp).probe(dev)
+        sp = FakeSP([Result(255, b"", b"root@x: Permission denied (publickey).")])
+        with self.assertRaisesRegex(devices.DeviceError, "exFAT"):
+            devices.Knulli(keys, sp).probe(DEVICE)
+
+    def test_send_passes_the_password_to_the_copy(self):
+        lib = self.root / "lib"
+        (lib / "gb").mkdir(parents=True)
+        (lib / "gb" / "Comet Garden (World).gb").write_bytes(b"R" * 10)
+        game = {"system": "gb", "folder": "gb", "path": "Comet Garden (World).gb",
+                "name": "Comet Garden", "cover": "", "screenshots": "[]"}
+        sp = FakeSP([Result(0, b"")])
+        devices.Knulli(devices.Keys(self.root / "data"), sp).send(dict(DEVICE, password="pw"), game, lib)
+        self.assertEqual(sp.procs[0].kw["env"]["LINER_NOTES_SSH_PASSWORD"], "pw")
+        self.assertTrue(all(kw.get("env", {}).get("LINER_NOTES_SSH_PASSWORD") == "pw" for kw in sp.kws))
 
     def test_send_streams_rom_and_art(self):
         lib = self.root / "lib"

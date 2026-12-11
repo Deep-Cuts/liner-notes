@@ -121,6 +121,18 @@ class Keys:
                                 "-f", str(self.key)], check=True, capture_output=True, timeout=30)
             return (self.key.with_suffix(".pub")).read_text().strip()
 
+    def askpass(self) -> Path:
+        """A helper ssh runs to read a device's password from its own
+        environment, so the password never shows on a command line."""
+        path = self.dir / "askpass"
+        with self._lock:
+            if not path.exists():
+                self.dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(self.dir, 0o700)
+                path.write_text('#!/bin/sh\nprintf \'%s\\n\' "$LINER_NOTES_SSH_PASSWORD"\n')
+                os.chmod(path, 0o700)
+        return path
+
     def forget(self, host: str, port: int) -> None:
         """Drop a device's remembered host key (after it was reinstalled)."""
         if self.known.exists():
@@ -141,8 +153,14 @@ class Knulli:
         self.keys.public()
         # -F /dev/null: the operator's own ~/.ssh/config (agent forwarding,
         # ProxyJump, LocalCommand) never applies to a handheld.
+        # A password is for cards whose /userdata is exFAT (Knulli's SHARE
+        # partition): every file there reads as world-writable, so dropbear
+        # never trusts a key kept on it. The key is still offered first.
+        auth = (["-o", "BatchMode=no", "-o", "PreferredAuthentications=publickey,password",
+                 "-o", "NumberOfPasswordPrompts=1"] if device.get("password")
+                else ["-o", "BatchMode=yes"])
         return ["ssh", "-F", "/dev/null", "-i", str(self.keys.key), "-o", "IdentitiesOnly=yes",
-                "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+                *auth, "-o", "StrictHostKeyChecking=accept-new",
                 "-o", f'UserKnownHostsFile="{self.keys.known}"',  # quoted: the path may hold spaces
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PermitLocalCommand=no",
@@ -150,18 +168,32 @@ class Knulli:
                 "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR",
                 "-l", user, "-p", str(port), "--", host]
 
+    def ssh_env(self, device: dict) -> dict:
+        """Extra keyword arguments for starting ssh: the environment that
+        hands it the device's password, when the device has one."""
+        password = str(device.get("password") or "")
+        if not password:
+            return {}
+        return {"env": dict(os.environ, SSH_ASKPASS=str(self.keys.askpass()),
+                            SSH_ASKPASS_REQUIRE="force", LINER_NOTES_SSH_PASSWORD=password)}
+
     def run(self, device: dict, script: str, stdin: bytes | None = None,
             timeout: float = 60) -> str:
         args = self.ssh_args(device) + ["sh", "-c", shlex.quote(script)]
         try:
-            p = self._sp.run(args, input=stdin, capture_output=True, timeout=timeout)
+            p = self._sp.run(args, input=stdin, capture_output=True, timeout=timeout,
+                             **self.ssh_env(device))
         except subprocess.TimeoutExpired as e:
             raise Offline("the device did not answer in time") from e
         if p.returncode == 255:
             err = p.stderr.decode("utf-8", "replace").strip()
             if "Permission denied" in err:
-                raise DeviceError("the device refused the key: add it on the Devices page "
-                                  "(the 'Install the key' step)")
+                if device.get("password"):
+                    raise DeviceError("the device refused the password: check it on the "
+                                      "Devices page (Edit)")
+                raise DeviceError("the device refused the key: install it (see Setting up a "
+                                  "device), or, if its card is exFAT, give the device's "
+                                  "password instead (Edit)")
             if "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION" in err:
                 raise DeviceError("the device's host key changed; if it was reinstalled, "
                                   "use 'Forget host key' and try again")
@@ -259,7 +291,7 @@ class Knulli:
                   f" tar -C {shlex.quote(dest)} -xf -")
         args = self.ssh_args(device) + ["sh", "-c", shlex.quote(script)]
         proc = self._sp.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.PIPE)
+                              stderr=subprocess.PIPE, **self.ssh_env(device))
         # Read stderr as it comes: a device that complains a lot would
         # otherwise fill the pipe and stall the copy for good.
         errs: list[bytes] = []
