@@ -17,6 +17,7 @@ download whose folder is outside the downloads folder is refused.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -68,6 +69,8 @@ def check_url(url: str, who: str) -> str:
     p = urllib.parse.urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname or p.query or p.fragment:
         raise ValueError(f"{who} needs an address like http://192.168.1.50:9696")
+    if p.username or p.password:
+        raise ValueError(f"{who}'s address must not hold a user name or password; its API key is enough.")
     return url
 
 
@@ -113,17 +116,17 @@ class Sabnzbd:
         if not wanted:
             return out
         q = self._call(mode="queue", nzo_ids=",".join(ids), limit=len(ids) + 50)
-        for s in (q.get("queue") or {}).get("slots") or []:
+        for s in _slots(q, "queue"):
             if s.get("nzo_id") in wanted:
-                out[s["nzo_id"]] = {"where": "queue", "status": s.get("status", ""),
+                out[s["nzo_id"]] = {"where": "queue", "status": str(s.get("status", ""))[:40],
                                     "percentage": _num(s.get("percentage")),
-                                    "timeleft": s.get("timeleft", "")}
+                                    "timeleft": str(s.get("timeleft", ""))[:20]}
         h = self._call(mode="history", nzo_ids=",".join(ids), category=self.category, limit=200)
-        for s in (h.get("history") or {}).get("slots") or []:
+        for s in _slots(h, "history"):
             if s.get("nzo_id") in wanted and s["nzo_id"] not in out:
-                out[s["nzo_id"]] = {"where": "history", "status": s.get("status", ""),
-                                    "storage": s.get("storage") or "",
-                                    "fail": s.get("fail_message") or ""}
+                out[s["nzo_id"]] = {"where": "history", "status": str(s.get("status", "")),
+                                    "storage": s.get("storage") if isinstance(s.get("storage"), str) else "",
+                                    "fail": str(s.get("fail_message") or "")[:300]}
         return out
 
     def delete(self, nzo_id: str) -> None:
@@ -134,11 +137,21 @@ class Sabnzbd:
                 pass
 
 
+def _slots(answer: dict, part: str) -> list[dict]:
+    """SABnzbd's job list, or an error when the answer is not shaped like one."""
+    body = answer.get(part)
+    slots = body.get("slots") if isinstance(body, dict) else None
+    if not isinstance(slots, list):
+        raise DownloadError(f"SABnzbd sent an unexpected {part}")
+    return [s for s in slots if isinstance(s, dict) and isinstance(s.get("nzo_id"), str)]
+
+
 def _num(v) -> float:
     try:
-        return float(v)
+        n = float(v)
     except (TypeError, ValueError):
         return 0.0
+    return min(100.0, max(0.0, n)) if math.isfinite(n) else 0.0
 
 
 # -- choosing a release ----------------------------------------------------------------------
@@ -217,9 +230,11 @@ def rank(results: list[dict], title: str, sid: str) -> list[dict]:
 # -- filing a download -------------------------------------------------------------------------
 
 def local_folder(storage: str, downloads: Path, sab_downloads: str = "") -> Path | None:
-    """Where SABnzbd's finished folder is, seen from here; None when it is
-    not inside the downloads folder (or is the downloads folder itself)."""
-    if not storage:
+    """Where SABnzbd's finished job is, seen from here; None unless it is a
+    folder or file directly inside the downloads folder. Never the folder
+    itself, and never anything deeper, so a hostile or misconfigured answer
+    cannot point the import (and the cleanup after it) at anything else."""
+    if not storage or not isinstance(storage, str) or "\x00" in storage:
         return None
     root = Path(downloads)
     remote = (sab_downloads or "").rstrip("/")
@@ -228,11 +243,13 @@ def local_folder(storage: str, downloads: Path, sab_downloads: str = "") -> Path
     else:
         p = Path(storage)
     try:
-        real, top = p.resolve(), root.resolve()
-        real.relative_to(top)
-    except (OSError, ValueError):
+        top = root.resolve()
+        if p.is_symlink():
+            return None
+        real = p.resolve()
+    except OSError:
         return None
-    if real == top or not real.exists():
+    if real.parent != top or not real.exists():
         return None
     return real
 
@@ -243,7 +260,7 @@ def game_files(job: Path) -> list[str]:
     found: list[str] = []
     base = len(job.parts)
     if job.is_file():
-        return [job.name] if _takes(job) else []
+        return [job.name] if _takes(job, main=True) else []
     for dirpath, dirs, files in os.walk(job, followlinks=False):
         here = Path(dirpath)
         depth = len(here.parts) - base
@@ -252,7 +269,7 @@ def game_files(job: Path) -> list[str]:
             and not (here / d).is_symlink())
         for f in sorted(files):
             p = here / f
-            if _takes(p):
+            if _takes(p, main=True):
                 found.append(p.relative_to(job).as_posix())
     riders = set()
     for rel in found:
@@ -261,12 +278,21 @@ def game_files(job: Path) -> list[str]:
     return [r for r in found if r not in riders]
 
 
-def _takes(p: Path) -> bool:
+# Fine as a CD's audio track, never a game on its own.
+AUDIO_EXT = {".wav", ".ogg", ".mp3", ".flac", ".ape", ".opus"}
+# Never in a game download for any system Liner Notes takes requests for.
+MEDIA_EXT = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".srt", ".ass", ".diz", ".epub",
+             ".mobi", ".cbz", ".cbr", ".doc", ".docx", ".rtf"}
+
+
+def _takes(p: Path, main: bool = False) -> bool:
     name = p.name
     low = name.lower()
-    if p.is_symlink() or not p.is_file() or not library.is_rom_name(name):
+    ext = os.path.splitext(low)[1]
+    named_ok = library.is_rom_name(name) or (not main and ext in AUDIO_EXT and not name.startswith("."))
+    if p.is_symlink() or not p.is_file() or not named_ok:
         return False
-    if os.path.splitext(low)[1] in BAD_EXT or RAR_PART.search(low):
+    if ext in BAD_EXT or ext in MEDIA_EXT or RAR_PART.search(low) or (main and ext in AUDIO_EXT):
         return False
     if re.search(r"(^|[^a-z])sample([^a-z]|$)", low):
         return False
@@ -293,6 +319,7 @@ def pick(files: list[dict], title: str) -> str | None:
 
 
 TAGS = re.compile(r"\s*([\(\[][^\)\]]{1,40}[\)\]])")
+NAME_BYTES = 200  # well under the 255 most file systems allow
 
 
 def title_stem(title: str, rel: str) -> str:
@@ -303,22 +330,40 @@ def title_stem(title: str, rel: str) -> str:
     return " ".join([title, *tags])
 
 
-def safe_stem(name: str) -> str:
-    return UNSAFE_NAME.sub("-", name).strip(" .")[:180]
+def safe_stem(name: str, room: int = NAME_BYTES) -> str:
+    out = UNSAFE_NAME.sub("-", name).strip(" .")
+    while len(out.encode("utf-8")) > room:
+        out = out[:-1]
+    return out.strip(" .")
+
+
+def _name_ok(rel: str, track: bool = False) -> bool:
+    """A library path that is safe to create and to send to a device. A
+    disc's audio track (.wav, .ogg) is fine; a game named so is not."""
+    parts = PurePosixPath(rel).parts
+    last_ok = bool(parts) and (library.is_rom_name(parts[-1]) or (
+        track and os.path.splitext(parts[-1])[1].lower() in AUDIO_EXT))
+    return last_ok and all(
+        p == safe_stem(p) and not p.startswith(".") and len(p.encode("utf-8")) <= NAME_BYTES
+        for p in parts)
 
 
 def file_into(job: Path, rel: str, dest: Path, stem: str | None = None) -> str:
     """Copy one game (and its discs or tracks) from a download into the
     system folder `dest`. Returns its path relative to `dest`. Never
-    overwrites: an existing file of the same name is an error."""
-    src = job / rel if job.is_dir() else job
-    parts = library.referenced(job, rel) if job.is_dir() else []
-    name = Path(rel).name
-    if stem and not parts:
-        name = safe_stem(stem) + Path(rel).suffix.lower()
-    if not name or name.startswith("."):
-        raise ValueError("That file name cannot go in the library.")
-    plan = [(src, name)]
+    overwrites, and refuses a game whose files are not all game files or
+    whose names are unsafe."""
+    single = job.is_file()
+    parts = [] if single else library.referenced(job, rel)
+    suffix = PurePosixPath(rel).suffix.lower()
+    if parts:
+        name = PurePosixPath(rel).name  # a playlist names its discs: it keeps its own name
+    else:
+        name = safe_stem(stem or os.path.splitext(PurePosixPath(rel).name)[0],
+                         NAME_BYTES - len(suffix.encode("utf-8"))) + suffix
+    if not _name_ok(name):
+        raise ValueError("That game's file name cannot go in the library.")
+    plan = [(job if single else job / rel, name)]
     base = PurePosixPath(rel).parent
     for p in parts:
         # Discs keep their place next to the playlist that names them.
@@ -328,40 +373,70 @@ def file_into(job: Path, rel: str, dest: Path, stem: str | None = None) -> str:
             inner = None
         if not inner:
             raise ValueError("A disc of that game sits outside its folder.")
+        if not _takes(job / p) or not _name_ok(inner, track=True):
+            raise ValueError(f"The game's playlist names a file that is not a game file: {inner[:80]!r}")
         plan.append((job / p, inner))
-    dest.mkdir(parents=True, exist_ok=True)
-    for _s, n in plan:
-        if (dest / n).exists():
-            raise FileExistsError(f"{n} is already in the library")
-    done: list[Path] = []
+    top = job.resolve()
+    made: list[Path] = []
     try:
+        dest.mkdir(parents=True, exist_ok=True)
         for s, n in plan:
             target = dest / n
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(f".liner-notes-{target.name}.part")
-            shutil.copyfile(s, tmp)
-            os.replace(tmp, target)
-            done.append(target)
+            _copy_new(s, target, top, made)
     except BaseException:
-        for t in done:
+        for t in reversed(made):
             t.unlink(missing_ok=True)
-        for _s, n in plan:
-            (dest / n).with_name(f".liner-notes-{Path(n).name}.part").unlink(missing_ok=True)
         raise
     return name
 
 
-def remove_job(folder: Path, downloads: Path) -> None:
-    """Delete a finished download's folder once its game is filed: only a
-    folder strictly inside the downloads folder."""
+def _copy_new(src: Path, target: Path, top: Path, made: list[Path]) -> None:
+    """Copy `src` to a file that must not exist yet. The source is opened
+    without following a link and must still be a plain file inside the
+    download, so swapping it for a link after the checks gets nowhere."""
+    fd = os.open(src, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
     try:
-        real, top = folder.resolve(), Path(downloads).resolve()
-        real.relative_to(top)
-    except (OSError, ValueError):
+        import stat
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{src.name} is not a plain file")
+        where = Path(os.path.realpath(f"/proc/self/fd/{fd}")) if Path("/proc/self/fd").is_dir() \
+            else src.resolve()
+        if top not in where.parents and where != top:
+            raise ValueError(f"{src.name} is not inside the download")
+        try:
+            out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError as e:
+            raise FileExistsError(f"{target.name} is already in the library") from e
+        made.append(target)
+        with os.fdopen(out, "wb") as w, os.fdopen(os.dup(fd), "rb") as r:
+            shutil.copyfileobj(r, w, 1 << 20)
+    finally:
+        os.close(fd)
+
+
+def remove_job(folder: Path, downloads: Path) -> None:
+    """Delete a finished download once its game is filed: only something
+    directly inside the downloads folder, never the folder itself."""
+    try:
+        top = Path(downloads).resolve()
+        if folder.is_symlink():
+            return
+        real = folder.resolve()
+    except OSError:
         return
-    if real == top or real.is_symlink():
+    if real.parent != top:
         return
     if real.is_dir():
         shutil.rmtree(real, ignore_errors=True)
     else:
         real.unlink(missing_ok=True)
+
+
+def overlaps(a: Path, b: Path) -> bool:
+    """True when one folder is the other or holds it."""
+    try:
+        a, b = Path(a).resolve(), Path(b).resolve()
+    except OSError:
+        return True
+    return a == b or a in b.parents or b in a.parents

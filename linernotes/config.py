@@ -110,7 +110,7 @@ def load(env=os.environ) -> Config:
 
     def opt(name: str, key: str, default: str = "") -> str:
         return str(env.get(name) or file.get(key) or default).strip()
-    return Config(
+    cfg = Config(
         data=data,
         libraries=libs,
         host=env.get("LINER_NOTES_HOST") or file.get("host") or "127.0.0.1",
@@ -128,6 +128,20 @@ def load(env=os.environ) -> Config:
         downloads=Path(dl).resolve() if dl else None,
         sab_downloads=opt("LINER_NOTES_SABNZBD_DOWNLOADS", "sabnzbd_downloads"),
     )
+    check_downloads(cfg)
+    return cfg
+
+
+def check_downloads(cfg: "Config") -> None:
+    """The downloads folder is emptied job by job, so it must never be, hold,
+    or sit inside a library."""
+    if not cfg.downloads:
+        return
+    from .downloads import overlaps
+    for lib in cfg.libraries:
+        if overlaps(cfg.downloads, lib.path):
+            raise ValueError(f"LINER_NOTES_DOWNLOADS ({cfg.downloads}) overlaps the library "
+                             f"{lib.path}: point it at SABnzbd's own folder for these downloads.")
 
 
 def _names(value) -> list[str]:

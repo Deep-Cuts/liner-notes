@@ -211,14 +211,18 @@ reverse proxy in front if it crosses a network you don't trust.
 ## Requests (optional)
 
 Requests stay off, and their pages hidden, until the first five request
-settings above (both addresses, both keys and the downloads folder) are set. Liner Notes ships with no indexer and no download
-site: it talks only to the Prowlarr and SABnzbd you point it at, and what you
-fetch through them, and whether you may, is up to you.
+settings above (both addresses, both keys and the downloads folder) are set.
+Liner Notes ships with no indexer and no download site: it talks only to the
+Prowlarr and SABnzbd you point it at, and what you fetch through them, and
+whether you may, is up to you.
 
 1. In SABnzbd, add a category named `liner-notes` (or set
    `LINER_NOTES_SABNZBD_CATEGORY` to one you have), so these downloads land
    in their own folder.
-2. Give Liner Notes that finished-downloads folder as `LINER_NOTES_DOWNLOADS`.
+2. Give Liner Notes that category's finished-downloads folder as
+   `LINER_NOTES_DOWNLOADS`: the one that holds a folder per download, and
+   nothing else. Liner Notes deletes each download from it once filed, so it
+   refuses to start if that folder is, holds, or sits inside a library.
    If SABnzbd runs in a container and calls it something else (say
    `/downloads/complete`), put SABnzbd's name for it in
    `LINER_NOTES_SABNZBD_DOWNLOADS`.

@@ -649,6 +649,28 @@ async function picker(g) {
 // -- requests ---------------------------------------------------------------------------------------
 // Off unless the server has Prowlarr and SABnzbd set up; the page asks once.
 let requestsOn = false;
+let requestsTimer = null;
+
+// One timer for the Requests page: while something is on its way it looks
+// again every few seconds, and a look skipped because the reader is busy
+// typing or has a dialog open is tried again rather than dropped.
+function watchRequests() {
+  clearTimeout(requestsTimer);
+  requestsTimer = setTimeout(() => {
+    if (location.hash !== "#/requests") return;
+    if (editing()) watchRequests(); else render({ quiet: true });
+  }, 4000);
+}
+
+// A button that stays disabled while its call is in flight.
+function busyButton(attrs, label, fn) {
+  const b = h("button", { ...attrs, onclick: async () => {
+    if (b.disabled) return;
+    b.disabled = true;
+    try { await fn(); } catch (e) { toast(e.message); } finally { b.disabled = false; }
+  } }, label);
+  return b;
+}
 
 route(/^\/requests$/, async () => {
   if (!requestsOn) return requestsOff();
@@ -667,8 +689,8 @@ route(/^\/requests$/, async () => {
     h("label", { class: "field" }, "Game", title),
     h("button", { class: "btn primary" }, "Find it"));
   form.addEventListener("input", () => { form.dataset.dirty = "1"; });
-  const live = list.some((r) => ["downloading", "importing"].includes(r.state));
-  if (live) setTimeout(() => { if (location.hash === "#/requests") refresh(); }, 4000);
+  clearTimeout(requestsTimer);
+  if (list.some((r) => ["downloading", "importing"].includes(r.state))) watchRequests();
   return h("div", {},
     h("h1", { class: "page-title" }, "Requests"),
     h("p", { class: "lede" }, "Ask for a game you don't have. Liner Notes looks for it with your Prowlarr, fetches it with your SABnzbd, checks it against the No-Intro DATs and files it in the library, then sends it on to a device if you like."),
@@ -683,9 +705,8 @@ route(/^\/requests$/, async () => {
 });
 
 function requestRow(r) {
-  const act = (label, cls, fn) => h("button", { class: `btn small ${cls}`, onclick: async () => {
-    try { if (await fn() !== false) render({ quiet: true }); } catch (e) { toast(e.message); }
-  } }, label);
+  const act = (label, cls, fn) => busyButton({ class: `btn small ${cls}`, "aria-label": `${label} ${r.title}` }, label,
+    async () => { if (await fn() !== false) render({ quiet: true }); });
   const finished = ["done", "failed", "cancelled"].includes(r.state);
   return h("tr", {},
     h("td", {},
@@ -699,13 +720,12 @@ function requestRow(r) {
         h("i", { style: `width:${Math.max(2, Math.min(100, r.progress))}%` })) : null,
       r.state === "choose" ? h("div", { style: "margin-top:8px" }, r.files.map((f) => h("div", { class: "cand" },
         h("div", { class: "grow" }, h("b", {}, f.dat || f.path), h("div", { class: "note" }, [f.dat ? f.path : "", fmtBytes(f.size), f.dat ? "verified dump" : ""].filter(Boolean).join(" · "))),
-        h("button", { class: "btn small", onclick: async () => {
-          try { await api("/api/requests/choose", { id: r.id, path: f.path }); toast("Filing it"); pollJobs(true); setTimeout(refresh, 2000); }
-          catch (e) { toast(e.message); }
-        } }, "Take this")))) : null,
+        busyButton({ class: "btn small", "aria-label": `Take ${f.dat || f.path}` }, "Take this", async () => {
+          await api("/api/requests/choose", { id: r.id, path: f.path });
+          toast("Filing it"); pollJobs(true); render({ quiet: true });
+        })))) : null,
       h("div", { class: "note" }, ago(r.updated_at))),
     h("td", {}, finished ? act("Clear", "ghost", () => api("/api/requests/cancel", { id: r.id }))
-      : r.state === "importing" ? null
       : act("Cancel", "ghost", async () => {
         if (!confirm(`Stop fetching ${r.title}? What was downloaded is deleted.`)) return false;
         await api("/api/requests/cancel", { id: r.id });
@@ -738,7 +758,7 @@ route(/^\/system\/([^/]+)\/missing$/, async ([id]) => {
       h("span", { class: "yr" }, g.year || ""),
       h("div", { class: "grow" }, h("b", {}, g.label), g.enwiki ? h("div", { class: "note" }, h("a", { href: wikiUrl(g.enwiki), target: "_blank", rel: "noopener" }, "Wikipedia")) : null),
       g.requested && !["failed", "cancelled"].includes(g.requested) ? h("span", { class: "chip accent" }, g.requested === "done" ? "Requested" : "On the way") :
-        h("button", { class: "btn small", onclick: () => findRelease({ system: id, title: g.label, qid: g.qid, devices }) }, "Request"))));
+        h("button", { class: "btn small", "aria-label": `Request ${g.label}`, onclick: () => findRelease({ system: id, title: g.label, qid: g.qid, devices }) }, "Request"))));
     offset += d.games.length;
     count.textContent = plural(d.total, "game");
     more.style.display = offset < d.total ? "flex" : "none";
@@ -777,14 +797,12 @@ function findRelease({ system, title, qid, devices }) {
         h("div", { class: "grow" }, h("b", {}, r.title),
           h("div", { class: "note" }, [fmtBytes(r.size), r.indexer, r.category, r.age ? `${r.age} days old` : ""].filter(Boolean).join(" · ")),
           r.warnings.map((w) => h("div", { class: "warn" }, w))),
-        h("button", { class: "btn small", onclick: async () => {
-          try {
-            await api("/api/requests", { token: r.token, title, qid, device: dev.value || null });
-            close();
-            toast(`Requested ${title}`);
-            if (location.hash === "#/requests") render({ quiet: true }); else location.hash = "#/requests";
-          } catch (e) { toast(e.message); }
-        } }, "Request"))) :
+        busyButton({ class: "btn small", "aria-label": `Request ${r.title}` }, "Request", async () => {
+          await api("/api/requests", { token: r.token, title, qid, device: dev.value || null });
+          close();
+          toast(`Requested ${title}`);
+          if (location.hash === "#/requests") render({ quiet: true }); else location.hash = "#/requests";
+        }))) :
         [h("p", { class: "muted" }, "Nothing that looks like this game. Try a shorter or different name.")]));
     } catch (e) { if (mine === seq) results.replaceChildren(h("p", { class: "muted" }, e.message)); }
   }

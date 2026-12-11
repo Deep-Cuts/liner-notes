@@ -84,6 +84,16 @@ class ClientTest(unittest.TestCase):
         self.assertNotIn("SABKEY", str(e.exception))
         with self.assertRaises(ValueError):
             downloads.Sabnzbd("file:///etc", "k")
+        with self.assertRaises(ValueError):
+            downloads.Prowlarr("http://user:hunter2@p.lan", "k")
+
+    def test_odd_sabnzbd_answers_are_errors(self):
+        for answer in ({"queue": "busy"}, {"queue": {"slots": "x"}}, ["not", "a", "dict"]):
+            s = downloads.Sabnzbd("http://sab.lan", "K", opener=Opener(lambda req, a=answer: a))
+            with self.assertRaises(downloads.DownloadError, msg=answer):
+                s.jobs(["SABnzbd_nzo_1"])
+        self.assertEqual(downloads._num("inf"), 0.0)
+        self.assertEqual(downloads._num("250"), 100.0)
 
     def test_sabnzbd_add_and_status(self):
         def answer(req):
@@ -118,7 +128,9 @@ class FilingTest(unittest.TestCase):
         self.assertEqual(downloads.local_folder("/sab/complete/job", self.dl, "/sab/complete"),
                          (self.dl / "job").resolve())
         self.assertEqual(downloads.local_folder(str(self.dl / "job"), self.dl), (self.dl / "job").resolve())
-        for bad in ("/etc", "/sab/complete/../../etc", "/sab/complete", str(self.dl), ""):
+        (self.dl / "job" / "inner").mkdir()
+        for bad in ("/etc", "/sab/complete/../../etc", "/sab/complete", str(self.dl), "",
+                    "/sab/complete/job/inner", str(self.dl.parent)):
             self.assertIsNone(downloads.local_folder(bad, self.dl, "/sab/complete"), bad)
         os.symlink("/etc", self.dl / "sneaky")
         self.assertIsNone(downloads.local_folder(str(self.dl / "sneaky"), self.dl))
@@ -161,6 +173,68 @@ class FilingTest(unittest.TestCase):
         self.assertEqual(downloads.title_stem("Lantern Moth", "a8f3k2.gb"), "Lantern Moth")
         self.assertEqual(downloads.title_stem("Lantern Moth", "lantern_moth (USA) [!].gb"),
                          "Lantern Moth (USA) [!]")
+
+    def test_cleanup_takes_only_a_job_directly_inside(self):
+        (self.dl / "job" / "inner").mkdir(parents=True)
+        downloads.remove_job(self.dl / "job" / "inner", self.dl)
+        self.assertTrue((self.dl / "job" / "inner").exists())
+        downloads.remove_job(self.dl, self.dl)
+        self.assertTrue(self.dl.exists())
+        downloads.remove_job(self.dl / "job", self.dl)
+        self.assertFalse((self.dl / "job").exists())
+
+    def test_a_playlist_cannot_bring_programs(self):
+        job = self.dl / "job"
+        job.mkdir()
+        (job / "Iron Owl.m3u").write_text("Iron Owl.chd\nsetup.sh\nautorun.exe\n")
+        for n in ("Iron Owl.chd", "setup.sh", "autorun.exe"):
+            (job / n).write_bytes(b"x")
+        dest = self.root / "lib" / "psx"
+        with self.assertRaises(ValueError):
+            downloads.file_into(job, "Iron Owl.m3u", dest)
+        self.assertEqual(list(dest.iterdir()) if dest.exists() else [], [])
+
+    def test_unsafe_names_are_cleaned_or_refused(self):
+        job = self.dl / "job"
+        job.mkdir()
+        (job / "bad\nname.gb").write_bytes(b"x")
+        dest = self.root / "lib" / "gb"
+        self.assertEqual(downloads.file_into(job, "bad\nname.gb", dest), "bad-name.gb")
+        long_title = "\u30b2\u30fc\u30e0" * 40  # 360 bytes of title
+        name = downloads.file_into(job, "bad\nname.gb", dest, stem=long_title)
+        self.assertLessEqual(len(name.encode()), 200)
+        (job / "evil.cue").write_text('FILE "t\n.bin" BINARY\n')
+        (job / "t\n.bin").write_bytes(b"x")
+        with self.assertRaises(ValueError):
+            downloads.file_into(job, "evil.cue", dest)
+
+    def test_a_file_swapped_for_a_link_is_not_copied(self):
+        job = self.dl / "job"
+        job.mkdir()
+        secret = self.root / "secret.txt"
+        secret.write_text("private")
+        (job / "game.gb").write_bytes(b"x")
+        files = downloads.game_files(job)
+        (job / "game.gb").unlink()
+        os.symlink(secret, job / "game.gb")
+        dest = self.root / "lib" / "gb"
+        with self.assertRaises(OSError):
+            downloads.file_into(job, files[0], dest)
+        self.assertFalse((dest / "game.gb").exists())
+
+    def test_never_overwrites_a_file_that_appears_meanwhile(self):
+        job = self.dl / "job"
+        job.mkdir()
+        (job / "Iron Owl.cue").write_text('FILE "t1.bin" BINARY\nFILE "t2.bin" BINARY\n')
+        (job / "t1.bin").write_bytes(b"new")
+        (job / "t2.bin").write_bytes(b"new")
+        dest = self.root / "lib" / "segacd"
+        dest.mkdir(parents=True)
+        (dest / "t2.bin").write_bytes(b"mine")
+        with self.assertRaises(FileExistsError):
+            downloads.file_into(job, "Iron Owl.cue", dest)
+        self.assertEqual(sorted(os.listdir(dest)), ["t2.bin"])
+        self.assertEqual((dest / "t2.bin").read_bytes(), b"mine")
 
     def test_pick(self):
         one = [{"path": "x.gb", "dat": None}]
@@ -295,6 +369,50 @@ class ServiceTest(unittest.TestCase):
         self.svc.cancel_request(rid)
         self.assertEqual(self.sab.deleted, ["nzo2"])
         self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"], "cancelled")
+
+    def test_a_stuck_import_is_picked_up_again_and_can_be_cancelled(self):
+        rid = self.ask()
+        self.svc.store.run("UPDATE requests SET state='importing', storage='/sab/complete/gone', "
+                           "updated_at=0 WHERE id=?", (rid,))
+        self.svc._recover_imports()
+        r = self.wait(rid, ("failed",))
+        self.assertIn("downloads folder", r["detail"])
+        rid = self.ask()
+        self.svc.store.run("UPDATE requests SET state='importing', updated_at=0 WHERE id=?", (rid,))
+        self.svc.cancel_request(rid)
+        self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"],
+                         "cancelled")
+
+    def test_a_pick_is_claimed_once(self):
+        rid = self.ask()
+        self.svc.store.run("UPDATE requests SET state='choose', files=? WHERE id=?",
+                           (json.dumps([{"path": "a.gb", "size": 1, "dat": None}]), rid))
+        self.svc.store.run("UPDATE requests SET state='importing' WHERE id=?", (rid,))
+        with self.assertRaises(KeyError):
+            self.svc.choose_file(rid, "a.gb")
+
+    def test_a_down_sabnzbd_is_logged_once(self):
+        self.ask()
+
+        class Down:
+            def jobs(self, ids):
+                raise downloads.DownloadError("could not reach SABnzbd: refused")
+        self.svc.sabnzbd = Down()
+        for _ in range(5):
+            self.svc._polled = 0
+            self.svc._poll_quietly()
+        logged = [e for e in self.svc.store.events(50) if "Could not ask SABnzbd" in e["message"]]
+        self.assertEqual(len(logged), 1)
+
+    def test_downloads_may_not_overlap_the_library(self):
+        from linernotes import config
+        with self.assertRaises(ValueError):
+            config.check_downloads(Config(data=self.cfg.data, libraries=self.cfg.libraries,
+                                          downloads=self.lib.parent))
+        with self.assertRaises(ValueError):
+            config.check_downloads(Config(data=self.cfg.data, libraries=self.cfg.libraries,
+                                          downloads=self.lib / "gb"))
+        config.check_downloads(self.cfg)
 
     def test_expired_tokens_and_folder_systems(self):
         with self.assertRaises(ValueError):

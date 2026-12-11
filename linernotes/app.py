@@ -47,6 +47,7 @@ class Service:
         self._found: dict[str, tuple[float, dict]] = {}  # search token -> (expires, result)
         self._poll_lock = threading.Lock()
         self._polled = 0.0
+        self._poll_error = ("", 0.0)  # last SABnzbd error logged, and when
 
     # -- settings ----------------------------------------------------------------------
 
@@ -657,9 +658,14 @@ class Service:
                                   ("LINER_NOTES_SABNZBD", c.sabnzbd),
                                   ("LINER_NOTES_SABNZBD_KEY", c.sabnzbd_key),
                                   ("LINER_NOTES_DOWNLOADS", c.downloads)) if not v]
+        def where(url: str) -> str:
+            try:
+                u = up.urlparse(url)
+                return f"{u.hostname}{':' + str(u.port) if u.port else ''}" if u.hostname else ""
+            except ValueError:
+                return ""
         return {"on": self.requests_on(), "missing": missing,
-                "prowlarr": up.urlparse(c.prowlarr).netloc if c.prowlarr else "",
-                "sabnzbd": up.urlparse(c.sabnzbd).netloc if c.sabnzbd else "",
+                "prowlarr": where(c.prowlarr), "sabnzbd": where(c.sabnzbd),
                 "category": c.sab_category, "downloads": str(c.downloads or ""),
                 "library": c.libraries[0].name if c.libraries else ""}
 
@@ -728,9 +734,10 @@ class Service:
             (sysdef.id, title, qid, r["title"], r["indexer"], r["size"], device_id, now, now))
         try:
             nzo = self.sabnzbd.add(r["_url"], downloads.safe_stem(f"{title} ({sysdef.name})"))
-        except downloads.DownloadError as e:
-            self._request_state(rid, "failed", str(e))
-            raise ValueError(f"SABnzbd did not take it: {e}") from e
+        except Exception as e:  # never leave a row "downloading" with nothing behind it
+            why = str(e) if isinstance(e, downloads.DownloadError) else type(e).__name__
+            self._request_state(rid, "failed", why)
+            raise ValueError(f"SABnzbd did not take it: {why}") from e
         self.store.run("UPDATE requests SET nzo_id=?, updated_at=? WHERE id=?", (nzo, time.time(), rid))
         with self._lock:
             self._found.pop(token, None)
@@ -744,11 +751,10 @@ class Service:
                        "WHERE id=?", (state, detail[:500], time.time(), *more.values(), rid))
 
     def requests(self) -> list[dict]:
-        if self.requests_on() and time.time() - self._polled > 4:
-            try:
-                self.poll_requests()
-            except downloads.DownloadError as e:
-                self.store.log("requests", f"Could not ask SABnzbd: {e}")
+        # The page asks often while something is on its way; SABnzbd is asked
+        # in the background, so a slow or absent SABnzbd never holds the page.
+        if self.requests_on() and time.time() - self._polled > 4 and not self._poll_lock.locked():
+            threading.Thread(target=self._poll_quietly, daemon=True, name="requests-poll").start()
         rows = self.store.all(
             """SELECT r.*, d.name AS device, g.name AS game FROM requests r
                LEFT JOIN devices d ON d.id=r.device_id LEFT JOIN games g ON g.key=r.game_key
@@ -757,6 +763,26 @@ class Service:
             r["files"] = json.loads(r["files"] or "[]")
             r["system_name"] = systems.display(r["system"])
         return rows
+
+    def _poll_quietly(self) -> None:
+        try:
+            self.poll_requests()
+            self._poll_error = ("", 0.0)
+        except Exception as e:  # a down SABnzbd: say so now and then, try again later
+            why = str(e) if isinstance(e, downloads.DownloadError) else f"{type(e).__name__}: {e}"
+            self._polled = time.time() + 60
+            last, at = self._poll_error
+            if why != last or time.time() - at > 3600:
+                self._poll_error = (why, time.time())
+                self.store.log("requests", f"Could not ask SABnzbd: {why}")
+
+    def _recover_imports(self) -> None:
+        """Requests left "importing" by a restart or a stopped job: file them again."""
+        live = {j["name"].split(":")[1] for j in self.jobs.list()
+                if j["name"].startswith("import:") and j["state"] in ("queued", "running")}
+        for r in self.store.all("SELECT id, updated_at FROM requests WHERE state='importing'"):
+            if str(r["id"]) not in live and time.time() - r["updated_at"] > 60:
+                self._queue_import(r["id"])
 
     def poll_requests(self) -> None:
         """Ask SABnzbd how the downloads are doing; file the finished ones."""
@@ -802,8 +828,8 @@ class Service:
 
     def _import(self, rid: int, chosen: str | None) -> dict:
         r = self.store.one("SELECT * FROM requests WHERE id=?", (rid,))
-        if not r or r["state"] not in ("importing", "choose"):
-            return {"skipped": True}
+        if not r or r["state"] != "importing":
+            return {"skipped": True}  # cancelled, or already filed
         sysdef = systems.get(r["system"])
         folder = downloads.local_folder(r["storage"], self.config.downloads, self.config.sab_downloads)
         if folder is None:
@@ -871,7 +897,9 @@ class Service:
         verdict = ("A verified No-Intro dump." if f["dat"] else
                    "Not in the No-Intro DAT." if self.dats and systems.get(sid).dat else "")
         self._request_state(r["id"], "done", verdict, game_key=key, files="[]")
-        downloads.remove_job(folder, self.config.downloads)
+        if not self.store.one("SELECT 1 AS x FROM requests WHERE storage=? AND id<>? AND state IN "
+                              "('downloading','importing','choose')", (r["storage"], r["id"])):
+            downloads.remove_job(folder, self.config.downloads)
         self.store.log("requests", f"Filed {name} in {sys_folder}")
         self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
         if self.contact() and not self.jobs.busy("wiki"):
@@ -892,6 +920,10 @@ class Service:
             raise KeyError(rid)
         if path not in {f["path"] for f in json.loads(r["files"] or "[]")}:
             raise ValueError("That file is not in the download.")
+        # Claimed in one step: a second click, or a Cancel, finds it taken.
+        if not self.store.run("UPDATE requests SET state='importing', detail='Filing it', updated_at=? "
+                              "WHERE id=? AND state='choose'", (time.time(), rid)):
+            raise ValueError("That one is already being filed.")
         self._queue_import(rid, path)
 
     def cancel_request(self, rid: int) -> None:
@@ -901,10 +933,19 @@ class Service:
         if r["state"] in ("done", "failed", "cancelled"):
             self.store.run("DELETE FROM requests WHERE id=?", (rid,))  # clears it from the list
             return
+        if r["state"] == "importing" and any(
+                j["name"].startswith(f"import:{rid}") and j["state"] in ("queued", "running")
+                for j in self.jobs.list()):
+            raise ValueError("It is being filed right now; wait a moment.")
+        if not self.store.run("UPDATE requests SET state='cancelled', detail='Cancelled', updated_at=? "
+                              "WHERE id=? AND state IN ('downloading','choose','importing')",
+                              (time.time(), rid)):
+            return
         if r["nzo_id"] and self.sabnzbd:
-            self.sabnzbd.delete(r["nzo_id"])  # also removes what it downloaded
-        self.store.run("UPDATE requests SET state='cancelled', detail='Cancelled', updated_at=? "
-                       "WHERE id=? AND state IN ('downloading','choose')", (time.time(), rid))
+            try:
+                self.sabnzbd.delete(r["nzo_id"])  # also removes what it downloaded
+            except downloads.DownloadError as e:
+                self.store.log("requests", f"Could not tell SABnzbd to drop {r['title']}: {e}")
 
     def missing(self, sid: str, q: str = "", offset: int = 0) -> dict:
         """Games Wikidata lists for a system that the library does not have."""
@@ -976,10 +1017,8 @@ class Service:
                 except wclient.ContactMissing:
                     pass
         if self.requests_on() and now - self._polled > 50:
-            try:
-                self.poll_requests()
-            except downloads.DownloadError as e:
-                self.store.log("requests", f"Could not ask SABnzbd: {e}")
+            self._poll_quietly()
+            self._recover_imports()
         if now - self._last["retry"] > 300:
             self._last["retry"] = now
             if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):
