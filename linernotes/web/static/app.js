@@ -32,6 +32,7 @@ const svg = (path) => {
 const ICON = {
   send: '<path d="M4 12 20 4l-5 16-3-7z"/><path d="m12 13 8-9"/>',
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  handheld: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><rect x="8.5" y="5" width="7" height="6" rx="1"/><path d="M9.5 15.5h2M10.5 14.5v2"/>',
   ext: '<path d="M14 5h5v5M19 5l-8 8M17 14v5H5V7h5"/>',
   back: '<path d="M15 5 8 12l7 7"/>',
   next: '<path d="m9 5 7 7-7 7"/>',
@@ -113,6 +114,7 @@ function card(g) {
     art.append(h("div", { class: "noart" }, g.name));
   }
   if (g.notes) art.append(h("span", { class: "badge", title: "Has a Wikipedia history" }, "NOTES"));
+  if (g.on) art.append(h("span", { class: "badge dev", title: `On ${g.on_names}` }, g.on === 1 ? "ON HANDHELD" : `ON ${g.on} HANDHELDS`));
   return h("a", { class: "card", href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
     h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · ")));
@@ -120,10 +122,10 @@ function card(g) {
 
 const plural = (n, word) => `${Number(n).toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-function shelf(title, games, link) {
+function shelf(title, games, link, make = card) {
   return h("section", { class: "shelf" },
     h("div", { class: "shelf-head" }, h("h2", {}, title), link || null),
-    h("div", { class: "shelf-row" }, games.map(card)));
+    h("div", { class: "shelf-row" }, games.map((g) => make(g))));
 }
 
 function loading() {
@@ -216,6 +218,28 @@ route(/^\/$/, async () => {
         h("button", { class: "btn primary", onclick: async () => { await api("/api/scan", {}); pollJobs(true); toast("Reading the library"); } }, svg(ICON.scan), "Read the library")),
       h("div", { class: "muted" }, h("p", {}, "Library folders are set with LINER_NOTES_LIBRARY. See the README."))));
     return wrap;
+  }
+  const chips = h("div", { class: "filters status-chips" });
+  const onWay = h("div", {});
+  wrap.append(chips, onWay);
+  const od = d.on_devices || { games: 0, devices: [] };
+  const statusChips = (going) => chips.replaceChildren(
+    h("span", { class: "chip" }, "Everything on this page is on your server"),
+    od.games ? h("a", { class: "chip teal", href: "#/on-devices" }, svg(ICON.handheld),
+      od.devices.length === 1 ? `${od.games.toLocaleString()} on ${od.devices[0].name}` : `${od.games.toLocaleString()} on your devices`) : null,
+    going ? h("a", { class: "chip accent", href: "#/requests" }, `${going} on the way`) : null);
+  statusChips(0);
+  if (requestsOn) {
+    const showWay = async (rows) => {
+      rows = rows || await api("/api/requests");
+      const going = rows.filter((r) => ["downloading", "importing", "choose"].includes(r.state));
+      statusChips(going.length);
+      onWay.replaceChildren(going.length ? shelf("On the way", going,
+        h("a", { class: "chip", href: "#/requests" }, "All requests"), wayCard) : "");
+      clearTimeout(requestsTimer);
+      if (going.some((r) => r.state !== "choose")) watchRequests(showWay, () => ["", "#", "#/"].includes(location.hash));
+    };
+    showWay().catch(() => {});
   }
   if (d.heroes.length) wrap.append(hero(d.heroes));
   if (d.needs_contact) {
@@ -311,9 +335,15 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, params });
 });
 
+route(/^\/on-devices$/, async (_m, params) => {
+  const devices = await api("/api/devices");
+  return browse({ title: devices.length === 1 ? `On ${devices[0].name}` : "On your devices",
+    sub: "Games from your library that are on a device now, as of each device's last look.", params, devices });
+});
+
 route(/^\/search$/, async (_m, params) => browse({ title: `Search: ${params.get("q") || ""}`, q: params.get("q") || "", params }));
 
-function browse({ title, sub, system = "", q = "", params }) {
+function browse({ title, sub, system = "", q = "", params, devices = null }) {
   const state = { q, decade: params.get("decade") || "", notes: params.get("notes") === "1", sort: params.get("sort") || "name", offset: 0 };
   const grid = h("div", { class: "grid" });
   const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
@@ -325,12 +355,16 @@ function browse({ title, sub, system = "", q = "", params }) {
     [["name", "By name"], ["year", "By year"], ["added", "Recently added"], ["notes", "Longest notes"]]
       .map(([v, l]) => h("option", { value: v, selected: v === state.sort }, l)));
   const notes = h("input", { type: "checkbox", checked: state.notes });
+  const devSel = devices && devices.length > 1 ? h("select", { "aria-label": "Device" }, h("option", { value: "all" }, "Any device"),
+    devices.map((d) => h("option", { value: d.id }, d.name))) : null;
+  if (devSel) devSel.addEventListener("change", () => load(true));
   let seq = 0;
   async function load(reset) {
     const mine = ++seq; // only the latest request may touch the grid
     if (reset) state.offset = 0;
     more.disabled = true;
-    const p = new URLSearchParams({ system, q: system ? search.value : state.q, decade: decade.value, notes: notes.checked ? "1" : "", sort: sort.value, offset: state.offset, limit: 120 });
+    const p = new URLSearchParams({ system, q: system || devices ? search.value : state.q, decade: decade.value, notes: notes.checked ? "1" : "", sort: sort.value, offset: state.offset, limit: 120 });
+    if (devices) p.set("device", devSel ? devSel.value : "all");
     let d;
     try { d = await api("/api/games?" + p); }
     finally { if (mine === seq) more.disabled = false; }
@@ -351,7 +385,7 @@ function browse({ title, sub, system = "", q = "", params }) {
     h("h1", { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
     system && requestsOn ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
-    h("div", { class: "filters" }, system ? search : null, decade, sort,
+    h("div", { class: "filters" }, system || devices ? search : null, devSel, decade, sort,
       h("label", { class: "toggle" }, notes, "Only games with liner notes"), h("span", { class: "spacer" }), count),
     grid, more);
 }
@@ -681,13 +715,28 @@ let requestsTimer = null;
 // One timer for the Requests page: while something is on its way it
 // reloads the list (only the list, so a half-typed request survives), and
 // waits while a dialog is open rather than giving up.
-function watchRequests(reload) {
+function watchRequests(reload, still = () => location.hash === "#/requests") {
   clearTimeout(requestsTimer);
   requestsTimer = setTimeout(() => {
-    if (location.hash !== "#/requests") return;
-    if (!$("#modal").hidden || !$("#lightbox").hidden) watchRequests(reload);
-    else reload().catch(() => watchRequests(reload));
+    if (!still()) return;
+    if (!$("#modal").hidden || !$("#lightbox").hidden) watchRequests(reload, still);
+    else reload().catch(() => watchRequests(reload, still));
   }, 4000);
+}
+
+// A request on Discover's "On the way" shelf: no cover yet, so a sleeve.
+function wayCard(r) {
+  const queued = r.state === "downloading" && /^(Queued|Paused|Grabbing|Fetching)/i.test(r.detail || "");
+  const label = r.state === "choose" ? "Pick a file" : r.state === "importing" ? "Filing into the library"
+    : queued ? "Waiting in SABnzbd" : `Downloading · ${Math.round(r.progress || 0)}%`;
+  return h("a", { class: `card req ${r.state}`, href: "#/requests", title: r.detail || "" },
+    h("div", { class: "art sleeve" },
+      h("span", { class: "badge st" }, r.state === "choose" ? "NEEDS YOU" : "REQUESTED"),
+      h("div", { class: "sl-sys" }, r.system_name), h("div", { class: "sl-t" }, r.title)),
+    h("div", { class: "t" }, r.title),
+    h("div", { class: `s state ${queued ? "queued" : r.state}` }, label),
+    r.state === "downloading" && !queued ? h("div", { class: "progress", role: "progressbar", "aria-valuenow": Math.round(r.progress || 0), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
+      h("i", { style: `width:${Math.max(2, Math.min(100, r.progress || 0))}%` })) : null);
 }
 
 // A button that stays disabled while its call is in flight.

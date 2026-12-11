@@ -68,6 +68,24 @@ class AppTest(unittest.TestCase):
         report = history.sync(self.svc.store, fake, ["gb"])
         return fake, report
 
+    def test_cards_say_which_devices_hold_a_game(self):
+        key = "lib/gb/Comet Garden (World).gb"
+        for name in ("Pocket", "Shelf"):
+            d = self.svc.save_device({"name": name, "host": "192.0.2.10"})
+            self.svc.store.run("INSERT INTO device_files(device_id, system, path, folder, game_key) "
+                               "VALUES(?, 'gb', 'Comet Garden (World).gb', 'gb', ?)", (d["id"], key))
+        cards = {c["key"]: c for c in self.svc.games(system="gb")["games"]}
+        self.assertEqual(cards[key]["on"], 2)
+        self.assertEqual(sorted(cards[key]["on_names"].split(", ")), ["Pocket", "Shelf"])
+        self.assertEqual(cards["lib/gb/Orbit, The (USA).gb"]["on"], 0)
+        # The on-devices page: any device, or one.
+        self.assertEqual([c["key"] for c in self.svc.games(device="all")["games"]], [key])
+        self.assertEqual(self.svc.games(device=str(d["id"]))["total"], 1)
+        self.assertEqual(self.svc.games(device="999")["total"], 0)
+        summary = self.svc.home()["on_devices"]
+        self.assertEqual(summary["games"], 1)
+        self.assertEqual([x["games"] for x in summary["devices"]], [1, 1])
+
     def test_device_password_is_kept_and_never_shown(self):
         d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10", "password": "linux"})
         row = lambda: self.svc.store.one("SELECT password FROM devices WHERE id=?", (d["id"],))["password"]

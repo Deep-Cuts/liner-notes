@@ -213,7 +213,8 @@ class Handler(BaseHTTPRequestHandler):
                 system=q.get("system", ""), q=q.get("q", "")[:120],
                 decade=int(decade) if decade and decade.isdigit() else None,
                 notes=q.get("notes") == "1", sort=q.get("sort", "name"),
-                offset=int(q.get("offset", "0") or 0), limit=int(q.get("limit", "120") or 120)))
+                offset=int(q.get("offset", "0") or 0), limit=int(q.get("limit", "120") or 120),
+                device=q.get("device", "")[:12]))
         if path == "/api/timeline":
             return self._json(s.timeline())
         if path == "/api/year":

@@ -144,10 +144,17 @@ class Service:
                 "cover": bool(r.get("cover")),
                 "notes": bool(r.get("article_title")),
                 "words": r.get("words") or 0,
+                "on": r.get("on_count") or 0,
+                "on_names": r.get("on_names") or "",
             })
         return out
 
-    CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, a.title AS article_title, a.words
+    # on_count/on_names: the devices a game is on, for the tag on its card.
+    CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, a.title AS article_title, a.words,
+                  (SELECT COUNT(*) FROM devices d WHERE d.id IN
+                     (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
+                  (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
+                     (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_names
                   FROM games g
                   LEFT JOIN matches m ON m.key = g.key
                   LEFT JOIN items i ON i.qid = m.qid
@@ -197,7 +204,20 @@ class Service:
             {"id": "random", "title": "Pulled from the shelf", "games": self._cards(random_)},
         ]
         return {"heroes": heroes, "shelves": [s for s in shelves if s["games"]],
-                "counts": counts, "needs_contact": not self.contact()}
+                "counts": counts, "needs_contact": not self.contact(),
+                "on_devices": self.on_devices_summary()}
+
+    def on_devices_summary(self) -> dict:
+        """How many library games are on devices, in all and per device."""
+        per = self.store.all(
+            """SELECT d.id, d.name, COUNT(DISTINCT g.key) AS games FROM devices d
+               LEFT JOIN device_files f ON f.device_id = d.id
+               LEFT JOIN games g ON g.key = f.game_key AND g.hidden = 0
+               GROUP BY d.id ORDER BY d.name""")
+        total = self.store.one(
+            """SELECT COUNT(DISTINCT f.game_key) AS n FROM device_files f
+               JOIN games g ON g.key = f.game_key WHERE g.hidden = 0""")["n"]
+        return {"games": total, "devices": per}
 
     def systems_list(self) -> list[dict]:
         rows = self.store.all(
@@ -218,9 +238,15 @@ class Service:
         return out
 
     def games(self, system: str = "", q: str = "", decade: int | None = None,
-              notes: bool = False, sort: str = "name", offset: int = 0, limit: int = 120) -> dict:
+              notes: bool = False, sort: str = "name", offset: int = 0, limit: int = 120,
+              device: str = "") -> dict:
         sql = self.CARD_SQL
         args: list = []
+        if device == "all":
+            sql += " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
+        elif device.isdigit():
+            sql += " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key AND f.device_id = ?)"
+            args.append(int(device))
         if system:
             sql += " AND g.system = ?"
             args.append(system)
