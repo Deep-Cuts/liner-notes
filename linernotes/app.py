@@ -574,11 +574,11 @@ class Service:
                 return {"waiting": True}
             except devices.DeviceError as e:
                 self._fail_transfer(tid, str(e))
-                self.notify(f"Could not send **{g['name']}** to **{d['name']}**: {e}")
+                self.notify(f"Could not send **{_md(g['name'])}** to **{_md(d['name'])}**: {_md(str(e))}")
                 raise
             except Exception as e:  # a missing ssh, an unreadable file: never leave it "sending"
                 self._fail_transfer(tid, f"{type(e).__name__}: {e}")
-                self.notify(f"Could not send **{g['name']}** to **{d['name']}**: {type(e).__name__}")
+                self.notify(f"Could not send **{_md(g['name'])}** to **{_md(d['name'])}**: {type(e).__name__}")
                 raise
             folder = devices.folder_for(d, g["system"], g["folder"])
             self.store.run("INSERT OR REPLACE INTO device_files(device_id, system, path, size, game_key, folder) "
@@ -586,7 +586,7 @@ class Service:
                                                    g["path"], g["size"], g["key"], folder))
             self.store.run("UPDATE transfers SET state='done', bytes=?, detail='', updated_at=? WHERE id=?",
                            (sent, time.time(), tid))
-            self.notify(f"**{g['name']}** ({systems.display(g['system'])}) is on **{d['name']}**.")
+            self.notify(f"**{_md(g['name'])}** ({systems.display(g['system'])}) is on **{_md(d['name'])}**.")
             return {"sent": sent}
         return self.jobs.submit("device", f"transfer:{tid}", f"Sending {g['name']} to {d['name']}", work)
 
@@ -677,6 +677,13 @@ class Service:
 
     def stop(self):
         self._stop.set()
+
+
+def _md(text: str) -> str:
+    """Text safe to drop into a Discord message: no markdown, no links."""
+    import re
+    text = re.sub(r"([\\*_~`|>#\[\]()<:-])", r"\\\1", str(text))
+    return text.replace("://", ":\u2060//")[:200]
 
 
 def _first_sentences(html_text: str, n: int) -> str:

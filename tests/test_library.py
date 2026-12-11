@@ -73,6 +73,18 @@ class DiscAndFolderTest(unittest.TestCase):
         self.assertEqual(games[0].size, len("Saga (Disc 1).cue\nSaga (Disc 2).cue\n") +
                          2 * len('FILE "Saga (Disc 1).bin" BINARY\n') + 20)
 
+    def test_a_playlist_cannot_reach_outside_the_system_folder(self):
+        import os
+        secret = self.root / "outside"
+        secret.mkdir()
+        (secret / "id_ed25519").write_text("key")
+        psx = self.root / "psx"
+        psx.mkdir()
+        os.symlink(secret, psx / "discs")
+        (psx / "Game.m3u").write_text("discs/id_ed25519\ngamelist.xml\nimages/x.bin\n")
+        (psx / "gamelist.xml").write_text("<gameList/>")
+        self.assertEqual(library.referenced(psx, "Game.m3u"), [])
+
     def test_folders_the_gamelist_reaches_into_are_not_games(self):
         snes = self.root / "snes"
         (snes / "USA").mkdir(parents=True)

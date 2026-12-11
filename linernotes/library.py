@@ -205,10 +205,26 @@ def referenced(sdir: Path, rel: str, _depth: int = 0) -> list[str]:
         stem = PurePosixPath(rel).stem
         names = [stem + e for e in (".img", ".sub", ".IMG", ".SUB")]
     base = PurePosixPath(rel).parent
+    try:
+        top = sdir.resolve()
+    except OSError:
+        return []
     out: list[str] = []
     for n in names:
         r = _inside(str(base / n.replace("\\", "/")))
-        if not r or r == rel or r in out or not (sdir / r).is_file():
+        if not r or r == rel or r in out:
+            continue
+        parts = PurePosixPath(r).parts
+        # Only game files: never the gamelist, art folders, or anything a
+        # symlinked folder would reach outside the system folder.
+        if not is_rom_name(parts[-1]) or any(p.lower() in MEDIA_DIRS for p in parts[:-1]):
+            continue
+        try:
+            real = (sdir / r).resolve()
+            real.relative_to(top)
+        except (OSError, ValueError):
+            continue
+        if not real.is_file():
             continue
         out.append(r)
         out += [x for x in referenced(sdir, r, _depth + 1) if x not in out]

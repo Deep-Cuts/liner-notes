@@ -131,7 +131,7 @@ class Knulli:
         # ProxyJump, LocalCommand) never applies to a handheld.
         return ["ssh", "-F", "/dev/null", "-i", str(self.keys.key), "-o", "IdentitiesOnly=yes",
                 "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
-                "-o", f"UserKnownHostsFile={self.keys.known}",
+                "-o", f'UserKnownHostsFile="{self.keys.known}"',  # quoted: the path may hold spaces
                 "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
                 "-o", "PermitLocalCommand=no",
                 "-o", f"ConnectTimeout={CONNECT_TIMEOUT}", "-o", "ServerAliveInterval=15",
