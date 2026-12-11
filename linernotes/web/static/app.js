@@ -906,7 +906,7 @@ route(/^\/settings$/, async () => {
         h("p", { class: "note", style: "margin-top:14px" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped.")),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
-        h("p", { class: "muted" }, s.requests.on ? `Liner Notes writes to the library only to file a requested game, into ${s.requests.library}, and never replaces a file.` : "Read-only. Liner Notes never changes files in the library."),
+        h("p", { class: "muted" }, s.requests.on ? "Liner Notes writes here only to file a requested game, always into the first library below, and never replaces a file." : "Read-only. Liner Notes never changes files in the library."),
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path))),
         s.dats ? h("p", { class: "note" }, "No-Intro DATs: ", h("code", {}, s.dats)) : null,
         h("div", { class: "row", style: "margin-top:12px" },

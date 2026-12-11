@@ -292,6 +292,17 @@ def pick(files: list[dict], title: str) -> str | None:
     return close[0]["path"] if len(close) == 1 else None
 
 
+TAGS = re.compile(r"\s*([\(\[][^\)\]]{1,40}[\)\]])")
+
+
+def title_stem(title: str, rel: str) -> str:
+    """A file name for a game no DAT knows: the title asked for, plus the
+    region and version tags the download's own name carried ("(USA)")."""
+    stem = os.path.splitext(PurePosixPath(rel).name)[0]
+    tags = [t for t in TAGS.findall(stem) if t not in title][:4]
+    return " ".join([title, *tags])
+
+
 def safe_stem(name: str) -> str:
     return UNSAFE_NAME.sub("-", name).strip(" .")[:180]
 

@@ -157,6 +157,11 @@ class FilingTest(unittest.TestCase):
         self.assertEqual(downloads.safe_stem('A/B: "C"?'), "A-B- -C--")
         self.assertEqual(sorted(os.listdir(dest)), ["Comet Garden (World).gb"])
 
+    def test_title_stem_keeps_region_tags(self):
+        self.assertEqual(downloads.title_stem("Lantern Moth", "a8f3k2.gb"), "Lantern Moth")
+        self.assertEqual(downloads.title_stem("Lantern Moth", "lantern_moth (USA) [!].gb"),
+                         "Lantern Moth (USA) [!]")
+
     def test_pick(self):
         one = [{"path": "x.gb", "dat": None}]
         self.assertEqual(downloads.pick(one, "Anything"), "x.gb")
@@ -243,10 +248,10 @@ class ServiceTest(unittest.TestCase):
         self.svc.poll_requests()
         r = self.wait(rid, ("done", "failed"))
         self.assertEqual(r["state"], "done", r["detail"])
-        self.assertEqual(r["game_key"], "lib/gb/lantern.gb")
-        self.assertTrue((self.lib / "gb" / "lantern.gb").is_file())
+        self.assertEqual(r["game_key"], "lib/gb/Lantern Moth.gb")
+        self.assertTrue((self.lib / "gb" / "Lantern Moth.gb").is_file())
         self.assertFalse(job.exists())  # the finished download is cleared away
-        m = self.svc.store.one("SELECT qid, method FROM matches WHERE key='lib/gb/lantern.gb'")
+        m = self.svc.store.one("SELECT qid, method FROM matches WHERE key='lib/gb/Lantern Moth.gb'")
         self.assertEqual((m["qid"], m["method"]), ("Q300", "pinned"))
         # Done ones clear from the list.
         self.svc.cancel_request(rid)
@@ -268,6 +273,8 @@ class ServiceTest(unittest.TestCase):
         r = self.wait(rid, ("done", "failed"))
         self.assertEqual(r["state"], "done", r["detail"])
         self.assertTrue((self.lib / "gb" / "Tin Knight (USA).gb").is_file())
+        m = self.svc.store.one("SELECT method FROM matches WHERE key='lib/gb/Tin Knight (USA).gb'")
+        self.assertNotEqual(m and m["method"], "pinned")  # not pinned to the game asked for
         self.assertFalse((self.lib / "gb" / "Orbit Relay (USA).gb").exists())
 
     def test_a_download_outside_the_folder_is_refused(self):

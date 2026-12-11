@@ -837,14 +837,14 @@ class Service:
             f = next((x for x in files if x["path"] == choice), None)
             if f is None:
                 raise ValueError("That file is not in the download.")
-            return self._file(r, folder, f)
+            return self._file(r, folder, f, by_hand=chosen is not None)
         except Exception as e:
             self._request_state(rid, "failed", f"{type(e).__name__}: {e}" if not isinstance(
                 e, (ValueError, OSError)) else str(e))
             self.notify(f"Could not file **{_md(r['title'])}**: {_md(str(e))}")
             raise
 
-    def _file(self, r: dict, folder: Path, f: dict) -> dict:
+    def _file(self, r: dict, folder: Path, f: dict, by_hand: bool = False) -> dict:
         lib = self.config.libraries[0]
         sid = r["system"]
         row = self.store.one("SELECT folder, COUNT(*) n FROM games WHERE library=? AND system=? "
@@ -855,13 +855,18 @@ class Service:
             dest.resolve().relative_to(lib.path.resolve())
         except ValueError as e:
             raise ValueError("The system folder is outside the library.") from e
-        name = downloads.file_into(folder, f["path"], dest, stem=f["dat"])
+        # Named after its No-Intro entry, else after the game asked for: a
+        # download's own file names are often scene shorthand or scrambled.
+        # A file picked by hand from several keeps its own name: it may well
+        # be another game than the one asked for.
+        stem = f["dat"] or (None if by_hand else downloads.title_stem(r["title"], f["path"]))
+        name = downloads.file_into(folder, f["path"], dest, stem=stem)
         library.save(self.store, lib.name, lib.path, folders=[sys_folder])
         key = f"{lib.name}/{sys_folder}/{name}"
         if not self.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)):
             key = None  # filed, but the scan does not see it as a game on its own
         history.match_system(self.store, sid, only_new=True)
-        if key and r.get("qid"):
+        if key and r.get("qid") and not by_hand:
             history.pin(self.store, key, r["qid"])
         verdict = ("A verified No-Intro dump." if f["dat"] else
                    "Not in the No-Intro DAT." if self.dats and systems.get(sid).dat else "")
