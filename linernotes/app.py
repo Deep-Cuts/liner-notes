@@ -149,7 +149,7 @@ class Service:
         rich = self.store.all(self.CARD_SQL + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
         random_ = self.store.all(self.CARD_SQL + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
         featured = self.store.all(
-            """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, a.lead, a.title
+            """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, a.lead, a.title, a.revid
                FROM games g JOIN matches m ON m.key=g.key JOIN items i ON i.qid=m.qid
                JOIN articles a ON a.title=i.enwiki
                WHERE g.hidden=0 AND g.screenshots != '[]' AND a.words > 800
@@ -157,7 +157,7 @@ class Service:
         if not featured:
             featured = self.store.all(
                 """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, g.description AS lead,
-                          NULL AS title FROM games g
+                          NULL AS title, NULL AS revid FROM games g
                    WHERE g.hidden=0 AND g.screenshots != '[]' ORDER BY RANDOM() LIMIT 6""")
         heroes = []
         for f in featured:
@@ -165,7 +165,11 @@ class Service:
                            "system_name": systems.display(f["system"]),
                            "shots": len(json.loads(f["screenshots"] or "[]")),
                            "blurb": _first_sentences(f["lead"] or "", 2),
-                           "from_wikipedia": bool(f["title"])})
+                           "from_wikipedia": bool(f["title"]),
+                           "article": f["title"],
+                           "article_url": wikipedia.revision_url(f["title"], f["revid"])
+                           if f["title"] and f["revid"] else
+                           (wikipedia.page_url(f["title"]) if f["title"] else None)})
         counts = self.store.one(
             """SELECT COUNT(*) AS games, COUNT(DISTINCT g.system) AS systems,
                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes

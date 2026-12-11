@@ -120,13 +120,40 @@ function failed(err) {
   return h("div", { class: "empty" }, h("h2", {}, "That did not load"), h("p", {}, String(err.message || err)));
 }
 
+// Overlays (lightbox, modal, menus) close when the page changes.
+const overlays = new Set();
+function closeOverlays() { for (const close of [...overlays]) close(); }
+
+const smooth = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
+function setRail(open) {
+  $("#rail").classList.toggle("open", open);
+  $("#menu").setAttribute("aria-expanded", String(open));
+}
+
+// Any action that fails without its own handler still says so.
+window.addEventListener("unhandledrejection", (e) => {
+  const msg = e.reason && e.reason.message ? e.reason.message : String(e.reason || "Something went wrong");
+  toast(msg);
+});
+
+// Background refreshes leave a page alone while the reader is typing in it.
+const editing = () => {
+  const a = document.activeElement;
+  return !!(a && a.closest && a.closest("#main") && a.matches("input, textarea, select")) ||
+    !!$("#main [data-dirty]");
+};
+const refresh = () => { if (!editing()) render(); };
+
 // -- router -----------------------------------------------------------------------------------
 const routes = [];
 const route = (re, fn) => routes.push([re, fn]);
 let heroTimer = null;
 
 async function render() {
+  if (location.hash && !location.hash.startsWith("#/")) return; // an in-page anchor, not a route
   clearInterval(heroTimer);
+  closeOverlays();
   const asked = location.hash;
   const hash = location.hash.slice(1) || "/";
   const [path, query] = hash.split("?");
@@ -137,7 +164,7 @@ async function render() {
     const on = (nav === "home" && path === "/") || (nav !== "home" && path.startsWith("/" + nav.replace(/s$/, "")));
     a.classList.toggle("on", on);
   }
-  $("#rail").classList.remove("open");
+  setRail(false);
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
@@ -147,9 +174,11 @@ async function render() {
         if (location.hash !== asked) return; // the reader moved on while this loaded
         main.replaceChildren(view);
       } catch (e) {
+        if (location.hash !== asked) return;
         main.replaceChildren(failed(e));
       }
       window.scrollTo(0, 0);
+      main.focus({ preventScroll: true }); // tells a screen reader the page changed
       return;
     }
   }
@@ -200,6 +229,9 @@ function hero(items) {
           h("h2", {}, it.name),
           h("div", { class: "meta" }, [it.year, it.system_name].filter(Boolean).join(" · ")),
           it.blurb ? h("p", {}, it.blurb) : null,
+          it.from_wikipedia && it.article ? h("div", { class: "attrib-mini" }, "From Wikipedia's ",
+            h("a", { href: it.article_url, target: "_blank", rel: "noopener" }, it.article),
+            ", ", h("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener" }, "CC BY-SA 4.0")) : null,
           h("a", { class: "btn primary", href: gameHref(it.key), tabindex: i === 0 ? null : "-1" },
             svg(ICON.disc), it.from_wikipedia ? "Read the liner notes" : "Open"))));
     const dot = h("button", { class: i === 0 ? "on" : "", "aria-label": `Show ${it.name}`, onclick: () => show(i) });
@@ -218,10 +250,22 @@ function hero(items) {
     dots.children[at].classList.add("on");
   }
   el.append(...slides);
-  if (slides.length > 1) el.append(dots);
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (slides.length > 1 && !reduce) {
-    heroTimer = setInterval(() => { if (!el.matches(":hover")) show(at + 1); }, 9000);
+  let paused = reduce;
+  if (slides.length > 1) {
+    const pause = h("button", { class: "pause", "aria-pressed": String(paused) }, paused ? "Play" : "Pause");
+    pause.addEventListener("click", () => {
+      paused = !paused;
+      pause.textContent = paused ? "Play" : "Pause";
+      pause.setAttribute("aria-pressed", String(paused));
+    });
+    dots.prepend(pause);
+    el.append(dots);
+    const timer = setInterval(() => {
+      if (!el.isConnected) { clearInterval(timer); return; } // the reader left before it showed
+      if (!paused && !el.matches(":hover") && !el.contains(document.activeElement)) show(at + 1);
+    }, 9000);
+    heroTimer = timer;
   }
   return el;
 }
@@ -232,6 +276,8 @@ route(/^\/systems$/, async () => {
   return h("div", {},
     h("h1", { class: "page-title" }, "Systems"),
     h("p", { class: "lede" }, "Every machine on your shelf, oldest first, with how much of its history Liner Notes has found."),
+    list.length ? null : h("div", { class: "empty" }, h("h2", {}, "No systems yet"),
+      h("p", {}, "Once the library has been read, each system folder shows up here. ", h("a", { href: "#/settings" }, "Read the library"))),
     h("div", { class: "systems" }, list.map((s) => h("a", { class: "sys", href: `#/system/${encodeURIComponent(s.id)}` },
       s.year ? h("span", { class: "y" }, s.year) : null,
       h("h3", {}, s.name),
@@ -242,7 +288,9 @@ route(/^\/systems$/, async () => {
 
 route(/^\/system\/([^/]+)$/, async ([id], params) => {
   const all = await api("/api/systems");
-  const sys = all.find((s) => s.id === id) || { name: id, games: 0 };
+  const sys = all.find((s) => s.id === id);
+  if (!sys) return h("div", { class: "empty" }, h("h2", {}, "No such system in the library"),
+    h("p", {}, h("a", { href: "#/systems" }, "See every system")));
   return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, params });
 });
 
@@ -253,17 +301,24 @@ function browse({ title, sub, system = "", q = "", params }) {
   const grid = h("div", { class: "grid" });
   const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
   const count = h("span", { class: "muted" });
-  const search = h("input", { class: "text", type: "search", placeholder: "Filter by name or maker", value: system ? state.q : "" });
+  const search = h("input", { class: "text", type: "search", placeholder: "Filter by name or maker", "aria-label": "Filter by name or maker", value: system ? state.q : "" });
   const decade = h("select", { "aria-label": "Decade" }, h("option", { value: "" }, "Any decade"),
     [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020].map((d) => h("option", { value: d, selected: String(d) === state.decade }, `${d}s`)));
   const sort = h("select", { "aria-label": "Sort" },
     [["name", "By name"], ["year", "By year"], ["added", "Recently added"], ["notes", "Longest notes"]]
       .map(([v, l]) => h("option", { value: v, selected: v === state.sort }, l)));
   const notes = h("input", { type: "checkbox", checked: state.notes });
+  let seq = 0;
   async function load(reset) {
-    if (reset) { state.offset = 0; grid.replaceChildren(); }
+    const mine = ++seq; // only the latest request may touch the grid
+    if (reset) state.offset = 0;
+    more.disabled = true;
     const p = new URLSearchParams({ system, q: system ? search.value : state.q, decade: decade.value, notes: notes.checked ? "1" : "", sort: sort.value, offset: state.offset, limit: 120 });
-    const d = await api("/api/games?" + p);
+    let d;
+    try { d = await api("/api/games?" + p); }
+    finally { if (mine === seq) more.disabled = false; }
+    if (mine !== seq) return;
+    if (reset) grid.replaceChildren();
     grid.append(...d.games.map(card));
     state.offset += d.games.length;
     count.textContent = plural(d.total, "game");
@@ -273,7 +328,7 @@ function browse({ title, sub, system = "", q = "", params }) {
   let t;
   search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true), 250); });
   for (const el of [decade, sort, notes]) el.addEventListener("change", () => load(true));
-  more.addEventListener("click", () => load(false));
+  more.addEventListener("click", () => { if (!more.disabled) load(false); });
   load(true).catch((e) => grid.replaceChildren(failed(e)));
   return h("div", {},
     h("h1", { class: "page-title" }, title),
@@ -295,11 +350,11 @@ route(/^\/timeline$/, async () => {
       if (!e.isIntersecting) continue;
       observer.unobserve(e.target);
       const y = e.target.dataset.year;
+      const strip = $(".strip", e.target);
       api(`/api/year?year=${y}`).then((r) => {
-        const strip = $(".strip", e.target);
         strip.replaceChildren(...r.games.slice(0, 18).map(card));
         if (r.games.length > 18) strip.append(h("a", { class: "btn small more", href: `#/year/${y}` }, `All ${r.games.length}`));
-      });
+      }).catch((err) => strip.replaceChildren(h("p", { class: "muted" }, `Could not load ${y}: ${err.message}`)));
     }
   }, { rootMargin: "400px" });
   for (const y of d.years) {
@@ -317,7 +372,7 @@ route(/^\/timeline$/, async () => {
     h("p", { class: "lede" }, "The library year by year, by first release. Teal notes mark a machine's launch."),
     h("div", { class: "decades" }, decades.map((dd) => h("button", { class: "chip", onclick: () => {
       const first = d.years.find((y) => Math.floor(y.year / 10) * 10 === dd);
-      if (first) document.getElementById(`y${first.year}`).scrollIntoView({ behavior: "smooth", block: "start" });
+      if (first) document.getElementById(`y${first.year}`).scrollIntoView({ behavior: smooth(), block: "start" });
     } }, `${dd}s`))),
     d.years.length ? list : h("div", { class: "empty" }, "No release years yet. They come from gamelist.xml files and from Wikidata."));
 });
@@ -373,7 +428,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
       const tag = s.level <= 2 ? "h3" : s.level === 3 ? "h4" : "h5";
       body.append(h(tag, { id }, s.title));
       if (s.html) body.append(h("div", { html: s.html }));
-      if (s.level <= 2) toc.append(h("button", { class: "chip", onclick: () => document.getElementById(id).scrollIntoView({ behavior: "smooth" }) }, s.title));
+      if (s.level <= 2) toc.append(h("button", { class: "chip", onclick: () => document.getElementById(id).scrollIntoView({ behavior: smooth() }) }, s.title));
     });
     for (const a of $$("a", body)) {
       const t = a.dataset.wiki;
@@ -447,30 +502,39 @@ async function loadCartridge(g, el) {
 
 function sendMenu(g) {
   const wrap = h("div", { class: "menu-wrap" });
-  const btn = h("button", { class: "btn primary", "aria-haspopup": "true", "aria-expanded": "false" }, svg(ICON.send), "Send to device");
+  const btn = h("button", { class: "btn primary", "aria-expanded": "false" }, svg(ICON.send), "Send to device");
   let open = null;
-  const close = () => { if (open) { open.remove(); open = null; btn.setAttribute("aria-expanded", "false"); } };
+  const close = () => {
+    if (!open) return;
+    open.remove(); open = null; btn.setAttribute("aria-expanded", "false");
+    overlays.delete(close); document.removeEventListener("keydown", esc);
+  };
+  const esc = (e) => { if (e.key === "Escape") { close(); btn.focus(); } };
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
     if (open) return close();
     const on = new Set(g.on_devices.map((d) => d.id));
-    open = h("div", { class: "dropdown", role: "menu" },
+    open = h("div", { class: "dropdown" },
       g.devices.length ? h("div", { class: "h" }, "Send to") : null,
-      g.devices.map((d) => h("button", { role: "menuitem", onclick: async () => {
+      g.devices.map((d) => h("button", { onclick: async () => {
         close();
         try { await api("/api/send", { key: g.key, device: d.id }); toast(`Sending to ${d.name}`); pollJobs(true); }
         catch (err) { toast(err.message); }
       } }, svg(on.has(d.id) ? ICON.check : ICON.send), d.name, on.has(d.id) ? h("span", { class: "faint" }, " (again)") : null)),
       g.on_devices.length ? h("div", { class: "h" }, "Remove from") : null,
-      g.on_devices.map((d) => h("button", { role: "menuitem", class: "danger", onclick: async () => {
+      g.on_devices.map((d) => h("button", { class: "danger", onclick: async () => {
         close();
         if (!confirm(`Remove ${g.name} from ${d.name}? The file is deleted from the device.`)) return;
         try { await api("/api/remove", { key: g.key, device: d.id }); toast(`Removing from ${d.name}`); pollJobs(true); }
         catch (err) { toast(err.message); }
       } }, svg(ICON.trash), d.name)),
-      h("a", { href: "#/devices", role: "menuitem" }, svg(ICON.scan), g.devices.length ? "Manage devices" : "Add a device first"));
+      h("a", { href: "#/devices" }, svg(ICON.scan), g.devices.length ? "Manage devices" : "Add a device first"));
     wrap.append(open);
     btn.setAttribute("aria-expanded", "true");
+    overlays.add(close);
+    document.addEventListener("keydown", esc);
+    const first = $("button, a", open);
+    if (first) first.focus();
     setTimeout(() => document.addEventListener("click", close, { once: true }));
   });
   wrap.append(btn);
@@ -483,9 +547,15 @@ function lightbox(g, i) {
   const img = h("img", { alt: "" });
   const label = h("span", { class: "muted" });
   const show = () => { img.src = media(g.key, at); label.textContent = `${at + 1} of ${g.shots}`; };
-  const close = () => { lb.hidden = true; lb.replaceChildren(); document.removeEventListener("keydown", key); };
+  const back = document.activeElement;
+  const close = () => {
+    lb.hidden = true; lb.replaceChildren(); document.removeEventListener("keydown", key);
+    overlays.delete(close);
+    if (back && back.focus) back.focus();
+  };
   const key = (e) => {
     if (e.key === "Escape") close();
+    if (e.key === "Tab") trapFocus(e, lb);
     if (e.key === "ArrowRight") { at = (at + 1) % g.shots; show(); }
     if (e.key === "ArrowLeft") { at = (at - 1 + g.shots) % g.shots; show(); }
   };
@@ -495,25 +565,49 @@ function lightbox(g, i) {
     g.shots > 1 ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); at = (at + 1) % g.shots; show(); } }, "Next", svg(ICON.next)) : null,
     h("button", { class: "btn small", onclick: close }, svg(ICON.close), "Close")));
   lb.onclick = (e) => { if (e.target === lb) close(); };
+  lb.setAttribute("role", "dialog");
+  lb.setAttribute("aria-modal", "true");
+  lb.setAttribute("aria-label", `Screenshots of ${g.name}`);
   document.addEventListener("keydown", key);
+  overlays.add(close);
   show();
   lb.hidden = false;
+  $("button:last-of-type", lb).focus();
+}
+
+function trapFocus(e, box) {
+  const items = $$("button, a[href], input, select, textarea", box).filter((x) => !x.disabled && x.offsetParent !== null);
+  if (!items.length) return;
+  const first = items[0], last = items[items.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
 }
 
 function modal(...content) {
   const m = $("#modal");
-  const close = () => { m.hidden = true; m.replaceChildren(); document.removeEventListener("keydown", esc); };
-  const esc = (e) => { if (e.key === "Escape") close(); };
-  m.replaceChildren(h("div", { class: "box", role: "dialog", "aria-modal": "true" }, ...content));
+  const back = document.activeElement;
+  const close = () => {
+    m.hidden = true; m.replaceChildren(); document.removeEventListener("keydown", esc);
+    overlays.delete(close);
+    if (back && back.focus) back.focus();
+  };
+  const esc = (e) => { if (e.key === "Escape") close(); if (e.key === "Tab") trapFocus(e, m); };
+  const box = h("div", { class: "box", role: "dialog", "aria-modal": "true", "aria-labelledby": "modal-title" }, ...content);
+  const title = $("h2", box);
+  if (title) title.id = "modal-title";
+  m.replaceChildren(box);
   m.onclick = (e) => { if (e.target === m) close(); };
   document.addEventListener("keydown", esc);
+  overlays.add(close);
   m.hidden = false;
+  const first = $("input, button", box);
+  if (first) first.focus();
   return close;
 }
 
 async function picker(g) {
   const list = h("div", {}, h("p", { class: "muted" }, "Looking…"));
-  const q = h("input", { class: "text", type: "search", placeholder: "Search Wikidata by name", value: g.name, style: "flex:1" });
+  const q = h("input", { class: "text", type: "search", placeholder: "Search Wikidata by name", "aria-label": "Search Wikidata by name", value: g.name, style: "flex:1" });
   const close = modal(
     h("h2", {}, "Which game is this?"),
     h("p", { class: "muted" }, "Liner Notes matched names against Wikidata's games for this system. Pick the right one, search for it, or say there is no article."),
@@ -530,7 +624,7 @@ async function picker(g) {
       close();
       toast(qid ? "Saved. Reading its history…" : "Saved.");
       pollJobs(true);
-      setTimeout(render, qid ? 4000 : 200);
+      setTimeout(refresh, qid ? 4000 : 200);
     } catch (e) { toast(e.message); }
   }
   async function load(text) {
@@ -565,7 +659,7 @@ route(/^\/devices$/, async () => {
       h("li", {}, "On the handheld: ", h("b", {}, "System Settings → Services"), ", turn on SSH. Its address is under Network Settings."),
       h("li", {}, "Install this key on it, once. From any computer on your network (Knulli's root password is ", h("code", {}, "linux"), " unless you changed it):",
         h("pre", { class: "key" }, `ssh root@<handheld address> "mkdir -p /userdata/system/.ssh && echo '${key.key}' >> /userdata/system/.ssh/authorized_keys"`),
-        h("button", { class: "btn small", onclick: () => { navigator.clipboard.writeText(key.key).then(() => toast("Key copied")); } }, "Copy the key")),
+        h("button", { class: "btn small", onclick: (e) => copyText(key.key, e.currentTarget.previousElementSibling) }, "Copy the key")),
       h("li", {}, "Add it here and press ", h("b", {}, "Check"), ", then ", h("b", {}, "Look at games"), "."))));
   wrap.append(h("div", { class: "panel", style: "margin-top:22px" },
     h("div", { class: "row", style: "margin-bottom:10px" }, h("h3", { style: "font:600 20px var(--serif)" }, "Transfers"), h("span", { class: "spacer" }),
@@ -586,7 +680,7 @@ function deviceCard(d) {
     : st.error ? h("span", { class: "status off" }, h("i", {}), st.error)
     : h("span", { class: "status" }, h("i", {}), "Not checked yet");
   const act = (path, label) => async () => {
-    try { await api(path, { id: d.id }); toast(label); pollJobs(true); setTimeout(render, 2500); }
+    try { await api(path, { id: d.id }); toast(label); pollJobs(true); setTimeout(refresh, 2500); }
     catch (e) { toast(e.message); }
   };
   const el = h("div", { class: "panel device" },
@@ -630,6 +724,7 @@ function deviceForm(d, key, done) {
     h("label", { class: "field", style: "grid-column:1/-1" }, "Folder overrides (optional, JSON: system id to folder name)", folders),
     h("div", { class: "row", style: "grid-column:1/-1" }, h("button", { class: "btn primary" }, d.id ? "Save" : "Add device"),
       d.id ? h("button", { class: "btn ghost", type: "button", onclick: async () => { await api("/api/devices/forget-host-key", { id: d.id }); toast("Host key forgotten"); } }, "Forget host key") : null));
+  form.addEventListener("input", () => { form.dataset.dirty = "1"; });
   return form;
 }
 
@@ -700,10 +795,27 @@ async function pollJobs(soon) {
       h("div", { class: "bar" }, h("i", {})))),
       ...recentFail.slice(0, 1).map((j) => h("div", { class: "job" }, h("b", { style: "color:var(--bad)" }, j.title), j.error)));
     if (live.length) next = 2500;
-    if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) render();
+    if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
   jobsTimer = setTimeout(pollJobs, soon ? 1200 : next);
+}
+
+function copyText(text, fallbackEl) {
+  // The clipboard API exists only on https and localhost; on a LAN address,
+  // select the text so a plain copy works.
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => toast("Copied"), () => selectIn(fallbackEl));
+  } else selectIn(fallbackEl);
+}
+function selectIn(el) {
+  if (!el) return;
+  const r = document.createRange();
+  r.selectNodeContents(el);
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+  toast("Selected: press Ctrl+C (or Cmd+C) to copy");
 }
 
 // -- start ----------------------------------------------------------------------------------------------
@@ -712,10 +824,17 @@ $("#search").addEventListener("submit", (e) => {
   const q = $("#q").value.trim();
   if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
 });
-$("#menu").addEventListener("click", () => {
-  const open = $("#rail").classList.toggle("open");
-  $("#menu").setAttribute("aria-expanded", String(open));
+$("#menu").addEventListener("click", (e) => {
+  e.stopPropagation();
+  setRail(!$("#rail").classList.contains("open"));
 });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $("#rail").classList.contains("open")) { setRail(false); $("#menu").focus(); }
+});
+document.addEventListener("click", (e) => {
+  if ($("#rail").classList.contains("open") && !e.target.closest("#rail")) setRail(false);
+});
+$(".skip").addEventListener("click", (e) => { e.preventDefault(); $("#main").focus(); });
 window.addEventListener("hashchange", () => { document.title = "Liner Notes"; render(); });
 render();
 pollJobs();

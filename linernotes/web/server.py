@@ -137,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
         return ok
 
     def do_GET(self):
+        if self.path == "/health" and self._known_host():
+            return self._json({"ok": True})  # for container health checks, no password
         if not self._known_host() or not self._authorised():
             return
         url = urllib.parse.urlparse(self.path)
