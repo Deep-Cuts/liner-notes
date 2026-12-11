@@ -140,17 +140,17 @@ window.addEventListener("unhandledrejection", (e) => {
 // Background refreshes leave a page alone while the reader is typing in it.
 const editing = () => {
   const a = document.activeElement;
-  return !!(a && a.closest && a.closest("#main") && a.matches("input, textarea, select")) ||
-    !!$("#main [data-dirty]");
+  return !!(a && a.matches && a.matches("input, textarea, select")) || // anywhere, the search box too
+    !!$("#main [data-dirty]") || !$("#modal").hidden || !$("#lightbox").hidden;
 };
-const refresh = () => { if (!editing()) render(); };
+const refresh = () => { if (!editing()) render({ quiet: true }); };
 
 // -- router -----------------------------------------------------------------------------------
 const routes = [];
 const route = (re, fn) => routes.push([re, fn]);
 let heroTimer = null;
 
-async function render() {
+async function render({ quiet = false } = {}) {
   if (location.hash && !location.hash.startsWith("#/")) return; // an in-page anchor, not a route
   clearInterval(heroTimer);
   closeOverlays();
@@ -177,8 +177,10 @@ async function render() {
         if (location.hash !== asked) return;
         main.replaceChildren(failed(e));
       }
-      window.scrollTo(0, 0);
-      main.focus({ preventScroll: true }); // tells a screen reader the page changed
+      if (!quiet) {
+        window.scrollTo(0, 0);
+        main.focus({ preventScroll: true }); // tells a screen reader the page changed
+      }
       return;
     }
   }
