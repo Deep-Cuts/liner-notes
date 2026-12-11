@@ -731,7 +731,8 @@ class Service:
                            (sent, time.time(), tid))
             self.notify(f"**{_md(g['name'])}** ({systems.display(g['system'])}) is on **{_md(d['name'])}**.")
             return {"sent": sent}
-        return self.jobs.submit("device", f"transfer:{tid}", f"Sending {g['name']} to {d['name']}", work)
+        return self.jobs.submit("device", f"transfer:{tid}", f"Sending {g['name']} to {d['name']}", work,
+                                key=g["key"])
 
     def retry_waiting(self):
         for t in self.store.all("SELECT id FROM transfers WHERE state IN ('waiting', 'queued')"):
@@ -753,7 +754,7 @@ class Service:
             self.store.run("DELETE FROM device_files WHERE device_id=? AND game_key=?", (device_id, key))
             return {"removed": f["path"]}
         return self.jobs.submit("device", f"remove:{device_id}:{key}",
-                                f"Removing {g['name']} from {d['name']}", work)
+                                f"Removing {g['name']} from {d['name']}", work, key=key)
 
     def cancel_transfer(self, tid: int) -> None:
         for j in self.jobs.list():

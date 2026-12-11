@@ -104,6 +104,8 @@ h1, h2, h3 { margin: 0; }
 .btn:hover { border-color: var(--faint); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.primary:hover { filter: brightness(1.06); }
+.btn.primary.sending { font-variant-numeric: tabular-nums;
+       background: linear-gradient(90deg, var(--accent) var(--sent, 0%), color-mix(in srgb, var(--accent) 45%, var(--panel2)) var(--sent, 0%)); }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 6px 11px; font-size: 13px; border-radius: 8px; }
 .btn.danger { color: var(--bad); }

@@ -659,7 +659,35 @@ async function loadCartridge(g, el) {
 
 function sendMenu(g) {
   const wrap = h("div", { class: "menu-wrap" });
-  const btn = h("button", { class: "btn primary", "aria-expanded": "false" }, svg(ICON.send), "Send to device");
+  const label = h("span", {}, "Send to device");
+  const btn = h("button", { class: "btn primary", "aria-expanded": "false" }, svg(ICON.send), label);
+  // The button shows how a send is going (pollJobs announces each poll); when it lands,
+  // pollJobs refreshes the page, which brings the "On <device>" chip.
+  const show = (text, pct) => {
+    label.textContent = text;
+    btn.classList.toggle("sending", pct !== undefined);
+    if (pct === undefined) btn.style.removeProperty("--sent");
+    else btn.style.setProperty("--sent", `${pct}%`);
+  };
+  const track = (tid, device) => {
+    show("Sending…", 0);
+    const on = (e) => {
+      if (!btn.isConnected) return window.removeEventListener("linernotes:jobs", on);
+      const j = e.detail.find((x) => x.name === `transfer:${tid}`);
+      if (!j) return;
+      if (j.state === "queued") return show("Queued…", 0);
+      if (j.state === "running") return show(j.progress ? `Sending… ${j.progress}` : "Sending…", parseInt(j.progress, 10) || 0);
+      window.removeEventListener("linernotes:jobs", on);
+      show("Send to device");
+      const r = j.result || {};
+      if (j.state === "failed") toast(`Could not send to ${device}: ${j.error}`);
+      else if (r.cancelled || j.state === "stopped") toast("Sending stopped");
+      else if (r.waiting) toast(`${device} is offline; ${g.name} goes when it is back`);
+      else toast(`${g.name} is on ${device}`);
+    };
+    window.addEventListener("linernotes:jobs", on);
+  };
+  for (const t of g.transfers || []) if (["queued", "sending"].includes(t.state)) { track(t.id, t.device); break; }
   let open = null;
   const close = () => {
     if (!open) return;
@@ -675,7 +703,7 @@ function sendMenu(g) {
       g.devices.length ? h("div", { class: "h" }, "Send to") : null,
       g.devices.map((d) => h("button", { "data-name": d.name, onclick: async () => {
         close();
-        try { await api("/api/send", { key: g.key, device: d.id }); toast(`Sending to ${d.name}`); pollJobs(true); }
+        try { const r = await api("/api/send", { key: g.key, device: d.id }); track(r.id, d.name); pollJobs(true); }
         catch (err) { toast(err.message); }
       } }, svg(on.has(d.id) ? ICON.check : ICON.send), d.name, on.has(d.id) ? h("span", { class: "faint" }, " (again)") : null)),
       g.on_devices.length ? h("div", { class: "h" }, "Remove from") : null,
@@ -1147,6 +1175,7 @@ route(/^\/settings$/, async () => {
 
 // -- jobs ---------------------------------------------------------------------------------------------
 let jobsTimer = null;
+const jobsSeen = new Map(); // job id -> its state at the last poll
 const jobsPace = new Map(); // job id -> where its counted step stood when first seen: { phase, n, t }
 
 // "Reading Wikipedia: 197 of 5272 (Lego Racers)" -> { phase: "Reading Wikipedia", n: 197, of: 5272 }
@@ -1189,6 +1218,19 @@ function jobView(j) {
     : h("div", { class: "job" }, kids);
 }
 
+const gameOnScreen = () => {
+  if (!location.hash.startsWith("#/game/")) return null;
+  try { return decodeURIComponent(location.hash.slice(7)); } catch (e) { return null; }
+};
+
+// A quiet re-render that leaves the reader where they were on the page.
+async function refreshInPlace() {
+  if (editing()) return;
+  const y = window.scrollY;
+  await render({ quiet: true });
+  window.scrollTo(0, y);
+}
+
 async function pollJobs(soon) {
   clearTimeout(jobsTimer);
   let next = 15000;
@@ -1198,9 +1240,17 @@ async function pollJobs(soon) {
     const recentFail = jobs.filter((j) => j.state === "failed" && Date.now() / 1000 - j.finished < 120);
     $("#jobs").replaceChildren(...live.slice(0, 3).map(jobView),
       ...recentFail.slice(0, 1).map((j) => h("div", { class: "job" }, h("b", { style: "color:var(--bad)" }, j.title), j.error)));
+    // Jobs that finished since the last poll, including ones too quick to be seen running.
+    const ended = jobs.filter((j) => !live.includes(j) && (jobsSeen.has(j.id) ? ["running", "queued"].includes(jobsSeen.get(j.id)) : pollJobs.primed));
+    jobsSeen.clear();
+    for (const j of jobs) jobsSeen.set(j.id, j.state);
     for (const id of [...jobsPace.keys()]) if (!live.some((j) => j.id === id)) jobsPace.delete(id);
+    pollJobs.primed = true;
+    window.dispatchEvent(new CustomEvent("linernotes:jobs", { detail: jobs }));
     if (live.length) next = 2500;
-    if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
+    const key = gameOnScreen();
+    if (key && ended.some((j) => j.key === key && j.state === "done")) refreshInPlace();
+    else if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
   jobsTimer = setTimeout(pollJobs, soon ? 1200 : next);

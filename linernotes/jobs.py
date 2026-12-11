@@ -17,8 +17,9 @@ import traceback
 class Job:
     _ids = itertools.count(1)
 
-    def __init__(self, lane: str, name: str, title: str, fn):
+    def __init__(self, lane: str, name: str, title: str, fn, key: str = ""):
         self.id = next(self._ids)
+        self.key = key  # the game it is about, if any, so the page can refresh it
         self.lane = lane
         self.name = name
         self.title = title
@@ -34,7 +35,7 @@ class Job:
 
     def view(self) -> dict:
         return {"id": self.id, "lane": self.lane, "name": self.name, "title": self.title,
-                "state": self.state, "progress": self.progress, "error": self.error,
+                "key": self.key, "state": self.state, "progress": self.progress, "error": self.error,
                 "created": self.created, "started": self.started, "finished": self.finished,
                 "result": self.result if isinstance(self.result, (dict, list, str, int)) else None}
 
@@ -47,13 +48,13 @@ class Runner:
         self._queues: dict[str, queue.Queue] = {}
         self._jobs: list[Job] = []
 
-    def submit(self, lane: str, name: str, title: str, fn) -> Job:
+    def submit(self, lane: str, name: str, title: str, fn, key: str = "") -> Job:
         """Queue fn(job). Returns the existing job if one of that name is pending."""
         with self._lock:
             for j in self._jobs:
                 if j.name == name and j.state in ("queued", "running") and not j.stop.is_set():
                     return j
-            job = Job(lane, name, title, fn)
+            job = Job(lane, name, title, fn, key)
             self._jobs.append(job)
             self._jobs = [j for j in self._jobs if j.state in ("queued", "running")] + \
                 [j for j in self._jobs if j.state not in ("queued", "running")][-self.keep:]

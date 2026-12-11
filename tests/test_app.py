@@ -258,6 +258,19 @@ class AppTest(unittest.TestCase):
         self.assertEqual([g["name"] for g in self.svc.year(1972, 1975)["games"]], ["Early", "Later"])
         self.assertEqual([g["name"] for g in self.svc.year(1972)["games"]], ["Early"])
 
+    def test_a_send_names_its_game_in_the_jobs_list(self):
+        did = self.svc.store.insert(
+            "INSERT INTO devices(name, host, added_at) VALUES('Pocket', '192.0.2.10', 0)")
+
+        class Done:
+            def send(self, *a, **kw):
+                return 64
+        self.svc.knulli = Done()
+        key = "lib/gb/Comet Garden (World).gb"
+        tid = self.svc.send(key, did)["id"]
+        job = next(j for j in self.svc.jobs.list() if j["name"] == f"transfer:{tid}")
+        self.assertEqual(job["key"], key)
+
     def test_settings_validate(self):
         with self.assertRaises(ValueError):
             self.svc.update_settings({"discord": "https://evil.example/hook"})
