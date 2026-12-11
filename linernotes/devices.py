@@ -248,6 +248,13 @@ class Knulli:
         total = sum(p.stat().st_size for p, _ in members if p.is_file()) + \
             sum(p.stat().st_size for p, _ in art)
         dest = f"{self.roms(device)}/{folder}"
+        # A re-send writes over a copy that may hold saves (a DOS game keeps
+        # them in its folder): if this send breaks off, leave that copy be.
+        fresh = not self._exists(device, f"{dest}/{rel}")
+
+        def clean() -> None:
+            if fresh:
+                self._clean(device, dest, members, art)
         script = (f"set -e; mkdir -p {shlex.quote(dest)}/images;"
                   f" tar -C {shlex.quote(dest)} -xf -")
         args = self.ssh_args(device) + ["sh", "-c", shlex.quote(script)]
@@ -315,6 +322,8 @@ class Knulli:
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+                    raise Offline("the device stopped answering mid-copy") from e
+                stopped = stop is not None and stop.is_set()
         except OSError as e:
             # Reading the game failed here: never let a half-written tar
             # end in "done".
@@ -323,7 +332,7 @@ class Knulli:
             if stop is not None and stop.is_set():
                 stopped = True
             else:
-                self._clean(device, dest, members, art)
+                clean()
                 raise DeviceError(f"could not read {e.filename or 'a file'}: {e.strerror or e}") from e
         except BaseException:
             proc.kill()
@@ -338,8 +347,9 @@ class Knulli:
         if stopped:
             proc.kill()
             proc.wait()
-            self._clean(device, dest, members, art)
-            raise Cancelled("stopped; the partial copy was removed")
+            clean()
+            raise Cancelled("stopped; the partial copy was removed" if fresh else
+                            "stopped; the copy on the device may be incomplete, send it again")
         rc = proc.wait()
         drain.join(5)
         if proc.stderr is not None:
@@ -349,7 +359,7 @@ class Knulli:
             raise Offline(err.splitlines()[-1] if err else "connection lost")
         if rc != 0 or broke:
             # A full disk is the usual cause: do not leave the half copy there.
-            self._clean(device, dest, members, art)
+            clean()
             raise DeviceError(err.splitlines()[-1] if err else
                               f"the copy broke off: {broke}" if broke else f"tar exit {rc}")
 
@@ -369,6 +379,10 @@ class Knulli:
             pass  # the game is there; EmulationStation will list it without art
         self.reload(device, f"Liner Notes: {entry['name']} is ready")
         return sent[0]
+
+    def _exists(self, device: dict, path: str) -> bool:
+        return self.run(device, f"[ -e {shlex.quote(path)} ] && echo yes || true",
+                        timeout=30).strip() == "yes"
 
     def _clean(self, device: dict, dest: str, members, art) -> None:
         """Remove what a broken-off send may have left: the game, the files it
@@ -399,9 +413,7 @@ class Knulli:
             # folder may be a different game sent on its own.
             rel = safe_rel(path)
             for folder in folders:
-                target = f"{self.roms(device)}/{folder}/{rel}"
-                if self.run(device, f"[ -e {shlex.quote(target)} ] && echo yes || true",
-                            timeout=30).strip() == "yes":
+                if self._exists(device, f"{self.roms(device)}/{folder}/{rel}"):
                     folders = [folder]
                     break
             else:

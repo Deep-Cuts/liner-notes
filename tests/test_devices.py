@@ -146,12 +146,14 @@ class DeviceTest(unittest.TestCase):
                                                   "images/Comet Garden (World)-image.png",
                                                   "images/Comet Garden (World)-thumb.png"])
         # Then the gamelist edit and the reload, over plain ssh.
-        edit = sp.calls[0][0][-1]
+        self.assertIn("[ -e", sp.calls[0][0][-1])
+        self.assertIn("/userdata/roms/gb/Comet Garden (World).gb", sp.calls[0][0][-1])
+        edit = sp.calls[1][0][-1]
         self.assertIn("python3 -c", edit)
         payload = json.loads(base64.b64decode(edit.split()[-1].strip("'")))
         self.assertEqual(payload["add"]["releasedate"], "20190401T000000")
         self.assertEqual(payload["add"]["thumbnail"], "./images/Comet Garden (World)-thumb.png")
-        self.assertIn("reloadgames", sp.calls[1][0][-1])
+        self.assertIn("reloadgames", sp.calls[2][0][-1])
 
     def test_send_takes_the_tracks_of_a_cue_sheet(self):
         lib = self.root / "lib"
@@ -177,6 +179,7 @@ class DeviceTest(unittest.TestCase):
         k = devices.Knulli(self.keys, subprocess)
         # Stands in for ssh: 300 KB of complaints, then it reads the tar.
         k.ssh_args = lambda d: ["sh", "-c", "head -c 300000 /dev/zero >&2; cat >/dev/null", "--"]
+        k._exists = lambda *a: False
         k.gamelist = lambda *a, **kw: None
         k.reload = lambda *a, **kw: None
         result = []
@@ -196,10 +199,20 @@ class DeviceTest(unittest.TestCase):
         k.ssh_args = lambda d: ["sh", "-c", script, "--"]
         cleaned = []
         k._clean = lambda *a: cleaned.append(a)
+        k._exists = lambda *a: self.existed
         k.gamelist = lambda *a, **kw: None
         k.reload = lambda *a, **kw: None
         game = {"system": "gb", "folder": "gb", "path": "Big.gb", "name": "Big", "screenshots": "[]"}
         return k, game, lib, cleaned
+
+    existed = False
+
+    def test_a_failed_resend_leaves_the_copy_already_there(self):
+        self.existed = True
+        k, game, lib, cleaned = self._real_send("head -c 100000 >/dev/null; exit 2")
+        with self.assertRaises(devices.DeviceError):
+            k.send(DEVICE, game, lib)
+        self.assertEqual(cleaned, [])
 
     def test_a_full_disk_removes_the_half_copy(self):
         k, game, lib, cleaned = self._real_send(
