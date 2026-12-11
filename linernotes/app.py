@@ -766,8 +766,8 @@ class Service:
 
     def _poll_quietly(self) -> None:
         try:
-            self.poll_requests()
-            self._poll_error = ("", 0.0)
+            if self.poll_requests():
+                self._poll_error = ("", 0.0)
         except Exception as e:  # a down SABnzbd: say so now and then, try again later
             why = str(e) if isinstance(e, downloads.DownloadError) else f"{type(e).__name__}: {e}"
             self._polled = time.time() + 60
@@ -784,15 +784,16 @@ class Service:
             if str(r["id"]) not in live and time.time() - r["updated_at"] > 60:
                 self._queue_import(r["id"])
 
-    def poll_requests(self) -> None:
-        """Ask SABnzbd how the downloads are doing; file the finished ones."""
+    def poll_requests(self) -> bool:
+        """Ask SABnzbd how the downloads are doing; file the finished ones.
+        True when SABnzbd was asked and answered."""
         if not self.requests_on() or not self._poll_lock.acquire(blocking=False):
-            return
+            return False
         try:
             self._polled = time.time()
             live = self.store.all("SELECT * FROM requests WHERE state='downloading' AND nzo_id IS NOT NULL")
             if not live:
-                return
+                return False
             jobs = self.sabnzbd.jobs([r["nzo_id"] for r in live])
             now = time.time()
             for r in live:
@@ -816,6 +817,7 @@ class Service:
                 else:  # verifying, repairing, extracting, moving
                     self.store.run("UPDATE requests SET progress=100, detail=?, updated_at=? WHERE id=?",
                                    (j["status"], now, r["id"]))
+            return True
         finally:
             self._poll_lock.release()
 
@@ -833,8 +835,8 @@ class Service:
         sysdef = systems.get(r["system"])
         folder = downloads.local_folder(r["storage"], self.config.downloads, self.config.sab_downloads)
         if folder is None:
-            self._request_state(rid, "failed", "The finished download is not inside the downloads "
-                                "folder Liner Notes was given (LINER_NOTES_DOWNLOADS).")
+            self._request_state(rid, "failed", downloads.why_not(
+                r["storage"], self.config.downloads, self.config.sab_downloads))
             return {"failed": True}
         try:
             names = downloads.game_files(folder)
@@ -896,22 +898,26 @@ class Service:
             history.pin(self.store, key, r["qid"])
         verdict = ("A verified No-Intro dump." if f["dat"] else
                    "Not in the No-Intro DAT." if self.dats and systems.get(sid).dat else "")
-        self._request_state(r["id"], "done", verdict, game_key=key, files="[]")
+        if not self.store.run("UPDATE requests SET state='done', detail=?, game_key=?, files='[]', "
+                              "updated_at=? WHERE id=? AND state='importing'",
+                              (verdict, key, time.time(), r["id"])):
+            self.store.log("requests", f"Filed {name}, though its request was cancelled meanwhile")
+            return {"filed": name, "key": key}
         if not self.store.one("SELECT 1 AS x FROM requests WHERE storage=? AND id<>? AND state IN "
                               "('downloading','importing','choose')", (r["storage"], r["id"])):
             downloads.remove_job(folder, self.config.downloads)
         self.store.log("requests", f"Filed {name} in {sys_folder}")
-        self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
-        if self.contact() and not self.jobs.busy("wiki"):
-            try:
+        # The game is filed: nothing from here on may turn that into "failed".
+        try:
+            self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
+            if self.contact() and not self.jobs.busy("wiki"):
                 self.sync_history([sid])
-            except wclient.ContactMissing:
-                pass
-        if key and r.get("device_id"):
-            try:
+            if key and r.get("device_id"):
                 self.send(key, r["device_id"])
-            except KeyError:
-                pass  # the device was forgotten meanwhile
+        except KeyError:
+            pass  # the device was forgotten meanwhile
+        except Exception as e:
+            self.store.log("requests", f"Filed {name}, but the follow-up failed: {type(e).__name__}: {e}")
         return {"filed": name, "key": key}
 
     def choose_file(self, rid: int, path: str) -> None:
@@ -934,8 +940,8 @@ class Service:
             self.store.run("DELETE FROM requests WHERE id=?", (rid,))  # clears it from the list
             return
         if r["state"] == "importing" and any(
-                j["name"].startswith(f"import:{rid}") and j["state"] in ("queued", "running")
-                for j in self.jobs.list()):
+                j["name"].startswith("import:") and j["name"].split(":")[1] == str(rid)
+                and j["state"] in ("queued", "running") for j in self.jobs.list()):
             raise ValueError("It is being filed right now; wait a moment.")
         if not self.store.run("UPDATE requests SET state='cancelled', detail='Cancelled', updated_at=? "
                               "WHERE id=? AND state IN ('downloading','choose','importing')",
@@ -1018,6 +1024,8 @@ class Service:
                     pass
         if self.requests_on() and now - self._polled > 50:
             self._poll_quietly()
+        if self.requests_on() and now - self._last.get("recover", 0) > 60:
+            self._last["recover"] = now
             self._recover_imports()
         if now - self._last["retry"] > 300:
             self._last["retry"] = now

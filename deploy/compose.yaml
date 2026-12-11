@@ -21,7 +21,7 @@ services:
       # LINER_NOTES_SABNZBD: "http://192.168.1.50:8080"
       # LINER_NOTES_SABNZBD_KEY: "${SABNZBD_KEY}"
       # LINER_NOTES_DOWNLOADS: "/downloads"
-      # LINER_NOTES_SABNZBD_DOWNLOADS: "/data/complete/liner-notes"
+      # LINER_NOTES_SABNZBD_DOWNLOADS: "/downloads/complete/liner-notes"
     volumes:
       - ./data:/data
       - /path/to/roms:/library:ro

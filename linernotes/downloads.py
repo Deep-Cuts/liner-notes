@@ -20,7 +20,9 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -254,6 +256,25 @@ def local_folder(storage: str, downloads: Path, sab_downloads: str = "") -> Path
     return real
 
 
+def why_not(storage: str, downloads: Path, sab_downloads: str = "") -> str:
+    """Why local_folder refused a finished job, in words a person can act on."""
+    root = Path(downloads)
+    remote = (sab_downloads or "").rstrip("/")
+    p = root / storage[len(remote):].lstrip("/") if remote and storage.startswith(remote + "/") \
+        else Path(storage or "/")
+    try:
+        real, top = p.resolve(), root.resolve()
+    except OSError:
+        real, top = p, root
+    if top in real.parents and real.parent != top:
+        return (f"The finished download is in {real.parent}, a folder inside the downloads folder. "
+                "Point LINER_NOTES_DOWNLOADS at the folder that holds each download "
+                f"({real.parent}).")
+    return ("The finished download is not in the downloads folder Liner Notes was given "
+            "(LINER_NOTES_DOWNLOADS, and LINER_NOTES_SABNZBD_DOWNLOADS if SABnzbd names it "
+            "differently).")
+
+
 def game_files(job: Path) -> list[str]:
     """The game files in a finished download, relative to it: discs and
     tracks ride with their playlist or cue sheet and are not listed."""
@@ -345,7 +366,8 @@ def _name_ok(rel: str, track: bool = False) -> bool:
         track and os.path.splitext(parts[-1])[1].lower() in AUDIO_EXT))
     return last_ok and all(
         p == safe_stem(p) and not p.startswith(".") and len(p.encode("utf-8")) <= NAME_BYTES
-        for p in parts)
+        and p.lower() not in ("gamelist.xml", "gamelist.xml.old") for p in parts) \
+        and not any(p.lower() in library.MEDIA_DIRS for p in parts[:-1])
 
 
 def file_into(job: Path, rel: str, dest: Path, stem: str | None = None) -> str:
@@ -380,6 +402,7 @@ def file_into(job: Path, rel: str, dest: Path, stem: str | None = None) -> str:
     made: list[Path] = []
     try:
         dest.mkdir(parents=True, exist_ok=True)
+        _sweep(dest)
         for s, n in plan:
             target = dest / n
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -391,11 +414,26 @@ def file_into(job: Path, rel: str, dest: Path, stem: str | None = None) -> str:
     return name
 
 
+PART_PREFIX = ".liner-notes-"
+
+
+def _sweep(folder: Path) -> None:
+    """Remove temp files a crash left behind, a day or more old."""
+    try:
+        for p in folder.glob(PART_PREFIX + "*.part"):
+            if p.is_file() and not p.is_symlink() and time.time() - p.stat().st_mtime > 86400:
+                p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _copy_new(src: Path, target: Path, top: Path, made: list[Path]) -> None:
     """Copy `src` to a file that must not exist yet. The source is opened
-    without following a link and must still be a plain file inside the
-    download, so swapping it for a link after the checks gets nowhere."""
-    fd = os.open(src, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    without following a link (nor waiting on a pipe) and must still be a
+    plain file inside the download, so swapping it after the checks gets
+    nowhere. The copy is written to a hidden temp file and only then linked
+    in under its name, so a crash never leaves half a game in the library."""
+    fd = os.open(src, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     try:
         import stat
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -404,13 +442,27 @@ def _copy_new(src: Path, target: Path, top: Path, made: list[Path]) -> None:
             else src.resolve()
         if top not in where.parents and where != top:
             raise ValueError(f"{src.name} is not inside the download")
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"{target.name} is already in the library")
+        tmp = target.with_name(f"{PART_PREFIX}{secrets.token_hex(4)}-{target.name[:150]}.part")
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         try:
-            out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError as e:
-            raise FileExistsError(f"{target.name} is already in the library") from e
-        made.append(target)
-        with os.fdopen(out, "wb") as w, os.fdopen(os.dup(fd), "rb") as r:
-            shutil.copyfileobj(r, w, 1 << 20)
+            with os.fdopen(out, "wb") as w, os.fdopen(os.dup(fd), "rb") as r:
+                shutil.copyfileobj(r, w, 1 << 20)
+                w.flush()
+                os.fsync(w.fileno())
+            try:
+                os.link(tmp, target)  # never replaces: fails if the name is taken
+            except FileExistsError as e:
+                raise FileExistsError(f"{target.name} is already in the library") from e
+            except OSError:
+                # No hard links here (some network shares): rename, checking first.
+                if target.exists() or target.is_symlink():
+                    raise FileExistsError(f"{target.name} is already in the library")
+                os.rename(tmp, target)
+            made.append(target)
+        finally:
+            tmp.unlink(missing_ok=True)
     finally:
         os.close(fd)
 

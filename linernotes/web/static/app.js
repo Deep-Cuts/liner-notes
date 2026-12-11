@@ -651,14 +651,15 @@ async function picker(g) {
 let requestsOn = false;
 let requestsTimer = null;
 
-// One timer for the Requests page: while something is on its way it looks
-// again every few seconds, and a look skipped because the reader is busy
-// typing or has a dialog open is tried again rather than dropped.
-function watchRequests() {
+// One timer for the Requests page: while something is on its way it
+// reloads the list (only the list, so a half-typed request survives), and
+// waits while a dialog is open rather than giving up.
+function watchRequests(reload) {
   clearTimeout(requestsTimer);
   requestsTimer = setTimeout(() => {
     if (location.hash !== "#/requests") return;
-    if (editing()) watchRequests(); else render({ quiet: true });
+    if (!$("#modal").hidden || !$("#lightbox").hidden) watchRequests(reload);
+    else reload().catch(() => watchRequests(reload));
   }, 4000);
 }
 
@@ -688,9 +689,17 @@ route(/^\/requests$/, async () => {
     h("label", { class: "field" }, "System", sys),
     h("label", { class: "field" }, "Game", title),
     h("button", { class: "btn primary" }, "Find it"));
-  form.addEventListener("input", () => { form.dataset.dirty = "1"; });
-  clearTimeout(requestsTimer);
-  if (list.some((r) => ["downloading", "importing"].includes(r.state))) watchRequests();
+  const listBox = h("div", {});
+  async function reload(rows) {
+    rows = rows || await api("/api/requests");
+    listBox.replaceChildren(rows.length ? h("table", { class: "list" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, ""))),
+      h("tbody", {}, rows.map((r) => requestRow(r, reload)))) :
+      h("p", { class: "muted" }, "Nothing requested yet."));
+    clearTimeout(requestsTimer);
+    if (rows.some((r) => ["downloading", "importing"].includes(r.state))) watchRequests(reload);
+  }
+  await reload(list);
   return h("div", {},
     h("h1", { class: "page-title" }, "Requests"),
     h("p", { class: "lede" }, "Ask for a game you don't have. Liner Notes looks for it with your Prowlarr, fetches it with your SABnzbd, checks it against the No-Intro DATs and files it in the library, then sends it on to a device if you like."),
@@ -698,15 +707,12 @@ route(/^\/requests$/, async () => {
       h("p", { class: "note", style: "margin-top:10px" }, "Or open a system and choose ", h("b", {}, "Games you don't have"), " to pick from everything Wikidata lists for it.")),
     h("div", { class: "panel", style: "margin-top:22px" },
       h("h3", { style: "font:600 20px var(--serif);margin-bottom:10px" }, "On the way and done"),
-      list.length ? h("table", { class: "list" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, ""))),
-        h("tbody", {}, list.map(requestRow))) :
-        h("p", { class: "muted" }, "Nothing requested yet.")));
+      listBox));
 });
 
-function requestRow(r) {
+function requestRow(r, reload) {
   const act = (label, cls, fn) => busyButton({ class: `btn small ${cls}`, "aria-label": `${label} ${r.title}` }, label,
-    async () => { if (await fn() !== false) render({ quiet: true }); });
+    async () => { if (await fn() !== false) await reload(); });
   const finished = ["done", "failed", "cancelled"].includes(r.state);
   return h("tr", {},
     h("td", {},
@@ -722,7 +728,7 @@ function requestRow(r) {
         h("div", { class: "grow" }, h("b", {}, f.dat || f.path), h("div", { class: "note" }, [f.dat ? f.path : "", fmtBytes(f.size), f.dat ? "verified dump" : ""].filter(Boolean).join(" · "))),
         busyButton({ class: "btn small", "aria-label": `Take ${f.dat || f.path}` }, "Take this", async () => {
           await api("/api/requests/choose", { id: r.id, path: f.path });
-          toast("Filing it"); pollJobs(true); render({ quiet: true });
+          toast("Filing it"); pollJobs(true); await reload();
         })))) : null,
       h("div", { class: "note" }, ago(r.updated_at))),
     h("td", {}, finished ? act("Clear", "ghost", () => api("/api/requests/cancel", { id: r.id }))
@@ -971,7 +977,7 @@ async function pollJobs(soon) {
       h("div", { class: "bar" }, h("i", {})))),
       ...recentFail.slice(0, 1).map((j) => h("div", { class: "job" }, h("b", { style: "color:var(--bad)" }, j.title), j.error)));
     if (live.length) next = 2500;
-    if (pollJobs.wasLive && !live.length && (location.hash.startsWith("#/devices") || location.hash === "#/requests")) refresh();
+    if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
   jobsTimer = setTimeout(pollJobs, soon ? 1200 : next);

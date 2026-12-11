@@ -174,7 +174,7 @@ There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml)
 | `LINER_NOTES_PROWLARR_KEY` | | Prowlarr's API key |
 | `LINER_NOTES_SABNZBD` | | SABnzbd's address |
 | `LINER_NOTES_SABNZBD_KEY` | | SABnzbd's API key |
-| `LINER_NOTES_DOWNLOADS` | | SABnzbd's finished-downloads folder, as Liner Notes sees it |
+| `LINER_NOTES_DOWNLOADS` | | the folder SABnzbd puts each finished request in (its category's folder), as Liner Notes sees it |
 | `LINER_NOTES_SABNZBD_DOWNLOADS` | | that folder as SABnzbd names it, when the two differ |
 | `LINER_NOTES_SABNZBD_CATEGORY` | `liner-notes` | SABnzbd category for requests |
 
@@ -224,7 +224,7 @@ whether you may, is up to you.
    nothing else. Liner Notes deletes each download from it once filed, so it
    refuses to start if that folder is, holds, or sits inside a library.
    If SABnzbd runs in a container and calls it something else (say
-   `/downloads/complete`), put SABnzbd's name for it in
+   `/downloads/complete/liner-notes`), put SABnzbd's name for it in
    `LINER_NOTES_SABNZBD_DOWNLOADS`.
 3. Give `LINER_NOTES_PROWLARR` an address SABnzbd can reach too: Prowlarr's
    download links point back at the address it was asked at, and SABnzbd

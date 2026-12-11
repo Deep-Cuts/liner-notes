@@ -236,6 +236,42 @@ class FilingTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(dest)), ["t2.bin"])
         self.assertEqual((dest / "t2.bin").read_bytes(), b"mine")
 
+    def test_a_broken_copy_never_shows_under_its_name(self):
+        job = self.dl / "job"
+        job.mkdir()
+        (job / "Crashy.gb").write_bytes(b"x" * 5000)
+        dest = self.root / "lib" / "gb"
+        real = downloads.shutil.copyfileobj
+        seen = []
+
+        def dies(r, w, n=0):
+            seen.append(sorted(os.listdir(dest)))
+            w.write(r.read(1000))
+            raise OSError("disk pulled")
+        downloads.shutil.copyfileobj = dies
+        try:
+            with self.assertRaises(OSError):
+                downloads.file_into(job, "Crashy.gb", dest)
+        finally:
+            downloads.shutil.copyfileobj = real
+        self.assertNotIn("Crashy.gb", seen[0])  # only a hidden temp file while copying
+        self.assertEqual(os.listdir(dest), [])
+        self.assertEqual(downloads.file_into(job, "Crashy.gb", dest), "Crashy.gb")
+
+    def test_no_folder_named_like_the_gamelist(self):
+        job = self.dl / "job"
+        (job / "gamelist.xml").mkdir(parents=True)
+        (job / "gamelist.xml" / "t.bin").write_bytes(b"x")
+        (job / "Iron Owl.cue").write_text('FILE "gamelist.xml/t.bin" BINARY\n')
+        with self.assertRaises(ValueError):
+            downloads.file_into(job, "Iron Owl.cue", self.root / "lib" / "psx")
+
+    def test_a_nested_layout_says_what_to_change(self):
+        (self.dl / "liner-notes" / "job").mkdir(parents=True)
+        self.assertIsNone(downloads.local_folder(str(self.dl / "liner-notes" / "job"), self.dl))
+        self.assertIn(str(self.dl / "liner-notes"),
+                      downloads.why_not(str(self.dl / "liner-notes" / "job"), self.dl))
+
     def test_pick(self):
         one = [{"path": "x.gb", "dat": None}]
         self.assertEqual(downloads.pick(one, "Anything"), "x.gb")
@@ -383,6 +419,42 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"],
                          "cancelled")
 
+    def test_recovery_runs_while_the_page_keeps_polling(self):
+        rid = self.ask()
+        self.svc.store.run("UPDATE requests SET state='importing', storage='/sab/complete/gone', "
+                           "updated_at=0 WHERE id=?", (rid,))
+        self.svc._last = {"scan": time.time(), "retry": time.time()}
+        self.svc._polled = time.time()  # the page has just asked SABnzbd
+        self.svc._tick()
+        self.assertEqual(self.wait(rid, ("failed",))["state"], "failed")
+
+    def test_cancel_is_not_blocked_by_another_requests_job(self):
+        rid = self.ask()
+        self.svc.store.run("UPDATE requests SET state='importing' WHERE id=?", (rid,))
+        self.svc.jobs.list = lambda: [{"name": f"import:{rid}2", "state": "running"}]
+        self.svc.cancel_request(rid)
+        self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"],
+                         "cancelled")
+
+    def test_a_filed_game_stays_done_when_the_follow_up_fails(self):
+        rid = self.ask()
+        job = self.dl / "Lantern Moth (Game Boy)"
+        job.mkdir()
+        (job / "lantern.gb").write_bytes(b"\0" * 32768)
+
+        def broken(message):
+            raise RuntimeError("Discord exploded")
+        self.svc.notify = broken
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
+                                  "storage": "/sab/complete/Lantern Moth (Game Boy)"}
+        self.svc.poll_requests()
+        self.wait(rid, ("done", "failed"))
+        for _ in range(250):  # and stays so once the job has finished
+            if not any(j["state"] in ("queued", "running") for j in self.svc.jobs.list()):
+                break
+            time.sleep(0.02)
+        self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"], "done")
+
     def test_a_pick_is_claimed_once(self):
         rid = self.ask()
         self.svc.store.run("UPDATE requests SET state='choose', files=? WHERE id=?",
@@ -401,6 +473,11 @@ class ServiceTest(unittest.TestCase):
         for _ in range(5):
             self.svc._polled = 0
             self.svc._poll_quietly()
+        with self.svc._poll_lock:  # a poll already under way is not an answer
+            self.svc._polled = 0
+            self.svc._poll_quietly()
+        self.svc._polled = 0
+        self.svc._poll_quietly()
         logged = [e for e in self.svc.store.events(50) if "Could not ask SABnzbd" in e["message"]]
         self.assertEqual(len(logged), 1)
 

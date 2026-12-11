@@ -27,8 +27,8 @@ Requests (optional; on only when all four of the first are set):
     LINER_NOTES_PROWLARR_KEY      Prowlarr's API key
     LINER_NOTES_SABNZBD           SABnzbd's address
     LINER_NOTES_SABNZBD_KEY       SABnzbd's API key
-    LINER_NOTES_DOWNLOADS         SABnzbd's finished-downloads folder, as seen
-                                  from here (required for requests)
+    LINER_NOTES_DOWNLOADS         the folder SABnzbd puts each finished request
+                                  in (its category's folder), as seen from here
     LINER_NOTES_SABNZBD_DOWNLOADS the same folder as SABnzbd names it, when
                                   the two differ (containers)
     LINER_NOTES_SABNZBD_CATEGORY  SABnzbd category for requests (liner-notes)
