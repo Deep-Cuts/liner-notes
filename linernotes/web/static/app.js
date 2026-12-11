@@ -484,28 +484,38 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
 // -- timeline -------------------------------------------------------------------------------------
 route(/^\/timeline$/, async () => {
   const d = await api("/api/timeline");
-  const launches = {};
-  for (const l of d.launches) (launches[l.year] = launches[l.year] || []).push(l.name);
+  // A run of quiet years (fewer than 4 games each) shares one row, so the early and late
+  // years don't each take a screen of mostly empty strip.
+  const rows = [];
+  for (const y of d.years) {
+    const last = rows[rows.length - 1];
+    if (y.games < 4 && last && last.quiet) Object.assign(last, { to: y.year, games: last.games + y.games, notes: last.notes + y.notes });
+    else rows.push({ from: y.year, to: y.year, games: y.games, notes: y.notes, quiet: y.games < 4 });
+  }
+  const span = (r) => (r.from === r.to ? String(r.from) : `${r.from}-${r.to}`);
   const decades = [...new Set(d.years.map((y) => Math.floor(y.year / 10) * 10))];
   const list = h("div", {});
   const observer = new IntersectionObserver((entries) => {
     for (const e of entries) {
       if (!e.isIntersecting) continue;
       observer.unobserve(e.target);
-      const y = e.target.dataset.year;
+      const { from, to } = e.target.dataset;
+      const y = from === to ? from : `${from}-${to}`;
       const strip = $(".strip", e.target);
-      api(`/api/year?year=${y}`).then((r) => {
+      api(`/api/year?year=${from}${to !== from ? `&to=${to}` : ""}`).then((r) => {
         strip.replaceChildren(...r.games.slice(0, 18).map(card));
         if (r.games.length > 18) strip.append(h("a", { class: "btn small more", href: `#/year/${y}` }, `All ${r.games.length}`));
       }).catch((err) => strip.replaceChildren(h("p", { class: "muted" }, `Could not load ${y}: ${err.message}`)));
     }
   }, { rootMargin: "400px" });
-  for (const y of d.years) {
-    const row = h("section", { class: "year", id: `y${y.year}`, "data-year": y.year },
+  for (const r of rows) {
+    const launched = d.launches.filter((l) => l.year >= r.from && l.year <= r.to)
+      .map((l) => (r.from === r.to ? `${l.name} launches` : `${l.name} launches in ${l.year}`));
+    const row = h("section", { class: "year", id: `y${r.from}`, "data-from": r.from, "data-to": r.to },
       h("div", {},
-        h("a", { class: "n", href: `#/year/${y.year}`, style: "text-decoration:none" }, y.year),
-        h("div", { class: "c" }, `${plural(y.games, "game")}, ${y.notes} with notes`),
-        launches[y.year] ? h("div", { class: "launch" }, launches[y.year].map((n) => `${n} launches`).join(". ")) : null),
+        h("a", { class: r.from === r.to ? "n" : "n range", href: `#/year/${span(r)}`, style: "text-decoration:none" }, span(r)),
+        h("div", { class: "c" }, `${plural(r.games, "game")}${r.notes ? `, ${r.notes} with notes` : ""}`),
+        launched.length ? h("div", { class: "launch" }, launched.join(". ")) : null),
       h("div", { class: "strip" }, h("div", { class: "skeleton", style: "width:112px;aspect-ratio:3/4" })));
     list.append(row);
     observer.observe(row);
@@ -514,17 +524,19 @@ route(/^\/timeline$/, async () => {
     h("h1", { class: "page-title" }, "Timeline"),
     h("p", { class: "lede" }, "The library year by year, by first release. Teal notes mark a machine's launch."),
     h("div", { class: "decades" }, decades.map((dd) => h("button", { class: "chip", onclick: () => {
-      const first = d.years.find((y) => Math.floor(y.year / 10) * 10 === dd);
-      if (first) document.getElementById(`y${first.year}`).scrollIntoView({ behavior: smooth(), block: "start" });
+      const first = rows.find((r) => r.to >= dd);
+      if (first) document.getElementById(`y${first.from}`).scrollIntoView({ behavior: smooth(), block: "start" });
     } }, `${dd}s`))),
     d.years.length ? list : h("div", { class: "empty" }, "No release years yet. They come from gamelist.xml files and from Wikidata."));
 });
 
-route(/^\/year\/(\d{4})$/, async ([y]) => {
-  const d = await api(`/api/year?year=${y}`);
+route(/^\/year\/(\d{4})(?:-(\d{4}))?$/, async ([y, to]) => {
+  if (!/^\d{4}$/.test(to)) to = ""; // the router hands over a missing group as "undefined"
+  const d = await api(`/api/year?year=${y}${to ? `&to=${to}` : ""}`);
+  const span = to && to !== y ? `${y}-${to}` : String(y);
   return h("div", {},
-    h("h1", { class: "page-title" }, String(y)),
-    h("p", { class: "lede" }, `${plural(d.games.length, "game")} first released in ${y}.`),
+    h("h1", { class: "page-title" }, span),
+    h("p", { class: "lede" }, `${plural(d.games.length, "game")} first released ${to && to !== y ? `from ${y} to ${to}` : `in ${y}`}.`),
     h("div", { class: "grid" }, d.games.map(card)));
 });
 
