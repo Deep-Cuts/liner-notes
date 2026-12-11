@@ -22,6 +22,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     cfg = config.load()
+    if args.cmd in (None, "serve", "sync") and not _only_one(cfg):
+        print("Another Liner Notes is already running on this data folder. To gather history "
+              "while the server runs, use Gather history on its Settings page; two at once "
+              "would double the requests to Wikimedia.", file=sys.stderr)
+        return 1
     svc = Service(cfg)
     if args.cmd in (None, "serve"):
         from .web.server import serve
@@ -37,6 +42,25 @@ def main(argv=None) -> int:
         print(svc.keys.public())
         return 0
     return 2
+
+
+_LOCK = None
+
+
+def _only_one(cfg) -> bool:
+    """Hold an exclusive lock on the data folder for the life of the process."""
+    global _LOCK
+    try:
+        import fcntl
+    except ImportError:  # not on Windows; there it is on the operator
+        return True
+    cfg.data.mkdir(parents=True, exist_ok=True)
+    _LOCK = open(cfg.data / ".lock", "w")
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 def _recover(svc: Service) -> None:

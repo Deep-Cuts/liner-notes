@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS items (
     facts TEXT DEFAULT '{}',         -- {property: [{id, label, date?}]}
     fetched_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS wiki_failures (
+    kind TEXT NOT NULL,          -- 'article' or 'catalog'
+    key TEXT NOT NULL,           -- article title or system id
+    tries INTEGER NOT NULL,
+    retry_at REAL NOT NULL,
+    error TEXT,
+    PRIMARY KEY (kind, key)
+);
 CREATE TABLE IF NOT EXISTS labels (
     qid TEXT PRIMARY KEY,
     label TEXT,

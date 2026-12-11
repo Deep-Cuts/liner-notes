@@ -79,6 +79,96 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(c.json("https://example.org/api"), {"ok": 1})
         self.assertGreaterEqual(calls[1] - calls[0], 30)
 
+    def test_contact_must_be_reachable(self):
+        for bad in ("x", "me", "example.org"):
+            with self.assertRaises(ValueError, msg=bad):
+                client.user_agent(bad)
+        client.user_agent("https://example.org/about")
+
+    def test_gzip(self):
+        import gzip
+        opener = lambda req, timeout: Resp(gzip.compress(b'{"ok": 1}'), {"Content-Encoding": "gzip"})
+        fc = FakeClock()
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock)
+        self.assertEqual(c.json("https://example.org/api"), {"ok": 1})
+
+    def test_a_long_retry_after_closes_the_gate(self):
+        fc = FakeClock()
+        calls = []
+
+        def opener(req, timeout):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 429, "Too Many", {"Retry-After": "3600"}, None)
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock,
+                          wall=lambda: fc.now)
+        with self.assertRaises(client.Unavailable):
+            c.json("https://example.org/api")
+        with self.assertRaises(client.Unavailable):
+            c.json("https://example.org/api")
+        self.assertEqual(len(calls), 1)
+        fc.now += 3601
+        with self.assertRaises(client.Unavailable):
+            c.json("https://example.org/api")  # asks again, is told again
+        self.assertEqual(len(calls), 2)
+
+    def test_retry_after_as_a_date(self):
+        self.assertAlmostEqual(client._retry_after("Thu, 01 Jan 2026 00:02:00 GMT", 5,
+                                                   wall=lambda: 1767225600.0), 120.0)
+
+    def test_403_stops_everything(self):
+        calls = []
+
+        def opener(req, timeout):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+        fc = FakeClock()
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock,
+                          wall=lambda: fc.now)
+        for _ in range(3):
+            with self.assertRaises(client.Unavailable):
+                c.json("https://example.org/api")
+        self.assertEqual(len(calls), 1)
+
+    def test_repeated_give_ups_close_the_gate(self):
+        calls = []
+
+        def opener(req, timeout):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 503, "Unavailable", {}, None)
+        fc = FakeClock()
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock,
+                          wall=lambda: fc.now, max_tries=2)
+        for _ in range(client.GIVE_UPS - 1):
+            with self.assertRaises(client.WikiError):
+                c.json("https://example.org/api")
+        with self.assertRaises(client.Unavailable):
+            c.json("https://example.org/api")
+        n = len(calls)
+        with self.assertRaises(client.Unavailable):
+            c.json("https://example.org/api")
+        self.assertEqual(len(calls), n)
+
+    def test_slow_action_api_requests_are_followed_by_a_longer_pause(self):
+        fc = FakeClock()
+        sent = []
+
+        def opener(req, timeout):
+            sent.append(fc.now)
+            fc.now += 1.5
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock)
+        c.json("https://www.wikidata.org/w/api.php")
+        c.json("https://www.wikidata.org/w/api.php")
+        self.assertGreaterEqual(sent[1] - sent[0], 1.5 + client.SLOW_PAUSE)
+
+    def test_one_client_paces_after_a_settings_change(self):
+        c = client.Polite("ops@example.org", min_interval=1.0)
+        gate = c.gate
+        c.configure("other@example.org", 3.0)
+        self.assertIs(c.gate, gate)
+        self.assertEqual(c.min_interval, 3.0)
+        self.assertIn("other@example.org", c.agent)
+
     def test_404_is_not_retried(self):
         calls = []
 
@@ -162,7 +252,7 @@ class WikipediaTest(unittest.TestCase):
 
     def test_revisions_maps_redirects_back(self):
         class C:
-            def json(self, url, params):
+            def json(self, url, params, retry=None):
                 return {"query": {
                     "normalized": [{"from": "tennis for Two", "to": "Tennis for Two"}],
                     "redirects": [{"from": "Spacewar", "to": "Spacewar!"}],
@@ -178,7 +268,7 @@ class WikidataTest(unittest.TestCase):
         raw = json.loads((FIX / "sparql-pdp1.json").read_text())
 
         class C:
-            def json(self, url, params):
+            def json(self, url, params, retry=None):
                 self.query = params["query"]
                 return raw
         c = C()

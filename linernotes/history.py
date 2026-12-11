@@ -9,6 +9,10 @@ Steps, each skipping work already done:
 4. articles: each new article fetched once; known ones re-checked after 30
    days, 50 per request, and fetched again only if they changed.
 
+A page or catalogue that fails is not asked for again for a day, then a
+week, then a month. When Wikimedia asks for a long pause or keeps failing,
+the client raises ``Unavailable`` and the sync stops.
+
 Every request goes through one ``Polite`` client, so the whole sync is a
 single, paced stream of requests however many games there are.
 """
@@ -21,11 +25,13 @@ import time
 
 from . import match, systems
 from .wiki import wikidata, wikipedia
+from .wiki.client import Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 
 CATALOG_DAYS = 30
 FACTS_DAYS = 90
 ARTICLE_CHECK_DAYS = 30
 DAY = 86400
+RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures
 
 
 class Stopped(Exception):
@@ -35,6 +41,23 @@ class Stopped(Exception):
 def _check(stop: threading.Event | None):
     if stop is not None and stop.is_set():
         raise Stopped()
+
+
+def failed_recently(store, kind: str, key: str, now: float | None = None) -> bool:
+    row = store.one("SELECT retry_at FROM wiki_failures WHERE kind=? AND key=?", (kind, key))
+    return bool(row) and row["retry_at"] > (now or time.time())
+
+
+def record_failure(store, kind: str, key: str, error: Exception) -> None:
+    row = store.one("SELECT tries FROM wiki_failures WHERE kind=? AND key=?", (kind, key))
+    tries = (row["tries"] if row else 0) + 1
+    days = RETRY_DAYS[min(tries, len(RETRY_DAYS)) - 1]
+    store.run("INSERT OR REPLACE INTO wiki_failures(kind, key, tries, retry_at, error) VALUES(?,?,?,?,?)",
+              (kind, key, tries, time.time() + days * DAY, str(error)[:300]))
+
+
+def clear_failure(store, kind: str, key: str) -> None:
+    store.run("DELETE FROM wiki_failures WHERE kind=? AND key=?", (kind, key))
 
 
 def library_systems(store) -> list[str]:
@@ -50,7 +73,16 @@ def refresh_catalog(store, client, system_id: str, force: bool = False) -> int |
     state = store.one("SELECT * FROM catalog_state WHERE system=?", (system_id,))
     if state and not force and time.time() - state["fetched_at"] < CATALOG_DAYS * DAY:
         return state["count"]
-    items = wikidata.catalog(client, list(sysdef.platforms))
+    if not force and failed_recently(store, "catalog", system_id):
+        return state["count"] if state else None
+    try:
+        items = wikidata.catalog(client, list(sysdef.platforms))
+    except (Unavailable, Stopped):
+        raise
+    except Exception as e:
+        record_failure(store, "catalog", system_id, e)
+        raise
+    clear_failure(store, "catalog", system_id)
     with store._write_lock, store.connect() as db:
         db.execute("DELETE FROM catalog WHERE system=?", (system_id,))
         db.executemany(
@@ -136,7 +168,9 @@ def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progr
         batch = qids[i:i + 50]
         if progress:
             progress(f"Credits and dates: {i + len(batch)} of {len(qids)}")
-        items, labels = wikidata.describe(client, batch)
+        known = {r["qid"] for r in store.all("SELECT qid FROM labels WHERE fetched_at > ?",
+                                             (now - FACTS_DAYS * DAY,))}
+        items, labels = wikidata.describe(client, batch, known)
         store.many("""INSERT OR REPLACE INTO items(qid, label, description, enwiki, facts, fetched_at)
                       VALUES(?,?,?,?,?,?)""",
                    [(q, it["label"], it["description"], it["enwiki"],
@@ -189,7 +223,7 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
                 changed.append(t)
             else:
                 store.run("UPDATE articles SET checked_at=? WHERE title=?", (now, t))
-    todo = new + changed
+    todo = [t for t in new + changed if not failed_recently(store, "article", t, now)]
     fetched = failed = 0
     for n, t in enumerate(todo, 1):
         _check(stop)
@@ -197,11 +231,15 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
             progress(f"Reading Wikipedia: {n} of {len(todo)} ({t})")
         try:
             doc = wikipedia.fetch(client, t)
+        except (Unavailable, Stopped):
+            raise
         except Exception as e:  # one bad page must not stop the rest
             failed += 1
+            record_failure(store, "article", t, e)
             store.log("history", f"Could not fetch '{t}': {e}")
             continue
         save_article(store, t, doc)
+        clear_failure(store, "article", t)
         fetched += 1
     return {"new": len(new), "changed": len(changed), "fetched": fetched, "failed": failed}
 
@@ -220,7 +258,7 @@ def sync(store, client, system_ids: list[str] | None = None, stop=None, progress
             progress(f"Wikidata catalogue: {sysdef.name}")
         try:
             count = refresh_catalog(store, client, sid, force=force_catalog)
-        except Stopped:
+        except (Stopped, Unavailable):
             raise
         except Exception as e:
             store.log("history", f"Catalogue for {sysdef.name} failed: {e}")

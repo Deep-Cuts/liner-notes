@@ -69,24 +69,35 @@ are never overwritten.
 The history comes from [Wikidata](https://www.wikidata.org) and
 [English Wikipedia](https://en.wikipedia.org), which are run by a nonprofit on
 donations. Liner Notes follows the
-[Wikimedia API etiquette](https://www.mediawiki.org/wiki/API:Etiquette) and
-the [robot policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy):
+[Robot policy](https://wikitech.wikimedia.org/wiki/Robot_policy),
+[API etiquette](https://www.mediawiki.org/wiki/API:Etiquette) and the
+[User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy):
 
 - **It won't run without a contact.** Every request carries a User-Agent
   naming Liner Notes and the contact you set (an email address or a URL), so
   Wikimedia can reach you instead of blocking you. Set it on the Settings page
   or with `LINER_NOTES_CONTACT`.
 - **One request at a time**, at most one a second by default (never faster
-  than two a second). Wikimedia allows 200 a minute to identified clients;
-  Liner Notes uses under a third of that.
-- **It backs off.** A 429 or 5xx waits for `Retry-After` or an exponential
-  delay. Wikidata calls send `maxlag=5` and wait when the servers are behind.
+  than two a second), and five seconds after any Action API request that took
+  over a second. Every request in the process goes through one gate, and only
+  one Liner Notes may run per data folder, so a sync, a search and a settings
+  change can't add up to two streams. Wikimedia allows 200 a minute to
+  identified clients; Liner Notes uses under a third of that. Responses come
+  gzipped.
+- **It backs off, and knows when to stop.** A 429 or 503 waits for
+  `Retry-After` or an exponential delay. A Retry-After over ten minutes, a
+  403, or three requests in a row that fail after every retry stop the sync
+  and keep Liner Notes quiet until the wait is over (an hour after failures,
+  six after a 403). Wikidata calls send `maxlag=5` and wait when the servers
+  are behind. A query service timeout is not retried on the spot.
 - **It asks for a system at a time, in bulk.** One SPARQL query lists every
   game on a platform; credits come 50 items per call; article freshness is
   checked 50 titles per call.
 - **It remembers.** Articles are stored with their revision id and only
   fetched again when Wikipedia has a newer revision, checked at most every 30
-  days. A second sync of an unchanged library sends no requests for it.
+  days. Names of developers, genres and countries are kept for 90 days. A
+  page or catalogue that failed is left alone for a day, then a week, then a
+  month. A second sync of an unchanged library sends no requests.
 
 A first sync of a few thousand games takes an hour or two at the default pace.
 That's on purpose.
@@ -150,6 +161,8 @@ There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml)
 | `LINER_NOTES_PORT` | `8460` | |
 | `LINER_NOTES_PASSWORD` | | ask for this password (HTTP Basic, any user name) |
 | `LINER_NOTES_DATS` | | folder of No-Intro DAT files |
+| `LINER_NOTES_HOSTNAMES` | | names you reach the page by, comma separated, besides an IP address or `localhost` (a `.local` name, or a reverse proxy's) |
+| `LINER_NOTES_OPEN` | | `1` to listen beyond this computer without a password |
 
 Or put them in `data/config.json`, where the environment still wins:
 
@@ -167,8 +180,14 @@ Or put them in `data/config.json`, where the environment still wins:
 The page's Settings hold the rest: request pace, rescan schedule, automatic
 history, and the Discord webhook.
 
-Liner Notes has no user accounts. Keep it on your own network, and set a
-password if anyone else is on it.
+Liner Notes has no user accounts, and whoever can open the page can send
+games to and delete games from your handhelds. So it refuses to listen
+beyond this computer (`LINER_NOTES_HOST` other than `127.0.0.1`) without
+`LINER_NOTES_PASSWORD`, unless you set `LINER_NOTES_OPEN=1`. It answers only
+to an IP address, `localhost` or a name in `LINER_NOTES_HOSTNAMES`, which
+stops a web page from reaching it by pointing its own domain at your
+computer. The password travels in the clear over plain HTTP, so put a TLS
+reverse proxy in front if it crosses a network you don't trust.
 
 ## Knulli devices
 
@@ -182,8 +201,9 @@ password if anyone else is on it.
    ssh root@HANDHELD 'mkdir -p /userdata/system/.ssh && cat >> /userdata/system/.ssh/authorized_keys' < data/ssh/id_ed25519.pub
    ```
 
-4. **Check** the device. Liner Notes remembers its host key the first time
-   and refuses to talk to it if the key changes.
+4. **Check** the device. Liner Notes trusts the host key it sees the first
+   time, so do this on your own network, and from then on refuses to talk to
+   the device if the key changes. Your own `~/.ssh/config` is ignored.
 
 Games go to `/userdata/roms/<system>` with the same folder names Knulli uses
 (`mame` for arcade, `amiga500` for Amiga, and so on). A device can override a

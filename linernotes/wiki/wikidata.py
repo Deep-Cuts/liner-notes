@@ -90,7 +90,10 @@ def catalog(client, platforms: list[str]) -> list[dict]:
     """Every video game Wikidata files under any of `platforms`."""
     if not platforms:
         return []
-    doc = client.json(SPARQL, {"format": "json", "query": catalog_query(platforms)})
+    # A 500 from the query service is usually a timeout: asking again at
+    # once only adds load, so only 429 and 503 are retried.
+    doc = client.json(SPARQL, {"format": "json", "query": catalog_query(platforms)},
+                      retry=frozenset({429, 503}))
     out = []
     for b in doc.get("results", {}).get("bindings", []):
         qid = b["item"]["value"].rsplit("/", 1)[-1]
@@ -198,11 +201,13 @@ def facts_of(ent: dict) -> tuple[dict, set[str], dict]:
     return facts, refs, ids
 
 
-def describe(client, qids: list[str]) -> tuple[dict[str, dict], dict[str, dict]]:
+def describe(client, qids: list[str], known: set[str] | frozenset = frozenset()
+             ) -> tuple[dict[str, dict], dict[str, dict]]:
     """Facts for each game, and names for everything they point at.
 
     Returns (items, labels): items[qid] = {label, description, enwiki, facts,
-    identifiers}; labels[qid] = {label, enwiki}.
+    identifiers}; labels[qid] = {label, enwiki}. Names already in `known`
+    are not asked for again.
     """
     items: dict[str, dict] = {}
     refs: set[str] = set()
@@ -219,7 +224,7 @@ def describe(client, qids: list[str]) -> tuple[dict[str, dict], dict[str, dict]]
             "identifiers": ids,
         }
     labels: dict[str, dict] = {}
-    for qid, ent in entities(client, sorted(refs), props="labels|sitelinks").items():
+    for qid, ent in entities(client, sorted(refs - set(known)), props="labels|sitelinks").items():
         site = (ent.get("sitelinks") or {}).get("enwiki") or {}
         labels[qid] = {"label": _label(ent), "enwiki": site.get("title")}
     return items, labels
@@ -229,7 +234,7 @@ def search(client, text: str, limit: int = 10) -> list[dict]:
     """Free-text search for the picker: items whose names match `text`."""
     doc = client.json(API, {
         "action": "wbsearchentities", "format": "json", "search": text[:200],
-        "language": "en", "uselang": "en", "type": "item", "limit": str(limit),
-        "maxlag": "5"})
+        "language": "en", "uselang": "en", "type": "item", "limit": str(limit)})
+    # No maxlag: a person is waiting for this one (Manual:Maxlag).
     return [{"qid": r["id"], "label": r.get("label") or r.get("display", {}).get("label", {}).get("value"),
              "description": r.get("description")} for r in doc.get("search", [])]

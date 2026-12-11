@@ -34,6 +34,7 @@ class Service:
         self._client_key = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
 
     # -- settings ----------------------------------------------------------------------
 
@@ -74,11 +75,14 @@ class Service:
         return self.settings()
 
     def client(self) -> wclient.Polite:
-        key = (self.contact(), float(self.store.setting("interval", 1.0)))
+        # One client for the life of the process; a settings change updates
+        # it in place, so a running sync and a search never pace separately.
+        contact, interval = self.contact(), float(self.store.setting("interval", 1.0))
         with self._lock:
-            if self._client is None or self._client_key != key:
-                self._client = wclient.Polite(key[0], min_interval=key[1])
-                self._client_key = key
+            if self._client is None:
+                self._client = wclient.Polite(contact, min_interval=interval)
+            else:
+                self._client.configure(contact, interval)
             return self._client
 
     # -- library -----------------------------------------------------------------------
@@ -373,7 +377,8 @@ class Service:
         if cached and cached["size"] == size and cached["mtime"] == mtime:
             out = json.loads(cached["facts"])
         else:
-            out = cartridge.describe(path, sysdef.header if sysdef else "")
+            with self._cartridges:
+                out = cartridge.describe(path, sysdef.header if sysdef else "")
             self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, crc32, sha1, facts) "
                            "VALUES(?,?,?,?,?,?)", (key, size, mtime, out.get("crc32"),
                                                    out.get("sha1"), json.dumps(out)))
