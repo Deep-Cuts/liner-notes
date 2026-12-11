@@ -683,14 +683,17 @@ function sendMenu(g) {
   };
   const track = (tid, device) => {
     show("Sending…", 0);
+    let shown = false; // a button that was on the page and has left it (the page changed) stops listening
     const on = (e) => {
-      if (!btn.isConnected) return window.removeEventListener("linernotes:jobs", on);
+      if (btn.isConnected) shown = true;
+      else if (shown) return window.removeEventListener("linernotes:jobs", on);
       const j = e.detail.find((x) => x.name === `transfer:${tid}`);
       if (!j) return;
       if (j.state === "queued") return show("Queued…", 0);
       if (j.state === "running") return show(j.progress ? `Sending… ${j.progress}` : "Sending…", parseInt(j.progress, 10) || 0);
       window.removeEventListener("linernotes:jobs", on);
       show("Send to device");
+      if (!shown) return;
       const r = j.result || {};
       if (j.state === "failed") toast(`Could not send to ${device}: ${j.error}`);
       else if (r.cancelled || j.state === "stopped") toast("Sending stopped");
