@@ -573,7 +573,11 @@ class Service:
                                (f"Waiting for {d['name']} to come online ({e})", time.time(), tid))
                 return {"waiting": True}
             except devices.Cancelled:
-                return {"cancelled": True}  # cancel_transfer already said so
+                # Stopped from the jobs list too, not only through cancel_transfer.
+                self.store.run("UPDATE transfers SET state='failed', detail='Cancelled', updated_at=? "
+                               "WHERE id=? AND state IN ('queued','waiting','sending')",
+                               (time.time(), tid))
+                return {"cancelled": True}
             except devices.DeviceError as e:
                 self._fail_transfer(tid, str(e))
                 self.notify(f"Could not send **{_md(g['name'])}** to **{_md(d['name'])}**: {_md(str(e))}")

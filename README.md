@@ -190,7 +190,9 @@ name usually means a reverse proxy that others can reach. It answers only to
 an IP address, `localhost` or a name in `LINER_NOTES_HOSTNAMES`, password or
 not, which stops a web page from reaching it by pointing its own domain at
 your computer. Ten wrong passwords in a minute lock that address out for a
-minute. The password travels in the clear over plain HTTP, so put a TLS
+minute. Behind a reverse proxy every visitor shares the proxy's address, so
+one guesser locks everyone out for that minute: let the proxy limit login
+attempts itself. The password travels in the clear over plain HTTP, so put a TLS
 reverse proxy in front if it crosses a network you don't trust.
 
 ## Knulli devices

@@ -330,16 +330,25 @@ class _Failures:
         self._seen: dict[str, list[float]] = {}
 
     def _recent(self, who: str, now: float) -> list[float]:
-        times = [t for t in self._seen.get(who, []) if now - t < self.window]
-        self._seen[who] = times
+        times = [t for t in self._seen.get(who, ()) if now - t < self.window]
+        if times:
+            self._seen[who] = times
+        else:
+            self._seen.pop(who, None)  # never keep an entry per visitor
         return times
 
     def add(self, who: str) -> None:
         with self._lock:
             now = time.monotonic()
-            self._recent(who, now).append(now)
+            self._seen[who] = self._recent(who, now) + [now]
             if len(self._seen) > 10_000:
-                self._seen.clear()
+                # Forget stale addresses first, so a flood of new ones cannot
+                # wipe the count of the one that is guessing.
+                for k in list(self._seen):
+                    self._recent(k, now)
+                while len(self._seen) > 10_000:
+                    oldest = min(self._seen, key=lambda k: self._seen[k][-1])
+                    del self._seen[oldest]
 
     def blocked(self, who: str) -> bool:
         with self._lock:

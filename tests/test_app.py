@@ -1,6 +1,7 @@
 import base64
 import json
 import tempfile
+import time
 import threading
 import unittest
 import urllib.error
@@ -117,6 +118,24 @@ class AppTest(unittest.TestCase):
         self.assertIsNone(self.svc.media(key, "9"))
         self.svc.store.run("UPDATE games SET cover='../../../../etc/passwd' WHERE key=?", (key,))
         self.assertIsNone(self.svc.media(key, "cover"))
+
+    def test_a_send_stopped_from_the_jobs_list_is_not_left_sending(self):
+        from linernotes import devices
+        did = self.svc.store.insert(
+            "INSERT INTO devices(name, host, added_at) VALUES('Pocket', '192.0.2.10', 0)")
+
+        class Stopped:
+            def send(self, *a, **kw):
+                raise devices.Cancelled("stopped")
+        self.svc.knulli = Stopped()
+        key = self.svc.store.one("SELECT key FROM games LIMIT 1")["key"]
+        tid = self.svc.send(key, did)["id"]
+        for _ in range(100):
+            t = self.svc.store.one("SELECT state, detail FROM transfers WHERE id=?", (tid,))
+            if t["state"] not in ("queued", "sending"):
+                break
+            time.sleep(0.05)
+        self.assertEqual((t["state"], t["detail"]), ("failed", "Cancelled"))
 
     def test_settings_validate(self):
         with self.assertRaises(ValueError):
@@ -265,6 +284,15 @@ class ServerTest(unittest.TestCase):
         codes = [self.get("/api/home", {"Authorization": f"Basic {bad}"})[0] for _ in range(4)]
         self.assertEqual(codes, [401, 401, 401, 429])
         server._FAILURES = server._Failures()
+
+    def test_the_lockout_keeps_no_entry_per_visitor(self):
+        f = server._Failures(limit=3)
+        for i in range(1000):
+            f.blocked(f"198.51.100.{i % 250}")
+        self.assertEqual(f._seen, {})
+        for _ in range(3):
+            f.add("203.0.113.9")
+        self.assertTrue(f.blocked("203.0.113.9"))
 
     def test_password(self):
         self.cfg.password = "hunter2"
