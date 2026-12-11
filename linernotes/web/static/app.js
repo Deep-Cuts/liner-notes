@@ -1147,6 +1147,48 @@ route(/^\/settings$/, async () => {
 
 // -- jobs ---------------------------------------------------------------------------------------------
 let jobsTimer = null;
+const jobsPace = new Map(); // job id -> where its counted step stood when first seen: { phase, n, t }
+
+// "Reading Wikipedia: 197 of 5272 (Lego Racers)" -> { phase: "Reading Wikipedia", n: 197, of: 5272 }
+function counted(progress) {
+  const m = /^([^:]+):\s*(\d+) of (\d+)/.exec(progress || "");
+  return m ? { phase: m[1], n: +m[2], of: +m[3] } : null;
+}
+
+// A rough time left, from how fast the step has moved while this page watched it.
+function timeLeft(j, c) {
+  const now = Date.now() / 1000;
+  const from = jobsPace.get(j.id);
+  if (!from || from.phase !== c.phase || c.n < from.n) { jobsPace.set(j.id, { phase: c.phase, n: c.n, t: now }); return ""; }
+  const rate = (c.n - from.n) / (now - from.t);
+  if (now - from.t < 15 || rate <= 0) return "";
+  const s = (c.of - c.n) / rate;
+  return s < 90 ? "About a minute left" : s < 5400 ? `About ${Math.round(s / 60)} min left` : `About ${Math.round(s / 3600)} h left`;
+}
+
+// What a history sync is doing, since its steps run one after another and articles come last.
+function historyNote(progress) {
+  const p = progress || "";
+  if (p.startsWith("Wikidata catalogue")) return "Matching games first, then credits, then articles.";
+  if (p.startsWith("Credits and dates")) return "Articles start after credits.";
+  if (p.startsWith("Checking articles")) return "New articles come next.";
+  return "";
+}
+
+function jobView(j) {
+  const c = counted(j.progress);
+  const pct = c ? 100 * c.n / Math.max(c.of, 1) : /^\d+%$/.test(j.progress) ? parseInt(j.progress, 10) : null;
+  const note = j.name === "history" ? historyNote(j.progress) : "";
+  const left = c ? timeLeft(j, c) : "";
+  const kids = [h("b", {}, h("span", { class: "dot" }), j.title),
+    j.progress ? h("div", {}, j.progress) : null,
+    note ? h("div", { class: "why" }, note) : null,
+    left ? h("div", { class: "why" }, left) : null,
+    h("div", { class: pct === null ? "bar" : "bar known" }, h("i", pct === null ? {} : { style: `width:${Math.max(2, pct).toFixed(1)}%` }))];
+  return j.lane === "wiki" ? h("a", { class: "job", href: "#/settings", title: "History settings and the activity log" }, kids)
+    : h("div", { class: "job" }, kids);
+}
+
 async function pollJobs(soon) {
   clearTimeout(jobsTimer);
   let next = 15000;
@@ -1154,11 +1196,9 @@ async function pollJobs(soon) {
     const jobs = await api("/api/jobs");
     const live = jobs.filter((j) => j.state === "running" || j.state === "queued");
     const recentFail = jobs.filter((j) => j.state === "failed" && Date.now() / 1000 - j.finished < 120);
-    $("#jobs").replaceChildren(...live.slice(0, 3).map((j) => h("div", { class: "job" },
-      h("b", {}, h("span", { class: "dot" }), j.title),
-      j.progress ? h("div", {}, j.progress) : null,
-      h("div", { class: "bar" }, h("i", {})))),
+    $("#jobs").replaceChildren(...live.slice(0, 3).map(jobView),
       ...recentFail.slice(0, 1).map((j) => h("div", { class: "job" }, h("b", { style: "color:var(--bad)" }, j.title), j.error)));
+    for (const id of [...jobsPace.keys()]) if (!live.some((j) => j.id === id)) jobsPace.delete(id);
     if (live.length) next = 2500;
     if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
     pollJobs.wasLive = live.length > 0;

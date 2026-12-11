@@ -74,6 +74,10 @@ svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-wi
 .job .bar i { display: block; height: 100%; width: 40%; background: var(--label);
               animation: slide 1.4s ease-in-out infinite; }
 @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+.job .bar.known i { animation: none; transition: width .6s ease; }
+.job .why { color: var(--faint); margin-top: 2px; }
+a.job { display: block; text-decoration: none; }
+a.job:hover { border-color: var(--line2); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--label); flex: none;
        animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
