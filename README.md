@@ -74,8 +74,9 @@ donations. Liner Notes follows the
 [User-Agent policy](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy):
 
 - **It won't run without a contact.** Every request carries a User-Agent
-  naming Liner Notes and the contact you set (an email address or a URL), so
-  Wikimedia can reach you instead of blocking you. Set it on the Settings page
+  naming Liner Notes and the contact you set (an email address, a web
+  address or a wiki `User:` page), so Wikimedia can reach you instead of
+  blocking you. Set it on the Settings page
   or with `LINER_NOTES_CONTACT`.
 - **One request at a time**, at most one a second by default (never faster
   than two a second), and five seconds after any Action API request that took
