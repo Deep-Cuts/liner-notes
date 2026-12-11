@@ -80,14 +80,15 @@ svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-wi
 
 .main-wrap { min-width: 0; }
 .topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 12px;
-          padding: 14px 28px; background: linear-gradient(var(--bg) 60%, rgba(11, 13, 18, 0));
-          backdrop-filter: blur(6px); }
+          padding: 14px 28px; background: var(--bg); border-bottom: 1px solid var(--line); }
 .menu { display: none; background: none; border: 0; padding: 6px; border-radius: 8px; cursor: pointer; }
 .search { flex: 1; max-width: 560px; display: flex; align-items: center; gap: 10px; padding: 0 14px;
           background: var(--panel); border: 1px solid var(--line); border-radius: 999px; color: var(--faint); }
 .search:focus-within { border-color: var(--line2); color: var(--dim); }
 .search input { flex: 1; min-width: 0; background: none; border: 0; padding: 10px 0; outline: none; color: var(--text); }
-main { padding: 6px 28px 60px; outline: none; }
+main { padding: 6px 28px 60px; }
+/* main takes focus on every route change (for screen readers); it is not a control, so it never shows a ring. */
+main:focus, main:focus-visible { outline: none; }
 
 /* -- common bits ---------------------------------------------------------------- */
 h1, h2, h3 { margin: 0; }
