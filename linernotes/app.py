@@ -186,20 +186,23 @@ class Service:
         rich = self.store.all(self.CARD_SQL + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
         random_ = self.store.all(self.CARD_SQL + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
         featured = self.store.all(
-            """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, a.lead, a.title, a.revid
+            """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, g.developer, g.genre,
+                      a.lead, a.title, a.revid
                FROM games g JOIN matches m ON m.key=g.key JOIN items i ON i.qid=m.qid
                JOIN articles a ON a.title=i.enwiki
                WHERE g.hidden=0 AND g.screenshots != '[]' AND a.words > 800
                ORDER BY RANDOM() LIMIT 6""")
         if not featured:
             featured = self.store.all(
-                """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, g.description AS lead,
+                """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, g.developer, g.genre,
+                          g.description AS lead,
                           NULL AS title, NULL AS revid FROM games g
                    WHERE g.hidden=0 AND g.screenshots != '[]' ORDER BY RANDOM() LIMIT 6""")
         heroes = []
         for f in featured:
             heroes.append({"key": f["key"], "name": f["name"], "year": f["year"],
                            "system_name": systems.display(f["system"]),
+                           "developer": f["developer"] or "", "genre": f["genre"] or "",
                            "shots": len(json.loads(f["screenshots"] or "[]")),
                            "blurb": _first_sentences(f["lead"] or "", 2),
                            "from_wikipedia": bool(f["title"]),

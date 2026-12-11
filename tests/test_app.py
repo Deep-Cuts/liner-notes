@@ -117,6 +117,7 @@ class AppTest(unittest.TestCase):
         self.assertTrue(any(l["label"] == "Wikipedia" for l in g["links"]))
         home = self.svc.home()
         self.assertTrue(home["heroes"])
+        self.assertIn("developer", home["heroes"][0])
 
     def test_home_shelves_show_a_game_on_two_systems_once(self):
         st = self.svc.store

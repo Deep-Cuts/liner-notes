@@ -260,23 +260,30 @@ function hero(items) {
   const dots = h("div", { class: "dots" });
   let at = 0;
   const slides = items.map((it, i) => {
-    const bg = h("div", { class: "bg" });
-    if (it.shots) bg.style.backgroundImage = `url("${media(it.key, 0)}")`;
+    // The screenshot sits whole on the right, over the matte: a gameplay shot (shot 0 is usually the title
+    // screen), never cropped or zoomed. A small native capture is enlarged by a whole number, kept sharp.
+    const shot = it.shots ? h("img", { src: media(it.key, it.shots > 1 ? 1 : 0), alt: "", decoding: "async" }) : null;
+    if (shot) {
+      shot.addEventListener("load", () => pixelFit(shot));
+      shot.addEventListener("error", () => shot.remove());
+    }
     const poster = h("img", { class: "poster", src: media(it.key), alt: "" });
     poster.addEventListener("error", () => poster.remove());
+    // A landscape "cover" (a ZX Spectrum loading screen) is a screen, not a sleeve; the screenshot stands in.
+    poster.addEventListener("load", () => { if (shot && poster.naturalWidth > poster.naturalHeight) poster.remove(); });
     const s = h("div", { class: "slide" + (i === 0 ? " on" : ""), "aria-hidden": i === 0 ? "false" : "true" },
-      bg, h("div", { class: "shade" }), h("div", { class: "grain" }),
       h("div", { class: "copy" }, poster,
-        h("div", {},
-          h("div", { class: "kicker" }, it.from_wikipedia ? "From the liner notes" : "From the shelf"),
+        h("div", { class: "words" },
+          h("div", { class: "kicker" }, [it.system_name, it.year].filter(Boolean).join(", ")),
           h("h2", {}, it.name),
-          h("div", { class: "meta" }, [it.year, it.system_name].filter(Boolean).join(" · ")),
+          it.developer || it.genre ? h("div", { class: "meta" }, [it.developer, it.genre].filter(Boolean).join(" · ")) : null,
           it.blurb ? h("p", {}, it.blurb) : null,
           it.from_wikipedia && it.article ? h("div", { class: "attrib-mini" }, "From Wikipedia's ",
             h("a", { href: it.article_url, target: "_blank", rel: "noopener" }, it.article),
             ", ", h("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener" }, "CC BY-SA 4.0")) : null,
-          h("a", { class: "btn primary", href: gameHref(it.key), tabindex: i === 0 ? null : "-1" },
-            svg(ICON.disc), it.from_wikipedia ? "Read the liner notes" : "Open"))));
+          h("a", { class: "btn primary", href: gameHref(it.key) }, svg(ICON.disc), h("span", {}, `See ${it.name}`)))),
+      shot ? h("div", { class: "screen" }, shot) : null);
+    if (i !== 0) $$("a", s).forEach((a) => a.setAttribute("tabindex", "-1"));
     const dot = h("button", { class: i === 0 ? "on" : "", "aria-label": `Show ${it.name}`, onclick: () => show(i) });
     dots.append(dot);
     return s;
@@ -311,6 +318,19 @@ function hero(items) {
     heroTimer = timer;
   }
   return el;
+}
+
+// Enlarge a small native capture (Spectrum 256x192, Game Boy 160x144) by the largest whole number that fits its
+// box, with hard pixel edges. Anything else, such as the library's pre-scaled 940x529 JPEGs, scales smoothly.
+function pixelFit(img) {
+  const box = img.parentElement;
+  const w = img.naturalWidth, ht = img.naturalHeight;
+  if (!box || !w || !ht || w > 640) return;
+  const n = Math.floor(Math.min(box.clientWidth / w, box.clientHeight / ht));
+  if (n < 2) return;
+  img.style.width = `${w * n}px`;
+  img.style.height = `${ht * n}px`;
+  img.classList.add("pixel");
 }
 
 // -- systems ------------------------------------------------------------------------------------
