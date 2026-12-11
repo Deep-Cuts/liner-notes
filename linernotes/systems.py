@@ -1,0 +1,156 @@
+"""The systems Liner Notes knows: names, Wikidata platforms, folder names.
+
+A library folder may use RetroPie, Batocera/Knulli or EmulationStation-DE
+names for the same system (``coleco`` / ``colecovision``, ``gc`` /
+``gamecube``). ``ALIASES`` maps every folder name seen in the wild to one
+canonical id; ``knulli`` is the folder a Knulli device keeps that system in.
+
+``platforms`` are Wikidata items (the "platform" property, P400, of a game
+points at them). A system may list more than one: Game Boy Color games are
+often filed under the Game Boy, Famicom Disk System games under the NES.
+The ids were checked against Wikidata by counting the games that point at
+each one.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class System:
+    id: str
+    name: str
+    maker: str
+    year: int
+    platforms: tuple[str, ...] = ()
+    knulli: str = ""
+    header: str = ""  # cartridge.py parser name
+    dat: str = ""  # No-Intro DAT name prefix
+    aliases: tuple[str, ...] = field(default_factory=tuple)
+    kind: str = "console"  # console, handheld, computer, arcade
+
+
+SYSTEMS: tuple[System, ...] = (
+    System("nes", "Nintendo Entertainment System", "Nintendo", 1983, ("Q172742",), "nes", "nes",
+           "Nintendo - Nintendo Entertainment System", ("famicom", "nesh")),
+    System("fds", "Famicom Disk System", "Nintendo", 1986, ("Q135321", "Q172742"), "fds", "",
+           "Nintendo - Family Computer Disk System"),
+    System("snes", "Super Nintendo Entertainment System", "Nintendo", 1990, ("Q183259",), "snes", "snes",
+           "Nintendo - Super Nintendo Entertainment System", ("sfc", "superfamicom", "snesh")),
+    System("n64", "Nintendo 64", "Nintendo", 1996, ("Q184839",), "n64", "n64", "Nintendo - Nintendo 64"),
+    System("gb", "Game Boy", "Nintendo", 1989, ("Q186437",), "gb", "gb", "Nintendo - Game Boy",
+           ("gameboy", "gbh"), "handheld"),
+    System("gbc", "Game Boy Color", "Nintendo", 1998, ("Q203992", "Q186437"), "gbc", "gb",
+           "Nintendo - Game Boy Color", ("gameboycolor", "gbch"), "handheld"),
+    System("gba", "Game Boy Advance", "Nintendo", 2001, ("Q188642",), "gba", "gba",
+           "Nintendo - Game Boy Advance", ("gameboyadvance", "gbah"), "handheld"),
+    System("virtualboy", "Virtual Boy", "Nintendo", 1995, ("Q164651",), "virtualboy", "",
+           "Nintendo - Virtual Boy", ("vb",)),
+    System("gamecube", "GameCube", "Nintendo", 2001, ("Q182172",), "gamecube", "", "",
+           ("gc", "ngc")),
+    System("gameandwatch", "Game & Watch", "Nintendo", 1980, ("Q215034",), "gameandwatch", "", "",
+           ("gw", "lcdgames"), "handheld"),
+    System("megadrive", "Mega Drive / Genesis", "Sega", 1988, ("Q10676",), "megadrive", "megadrive",
+           "Sega - Mega Drive - Genesis", ("genesis", "md", "megadriveh", "genh")),
+    System("mastersystem", "Master System", "Sega", 1985, ("Q209868",), "mastersystem", "sms",
+           "Sega - Master System - Mark III", ("sms", "mark3")),
+    System("gamegear", "Game Gear", "Sega", 1990, ("Q751719",), "gamegear", "sms", "Sega - Game Gear",
+           ("gg", "gamegearh"), "handheld"),
+    System("sg1000", "SG-1000", "Sega", 1983, ("Q1136956",), "sg1000", "", "Sega - SG-1000",
+           ("sg-1000",)),
+    System("sega32x", "32X", "Sega", 1994, ("Q1063978",), "sega32x", "megadrive", "Sega - 32X",
+           ("32x",)),
+    System("segacd", "Sega CD / Mega-CD", "Sega", 1991, ("Q1047516",), "segacd", "", "",
+           ("megacd",)),
+    System("saturn", "Saturn", "Sega", 1994, ("Q200912",), "saturn", "", ""),
+    System("dreamcast", "Dreamcast", "Sega", 1998, ("Q184198",), "dreamcast", "", "", ("dc",)),
+    System("psx", "PlayStation", "Sony", 1994, ("Q10677",), "psx", "", "", ("ps1", "playstation")),
+    System("ps2", "PlayStation 2", "Sony", 2000, ("Q10680",), "ps2", "", ""),
+    System("psp", "PlayStation Portable", "Sony", 2004, ("Q170325",), "psp", "", "", (), "handheld"),
+    System("pcengine", "PC Engine / TurboGrafx-16", "NEC", 1987, ("Q1057377",), "pcengine", "",
+           "NEC - PC Engine - TurboGrafx-16", ("tg16", "turbografx16", "pce")),
+    System("atari2600", "Atari 2600", "Atari", 1977, ("Q206261",), "atari2600", "", "Atari - 2600",
+           ("a2600",)),
+    System("atari5200", "Atari 5200", "Atari", 1982, ("Q743222",), "atari5200", "", "Atari - 5200"),
+    System("atari7800", "Atari 7800", "Atari", 1986, ("Q753600",), "atari7800", "a78",
+           "Atari - 7800"),
+    System("lynx", "Atari Lynx", "Atari", 1989, ("Q753657",), "lynx", "lynx", "Atari - Lynx",
+           ("atarilynx",), "handheld"),
+    System("jaguar", "Atari Jaguar", "Atari", 1993, ("Q650601",), "jaguar", "", "Atari - Jaguar",
+           ("atarijaguar",)),
+    System("atari800", "Atari 8-bit computers", "Atari", 1979, ("Q249075",), "atari800", "", "",
+           (), "computer"),
+    System("atarist", "Atari ST", "Atari", 1985, ("Q627302",), "atarist", "", "", (), "computer"),
+    System("colecovision", "ColecoVision", "Coleco", 1982, ("Q1046862",), "colecovision", "",
+           "Coleco - ColecoVision", ("coleco",)),
+    System("intellivision", "Intellivision", "Mattel", 1979, ("Q1061441",), "intellivision", "",
+           "Mattel - Intellivision"),
+    System("vectrex", "Vectrex", "GCE", 1982, ("Q767631",), "vectrex", "", "GCE - Vectrex"),
+    System("odyssey2", "Odyssey² / Videopac", "Magnavox / Philips", 1978, ("Q576932",), "o2em", "",
+           "Magnavox - Odyssey2", ("videopac", "o2em")),
+    System("ngp", "Neo Geo Pocket", "SNK", 1998, ("Q939881",), "ngp", "", "SNK - Neo Geo Pocket",
+           (), "handheld"),
+    System("ngpc", "Neo Geo Pocket Color", "SNK", 1999, ("Q1977455", "Q939881"), "ngpc", "",
+           "SNK - Neo Geo Pocket Color", (), "handheld"),
+    System("wonderswan", "WonderSwan", "Bandai", 1999, ("Q1065792",), "wswan", "",
+           "Bandai - WonderSwan", ("wswan", "ws"), "handheld"),
+    System("wonderswancolor", "WonderSwan Color", "Bandai", 2000, ("Q1048035", "Q1065792"), "wswanc",
+           "", "Bandai - WonderSwan Color", ("wswanc", "wsc"), "handheld"),
+    System("neogeo", "Neo Geo", "SNK", 1990, ("Q1054350", "Q3338058"), "neogeo", "", "", (),
+           "arcade"),
+    System("arcade", "Arcade", "Various", 1971, ("Q192851",), "mame", "", "",
+           ("mame", "fba", "fbneo", "mame-libretro", "mame-advmame", "mame-mame4all", "cps1",
+            "cps2", "cps3"), "arcade"),
+    System("zxspectrum", "ZX Spectrum", "Sinclair", 1982, ("Q23882",), "zxspectrum", "", "",
+           ("zx", "spectrum"), "computer"),
+    System("c64", "Commodore 64", "Commodore", 1982, ("Q99775",), "c64", "", "", (), "computer"),
+    System("amiga", "Amiga", "Commodore", 1985, ("Q100047",), "amiga500", "", "",
+           ("amiga500", "amiga1200", "amigacd32"), "computer"),
+    System("amstradcpc", "Amstrad CPC", "Amstrad", 1984, ("Q478829",), "amstradcpc", "", "",
+           ("cpc",), "computer"),
+    System("msx", "MSX", "Microsoft / ASCII", 1983, ("Q853547",), "msx1", "", "",
+           ("msx1", "msx2"), "computer"),
+    System("apple2", "Apple II", "Apple", 1977, ("Q3017175",), "apple2", "", "", (), "computer"),
+    System("samcoupe", "SAM Coupé", "Miles Gordon Technology", 1989, ("Q1188778",), "samcoupe", "",
+           "", (), "computer"),
+    System("coco", "TRS-80 Color Computer", "Tandy", 1980, ("Q1411846",), "coco", "", "", (),
+           "computer"),
+    System("dragon", "Dragon 32/64", "Dragon Data", 1982, ("Q1238768",), "dragon", "", "",
+           ("dragon32",), "computer"),
+    System("dos", "MS-DOS", "Microsoft", 1981, ("Q170434",), "dos", "", "", ("pc", "msdos"),
+           "computer"),
+    System("macintosh", "Macintosh", "Apple", 1984, ("Q75687",), "macintosh", "", "", ("mac",),
+           "computer"),
+    System("pdp1", "PDP-1", "Digital Equipment Corporation", 1959, ("Q1758866",), "", "", "", (),
+           "computer"),
+)
+
+BY_ID: dict[str, System] = {s.id: s for s in SYSTEMS}
+ALIASES: dict[str, str] = {}
+for _s in SYSTEMS:
+    ALIASES[_s.id] = _s.id
+    for _a in _s.aliases:
+        ALIASES.setdefault(_a, _s.id)
+
+# Folders that hold emulator support files rather than games.
+NOT_GAMES = {"bios", "ports", "scummvm", "zmachine", "daphne", "ags", "pico8", "steam", "flatpak",
+             "moonlight", "kodi", "media", "images", "videos", "manuals", "downloaded_images"}
+
+
+def canonical(folder: str) -> str | None:
+    """The canonical system id for a library folder name, or None for a
+    folder of support files. An unknown folder keeps its own name."""
+    key = folder.strip().lower()
+    if not key or key in NOT_GAMES or key.startswith("."):
+        return None
+    return ALIASES.get(key, key)
+
+
+def get(system_id: str) -> System | None:
+    return BY_ID.get(system_id)
+
+
+def display(system_id: str) -> str:
+    s = BY_ID.get(system_id)
+    return s.name if s else system_id

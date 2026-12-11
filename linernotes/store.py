@@ -1,0 +1,233 @@
+"""SQLite storage: the library, the history cache, devices and jobs.
+
+One file under the data directory. Every connection is short-lived and
+opened per call, so the web server's threads and the background workers
+never share one. WAL mode lets readers work while a sync writes.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS games (
+    key TEXT PRIMARY KEY,            -- '<library>/<system folder>/<path>'
+    library TEXT NOT NULL,
+    folder TEXT NOT NULL,            -- the system folder as it is on disk
+    system TEXT NOT NULL,            -- canonical system id
+    path TEXT NOT NULL,              -- relative to the system folder
+    name TEXT NOT NULL,
+    sort_name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    released TEXT DEFAULT '',        -- YYYY-MM-DD, YYYY-MM or YYYY
+    year INTEGER,
+    developer TEXT DEFAULT '',
+    publisher TEXT DEFAULT '',
+    genre TEXT DEFAULT '',
+    players TEXT DEFAULT '',
+    cover TEXT DEFAULT '',           -- library-relative image paths
+    screenshots TEXT DEFAULT '[]',
+    size INTEGER DEFAULT 0,
+    mtime REAL DEFAULT 0,
+    hidden INTEGER DEFAULT 0,
+    added_at REAL NOT NULL,
+    seen_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS games_system ON games(system, sort_name);
+CREATE INDEX IF NOT EXISTS games_added ON games(added_at);
+CREATE INDEX IF NOT EXISTS games_year ON games(year);
+
+CREATE TABLE IF NOT EXISTS matches (
+    key TEXT PRIMARY KEY,            -- games.key
+    qid TEXT,                        -- NULL: no Wikidata item
+    method TEXT NOT NULL,            -- title, pinned, none
+    score REAL DEFAULT 0,
+    candidates TEXT DEFAULT '[]',    -- near misses, for the picker
+    matched_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS matches_qid ON matches(qid);
+
+CREATE TABLE IF NOT EXISTS catalog (
+    system TEXT NOT NULL,
+    qid TEXT NOT NULL,
+    label TEXT NOT NULL,
+    aliases TEXT DEFAULT '[]',
+    year INTEGER,
+    enwiki TEXT,
+    PRIMARY KEY (system, qid)
+);
+CREATE TABLE IF NOT EXISTS catalog_state (
+    system TEXT PRIMARY KEY,
+    fetched_at REAL NOT NULL,
+    count INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS items (
+    qid TEXT PRIMARY KEY,
+    label TEXT,
+    description TEXT,
+    enwiki TEXT,
+    facts TEXT DEFAULT '{}',         -- {property: [{id, label, date?}]}
+    fetched_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS labels (
+    qid TEXT PRIMARY KEY,
+    label TEXT,
+    enwiki TEXT,
+    fetched_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS articles (
+    title TEXT PRIMARY KEY,          -- English Wikipedia title
+    revid INTEGER,
+    lead TEXT DEFAULT '',
+    sections TEXT DEFAULT '[]',      -- [{title, level, html}]
+    words INTEGER DEFAULT 0,
+    fetched_at REAL NOT NULL,
+    checked_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cartridge (
+    key TEXT PRIMARY KEY,
+    size INTEGER,
+    mtime REAL,
+    crc32 TEXT,
+    sha1 TEXT,
+    facts TEXT DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'knulli',
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 22,
+    user TEXT NOT NULL DEFAULT 'root',
+    roms_path TEXT NOT NULL DEFAULT '/userdata/roms',
+    folders TEXT DEFAULT '{}',       -- system id -> folder name overrides
+    notes TEXT DEFAULT '',
+    added_at REAL NOT NULL,
+    seen_at REAL,
+    scanned_at REAL,
+    status TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS device_files (
+    device_id INTEGER NOT NULL,
+    system TEXT NOT NULL,
+    path TEXT NOT NULL,              -- relative to the device's system folder
+    size INTEGER,
+    game_key TEXT,                   -- the library game it is, when known
+    PRIMARY KEY (device_id, system, path)
+);
+CREATE INDEX IF NOT EXISTS device_files_game ON device_files(game_key);
+
+CREATE TABLE IF NOT EXISTS transfers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL,
+    game_key TEXT NOT NULL,
+    state TEXT NOT NULL,             -- queued, sending, done, failed, waiting
+    detail TEXT DEFAULT '',
+    bytes INTEGER DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL
+);
+"""
+
+
+class Store:
+    def __init__(self, path: Path | str):
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._memory = None
+        self._write_lock = threading.RLock()
+        if self.path == ":memory:":
+            self._memory = sqlite3.connect(":memory:", check_same_thread=False)
+            self._memory.row_factory = sqlite3.Row
+        with self.connect() as db:
+            db.executescript(SCHEMA)
+
+    @contextmanager
+    def connect(self):
+        if self._memory is not None:
+            with self._write_lock:
+                yield self._memory
+                self._memory.commit()
+            return
+        db = sqlite3.connect(self.path, timeout=30)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA foreign_keys=ON")
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    # -- small helpers ----------------------------------------------------
+
+    def all(self, sql: str, args=()) -> list[dict]:
+        with self.connect() as db:
+            return [dict(r) for r in db.execute(sql, args).fetchall()]
+
+    def one(self, sql: str, args=()) -> dict | None:
+        with self.connect() as db:
+            r = db.execute(sql, args).fetchone()
+            return dict(r) if r else None
+
+    def run(self, sql: str, args=()) -> int:
+        """Execute one statement; returns the number of rows it changed."""
+        with self._write_lock, self.connect() as db:
+            return db.execute(sql, args).rowcount
+
+    def insert(self, sql: str, args=()) -> int:
+        """Execute one INSERT; returns the new row's id."""
+        with self._write_lock, self.connect() as db:
+            return db.execute(sql, args).lastrowid
+
+    def many(self, sql: str, rows) -> None:
+        with self._write_lock, self.connect() as db:
+            db.executemany(sql, rows)
+
+    # -- settings ---------------------------------------------------------
+
+    def setting(self, key: str, default=None):
+        r = self.one("SELECT value FROM settings WHERE key=?", (key,))
+        if not r:
+            return default
+        try:
+            return json.loads(r["value"])
+        except (TypeError, ValueError):
+            return default
+
+    def set_setting(self, key: str, value) -> None:
+        self.run("INSERT INTO settings(key, value) VALUES(?, ?) "
+                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (key, json.dumps(value)))
+
+    # -- events -----------------------------------------------------------
+
+    def log(self, kind: str, message: str) -> None:
+        self.insert("INSERT INTO events(at, kind, message) VALUES(?, ?, ?)",
+                 (time.time(), kind, message[:2000]))
+        self.run("DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events) - 2000")
+
+    def events(self, limit: int = 100) -> list[dict]:
+        return self.all("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))

@@ -1,0 +1,81 @@
+"""Settings from the environment and an optional config.json.
+
+Environment variables win over the file. Everything the web page can change
+(contact, Discord webhook, schedule) lives in the database instead, so the
+file only holds what the operator decides once: where the library and the
+data are, and where to listen.
+
+    LINER_NOTES_DATA       data directory (database, SSH key)    ./data
+    LINER_NOTES_LIBRARY    library folder; several with ':'      ./library
+    LINER_NOTES_HOST       address to listen on                  127.0.0.1
+    LINER_NOTES_PORT       port                                  8460
+    LINER_NOTES_PASSWORD   if set, the page asks for it (HTTP Basic, any user name)
+    LINER_NOTES_DATS       folder of No-Intro DAT files (optional)
+    LINER_NOTES_CONTACT    contact for the Wikimedia User-Agent (optional;
+                           can also be set on the Settings page)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class Library:
+    name: str
+    path: Path
+
+
+@dataclass
+class Config:
+    data: Path
+    libraries: list[Library] = field(default_factory=list)
+    host: str = "127.0.0.1"
+    port: int = 8460
+    password: str = ""
+    dats: Path | None = None
+    contact: str = ""
+
+    @property
+    def db(self) -> Path:
+        return self.data / "liner-notes.sqlite"
+
+    def library(self, name: str) -> Library | None:
+        return next((l for l in self.libraries if l.name == name), None)
+
+
+def load(env=os.environ) -> Config:
+    data = Path(env.get("LINER_NOTES_DATA") or "data").resolve()
+    file: dict = {}
+    cfg_path = data / "config.json"
+    if cfg_path.is_file():
+        file = json.loads(cfg_path.read_text())
+    libs: list[Library] = []
+    if env.get("LINER_NOTES_LIBRARY"):
+        for i, p in enumerate(env["LINER_NOTES_LIBRARY"].split(":")):
+            if p:
+                libs.append(Library("library" if i == 0 else f"library{i + 1}", Path(p).resolve()))
+    else:
+        for i, l in enumerate(file.get("libraries") or []):
+            if isinstance(l, str):
+                l = {"path": l}
+            libs.append(Library(l.get("name") or ("library" if i == 0 else f"library{i + 1}"),
+                                Path(l["path"]).resolve()))
+    if not libs:
+        libs = [Library("library", Path("library").resolve())]
+    names = [l.name for l in libs]
+    if len(set(names)) != len(names) or any("/" in n for n in names):
+        raise ValueError("library names must be unique and contain no '/'")
+    dats = env.get("LINER_NOTES_DATS") or file.get("dats")
+    return Config(
+        data=data,
+        libraries=libs,
+        host=env.get("LINER_NOTES_HOST") or file.get("host") or "127.0.0.1",
+        port=int(env.get("LINER_NOTES_PORT") or file.get("port") or 8460),
+        password=env.get("LINER_NOTES_PASSWORD") or file.get("password") or "",
+        dats=Path(dats).resolve() if dats else None,
+        contact=env.get("LINER_NOTES_CONTACT") or file.get("contact") or "",
+    )

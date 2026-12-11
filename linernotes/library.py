@@ -1,0 +1,344 @@
+"""Reads a game library laid out the way EmulationStation front ends expect.
+
+    <library>/<system>/<game file or folder>
+    <library>/<system>/gamelist.xml       optional, EmulationStation format
+    <library>/<system>/images/...         optional, art the gamelist points at
+
+This is the layout Knulli, Batocera and RetroPie read, and what most
+scrapers write. Games named in a gamelist take their name, description,
+dates and art from it; files the gamelist does not name are still listed,
+named after the file. A folder inside a system folder is one game (a
+multi-disc set, or a computer game kept with its extras).
+
+Nothing here writes to the library.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+
+from . import systems
+
+NOT_ROM_EXT = {
+    ".xml", ".txt", ".nfo", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".pdf",
+    ".srm", ".sav", ".state", ".eep", ".rtc", ".sra", ".fla", ".mpk", ".cfg", ".db",
+    ".ini", ".log", ".json", ".tsv", ".csv", ".bak", ".auto", ".lnk", ".url", ".html",
+    ".htm", ".mp4", ".mkv", ".avi", ".mp3", ".ogg", ".wav", ".nvram", ".hi", ".dat",
+    ".ips", ".bps", ".ups", ".xdelta", ".sh", ".py", ".exe.bak", ".keep", ".directory",
+}
+STATE_RE = re.compile(r"\.state\d*$|\.srm$|\.sav$", re.I)
+MEDIA_DIRS = {"images", "media", "videos", "manuals", "downloaded_images", "snap", "snaps",
+              "boxart", "screenshots", "titles", "marquees", "wheel", "covers", "thumbnails"}
+SHOT_SUFFIXES = ("screenshot", "image", "snap", "title", "shot", "load", "ingame")
+COVER_SUFFIXES = ("boxart", "cover", "thumb", "box", "box2d", "boxfront")
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+
+
+@dataclass
+class Game:
+    key: str
+    library: str
+    folder: str
+    system: str
+    path: str
+    name: str
+    sort_name: str
+    description: str = ""
+    released: str = ""
+    year: int | None = None
+    developer: str = ""
+    publisher: str = ""
+    genre: str = ""
+    players: str = ""
+    cover: str = ""
+    screenshots: list[str] = field(default_factory=list)
+    size: int = 0
+    mtime: float = 0.0
+    hidden: bool = False
+
+
+# -- names ------------------------------------------------------------------
+
+TAG_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
+ARTICLE_TAIL_RE = re.compile(r"^(.*?),\s*(The|A|An|Le|La|Les|Der|Die|Das|El)(\s*[-:].*)?$", re.I)
+
+
+def name_from_file(stem: str) -> str:
+    """'Legend of Zelda, The - Link's Awakening (USA) (Rev 2)' ->
+    'The Legend of Zelda - Link's Awakening'."""
+    name = TAG_RE.sub("", stem).strip()
+    name = name.replace("_", " ").strip()
+    m = ARTICLE_TAIL_RE.match(name)
+    if m:
+        name = f"{m.group(2)} {m.group(1)}{m.group(3) or ''}"
+    return re.sub(r"\s+", " ", name).strip() or stem
+
+
+def sort_key(name: str) -> str:
+    s = name.lower().strip()
+    for art in ("the ", "a ", "an "):
+        if s.startswith(art):
+            s = s[len(art):]
+            break
+    return re.sub(r"[^a-z0-9 ]+", "", s).strip() or s
+
+
+def parse_date(value: str) -> tuple[str, int | None]:
+    """EmulationStation writes 19920901T000000; return ('1992-09-01', 1992)."""
+    v = (value or "").strip()
+    m = re.match(r"^(\d{4})(\d{2})?(\d{2})?", v)
+    if not m:
+        return "", None
+    year = int(m.group(1))
+    if year < 1940 or year > 2100 or v.startswith("19700101"):
+        return "", None
+    parts = [m.group(1)]
+    if m.group(2) and m.group(2) != "00":
+        parts.append(m.group(2))
+        if m.group(3) and m.group(3) != "00":
+            parts.append(m.group(3))
+    return "-".join(parts), year
+
+
+# -- paths ------------------------------------------------------------------
+
+def _inside(rel: str) -> str | None:
+    """Normalise a gamelist path ('./images/x.png') to a clean relative path,
+    or None when it would leave the system folder."""
+    if not rel:
+        return None
+    rel = rel.strip().replace("\\", "/")
+    if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel) or rel.startswith("~"):
+        return None
+    parts = []
+    for p in PurePosixPath(rel).parts:
+        if p in ("", "."):
+            continue
+        if p == "..":
+            return None
+        parts.append(p)
+    return "/".join(parts) if parts else None
+
+
+def is_rom_name(name: str) -> bool:
+    if name.startswith(".") or name.lower() in ("gamelist.xml", "gamelist.xml.old"):
+        return False
+    low = name.lower()
+    ext = os.path.splitext(low)[1]
+    if ext in NOT_ROM_EXT or STATE_RE.search(low):
+        return False
+    return True
+
+
+# -- scanning ---------------------------------------------------------------
+
+def _text(el: ET.Element, tag: str) -> str:
+    v = el.findtext(tag)
+    return v.strip() if v else ""
+
+
+def _images_index(system_dir: Path) -> dict[str, list[str]]:
+    """Files under images/ grouped by the game stem they belong to."""
+    out: dict[str, list[str]] = {}
+    for sub in ("images", "media", "snaps"):
+        d = system_dir / sub
+        if not d.is_dir():
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for n in names:
+            stem, ext = os.path.splitext(n)
+            if ext.lower() not in IMAGE_EXT:
+                continue
+            base, _, suffix = stem.rpartition("-")
+            if base and suffix.rstrip("0123456789").lower() in SHOT_SUFFIXES + COVER_SUFFIXES + ("marquee", "wheel", "fanart", "map", "manual", "video"):
+                out.setdefault(base, []).append(f"{sub}/{n}")
+            else:
+                out.setdefault(stem, []).append(f"{sub}/{n}")
+    return out
+
+
+def _classify(paths: list[str]) -> tuple[str, list[str]]:
+    cover, shots = "", []
+    for p in paths:
+        stem = os.path.splitext(os.path.basename(p))[0]
+        suffix = stem.rpartition("-")[2].rstrip("0123456789").lower()
+        if suffix in COVER_SUFFIXES and not cover:
+            cover = p
+        elif suffix in SHOT_SUFFIXES:
+            shots.append(p)
+    return cover, shots
+
+
+def scan_system(library: str, root: Path, folder: str) -> list[Game]:
+    system = systems.canonical(folder)
+    if not system:
+        return []
+    sdir = root / folder
+    try:
+        entries = sorted(os.listdir(sdir))
+    except OSError:
+        return []
+    images = _images_index(sdir)
+    games: dict[str, Game] = {}
+
+    def file_info(rel: str) -> tuple[int, float]:
+        p = sdir / rel
+        try:
+            st = p.stat()
+        except OSError:
+            return 0, 0.0
+        if p.is_dir():
+            total = 0
+            for dirpath, _dirs, files in os.walk(p):
+                for f in files:
+                    try:
+                        total += os.path.getsize(os.path.join(dirpath, f))
+                    except OSError:
+                        pass
+            return total, st.st_mtime
+        return st.st_size, st.st_mtime
+
+    def exists(rel: str) -> bool:
+        return (sdir / rel).is_file()
+
+    gl = sdir / "gamelist.xml"
+    if gl.is_file():
+        try:
+            tree = ET.parse(gl)
+        except (ET.ParseError, OSError):
+            tree = None
+        if tree is not None:
+            for g in tree.getroot().iter("game"):
+                rel = _inside(_text(g, "path"))
+                if not rel or rel in games:
+                    continue
+                if not (sdir / rel).exists():
+                    continue
+                name = _text(g, "name") or name_from_file(Path(rel).stem)
+                released, year = parse_date(_text(g, "releasedate"))
+                cover = ""
+                for tag in ("boxart", "cover", "thumbnail"):
+                    c = _inside(_text(g, tag))
+                    if c and exists(c):
+                        cover = c
+                        break
+                shots: list[str] = []
+                for tag in ("screenshot", "image", "titleshot"):
+                    s = _inside(_text(g, tag))
+                    if s and s != cover and s not in shots and exists(s):
+                        shots.append(s)
+                stem = Path(rel).stem if not (sdir / rel).is_dir() else Path(rel).name
+                extra_cover, extra_shots = _classify(images.get(stem, []))
+                if not cover and extra_cover:
+                    cover = extra_cover
+                for s in extra_shots:
+                    if s not in shots and s != cover:
+                        shots.append(s)
+                if not cover and shots:
+                    cover = shots[0]
+                size, mtime = file_info(rel)
+                games[rel] = Game(
+                    key=f"{library}/{folder}/{rel}", library=library, folder=folder,
+                    system=system, path=rel, name=name, sort_name=sort_key(name),
+                    description=_text(g, "desc"), released=released, year=year,
+                    developer=_text(g, "developer"), publisher=_text(g, "publisher"),
+                    genre=_text(g, "genre"), players=_text(g, "players"),
+                    cover=cover, screenshots=shots[:12], size=size, mtime=mtime,
+                    hidden=_text(g, "hidden").lower() == "true")
+
+    for entry in entries:
+        if entry in games or entry.lower() in MEDIA_DIRS or not is_rom_name(entry):
+            continue
+        p = sdir / entry
+        if p.is_dir():
+            # A folder is one game unless it is a folder of folders (a category).
+            try:
+                inner = [n for n in os.listdir(p) if is_rom_name(n)]
+            except OSError:
+                continue
+            if not inner:
+                continue
+            stem = entry
+        else:
+            stem = Path(entry).stem
+            # A .bin beside its .cue is part of the .cue's game.
+            if entry.lower().endswith(".bin") and (sdir / (stem + ".cue")).exists():
+                continue
+        cover, shots = _classify(images.get(stem, []))
+        if not cover and shots:
+            cover = shots[0]
+        name = name_from_file(stem)
+        size, mtime = file_info(entry)
+        games[entry] = Game(
+            key=f"{library}/{folder}/{entry}", library=library, folder=folder, system=system,
+            path=entry, name=name, sort_name=sort_key(name), cover=cover,
+            screenshots=shots[:12], size=size, mtime=mtime)
+
+    for g in games.values():
+        g.cover = f"{folder}/{g.cover}" if g.cover else ""
+        g.screenshots = [f"{folder}/{s}" for s in g.screenshots]
+    return list(games.values())
+
+
+def scan_library(library: str, root: Path):
+    """Yield (folder, games) for each system folder under `root`."""
+    try:
+        folders = sorted(os.listdir(root))
+    except OSError:
+        return
+    for folder in folders:
+        if (root / folder).is_dir() and systems.canonical(folder):
+            yield folder, scan_system(library, root, folder)
+
+
+def save(store, library: str, root: Path, progress=None) -> dict:
+    """Scan `root` into the store. Returns counts."""
+    started = time.time()
+    added = updated = 0
+    # On the first scan every game is new; date them by their files instead,
+    # so "recently added" means something from day one.
+    first = store.one("SELECT 1 AS x FROM games WHERE library=? LIMIT 1", (library,)) is None
+    for folder, games in scan_library(library, root):
+        if progress:
+            progress(f"Reading {folder}: {len(games)} games")
+        rows = []
+        for g in games:
+            rows.append((g.key, g.library, g.folder, g.system, g.path, g.name, g.sort_name,
+                         g.description, g.released, g.year, g.developer, g.publisher, g.genre,
+                         g.players, g.cover, _json(g.screenshots), g.size, g.mtime,
+                         int(g.hidden), (g.mtime or started) if first else started, started))
+        before = {r["key"] for r in store.all(
+            "SELECT key FROM games WHERE library=? AND folder=?", (library, folder))}
+        store.many(
+            """INSERT INTO games(key, library, folder, system, path, name, sort_name, description,
+                   released, year, developer, publisher, genre, players, cover, screenshots,
+                   size, mtime, hidden, added_at, seen_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(key) DO UPDATE SET
+                   folder=excluded.folder, system=excluded.system, name=excluded.name,
+                   sort_name=excluded.sort_name, description=excluded.description,
+                   released=excluded.released, year=excluded.year,
+                   developer=excluded.developer, publisher=excluded.publisher,
+                   genre=excluded.genre, players=excluded.players, cover=excluded.cover,
+                   screenshots=excluded.screenshots, size=excluded.size,
+                   mtime=excluded.mtime, hidden=excluded.hidden, seen_at=excluded.seen_at""",
+            rows)
+        keys = {r[0] for r in rows}
+        added += len(keys - before)
+        updated += len(keys & before)
+    gone = store.run("DELETE FROM games WHERE library=? AND seen_at < ?", (library, started))
+    return {"added": added, "updated": updated, "removed": gone or 0,
+            "seconds": round(time.time() - started, 1)}
+
+
+def _json(v) -> str:
+    import json
+    return json.dumps(v, ensure_ascii=False)
