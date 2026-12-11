@@ -1,0 +1,108 @@
+"""Background work: one queue per lane, one job at a time per lane.
+
+Lanes keep unrelated work apart: a long history sync ("wiki") never delays
+a file going to a handheld ("device"). A job of the same name that is
+already queued or running is not queued twice.
+"""
+
+from __future__ import annotations
+
+import itertools
+import queue
+import threading
+import time
+import traceback
+
+
+class Job:
+    _ids = itertools.count(1)
+
+    def __init__(self, lane: str, name: str, title: str, fn):
+        self.id = next(self._ids)
+        self.lane = lane
+        self.name = name
+        self.title = title
+        self.fn = fn
+        self.state = "queued"
+        self.progress = ""
+        self.result = None
+        self.error = ""
+        self.created = time.time()
+        self.started = None
+        self.finished = None
+        self.stop = threading.Event()
+
+    def view(self) -> dict:
+        return {"id": self.id, "lane": self.lane, "name": self.name, "title": self.title,
+                "state": self.state, "progress": self.progress, "error": self.error,
+                "created": self.created, "started": self.started, "finished": self.finished,
+                "result": self.result if isinstance(self.result, (dict, list, str, int)) else None}
+
+
+class Runner:
+    def __init__(self, store=None, keep: int = 50):
+        self.store = store
+        self.keep = keep
+        self._lock = threading.Lock()
+        self._queues: dict[str, queue.Queue] = {}
+        self._jobs: list[Job] = []
+
+    def submit(self, lane: str, name: str, title: str, fn) -> Job:
+        """Queue fn(job). Returns the existing job if one of that name is pending."""
+        with self._lock:
+            for j in self._jobs:
+                if j.name == name and j.state in ("queued", "running"):
+                    return j
+            job = Job(lane, name, title, fn)
+            self._jobs.append(job)
+            self._jobs = [j for j in self._jobs if j.state in ("queued", "running")] + \
+                [j for j in self._jobs if j.state not in ("queued", "running")][-self.keep:]
+            q = self._queues.get(lane)
+            if q is None:
+                q = self._queues[lane] = queue.Queue()
+                threading.Thread(target=self._work, args=(q,), daemon=True,
+                                 name=f"jobs-{lane}").start()
+        q.put(job)
+        return job
+
+    def _work(self, q: queue.Queue):
+        while True:
+            job: Job = q.get()
+            if job.stop.is_set():
+                job.state = "stopped"
+                job.finished = time.time()
+                continue
+            job.state = "running"
+            job.started = time.time()
+            try:
+                job.result = job.fn(job)
+                job.state = "stopped" if job.stop.is_set() else "done"
+            except Exception as e:  # report, keep the lane alive
+                job.state = "stopped" if job.stop.is_set() else "failed"
+                job.error = str(e) or e.__class__.__name__
+                if self.store is not None and job.state == "failed":
+                    self.store.log("job", f"{job.title} failed: {job.error}\n"
+                                   + traceback.format_exc(limit=3))
+            job.finished = time.time()
+            if self.store is not None and job.state == "done":
+                self.store.log("job", f"{job.title}: done")
+
+    def list(self) -> list[dict]:
+        with self._lock:
+            return [j.view() for j in reversed(self._jobs)]
+
+    def get(self, job_id: int) -> Job | None:
+        with self._lock:
+            return next((j for j in self._jobs if j.id == job_id), None)
+
+    def cancel(self, job_id: int) -> bool:
+        j = self.get(job_id)
+        if not j or j.state not in ("queued", "running"):
+            return False
+        j.stop.set()
+        return True
+
+    def busy(self, lane: str | None = None) -> bool:
+        with self._lock:
+            return any(j.state in ("queued", "running") and (lane is None or j.lane == lane)
+                       for j in self._jobs)
