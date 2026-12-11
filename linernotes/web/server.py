@@ -275,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(404, "No such API.")
             path = "/static/index.html"
         name = path[len("/static/"):]
-        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*\.(html|css|js|svg|png|woff2|ico|webmanifest)", name):
+        if not re.fullmatch(r"(fonts/)?[a-z0-9][a-z0-9._-]*\.(html|css|js|svg|png|woff2|ico|webmanifest)", name):
             return self._error(404, "Not found.")
         p = STATIC / name
         if not p.is_file():
@@ -284,9 +284,13 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         if p.suffix == ".webmanifest":
             ctype = "application/manifest+json"
+        elif p.suffix == ".woff2":
+            ctype = "font/woff2"  # older Pythons' mimetypes don't know it
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
-        self._headers(200, ctype, len(data), {"Cache-Control": "no-cache"})
+        # A font file never changes under its name; the page and its script are revalidated.
+        cache = "public, max-age=31536000, immutable" if p.suffix == ".woff2" else "no-cache"
+        self._headers(200, ctype, len(data), {"Cache-Control": cache})
         self.wfile.write(data)
 
     # -- POST ----------------------------------------------------------------------------

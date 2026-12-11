@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import tempfile
 import time
 import threading
@@ -250,6 +251,20 @@ class ServerTest(unittest.TestCase):
     def test_static_paths_are_strict(self):
         for p in ("/static/../store.py", "/static/%2e%2e/app.py", "/static/app.js.bak"):
             self.assertEqual(self.get(p)[0], 404, p)
+        for p in ("/static/fonts/../app.js", "/static/other/app.js", "/static/fonts/OFL-ibm-plex-sans.txt"):
+            self.assertEqual(self.get(p)[0], 404, p)
+
+    def test_fonts_are_served_from_this_site(self):
+        status, body, headers = self.get("/static/fonts/ibm-plex-sans-latin-400-normal.woff2")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "font/woff2")
+        self.assertEqual(body[:4], b"wOF2")
+        self.assertIn("font-src 'self'", headers["Content-Security-Policy"])
+        css = self.get("/static/app.css")[1].decode()
+        names = re.findall(r"url\(\"?/static/(fonts/[^)\"]+)", css)
+        self.assertGreaterEqual(len(names), 3)
+        for name in names:
+            self.assertEqual(self.get("/static/" + name)[0], 200, name)
 
     def test_media(self):
         key = urllib.parse.quote("lib/gb/Comet Garden (World).gb")
