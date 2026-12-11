@@ -53,6 +53,50 @@ def make_library(root: Path):
     (root / "bios" / "scph1001.bin").write_bytes(b"\0")
 
 
+class DiscAndFolderTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_playlist_is_one_game(self):
+        psx = self.root / "psx"
+        psx.mkdir()
+        (psx / "Saga.m3u").write_text("Saga (Disc 1).cue\nSaga (Disc 2).cue\n")
+        for n in (1, 2):
+            (psx / f"Saga (Disc {n}).cue").write_text(f'FILE "Saga (Disc {n}).bin" BINARY\n')
+            (psx / f"Saga (Disc {n}).bin").write_bytes(b"x" * 10)
+        games = library.scan_system("lib", self.root, "psx")
+        self.assertEqual([g.path for g in games], ["Saga.m3u"])
+        self.assertEqual(games[0].size, len("Saga (Disc 1).cue\nSaga (Disc 2).cue\n") +
+                         2 * len('FILE "Saga (Disc 1).bin" BINARY\n') + 20)
+
+    def test_folders_the_gamelist_reaches_into_are_not_games(self):
+        snes = self.root / "snes"
+        (snes / "USA").mkdir(parents=True)
+        (snes / "USA" / "Foo.sfc").write_bytes(b"x")
+        (snes / "gamelist.xml").write_text("<gameList><game><path>./USA/Foo.sfc</path>"
+                                           "<name>Foo</name></game></gameList>")
+        (snes / "Category").mkdir()
+        (snes / "Category" / "Inner").mkdir()
+        self.assertEqual([g.path for g in library.scan_system("lib", self.root, "snes")],
+                         ["USA/Foo.sfc"])
+
+    def test_an_empty_or_unmounted_library_removes_nothing(self):
+        from linernotes.store import Store
+        store = Store(":memory:")
+        make_library(self.root)
+        first = library.save(store, "lib", self.root)
+        self.assertGreater(first["added"], 0)
+        empty = Path(self.tmp.name) / "gone"
+        empty.mkdir()
+        report = library.save(store, "lib", empty)
+        self.assertEqual(report["removed"], 0)
+        self.assertEqual(store.one("SELECT COUNT(*) n FROM games")["n"], first["added"])
+
+
 class LibraryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -133,6 +177,11 @@ class MatchTest(unittest.TestCase):
         {"qid": "Q8", "names": ["Same Name"], "year": 1990, "enwiki": None},
         {"qid": "Q9", "names": ["Same Name"], "year": 1990, "enwiki": None},
         {"qid": "Q10", "names": ["Metal Gear"], "year": 1987, "enwiki": "Metal Gear (video game)"},
+        {"qid": "Q11", "names": ["Mario Bros."], "year": 1983, "enwiki": "Mario Bros."},
+        {"qid": "Q12", "names": ["Super Mario Bros."], "year": 1985, "enwiki": "Super Mario Bros."},
+        {"qid": "Q13", "names": ["Street Fighter II: The World Warrior"], "year": 1991, "enwiki": "SF2"},
+        {"qid": "Q14", "names": ["Street Fighter II Turbo"], "year": 1992, "enwiki": "SF2T"},
+        {"qid": "Q15", "names": ["Aladdin"], "year": 1993, "enwiki": "Disney's Aladdin (video game)"},
     ]
 
     def setUp(self):
@@ -146,6 +195,15 @@ class MatchTest(unittest.TestCase):
         self.assertEqual(self.m(name="Legend of Zelda: Link's Awakening",
                                 path="Legend of Zelda, The - Link's Awakening (USA).gb", year=1993), "Q1")
         self.assertEqual(self.m(name="Addams Family, The", path="x.gb"), "Q4")
+
+    def test_an_exact_name_beats_a_closer_year(self):
+        self.assertEqual(self.m(name="Mario Bros.", path="x.nes", year=1986), "Q11")
+
+    def test_edition_words_make_another_game(self):
+        self.assertEqual(self.m(name="Street Fighter II", path="x.sfc", year=1992), "Q13")
+
+    def test_possessive_publisher_prefix(self):
+        self.assertEqual(self.m(name="Disney's Aladdin", path="x.md", year=1993), "Q15")
 
     def test_a_short_title_is_not_a_prefix_of_every_sequel(self):
         self.assertIsNone(self.m(name="Metal Gear Solid: The Twin Snakes", path="x.iso"))
@@ -170,3 +228,18 @@ class MatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JobsTest(unittest.TestCase):
+    def test_a_cancelled_job_does_not_swallow_the_next_request(self):
+        import threading
+        from linernotes.jobs import Runner
+        from linernotes.store import Store
+        r = Runner(Store(":memory:"))
+        gate = threading.Event()
+        r.submit("lane", "blocker", "Blocker", lambda job: gate.wait(5))
+        queued = r.submit("lane", "sync", "Sync", lambda job: "first")
+        r.cancel(queued.id)
+        again = r.submit("lane", "sync", "Sync", lambda job: "second")
+        self.assertIsNot(again, queued)
+        gate.set()

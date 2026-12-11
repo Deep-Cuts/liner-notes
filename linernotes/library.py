@@ -177,7 +177,46 @@ def _classify(paths: list[str]) -> tuple[str, list[str]]:
     return cover, shots
 
 
-def scan_system(library: str, root: Path, folder: str) -> list[Game]:
+INDEX_EXT = {".m3u", ".cue", ".gdi", ".ccd"}
+GDI_TRACK = re.compile(r'^\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"([^"]+)"|(\S+))', re.M)
+
+
+def referenced(sdir: Path, rel: str, _depth: int = 0) -> list[str]:
+    """The files an index file (.m3u, .cue, .gdi, .ccd) needs, relative to
+    `sdir`: the discs of a playlist, the tracks of a cue sheet. Only files
+    that exist inside `sdir` count."""
+    p = sdir / rel
+    ext = p.suffix.lower()
+    if ext not in INDEX_EXT or _depth > 2:
+        return []
+    try:
+        if not p.is_file() or p.stat().st_size > 1_000_000:
+            return []
+        text = p.read_text(errors="replace")
+    except OSError:
+        return []
+    if ext == ".m3u":
+        names = [l.strip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    elif ext == ".cue":
+        names = [a or b for a, b in re.findall(r'(?im)^\s*FILE\s+(?:"([^"]+)"|(\S+))', text)]
+    elif ext == ".gdi":
+        names = [a or b for a, b in GDI_TRACK.findall(text)]
+    else:
+        stem = PurePosixPath(rel).stem
+        names = [stem + e for e in (".img", ".sub", ".IMG", ".SUB")]
+    base = PurePosixPath(rel).parent
+    out: list[str] = []
+    for n in names:
+        r = _inside(str(base / n.replace("\\", "/")))
+        if not r or r == rel or r in out or not (sdir / r).is_file():
+            continue
+        out.append(r)
+        out += [x for x in referenced(sdir, r, _depth + 1) if x not in out]
+    return out
+
+
+def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
+    """The games in one system folder, or None when it cannot be read."""
     system = systems.canonical(folder)
     if not system:
         return []
@@ -185,9 +224,21 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game]:
     try:
         entries = sorted(os.listdir(sdir))
     except OSError:
-        return []
+        return None
     images = _images_index(sdir)
     games: dict[str, Game] = {}
+    # Discs of a playlist and tracks of a cue sheet belong to that game.
+    parts: dict[str, list[str]] = {}
+    for e in entries:
+        if os.path.splitext(e)[1].lower() in INDEX_EXT:
+            parts[e] = referenced(sdir, e)
+    hidden_parts = {r for refs in parts.values() for r in refs}
+
+    def size_of(rel: str) -> tuple[int, float]:
+        size, mtime = file_info(rel)
+        for r in parts.get(rel) or referenced(sdir, rel):
+            size += file_info(r)[0]
+        return size, mtime
 
     def file_info(rel: str) -> tuple[int, float]:
         p = sdir / rel
@@ -218,7 +269,7 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game]:
         if tree is not None:
             for g in tree.getroot().iter("game"):
                 rel = _inside(_text(g, "path"))
-                if not rel or rel in games:
+                if not rel or rel in games or rel in hidden_parts:
                     continue
                 if not (sdir / rel).exists():
                     continue
@@ -244,7 +295,7 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game]:
                         shots.append(s)
                 if not cover and shots:
                     cover = shots[0]
-                size, mtime = file_info(rel)
+                size, mtime = size_of(rel)
                 games[rel] = Game(
                     key=f"{library}/{folder}/{rel}", library=library, folder=folder,
                     system=system, path=rel, name=name, sort_name=sort_key(name),
@@ -254,14 +305,17 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game]:
                     cover=cover, screenshots=shots[:12], size=size, mtime=mtime,
                     hidden=_text(g, "hidden").lower() == "true")
 
+    # Folders the gamelist reaches into ("./USA/Game.sfc") are not games.
+    gamelist_dirs = {k.split("/", 1)[0] for k in games if "/" in k}
     for entry in entries:
-        if entry in games or entry.lower() in MEDIA_DIRS or not is_rom_name(entry):
+        if entry in games or entry in hidden_parts or entry in gamelist_dirs \
+                or entry.lower() in MEDIA_DIRS or not is_rom_name(entry):
             continue
         p = sdir / entry
         if p.is_dir():
-            # A folder is one game unless it is a folder of folders (a category).
+            # A folder is one game unless it holds only folders (a category).
             try:
-                inner = [n for n in os.listdir(p) if is_rom_name(n)]
+                inner = [n for n in os.listdir(p) if is_rom_name(n) and (p / n).is_file()]
             except OSError:
                 continue
             if not inner:
@@ -276,7 +330,7 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game]:
         if not cover and shots:
             cover = shots[0]
         name = name_from_file(stem)
-        size, mtime = file_info(entry)
+        size, mtime = size_of(entry)
         games[entry] = Game(
             key=f"{library}/{folder}/{entry}", library=library, folder=folder, system=system,
             path=entry, name=name, sort_name=sort_key(name), cover=cover,
@@ -296,27 +350,42 @@ def scan_library(library: str, root: Path):
         return
     for folder in folders:
         if (root / folder).is_dir() and systems.canonical(folder):
-            yield folder, scan_system(library, root, folder)
+            yield folder, scan_system(library, root, folder)  # None: unreadable
 
 
 def save(store, library: str, root: Path, progress=None) -> dict:
     """Scan `root` into the store. Returns counts."""
     started = time.time()
     added = updated = 0
-    # On the first scan every game is new; date them by their files instead,
-    # so "recently added" means something from day one.
-    first = store.one("SELECT 1 AS x FROM games WHERE library=? LIMIT 1", (library,)) is None
-    for folder, games in scan_library(library, root):
+    present: list[str] = []
+    found = gone = 0
+    scanned = list(scan_library(library, root))
+    known = store.one("SELECT COUNT(*) AS n FROM games WHERE library=?", (library,))["n"]
+    if known and not any(games for _f, games in scanned):
+        # An unmounted share looks like an empty folder. Never take that as
+        # "every game was deleted".
+        store.log("library", f"{root} looks empty or unreadable; kept the {known} games already known")
+        return {"added": 0, "updated": 0, "removed": 0, "skipped": "library looks empty",
+                "seconds": round(time.time() - started, 1)}
+    for folder, games in scanned:
+        present.append(folder)
+        if games is None:
+            store.log("library", f"Could not read {root / folder}; kept its games")
+            continue
+        found += len(games)
         if progress:
             progress(f"Reading {folder}: {len(games)} games")
+        before = {r["key"] for r in store.all(
+            "SELECT key FROM games WHERE library=? AND folder=?", (library, folder))}
+        # A folder seen for the first time: date its games by their files,
+        # so "recently added" means something from day one.
+        first = not before
         rows = []
         for g in games:
             rows.append((g.key, g.library, g.folder, g.system, g.path, g.name, g.sort_name,
                          g.description, g.released, g.year, g.developer, g.publisher, g.genre,
                          g.players, g.cover, _json(g.screenshots), g.size, g.mtime,
                          int(g.hidden), (g.mtime or started) if first else started, started))
-        before = {r["key"] for r in store.all(
-            "SELECT key FROM games WHERE library=? AND folder=?", (library, folder))}
         store.many(
             """INSERT INTO games(key, library, folder, system, path, name, sort_name, description,
                    released, year, developer, publisher, genre, players, cover, screenshots,
@@ -334,7 +403,13 @@ def save(store, library: str, root: Path, progress=None) -> dict:
         keys = {r[0] for r in rows}
         added += len(keys - before)
         updated += len(keys & before)
-    gone = store.run("DELETE FROM games WHERE library=? AND seen_at < ?", (library, started))
+        gone += store.run("DELETE FROM games WHERE library=? AND folder=? AND seen_at < ?",
+                          (library, folder, started)) or 0
+    # System folders that are gone altogether.
+    if present:
+        marks = ",".join("?" * len(present))
+        gone += store.run(f"DELETE FROM games WHERE library=? AND folder NOT IN ({marks})",
+                          (library, *present)) or 0
     return {"added": added, "updated": updated, "removed": gone or 0,
             "seconds": round(time.time() - started, 1)}
 
