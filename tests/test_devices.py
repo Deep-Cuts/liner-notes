@@ -1,0 +1,178 @@
+import base64
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+from linernotes import devices
+
+
+class FakeKeys(devices.Keys):
+    def public(self):
+        return "ssh-ed25519 AAAA test"
+
+
+class Result:
+    def __init__(self, rc=0, out=b"", err=b""):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+class FakeProc:
+    def __init__(self, args, **kw):
+        self.args = args
+        self.stdin = io.BytesIO()
+        self.stdin.close = lambda: None
+        self.stderr = io.BytesIO(b"")
+
+    def wait(self):
+        return 0
+
+    def kill(self):
+        pass
+
+
+class FakeSP:
+    def __init__(self, outputs=None):
+        self.calls = []
+        self.outputs = list(outputs or [])
+        self.procs = []
+
+    def run(self, args, input=None, capture_output=True, timeout=None):
+        self.calls.append((args, input))
+        return self.outputs.pop(0) if self.outputs else Result()
+
+    def Popen(self, args, **kw):
+        p = FakeProc(args)
+        self.procs.append(p)
+        return p
+
+
+DEVICE = {"id": 1, "name": "Pocket", "host": "192.0.2.10", "port": 22, "user": "root",
+          "roms_path": "/userdata/roms", "folders": "{}"}
+
+
+class DeviceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.keys = FakeKeys(self.root / "data")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_safe_rel(self):
+        for bad in ("", "/etc/passwd", "../x", "a/../../b", "a\nb", "./x"):
+            with self.assertRaises(devices.DeviceError, msg=bad):
+                devices.safe_rel(bad)
+        self.assertEqual(devices.safe_rel("Comet Garden (World).gb"), "Comet Garden (World).gb")
+
+    def test_folder_for(self):
+        self.assertEqual(devices.folder_for(DEVICE, "arcade", "mame-libretro"), "mame")
+        self.assertEqual(devices.folder_for(DEVICE, "unknownsys", "weird"), "weird")
+        d = dict(DEVICE, folders=json.dumps({"arcade": "fbneo"}))
+        self.assertEqual(devices.folder_for(d, "arcade", "mame-libretro"), "fbneo")
+        with self.assertRaises(devices.DeviceError):
+            devices.folder_for(dict(DEVICE, folders=json.dumps({"gb": "../../etc"})), "gb", "gb")
+
+    def test_ssh_args_reject_option_injection(self):
+        k = devices.Knulli(self.keys, FakeSP())
+        for host in ("-oProxyCommand=x", "a b", "root@host"):
+            with self.assertRaises(devices.DeviceError):
+                k.ssh_args(dict(DEVICE, host=host))
+        args = k.ssh_args(DEVICE)
+        self.assertIn("BatchMode=yes", args)
+        self.assertEqual(args[-2:], ["root@192.0.2.10", "--"])
+
+    def test_scan(self):
+        out = ("f\t32768\tgb/Comet Garden (World).gb\n"
+               "f\t1000\tgb/gamelist.xml\n"
+               "d\t4096\tgb/images\n"
+               "f\t10\tgb/Comet Garden (World).srm\n"
+               "d\t4096\tpsx/Two Discs (USA)\n").encode()
+        k = devices.Knulli(self.keys, FakeSP([Result(0, out)]))
+        files = k.scan(DEVICE)
+        self.assertEqual([(f["folder"], f["path"]) for f in files],
+                         [("gb", "Comet Garden (World).gb"), ("psx", "Two Discs (USA)")])
+
+    def test_offline_and_refused(self):
+        k = devices.Knulli(self.keys, FakeSP([Result(255, b"", b"ssh: connect to host: No route to host")]))
+        with self.assertRaises(devices.Offline):
+            k.probe(DEVICE)
+        k = devices.Knulli(self.keys, FakeSP([Result(255, b"", b"root@x: Permission denied (publickey).")]))
+        with self.assertRaises(devices.DeviceError) as e:
+            k.probe(DEVICE)
+        self.assertNotIsInstance(e.exception, devices.Offline)
+
+    def test_send_streams_rom_and_art(self):
+        lib = self.root / "lib"
+        (lib / "gb" / "images").mkdir(parents=True)
+        (lib / "gb" / "Comet Garden (World).gb").write_bytes(b"R" * 5000)
+        (lib / "gb" / "images" / "c-boxart.png").write_bytes(b"P")
+        (lib / "gb" / "images" / "c-shot.png").write_bytes(b"S")
+        game = {"system": "gb", "folder": "gb", "path": "Comet Garden (World).gb",
+                "name": "Comet Garden", "cover": "gb/images/c-boxart.png",
+                "screenshots": json.dumps(["gb/images/c-shot.png"]), "released": "2019-04",
+                "description": "A homebrew."}
+        sp = FakeSP()
+        k = devices.Knulli(self.keys, sp)
+        seen = []
+        sent = k.send(DEVICE, game, lib, progress=lambda d, t: seen.append((d, t)))
+        self.assertEqual(sent, 5002)
+        self.assertEqual(seen[-1], (5002, 5002))
+        proc = sp.procs[0]
+        self.assertIn("tar -C /userdata/roms/gb -xf -", proc.args[-1])
+        tar = tarfile.open(fileobj=io.BytesIO(proc.stdin.getvalue()))
+        self.assertEqual(sorted(tar.getnames()), ["Comet Garden (World).gb",
+                                                  "images/Comet Garden (World)-image.png",
+                                                  "images/Comet Garden (World)-thumb.png"])
+        # Then the gamelist edit and the reload, over plain ssh.
+        edit = sp.calls[0][0][-1]
+        self.assertIn("python3 -c", edit)
+        payload = json.loads(base64.b64decode(edit.split()[-1].strip("'")))
+        self.assertEqual(payload["add"]["releasedate"], "20190401T000000")
+        self.assertEqual(payload["add"]["thumbnail"], "./images/Comet Garden (World)-thumb.png")
+        self.assertIn("reloadgames", sp.calls[1][0][-1])
+
+    def test_send_refuses_paths_outside_the_library(self):
+        lib = self.root / "lib"
+        lib.mkdir()
+        k = devices.Knulli(self.keys, FakeSP())
+        with self.assertRaises(devices.DeviceError):
+            k.send(DEVICE, {"system": "gb", "folder": "gb", "path": "../../secret", "screenshots": "[]"}, lib)
+
+
+class GamelistEditTest(unittest.TestCase):
+    """The script that runs on the device, run here with the local Python."""
+
+    def edit(self, path, add=None, remove=None):
+        payload = base64.b64encode(json.dumps({"add": add, "remove": remove}).encode()).decode()
+        subprocess.run([sys.executable, "-c", devices.GAMELIST_EDIT, str(path), payload], check=True)
+
+    def test_add_keep_and_remove(self):
+        with tempfile.TemporaryDirectory() as d:
+            gl = Path(d) / "gamelist.xml"
+            gl.write_text('<?xml version="1.0"?><gameList><game><path>./Old.gb</path>'
+                          '<name>Old</name></game></gameList>')
+            self.edit(gl, add={"path": "./New.gb", "name": "New & Shiny"})
+            self.edit(gl, add={"path": "./Old.gb", "name": "Changed"})
+            text = gl.read_text()
+            self.assertIn("<name>New &amp; Shiny</name>", text)
+            self.assertIn("<name>Old</name>", text)
+            self.assertNotIn("Changed", text)
+            self.assertTrue((Path(d) / "gamelist.xml.liner-notes.bak").exists())
+            self.edit(gl, remove="./New.gb")
+            self.assertNotIn("New", gl.read_text())
+
+    def test_creates_a_missing_gamelist(self):
+        with tempfile.TemporaryDirectory() as d:
+            gl = Path(d) / "gamelist.xml"
+            self.edit(gl, add={"path": "./A.gb", "name": "A"})
+            self.assertIn("<path>./A.gb</path>", gl.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

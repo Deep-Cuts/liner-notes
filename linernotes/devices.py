@@ -1,0 +1,401 @@
+"""Knulli handhelds: what is on them, and sending games to them.
+
+Everything happens over SSH with a key this program makes for itself (the
+Devices page shows its public half and the line that installs it). No
+password is stored. A device is reached only when you ask for something:
+
+- probe: is it on, which Knulli version, how much room is left;
+- scan: list ``/userdata/roms/<system>/`` so the library can show which
+  games are on which device;
+- send: stream the game, its box art and screenshot to the device with
+  ``tar`` over SSH, add it to the device's ``gamelist.xml``, and ask
+  EmulationStation to reload its game lists (its local web server, port
+  1234, answers ``/reloadgames`` and shows ``/notify`` messages).
+
+Knulli's documentation: SSH is enabled under System Settings > Services,
+the user is ``root``, ROMs live in ``/userdata/roms/<system>`` and root's
+home is ``/userdata/system``.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shlex
+import subprocess
+import tarfile
+import threading
+from pathlib import Path, PurePosixPath
+
+from . import library, systems
+
+CONNECT_TIMEOUT = 8
+
+
+class DeviceError(RuntimeError):
+    pass
+
+
+class Offline(DeviceError):
+    pass
+
+
+def safe_rel(path: str) -> str:
+    """A relative path that cannot leave the folder it is joined to."""
+    p = PurePosixPath(path)
+    if not path or p.is_absolute() or any(part in ("", ".", "..") for part in path.split("/")):
+        raise DeviceError(f"unsafe path: {path!r}")
+    if any(c in path for c in "\0\n\r"):
+        raise DeviceError("unsafe characters in path")
+    return str(p)
+
+
+def folder_for(device: dict, system_id: str, library_folder: str) -> str:
+    """The folder a system lives in on this device."""
+    overrides = json.loads(device.get("folders") or "{}")
+    if system_id in overrides:
+        return safe_rel(overrides[system_id])
+    s = systems.get(system_id)
+    return safe_rel((s.knulli if s and s.knulli else library_folder))
+
+
+class Keys:
+    def __init__(self, data_dir: Path):
+        self.dir = Path(data_dir) / "ssh"
+        self.key = self.dir / "id_ed25519"
+        self.known = self.dir / "known_hosts"
+        self._lock = threading.Lock()
+
+    def public(self) -> str:
+        with self._lock:
+            if not self.key.exists():
+                self.dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(self.dir, 0o700)
+                subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "liner-notes",
+                                "-f", str(self.key)], check=True, capture_output=True, timeout=30)
+            return (self.key.with_suffix(".pub")).read_text().strip()
+
+    def forget(self, host: str, port: int) -> None:
+        """Drop a device's remembered host key (after it was reinstalled)."""
+        if self.known.exists():
+            name = host if int(port) == 22 else f"[{host}]:{int(port)}"
+            subprocess.run(["ssh-keygen", "-R", name, "-f", str(self.known)],
+                           capture_output=True, timeout=10)
+
+
+class Knulli:
+    def __init__(self, keys: Keys, runner=subprocess):
+        self.keys = keys
+        self._sp = runner
+
+    # -- plumbing ------------------------------------------------------------------
+
+    def ssh_args(self, device: dict) -> list[str]:
+        self.keys.public()
+        host = str(device["host"]).strip()
+        user = str(device.get("user") or "root").strip()
+        if not host or host.startswith("-") or any(c.isspace() for c in host + user) or "@" in host:
+            raise DeviceError("invalid host or user")
+        return ["ssh", "-i", str(self.keys.key), "-o", "IdentitiesOnly=yes",
+                "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+                "-o", f"UserKnownHostsFile={self.keys.known}",
+                "-o", f"ConnectTimeout={CONNECT_TIMEOUT}", "-o", "ServerAliveInterval=15",
+                "-o", "ServerAliveCountMax=4", "-o", "LogLevel=ERROR",
+                "-p", str(int(device.get("port") or 22)), f"{user}@{host}", "--"]
+
+    def run(self, device: dict, script: str, stdin: bytes | None = None,
+            timeout: float = 60) -> str:
+        args = self.ssh_args(device) + ["sh", "-c", shlex.quote(script)]
+        try:
+            p = self._sp.run(args, input=stdin, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise Offline("the device did not answer in time") from e
+        if p.returncode == 255:
+            err = p.stderr.decode("utf-8", "replace").strip()
+            if "Permission denied" in err:
+                raise DeviceError("the device refused the key: add it on the Devices page "
+                                  "(the 'Install the key' step)")
+            if "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION" in err:
+                raise DeviceError("the device's host key changed; if it was reinstalled, "
+                                  "use 'Forget host key' and try again")
+            raise Offline(err.splitlines()[-1] if err else "could not connect")
+        if p.returncode != 0:
+            err = p.stderr.decode("utf-8", "replace").strip()
+            raise DeviceError(err.splitlines()[-1] if err else f"exit {p.returncode}")
+        return p.stdout.decode("utf-8", "replace")
+
+    def roms(self, device: dict) -> str:
+        path = str(device.get("roms_path") or "/userdata/roms").rstrip("/")
+        if not path.startswith("/") or ".." in path.split("/") or any(c in path for c in "\0\n\r"):
+            raise DeviceError("the ROM folder must be an absolute path")
+        return path
+
+    # -- probe and scan --------------------------------------------------------------------
+
+    def probe(self, device: dict) -> dict:
+        roms = shlex.quote(self.roms(device))
+        out = self.run(device, (
+            "cat /usr/share/batocera/batocera.version 2>/dev/null"
+            " || (. /etc/os-release 2>/dev/null; echo \"$PRETTY_NAME\");"
+            " echo '@@'; uname -n; echo '@@';"
+            f" df -Pk {roms} 2>/dev/null | tail -n 1"), timeout=20)
+        parts = out.split("@@")
+        version = parts[0].strip().splitlines()[0] if parts and parts[0].strip() else ""
+        hostname = parts[1].strip() if len(parts) > 1 else ""
+        free = None
+        if len(parts) > 2:
+            cols = parts[2].split()
+            if len(cols) >= 4 and cols[3].isdigit():
+                free = int(cols[3]) * 1024
+        return {"version": version, "hostname": hostname, "free": free}
+
+    def scan(self, device: dict) -> list[dict]:
+        """Top-level entries of every system folder on the device."""
+        roms = shlex.quote(self.roms(device))
+        out = self.run(device, (
+            f"cd {roms} 2>/dev/null || exit 3;"
+            " for f in */*; do"
+            "  [ -e \"$f\" ] || continue;"
+            "  if [ -d \"$f\" ]; then t=d; else t=f; fi;"
+            "  s=$(stat -c %s \"$f\" 2>/dev/null || echo 0);"
+            "  printf '%s\\t%s\\t%s\\n' \"$t\" \"$s\" \"$f\";"
+            " done"), timeout=120)
+        files = []
+        for line in out.splitlines():
+            bits = line.split("\t", 2)
+            if len(bits) != 3:
+                continue
+            kind, size, rel = bits
+            folder, _, name = rel.partition("/")
+            if not name or name.lower() in library.MEDIA_DIRS or not library.is_rom_name(name):
+                continue
+            files.append({"folder": folder, "path": name, "dir": kind == "d",
+                          "size": int(size) if size.isdigit() else 0})
+        return files
+
+    # -- send ------------------------------------------------------------------------------
+
+    def send(self, device: dict, game: dict, root: Path, progress=None, stop=None) -> int:
+        """Stream `game` (a games row) to the device. Returns bytes sent."""
+        folder = folder_for(device, game["system"], game["folder"])
+        rel = safe_rel(game["path"])
+        src = (root / game["folder"] / rel)
+        try:
+            src.resolve().relative_to(root.resolve())
+        except ValueError as e:
+            raise DeviceError("the game is outside its library") from e
+        if not src.exists():
+            raise DeviceError("the game's file is missing from the library")
+        stem = src.name if src.is_dir() else src.stem
+        art: list[tuple[Path, str]] = []
+        shots = json.loads(game.get("screenshots") or "[]")
+        if game.get("cover"):
+            p = root / game["cover"]
+            art.append((p, f"images/{stem}-thumb{p.suffix.lower()}"))
+        if shots:
+            p = root / shots[0]
+            art.append((p, f"images/{stem}-image{p.suffix.lower()}"))
+        art = [(p, n) for p, n in art if p.is_file() and _within(root, p)]
+
+        total = _size(src) + sum(p.stat().st_size for p, _ in art)
+        dest = f"{self.roms(device)}/{folder}"
+        script = (f"set -e; mkdir -p {shlex.quote(dest)}/images;"
+                  f" tar -C {shlex.quote(dest)} -xf -")
+        args = self.ssh_args(device) + ["sh", "-c", shlex.quote(script)]
+        proc = self._sp.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.PIPE)
+        sent = [0]
+        stopped = False
+
+        class Counter:
+            def __init__(self, f):
+                self.f = f
+
+            def read(self, n=-1):
+                if stop is not None and stop.is_set():
+                    raise InterruptedError()
+                b = self.f.read(n)
+                sent[0] += len(b)
+                if progress and total:
+                    progress(sent[0], total)
+                return b
+
+        try:
+            with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.GNU_FORMAT) as tar:
+                for path, arcname in _members(src, rel) + [(p, n) for p, n in art]:
+                    info = tar.gettarinfo(str(path), arcname=arcname)
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = "root"
+                    if info.isfile():
+                        with open(path, "rb") as fh:
+                            tar.addfile(info, Counter(fh))
+                    elif info.isdir():
+                        tar.addfile(info)
+            proc.stdin.close()
+        except InterruptedError:
+            stopped = True
+        except BrokenPipeError:
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+        if stopped:
+            proc.kill()
+            proc.wait()
+            try:
+                self.run(device, f"rm -rf -- {shlex.quote(dest + '/' + rel)}", timeout=30)
+            except DeviceError:
+                pass
+            raise DeviceError("stopped; the partial copy was removed")
+        err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
+        rc = proc.wait()
+        if rc == 255:
+            raise Offline(err.splitlines()[-1] if err else "connection lost")
+        if rc != 0:
+            raise DeviceError(err.splitlines()[-1] if err else f"tar exit {rc}")
+
+        entry = {
+            "path": "./" + rel, "name": game.get("name") or stem,
+            "desc": game.get("description") or "", "developer": game.get("developer") or "",
+            "publisher": game.get("publisher") or "", "genre": game.get("genre") or "",
+            "players": game.get("players") or "",
+            "releasedate": _es_date(game.get("released") or ""),
+        }
+        for _p, n in art:
+            entry["thumbnail" if "-thumb" in n else "image"] = "./" + n
+        try:
+            self.gamelist(device, folder, add=entry)
+        except DeviceError:
+            pass  # the game is there; EmulationStation will list it without art
+        self.reload(device, f"Liner Notes: {entry['name']} is ready")
+        return sent[0]
+
+    def remove(self, device: dict, game_system: str, library_folder: str, path: str) -> None:
+        folder = folder_for(device, game_system, library_folder)
+        rel = safe_rel(path)
+        dest = f"{self.roms(device)}/{folder}"
+        stem = PurePosixPath(rel).stem if "." in PurePosixPath(rel).name else PurePosixPath(rel).name
+        self.run(device, (f"rm -rf -- {shlex.quote(dest + '/' + rel)};"
+                          f" rm -f -- {shlex.quote(dest + '/images/' + stem + '-thumb')}.*"
+                          f" {shlex.quote(dest + '/images/' + stem + '-image')}.*"), timeout=60)
+        try:
+            self.gamelist(device, folder, remove="./" + rel)
+        except DeviceError:
+            pass
+        self.reload(device, None)
+
+    def reload(self, device: dict, message: str | None) -> None:
+        script = ("(curl -s -m 5 http://127.0.0.1:1234/reloadgames"
+                  " || wget -q -T 5 -O /dev/null http://127.0.0.1:1234/reloadgames) >/dev/null 2>&1;")
+        if message:
+            msg = shlex.quote(message[:200])
+            script += (f" (curl -s -m 5 -d {msg} http://127.0.0.1:1234/notify"
+                       f" || wget -q -T 5 -O /dev/null --post-data={msg} http://127.0.0.1:1234/notify)"
+                       " >/dev/null 2>&1;")
+        script += " true"
+        try:
+            self.run(device, script, timeout=20)
+        except DeviceError:
+            pass
+
+    def gamelist(self, device: dict, folder: str, add: dict | None = None,
+                 remove: str | None = None) -> None:
+        """Add or remove one entry in the device's gamelist.xml, with Python on
+        the device. Existing entries are never changed."""
+        target = f"{self.roms(device)}/{safe_rel(folder)}/gamelist.xml"
+        payload = base64.b64encode(json.dumps({"add": add, "remove": remove}).encode()).decode()
+        script = f"python3 -c {shlex.quote(GAMELIST_EDIT)} {shlex.quote(target)} {payload}"
+        self.run(device, script, timeout=30)
+
+
+# Runs on the device. Keeps a one-time backup, writes atomically.
+GAMELIST_EDIT = r"""
+import base64, json, os, sys, shutil
+import xml.etree.ElementTree as ET
+path, payload = sys.argv[1], json.loads(base64.b64decode(sys.argv[2]))
+if os.path.exists(path):
+    tree = ET.parse(path); root = tree.getroot()
+    bak = path + '.liner-notes.bak'
+    if not os.path.exists(bak): shutil.copy2(path, bak)
+else:
+    root = ET.Element('gameList'); tree = ET.ElementTree(root)
+def norm(p): return p[2:] if p.startswith('./') else p
+add, rem = payload.get('add'), payload.get('remove')
+if rem:
+    for g in list(root.findall('game')):
+        if norm(g.findtext('path') or '') == norm(rem): root.remove(g)
+if add and not any(norm(g.findtext('path') or '') == norm(add['path']) for g in root.findall('game')):
+    g = ET.SubElement(root, 'game')
+    for k in ('path','name','desc','image','thumbnail','releasedate','developer','publisher','genre','players'):
+        if add.get(k): ET.SubElement(g, k).text = add[k]
+tmp = path + '.tmp'
+tree.write(tmp, encoding='utf-8', xml_declaration=True)
+os.replace(tmp, path)
+"""
+
+
+def _es_date(released: str) -> str:
+    parts = released.split("-")
+    if not parts or not parts[0].isdigit():
+        return ""
+    y = parts[0]
+    m = parts[1] if len(parts) > 1 else "01"
+    d = parts[2] if len(parts) > 2 else "01"
+    return f"{y}{m}{d}T000000"
+
+
+def _within(root: Path, p: Path) -> bool:
+    try:
+        p.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _size(p: Path) -> int:
+    if p.is_file():
+        return p.stat().st_size
+    total = 0
+    for dirpath, _d, files in os.walk(p):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(dirpath, f))
+            except OSError:
+                pass
+    return total
+
+
+def _members(src: Path, rel: str) -> list[tuple[Path, str]]:
+    if src.is_file():
+        return [(src, rel)]
+    out = [(src, rel)]
+    for dirpath, dirs, files in os.walk(src):
+        dirs.sort()
+        for d in dirs:
+            full = Path(dirpath) / d
+            out.append((full, f"{rel}/{full.relative_to(src).as_posix()}"))
+        for f in sorted(files):
+            full = Path(dirpath) / f
+            if full.is_symlink():
+                continue
+            out.append((full, f"{rel}/{full.relative_to(src).as_posix()}"))
+    return out
+
+
+def link_files(store, device_id: int) -> None:
+    """Tie a device's files to library games with the same system and name."""
+    rows = store.all("SELECT system, path FROM device_files WHERE device_id=?", (device_id,))
+    by = {}
+    for g in store.all("SELECT key, system, path FROM games"):
+        by.setdefault((g["system"], g["path"]), g["key"])
+        base = g["path"].rsplit("/", 1)[-1]
+        by.setdefault((g["system"], base), g["key"])
+    updates = []
+    for r in rows:
+        key = by.get((r["system"], r["path"]))
+        updates.append((key, device_id, r["system"], r["path"]))
+    store.many("UPDATE device_files SET game_key=? WHERE device_id=? AND system=? AND path=?",
+               updates)
