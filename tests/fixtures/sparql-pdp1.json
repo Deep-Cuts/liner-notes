@@ -1,0 +1,52 @@
+{
+ "head": {
+  "vars": [
+   "item",
+   "names",
+   "year",
+   "article"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q782919"
+    },
+    "names": {
+     "type": "literal",
+     "value": "Spacewar!\u001fSpacewar!\u001fSpacewar"
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#integer",
+     "type": "literal",
+     "value": "1962"
+    },
+    "article": {
+     "type": "uri",
+     "value": "https://en.wikipedia.org/wiki/Spacewar!"
+    }
+   },
+   {
+    "item": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q2079937"
+    },
+    "names": {
+     "type": "literal",
+     "value": "Expensive Planetarium\u001fExpensive Planetarium"
+    },
+    "year": {
+     "datatype": "http://www.w3.org/2001/XMLSchema#integer",
+     "type": "literal",
+     "value": "1962"
+    },
+    "article": {
+     "type": "uri",
+     "value": "https://en.wikipedia.org/wiki/Expensive_Planetarium"
+    }
+   }
+  ]
+ }
+}

@@ -1,0 +1,235 @@
+"""Wikidata: which games exist on a platform, and who made them.
+
+Two kinds of request, both batched so a whole library costs few of them:
+
+- ``catalog``: one SPARQL query per system lists every video game Wikidata
+  files under that platform, with its names, first release year and English
+  Wikipedia article. Matching happens locally against this list.
+- ``entities``: ``wbgetentities`` takes up to 50 ids per request and returns
+  each game's statements (developer, designers, composers, series...); a
+  second batch turns the ids those statements point at into names.
+
+Labels: since 2024 many items keep their name as a multilingual ("mul")
+label instead of an English one, so both are read.
+"""
+
+from __future__ import annotations
+
+import urllib.parse
+
+SPARQL = "https://query.wikidata.org/sparql"
+API = "https://www.wikidata.org/w/api.php"
+VIDEO_GAME = "Q7889"
+LANGS = ("en", "mul", "en-us", "en-gb", "en-ca")
+SEP = "\u001f"
+
+# Statements worth showing, in the order the page shows them.
+FACTS = {
+    "P178": "Developer",
+    "P123": "Publisher",
+    "P170": "Created by",
+    "P287": "Designed by",
+    "P57": "Director",
+    "P162": "Producer",
+    "P943": "Programmer",
+    "P86": "Composer",
+    "P408": "Engine",
+    "P179": "Series",
+    "P8345": "Franchise",
+    "P144": "Based on",
+    "P155": "Follows",
+    "P156": "Followed by",
+    "P941": "Inspired by",
+    "P737": "Influenced by",
+    "P136": "Genre",
+    "P404": "Game mode",
+    "P495": "Country of origin",
+    "P400": "Platform",
+    "P166": "Award received",
+    "P577": "Release",
+}
+PLACE_OF_PUBLICATION = "P291"
+IDENTIFIERS = {
+    "P1933": ("MobyGames", "https://www.mobygames.com/game/{}"),
+    "P11688": ("MobyGames", "https://www.mobygames.com/game/{}"),
+    "P5794": ("IGDB", "https://www.igdb.com/games/{}"),
+    "P4769": ("GameFAQs", "https://gamefaqs.gamespot.com/{}"),
+}
+
+
+def catalog_query(platforms: list[str]) -> str:
+    values = " ".join(f"wd:{q}" for q in platforms if q.startswith("Q") and q[1:].isdigit())
+    langs = ", ".join(f'"{l}"' for l in LANGS)
+    return f"""
+SELECT ?item
+  (GROUP_CONCAT(DISTINCT ?name; separator="{SEP}") AS ?names)
+  (MIN(YEAR(?date)) AS ?year)
+  (SAMPLE(?art) AS ?article)
+WHERE {{
+  VALUES ?platform {{ {values} }}
+  ?item wdt:P400 ?platform .
+  ?item wdt:P31/wdt:P279* wd:{VIDEO_GAME} .
+  OPTIONAL {{ ?item rdfs:label|skos:altLabel ?name FILTER(LANG(?name) IN ({langs})) }}
+  OPTIONAL {{ ?item wdt:P577 ?date }}
+  OPTIONAL {{ ?art schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }}
+}}
+GROUP BY ?item
+"""
+
+
+def article_title(url: str | None) -> str | None:
+    if not url:
+        return None
+    prefix = "https://en.wikipedia.org/wiki/"
+    if not url.startswith(prefix):
+        return None
+    return urllib.parse.unquote(url[len(prefix):]).replace("_", " ")
+
+
+def catalog(client, platforms: list[str]) -> list[dict]:
+    """Every video game Wikidata files under any of `platforms`."""
+    if not platforms:
+        return []
+    doc = client.json(SPARQL, {"format": "json", "query": catalog_query(platforms)})
+    out = []
+    for b in doc.get("results", {}).get("bindings", []):
+        qid = b["item"]["value"].rsplit("/", 1)[-1]
+        names = list(dict.fromkeys(n for n in b.get("names", {}).get("value", "").split(SEP) if n))
+        if not names:
+            continue
+        year = b.get("year", {}).get("value")
+        out.append({
+            "qid": qid,
+            "names": names,
+            "year": int(year) if year and year.lstrip("-").isdigit() else None,
+            "enwiki": article_title(b.get("article", {}).get("value")),
+        })
+    return out
+
+
+# -- entities -----------------------------------------------------------------
+
+def _batches(ids, n=50):
+    ids = list(dict.fromkeys(ids))
+    for i in range(0, len(ids), n):
+        yield ids[i:i + n]
+
+
+def _label(ent: dict) -> str | None:
+    labels = ent.get("labels") or {}
+    for lang in LANGS:
+        if lang in labels:
+            return labels[lang]["value"]
+    return None
+
+
+def entities(client, ids, props="labels|descriptions|claims|sitelinks") -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for batch in _batches([i for i in ids if i]):
+        doc = client.json(API, {
+            "action": "wbgetentities", "format": "json", "ids": "|".join(batch),
+            "props": props, "languages": "|".join(LANGS), "sitefilter": "enwiki",
+            "maxlag": "5", "formatversion": "2"})
+        for qid, ent in (doc.get("entities") or {}).items():
+            if "missing" in ent:
+                continue
+            out[qid] = ent
+    return out
+
+
+def _time(value: dict) -> str | None:
+    t = (value or {}).get("time")
+    if not t:
+        return None
+    precision = value.get("precision", 11)
+    sign = "-" if t.startswith("-") else ""
+    y, m, d = t.lstrip("+-").split("T")[0].split("-")
+    if precision >= 11:
+        return f"{sign}{y}-{m}-{d}"
+    if precision == 10:
+        return f"{sign}{y}-{m}"
+    return f"{sign}{int(y)}"
+
+
+def facts_of(ent: dict) -> tuple[dict, set[str], dict]:
+    """(facts, referenced ids, identifiers) from one entity's claims."""
+    facts: dict[str, list[dict]] = {}
+    refs: set[str] = set()
+    ids: dict[str, str] = {}
+    claims = ent.get("claims") or {}
+    for prop, statements in claims.items():
+        if prop in IDENTIFIERS:
+            for st in statements:
+                v = st.get("mainsnak", {}).get("datavalue", {}).get("value")
+                if isinstance(v, str) and prop not in ids:
+                    ids[prop] = v
+            continue
+        if prop not in FACTS:
+            continue
+        for st in statements:
+            if st.get("rank") == "deprecated":
+                continue
+            snak = st.get("mainsnak", {})
+            dv = snak.get("datavalue", {})
+            entry: dict = {}
+            if dv.get("type") == "wikibase-entityid":
+                entry["id"] = dv["value"]["id"]
+                refs.add(entry["id"])
+            elif dv.get("type") == "time":
+                entry["date"] = _time(dv["value"])
+                places = (st.get("qualifiers") or {}).get(PLACE_OF_PUBLICATION) or []
+                for q in places:
+                    pv = q.get("datavalue", {}).get("value", {})
+                    if isinstance(pv, dict) and pv.get("id"):
+                        entry.setdefault("places", []).append(pv["id"])
+                        refs.add(pv["id"])
+                for q in (st.get("qualifiers") or {}).get("P400") or []:
+                    pv = q.get("datavalue", {}).get("value", {})
+                    if isinstance(pv, dict) and pv.get("id"):
+                        entry["platform"] = pv["id"]
+                        refs.add(pv["id"])
+            elif dv.get("type") == "string":
+                entry["text"] = dv["value"]
+            else:
+                continue
+            if st.get("rank") == "preferred":
+                entry["preferred"] = True
+            facts.setdefault(prop, []).append(entry)
+    return facts, refs, ids
+
+
+def describe(client, qids: list[str]) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Facts for each game, and names for everything they point at.
+
+    Returns (items, labels): items[qid] = {label, description, enwiki, facts,
+    identifiers}; labels[qid] = {label, enwiki}.
+    """
+    items: dict[str, dict] = {}
+    refs: set[str] = set()
+    for qid, ent in entities(client, qids).items():
+        facts, r, ids = facts_of(ent)
+        refs |= r
+        site = (ent.get("sitelinks") or {}).get("enwiki") or {}
+        desc = (ent.get("descriptions") or {})
+        items[qid] = {
+            "label": _label(ent),
+            "description": next((desc[l]["value"] for l in LANGS if l in desc), None),
+            "enwiki": site.get("title"),
+            "facts": facts,
+            "identifiers": ids,
+        }
+    labels: dict[str, dict] = {}
+    for qid, ent in entities(client, sorted(refs), props="labels|sitelinks").items():
+        site = (ent.get("sitelinks") or {}).get("enwiki") or {}
+        labels[qid] = {"label": _label(ent), "enwiki": site.get("title")}
+    return items, labels
+
+
+def search(client, text: str, limit: int = 10) -> list[dict]:
+    """Free-text search for the picker: items whose names match `text`."""
+    doc = client.json(API, {
+        "action": "wbsearchentities", "format": "json", "search": text[:200],
+        "language": "en", "uselang": "en", "type": "item", "limit": str(limit),
+        "maxlag": "5"})
+    return [{"qid": r["id"], "label": r.get("label") or r.get("display", {}).get("label", {}).get("value"),
+             "description": r.get("description")} for r in doc.get("search", [])]

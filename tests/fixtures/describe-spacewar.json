@@ -1,0 +1,106 @@
+{
+ "items": {
+  "Q782919": {
+   "label": "Spacewar!",
+   "description": "1962 space combat video game",
+   "enwiki": "Spacewar!",
+   "facts": {
+    "P400": [
+     {
+      "id": "Q177234"
+     },
+     {
+      "id": "Q1406"
+     },
+     {
+      "id": "Q1758866"
+     }
+    ],
+    "P577": [
+     {
+      "date": "1962"
+     }
+    ],
+    "P136": [
+     {
+      "id": "Q1892535"
+     },
+     {
+      "id": "Q1044478"
+     },
+     {
+      "id": "Q27670585"
+     }
+    ],
+    "P404": [
+     {
+      "id": "Q6895044"
+     }
+    ],
+    "P495": [
+     {
+      "id": "Q30"
+     }
+    ],
+    "P943": [
+     {
+      "id": "Q2634274"
+     }
+    ],
+    "P178": [
+     {
+      "id": "Q2634274"
+     }
+    ],
+    "P123": [
+     {
+      "id": "Q2634274"
+     }
+    ]
+   },
+   "identifiers": {
+    "P5794": "spacewar",
+    "P1933": "spacewar__",
+    "P11688": "89701"
+   }
+  }
+ },
+ "labels": {
+  "Q1044478": {
+   "label": "shoot 'em up",
+   "enwiki": "Shoot 'em up"
+  },
+  "Q1406": {
+   "label": "Microsoft Windows",
+   "enwiki": "Microsoft Windows"
+  },
+  "Q1758866": {
+   "label": "PDP-1",
+   "enwiki": "PDP-1"
+  },
+  "Q177234": {
+   "label": "mainframe computer",
+   "enwiki": "Mainframe computer"
+  },
+  "Q1892535": {
+   "label": "space flight simulation game",
+   "enwiki": "Space flight simulation game"
+  },
+  "Q2634274": {
+   "label": "Steve Russell",
+   "enwiki": "Steve Russell (computer scientist)"
+  },
+  "Q27670585": {
+   "label": "science fiction video game",
+   "enwiki": "Science fiction video game"
+  },
+  "Q30": {
+   "label": "United States",
+   "enwiki": "United States"
+  },
+  "Q6895044": {
+   "label": "multiplayer video game",
+   "enwiki": "Multiplayer video game"
+  }
+ }
+}
