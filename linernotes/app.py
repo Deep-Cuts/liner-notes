@@ -574,9 +574,11 @@ class Service:
                 return {"waiting": True}
             except devices.DeviceError as e:
                 self._fail_transfer(tid, str(e))
+                self.notify(f"Could not send **{g['name']}** to **{d['name']}**: {e}")
                 raise
             except Exception as e:  # a missing ssh, an unreadable file: never leave it "sending"
                 self._fail_transfer(tid, f"{type(e).__name__}: {e}")
+                self.notify(f"Could not send **{g['name']}** to **{d['name']}**: {type(e).__name__}")
                 raise
             folder = devices.folder_for(d, g["system"], g["folder"])
             self.store.run("INSERT OR REPLACE INTO device_files(device_id, system, path, size, game_key, folder) "
