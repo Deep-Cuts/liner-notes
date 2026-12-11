@@ -29,7 +29,7 @@ from pathlib import Path
 from .. import config as configmod
 from ..app import Service
 from ..devices import DeviceError
-from ..wiki.client import ContactMissing, WikiError
+from ..wiki.client import ContactMissing, Unavailable, WikiError
 
 STATIC = Path(__file__).parent / "static"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -187,6 +187,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "Not found.")
         if isinstance(e, ContactMissing):
             return self._error(409, str(e))
+        if isinstance(e, Unavailable):
+            return self._error(503, str(e))
         if isinstance(e, (ValueError, DeviceError, WikiError)):
             return self._error(400, str(e))
         traceback.print_exc()

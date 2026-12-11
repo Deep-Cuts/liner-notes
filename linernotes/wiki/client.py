@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import email.utils
 import json
+import math
 import random
 import re
 import threading
@@ -41,6 +42,8 @@ MAX_PAUSE = 600.0  # a Retry-After longer than this closes the gate instead
 MAX_BYTES = 32 * 1024 * 1024  # no article or query result comes near this
 SLOW_REQUEST = 1.0  # an Action API request slower than this ...
 SLOW_PAUSE = 5.0  # ... is followed by this long a pause (Robot policy)
+MAX_CLOSED = 6 * 3600.0  # never stay quiet longer than this on one answer
+REFUSED = "Wikimedia refused"
 GIVE_UPS = 3  # requests in a row that fail after every retry close the gate
 CLOSED_AFTER_FAILURES = 3600.0
 CLOSED_AFTER_403 = 6 * 3600.0
@@ -88,9 +91,10 @@ def user_agent(contact: str) -> str:
     if any(c in contact for c in "\r\n()"):
         raise ValueError("The contact must be one line without parentheses.")
     if not (re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", contact)
-            or re.fullmatch(r"https?://[^\s]+\.[^\s]+", contact)):
-        raise ValueError("The contact should be an email address or a full web address "
-                         "(https://...), so Wikimedia can reach you.")
+            or re.fullmatch(r"https?://[^\s]+\.[^\s]+", contact)
+            or re.fullmatch(r"User:\S.{0,80}", contact)):
+        raise ValueError("The contact should be an email address, a full web address "
+                         "(https://...) or a wiki user page (User:Name), so Wikimedia can reach you.")
     # The contact is the operator's: this program never adds an address or a
     # URL of its own, so each install is identified by whoever runs it.
     return (f"LinerNotes/{__version__} ({contact}) "
@@ -118,7 +122,10 @@ class Polite:
         self.requests = 0
 
     def configure(self, contact: str, min_interval: float) -> None:
-        self.agent = user_agent(contact)
+        agent = user_agent(contact)
+        if agent != self.agent and self.gate.reason.startswith(REFUSED):
+            self.gate.closed_until = 0.0  # the fix the 403 message asked for
+        self.agent = agent
         self.min_interval = max(float(min_interval), MIN_INTERVAL_FLOOR)
 
     # -- core -------------------------------------------------------------
@@ -168,13 +175,16 @@ class Polite:
                     took = self._clock() - started
                     self._hold(SLOW_PAUSE if action_api and took > SLOW_REQUEST else self.min_interval)
                     self.gate.give_ups = 0
-                    return _decoded(body, hdrs), hdrs
+                    try:
+                        return _decoded(body, hdrs), hdrs
+                    except zlib.error as e:
+                        raise WikiError(f"a garbled response for {url}") from e
                 except urllib.error.HTTPError as e:
                     last = e
                     e.close()  # it holds the connection open otherwise
                     if e.code == 403:
                         self._close(CLOSED_AFTER_403,
-                                    "Wikimedia refused Liner Notes (HTTP 403). Check that the contact "
+                                    f"{REFUSED} Liner Notes (HTTP 403). Check that the contact "
                                     "on the Settings page is right.")
                     if e.code not in retry:
                         self._hold(self.min_interval)
@@ -182,6 +192,7 @@ class Polite:
                     pause = _retry_after(e.headers.get("Retry-After") if e.headers else None,
                                          wait, self._wall)
                     if pause > MAX_PAUSE:
+                        pause = min(pause, MAX_CLOSED)
                         self._close(pause, f"Wikimedia asked Liner Notes to wait {int(pause // 60)} minutes.")
                 except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
                     last = e
@@ -201,7 +212,10 @@ class Polite:
         params = dict(params or {})
         for attempt in range(self.max_tries):
             raw, _ = self.get(url, params, data=body, retry=retry)
-            doc = json.loads(raw.decode("utf-8"))
+            try:
+                doc = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as e:
+                raise WikiError(f"not JSON from {url}") from e
             err = doc.get("error") if isinstance(doc, dict) else None
             if err and err.get("code") == "maxlag":
                 # The servers are behind; the API asks bulk clients to wait.
@@ -234,11 +248,12 @@ def _retry_after(value: str | None, default: float, wall=time.time) -> float:
     if not value:
         return default
     try:
-        return max(float(value), 1.0)
+        seconds = float(value)
+        return min(max(seconds, 1.0), MAX_CLOSED) if math.isfinite(seconds) else default
     except ValueError:
         pass
     try:
         when = email.utils.parsedate_to_datetime(value)
     except (TypeError, ValueError):
         return default
-    return max(when.timestamp() - wall(), 1.0)
+    return min(max(when.timestamp() - wall(), 1.0), MAX_CLOSED)

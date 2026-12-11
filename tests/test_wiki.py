@@ -84,6 +84,7 @@ class ClientTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 client.user_agent(bad)
         client.user_agent("https://example.org/about")
+        client.user_agent("User:Comet Gardener")
 
     def test_gzip(self):
         import gzip
@@ -110,6 +111,33 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(client.Unavailable):
             c.json("https://example.org/api")  # asks again, is told again
         self.assertEqual(len(calls), 2)
+
+    def test_absurd_retry_after_values(self):
+        self.assertEqual(client._retry_after("inf", 5), 5)
+        self.assertEqual(client._retry_after("nan", 5), 5)
+        self.assertEqual(client._retry_after("1e300", 5), client.MAX_CLOSED)
+
+    def test_fixing_the_contact_after_a_403_reopens(self):
+        def opener(req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+        fc = FakeClock()
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock,
+                          wall=lambda: fc.now)
+        with self.assertRaises(client.Unavailable):
+            c.json("https://example.org/api")
+        c.configure("https://example.org/about", 1.0)
+        self.assertEqual(c.gate.closed_until, 0.0)
+
+    def test_garbage_is_a_wiki_error(self):
+        fc = FakeClock()
+        c = client.Polite("ops@example.org", opener=lambda req, timeout: Resp(b"<html>"),
+                          sleep=fc.sleep, clock=fc.clock)
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/api")
+        c = client.Polite("ops@example.org", sleep=fc.sleep, clock=fc.clock,
+                          opener=lambda req, timeout: Resp(b"\x1f\x8bjunk", {"Content-Encoding": "gzip"}))
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/api")
 
     def test_retry_after_as_a_date(self):
         self.assertAlmostEqual(client._retry_after("Thu, 01 Jan 2026 00:02:00 GMT", 5,

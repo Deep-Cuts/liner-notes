@@ -220,7 +220,11 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
         batch = stale[i:i + 50]
         if progress:
             progress(f"Checking articles for edits: {i + len(batch)} of {len(stale)}")
-        revs = wikipedia.revisions(client, batch)
+        try:
+            revs = wikipedia.revisions(client, batch)
+        except WikiError as e:
+            store.log("history", f"Checking {len(batch)} articles for edits failed: {e}")
+            continue
         for t in batch:
             rev = revs.get(t)
             if rev and rev != have[t]["revid"]:

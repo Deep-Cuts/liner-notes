@@ -82,10 +82,11 @@ def similarity(a: list[str], b: list[str]) -> float:
     # game, not "Iron Owl Solid: The Twin Moons".
     small, big = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
     if common == len(small) and len(small) >= 2:
-        if (big - small) & EDITION:
-            return 0.8  # "Rooftop Fighter II Turbo" is not "Rooftop Fighter II"
         ratio = len(small) / len(big)
-        return 0.88 + 0.1 * ratio if ratio >= 0.6 else 0.5 + 0.3 * ratio
+        score = 0.88 + 0.1 * ratio if ratio >= 0.6 else 0.5 + 0.3 * ratio
+        if (big - small) & EDITION:
+            return min(0.8, score)  # "Rooftop Fighter II Turbo" is not "Rooftop Fighter II"
+        return score
     return common / len(sa | sb)
 
 
