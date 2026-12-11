@@ -1,8 +1,11 @@
 FROM python:3.13-slim
+# The uid the app runs as. Give it the uid that owns your library folder,
+# e.g. --build-arg UID=568 on TrueNAS, so filed games and sends work.
+ARG UID=1000
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssh-client \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --uid 1000 --create-home liner
+ && useradd --uid "$UID" --create-home liner
 WORKDIR /app
 COPY linernotes ./linernotes
 USER liner

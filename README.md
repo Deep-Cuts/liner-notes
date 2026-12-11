@@ -157,6 +157,10 @@ python3 -m linernotes key           # print the SSH key to put on devices
 
 There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml).
 
+The container runs as uid 1000. If another user owns your library (TrueNAS apps use 568),
+build with `--build-arg UID=568` so ssh has a user to run as and filed games get the
+right owner.
+
 ### Settings
 
 | Variable | Default | |
