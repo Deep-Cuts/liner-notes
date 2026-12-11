@@ -18,6 +18,8 @@ import json
 import mimetypes
 import os
 import re
+import threading
+import time
 import traceback
 import urllib.parse
 from http import HTTPStatus
@@ -71,6 +73,12 @@ class Handler(BaseHTTPRequestHandler):
         pw = self.service.config.password
         if not pw:
             return True
+        who = self.client_address[0]
+        if _FAILURES.blocked(who):
+            body = b"Too many wrong passwords; wait a minute"
+            self._headers(429, "text/plain", len(body), {"Retry-After": "60"})
+            self.wfile.write(body)
+            return False
         h = self.headers.get("Authorization", "")
         if h.startswith("Basic "):
             try:
@@ -79,6 +87,7 @@ class Handler(BaseHTTPRequestHandler):
                 given = ""
             if hmac.compare_digest(given.encode(), pw.encode()):
                 return True
+            _FAILURES.add(who)
         body = b"Password required"
         self._headers(401, "text/plain", len(body),
                       {"WWW-Authenticate": 'Basic realm="Liner Notes", charset="UTF-8"'})
@@ -120,9 +129,10 @@ class Handler(BaseHTTPRequestHandler):
         else:
             name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
         name = name.rstrip(".")
+        # Checked with or without a password: a rebound name would otherwise
+        # let a web page guess the password as fast as it likes.
         ok = bool(name) and (
-            name == "localhost" or name.endswith(".localhost") or name in cfg.hostnames
-            or bool(cfg.password))
+            name == "localhost" or name.endswith(".localhost") or name in cfg.hostnames)
         if not ok and name:
             try:
                 ipaddress.ip_address(name.split("%", 1)[0])
@@ -137,9 +147,11 @@ class Handler(BaseHTTPRequestHandler):
         return ok
 
     def do_GET(self):
-        if self.path == "/health" and self._known_host():
+        if not self._known_host():
+            return
+        if self.path == "/health":
             return self._json({"ok": True})  # for container health checks, no password
-        if not self._known_host() or not self._authorised():
+        if not self._authorised():
             return
         url = urllib.parse.urlparse(self.path)
         if url.path.startswith(("/api/", "/media")) and \
@@ -307,13 +319,56 @@ class Handler(BaseHTTPRequestHandler):
         return self._error(404, "No such API.")
 
 
-def serve(service: Service) -> None:
-    cfg = service.config
-    if not configmod.is_loopback(cfg.host) and not cfg.password and not cfg.open:
+class _Failures:
+    """Wrong passwords per address: ten in a minute locks that address out for a minute."""
+
+    def __init__(self, limit: int = 10, window: float = 60.0):
+        self.limit, self.window = limit, window
+        self._lock = threading.Lock()
+        self._seen: dict[str, list[float]] = {}
+
+    def _recent(self, who: str, now: float) -> list[float]:
+        times = [t for t in self._seen.get(who, []) if now - t < self.window]
+        self._seen[who] = times
+        return times
+
+    def add(self, who: str) -> None:
+        with self._lock:
+            now = time.monotonic()
+            self._recent(who, now).append(now)
+            if len(self._seen) > 10_000:
+                self._seen.clear()
+
+    def blocked(self, who: str) -> bool:
+        with self._lock:
+            return len(self._recent(who, time.monotonic())) >= self.limit
+
+
+_FAILURES = _Failures()
+WEAK_PASSWORDS = {"change me", "changeme", "password", "liner notes", "linernotes", "admin", "linux"}
+
+
+def check_exposure(cfg) -> None:
+    """Refuse setups where anyone who can reach the page could use the devices."""
+    if cfg.password and (len(cfg.password) < 10 or cfg.password.strip().lower() in WEAK_PASSWORDS):
+        raise SystemExit("LINER_NOTES_PASSWORD is too easy to guess: use at least 10 characters.")
+    if cfg.password or cfg.open:
+        return
+    if not configmod.is_loopback(cfg.host):
         raise SystemExit(
             f"Liner Notes would listen on {cfg.host}, where anyone on the network could send games "
             "to and delete games from your devices. Set LINER_NOTES_PASSWORD, or set "
             "LINER_NOTES_OPEN=1 if the network is yours alone.")
+    if cfg.hostnames:
+        raise SystemExit(
+            "LINER_NOTES_HOSTNAMES is set, so the page is meant to be reached through another "
+            "name (a reverse proxy, say), and whoever reaches that could use your devices. Set "
+            "LINER_NOTES_PASSWORD, or LINER_NOTES_OPEN=1 if only you can reach it.")
+
+
+def serve(service: Service) -> None:
+    cfg = service.config
+    check_exposure(cfg)
     Handler.service = service
     httpd = ThreadingHTTPServer((service.config.host, service.config.port), Handler)
     httpd.daemon_threads = True

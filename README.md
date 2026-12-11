@@ -183,10 +183,13 @@ history, and the Discord webhook.
 Liner Notes has no user accounts, and whoever can open the page can send
 games to and delete games from your handhelds. So it refuses to listen
 beyond this computer (`LINER_NOTES_HOST` other than `127.0.0.1`) without
-`LINER_NOTES_PASSWORD`, unless you set `LINER_NOTES_OPEN=1`. It answers only
-to an IP address, `localhost` or a name in `LINER_NOTES_HOSTNAMES`, which
-stops a web page from reaching it by pointing its own domain at your
-computer. The password travels in the clear over plain HTTP, so put a TLS
+`LINER_NOTES_PASSWORD` (at least 10 characters), unless you set
+`LINER_NOTES_OPEN=1`, and the same goes for `LINER_NOTES_HOSTNAMES`, since a
+name usually means a reverse proxy that others can reach. It answers only to
+an IP address, `localhost` or a name in `LINER_NOTES_HOSTNAMES`, password or
+not, which stops a web page from reaching it by pointing its own domain at
+your computer. Ten wrong passwords in a minute lock that address out for a
+minute. The password travels in the clear over plain HTTP, so put a TLS
 reverse proxy in front if it crosses a network you don't trust.
 
 ## Knulli devices

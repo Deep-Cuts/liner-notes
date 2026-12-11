@@ -10,8 +10,9 @@ services:
       # Who Wikimedia should write to if this install misbehaves.
       # Can also be set on the Settings page.
       LINER_NOTES_CONTACT: "you@example.org"
-      # Required when the page is reachable from other computers.
-      LINER_NOTES_PASSWORD: "change me"
+      # Required when the page is reachable from other computers: at least
+      # 10 characters, kept in a .env file beside this one.
+      LINER_NOTES_PASSWORD: "${LINER_NOTES_PASSWORD:?put LINER_NOTES_PASSWORD in .env}"
       # Names you open the page by, besides an IP address (comma separated).
       # LINER_NOTES_HOSTNAMES: "notes.home.arpa"
     volumes:

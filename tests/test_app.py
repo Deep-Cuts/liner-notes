@@ -242,6 +242,30 @@ class ServerTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             server.serve(Service(cfg))
 
+    def test_exposure_rules(self):
+        Cfg = lambda **kw: Config(data=self.cfg.data, **kw)
+        for cfg in (Cfg(host="0.0.0.0"), Cfg(hostnames=["notes.example"]),
+                    Cfg(host="0.0.0.0", password="change me"), Cfg(password="short")):
+            with self.assertRaises(SystemExit, msg=repr(cfg)):
+                server.check_exposure(cfg)
+        for cfg in (Cfg(), Cfg(host="0.0.0.0", password="a long passphrase"),
+                    Cfg(hostnames=["notes.example"], open=True)):
+            server.check_exposure(cfg)
+
+    def test_a_password_does_not_open_the_door_to_other_names(self):
+        self.cfg.password = "a long passphrase"
+        good = base64.b64encode(b"x:a long passphrase").decode()
+        self.assertEqual(self.get("/api/home", {"Host": "attacker.example:8460",
+                                                "Authorization": f"Basic {good}"})[0], 421)
+
+    def test_wrong_passwords_lock_the_address_out(self):
+        self.cfg.password = "a long passphrase"
+        server._FAILURES = server._Failures(limit=3)
+        bad = base64.b64encode(b"x:guess").decode()
+        codes = [self.get("/api/home", {"Authorization": f"Basic {bad}"})[0] for _ in range(4)]
+        self.assertEqual(codes, [401, 401, 401, 429])
+        server._FAILURES = server._Failures()
+
     def test_password(self):
         self.cfg.password = "hunter2"
         self.assertEqual(self.get("/api/home")[0], 401)
