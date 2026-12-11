@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -148,6 +149,41 @@ class DeviceTest(unittest.TestCase):
         self.assertEqual(payload["add"]["releasedate"], "20190401T000000")
         self.assertEqual(payload["add"]["thumbnail"], "./images/Comet Garden (World)-thumb.png")
         self.assertIn("reloadgames", sp.calls[1][0][-1])
+
+    def test_send_takes_the_tracks_of_a_cue_sheet(self):
+        lib = self.root / "lib"
+        (lib / "psx").mkdir(parents=True)
+        (lib / "psx" / "Disc Game (USA).cue").write_text(
+            'FILE "Disc Game (USA) (Track 1).bin" BINARY\n  TRACK 01 MODE2/2352\n'
+            'FILE "Disc Game (USA) (Track 2).bin" BINARY\n  TRACK 02 AUDIO\n')
+        (lib / "psx" / "Disc Game (USA) (Track 1).bin").write_bytes(b"1" * 100)
+        (lib / "psx" / "Disc Game (USA) (Track 2).bin").write_bytes(b"2" * 50)
+        sp = FakeSP()
+        k = devices.Knulli(self.keys, sp)
+        k.send(DEVICE, {"system": "psx", "folder": "psx", "path": "Disc Game (USA).cue",
+                        "name": "Disc Game", "screenshots": "[]"}, lib)
+        tar = tarfile.open(fileobj=io.BytesIO(sp.procs[0].stdin.getvalue()))
+        self.assertEqual(sorted(tar.getnames()), ["Disc Game (USA) (Track 1).bin",
+                                                  "Disc Game (USA) (Track 2).bin",
+                                                  "Disc Game (USA).cue"])
+
+    def test_a_device_that_floods_stderr_does_not_stall_a_send(self):
+        lib = self.root / "lib"
+        (lib / "gb").mkdir(parents=True)
+        (lib / "gb" / "Big.gb").write_bytes(b"R" * (2 << 20))
+        k = devices.Knulli(self.keys, subprocess)
+        # Stands in for ssh: 300 KB of complaints, then it reads the tar.
+        k.ssh_args = lambda d: ["sh", "-c", "head -c 300000 /dev/zero >&2; cat >/dev/null", "--"]
+        k.gamelist = lambda *a, **kw: None
+        k.reload = lambda *a, **kw: None
+        result = []
+        t = threading.Thread(target=lambda: result.append(
+            k.send(DEVICE, {"system": "gb", "folder": "gb", "path": "Big.gb", "name": "Big",
+                            "screenshots": "[]"}, lib)), daemon=True)
+        t.start()
+        t.join(20)
+        self.assertFalse(t.is_alive(), "send stalled")
+        self.assertEqual(result, [2 << 20])
 
     def test_send_refuses_paths_outside_the_library(self):
         lib = self.root / "lib"

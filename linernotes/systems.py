@@ -154,3 +154,17 @@ def get(system_id: str) -> System | None:
 def display(system_id: str) -> str:
     s = BY_ID.get(system_id)
     return s.name if s else system_id
+
+
+# Folder names Knulli (and Batocera, which it follows) uses for its own
+# systems. A library folder with one of these names keeps it on the device:
+# "fbneo" and "mame" are both arcade here, but different emulators there.
+KNULLI_FOLDERS = frozenset("""
+    3do amiga1200 amiga500 amigacd32 amigacdtv amstradcpc apple2 atari2600 atari5200
+    atari7800 atari800 atarist atomiswave c128 c20 c64 coco colecovision cps1 cps2 cps3
+    daphne dos dragon32 dreamcast fbneo fds gamecube gamegear gb gb2players gba gbc
+    gbc2players gw intellivision jaguar lynx mame mastersystem megadrive msx1 msx2
+    msx2+ msxturbor n64 n64dd naomi neogeo neogeocd nes ngp ngpc o2em pcengine
+    pcenginecd pcfx pdp1 ps2 psp psx samcoupe satellaview saturn sega32x segacd sg1000
+    snes sufami supergrafx vectrex virtualboy wswan wswanc zxspectrum
+""".split())

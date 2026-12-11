@@ -78,10 +78,17 @@ def check_target(device: dict) -> tuple[str, str, int]:
 
 
 def folder_for(device: dict, system_id: str, library_folder: str) -> str:
-    """The folder a system lives in on this device."""
+    """The folder a game from `library_folder` goes to on this device.
+
+    An override for the library folder wins, then one for the system. A
+    library folder Knulli itself uses (fbneo, msx2, amigacd32) keeps its
+    name; any other goes to the system's usual Knulli folder."""
     overrides = json.loads(device.get("folders") or "{}")
-    if system_id in overrides:
-        return safe_rel(overrides[system_id])
+    for k in (library_folder, system_id):
+        if k in overrides:
+            return safe_rel(overrides[k])
+    if library_folder in systems.KNULLI_FOLDERS:
+        return safe_rel(library_folder)
     s = systems.get(system_id)
     return safe_rel((s.knulli if s and s.knulli else library_folder))
 
@@ -225,13 +232,33 @@ class Knulli:
             art.append((p, f"images/{stem}-image{p.suffix.lower()}"))
         art = [(p, n) for p, n in art if p.is_file() and _within(root, p)]
 
-        total = _size(src) + sum(p.stat().st_size for p, _ in art)
+        members = _members(root / game["folder"], rel)
+        total = sum(p.stat().st_size for p, _ in members if p.is_file()) + \
+            sum(p.stat().st_size for p, _ in art)
         dest = f"{self.roms(device)}/{folder}"
         script = (f"set -e; mkdir -p {shlex.quote(dest)}/images;"
                   f" tar -C {shlex.quote(dest)} -xf -")
         args = self.ssh_args(device) + ["sh", "-c", shlex.quote(script)]
         proc = self._sp.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE)
+        # Read stderr as it comes: a device that complains a lot would
+        # otherwise fill the pipe and stall the copy for good.
+        errs: list[bytes] = []
+        drain = threading.Thread(target=_drain, args=(proc.stderr, errs), daemon=True)
+        drain.start()
+        # A stalled write cannot see the stop flag; this can.
+        done = threading.Event()
+
+        def watch():
+            while not done.wait(0.5):
+                if stop is not None and stop.is_set():
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    return
+        if stop is not None:
+            threading.Thread(target=watch, daemon=True).start()
         sent = [0]
         stopped = False
 
@@ -250,7 +277,7 @@ class Knulli:
 
         try:
             with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.GNU_FORMAT) as tar:
-                for path, arcname in _members(src, rel) + [(p, n) for p, n in art]:
+                for path, arcname in members + [(p, n) for p, n in art]:
                     info = tar.gettarinfo(str(path), arcname=arcname)
                     info.uid = info.gid = 0
                     info.uname = info.gname = "root"
@@ -262,9 +289,16 @@ class Knulli:
             proc.stdin.close()
         except InterruptedError:
             stopped = True
-        except BrokenPipeError:
-            pass
+        except (BrokenPipeError, ValueError, OSError):
+            # The process went away (or was killed by the watcher); its exit
+            # code and stderr say why.
+            stopped = stop is not None and stop.is_set()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
         finally:
+            done.set()
             try:
                 proc.stdin.close()
             except OSError:
@@ -277,8 +311,11 @@ class Knulli:
             except DeviceError:
                 pass
             raise DeviceError("stopped; the partial copy was removed")
-        err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.stderr else ""
         rc = proc.wait()
+        drain.join(5)
+        if proc.stderr is not None:
+            proc.stderr.close()
+        err = b"".join(errs).decode("utf-8", "replace").strip()
         if rc == 255:
             raise Offline(err.splitlines()[-1] if err else "connection lost")
         if rc != 0:
@@ -301,12 +338,14 @@ class Knulli:
         self.reload(device, f"Liner Notes: {entry['name']} is ready")
         return sent[0]
 
-    def remove(self, device: dict, game_system: str, library_folder: str, path: str) -> None:
-        folder = folder_for(device, game_system, library_folder)
+    def remove(self, device: dict, game_system: str, library_folder: str, path: str,
+               device_folder: str | None = None, parts: list[str] | None = None) -> None:
+        folder = safe_rel(device_folder) if device_folder else folder_for(device, game_system, library_folder)
         rel = safe_rel(path)
         dest = f"{self.roms(device)}/{folder}"
         stem = PurePosixPath(rel).stem if "." in PurePosixPath(rel).name else PurePosixPath(rel).name
-        self.run(device, (f"rm -rf -- {shlex.quote(dest + '/' + rel)};"
+        extra = " ".join(shlex.quote(f"{dest}/{safe_rel(p)}") for p in (parts or []))
+        self.run(device, (f"rm -rf -- {shlex.quote(dest + '/' + rel)} {extra};"
                           f" rm -f -- {shlex.quote(dest + '/images/' + stem + '-thumb')}.*"
                           f" {shlex.quote(dest + '/images/' + stem + '-image')}.*"), timeout=60)
         try:
@@ -387,6 +426,18 @@ def _within(root: Path, p: Path) -> bool:
         return False
 
 
+def _drain(stream, out: list[bytes], limit: int = 1 << 20) -> None:
+    """Read `stream` to its end, keeping the last `limit` bytes."""
+    if stream is None:
+        return
+    kept = 0
+    for chunk in iter(lambda: stream.read(65536), b""):
+        out.append(chunk)
+        kept += len(chunk)
+        while kept > limit and len(out) > 1:
+            kept -= len(out.pop(0))
+
+
 def _size(p: Path) -> int:
     if p.is_file():
         return p.stat().st_size
@@ -400,9 +451,12 @@ def _size(p: Path) -> int:
     return total
 
 
-def _members(src: Path, rel: str) -> list[tuple[Path, str]]:
+def _members(sdir: Path, rel: str) -> list[tuple[Path, str]]:
+    """What to send for the game at `rel` in system folder `sdir`: the file
+    with the discs or tracks it points at, or a folder and everything in it."""
+    src = sdir / rel
     if src.is_file():
-        return [(src, rel)]
+        return [(src, rel)] + [(sdir / r, r) for r in library.referenced(sdir, rel)]
     out = [(src, rel)]
     for dirpath, dirs, files in os.walk(src):
         dirs.sort()

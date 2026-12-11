@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS device_files (
     system TEXT NOT NULL,
     path TEXT NOT NULL,              -- relative to the device's system folder
     size INTEGER,
+    folder TEXT,                     -- that folder's name on the device
     game_key TEXT,                   -- the library game it is, when known
     PRIMARY KEY (device_id, system, path)
 );
@@ -171,6 +172,9 @@ class Store:
             self._memory.row_factory = sqlite3.Row
         with self.connect() as db:
             db.executescript(SCHEMA)
+            cols = {r[1] for r in db.execute("PRAGMA table_info(device_files)")}
+            if "folder" not in cols:
+                db.execute("ALTER TABLE device_files ADD COLUMN folder TEXT")
 
     @contextmanager
     def connect(self):
