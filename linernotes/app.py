@@ -514,11 +514,11 @@ class Service:
             for f in files:
                 sid = systems.canonical(f["folder"])
                 if sid:
-                    rows.append((device_id, sid, f["path"], f["size"]))
+                    rows.append((device_id, sid, f["path"], f["size"], f["folder"]))
             with self.store._write_lock, self.store.connect() as db:
                 db.execute("DELETE FROM device_files WHERE device_id=?", (device_id,))
-                db.executemany("INSERT OR REPLACE INTO device_files(device_id, system, path, size) "
-                               "VALUES(?,?,?,?)", rows)
+                db.executemany("INSERT OR REPLACE INTO device_files(device_id, system, path, size, folder) "
+                               "VALUES(?,?,?,?,?)", rows)
             devices.link_files(self.store, device_id)
             self.store.run("UPDATE devices SET scanned_at=?, seen_at=? WHERE id=?",
                            (time.time(), time.time(), device_id))
@@ -536,13 +536,24 @@ class Service:
         self._queue_transfer(tid)
         return {"id": tid, "device": d["name"]}
 
+    def _fail_transfer(self, tid: int, why: str) -> None:
+        self.store.run("UPDATE transfers SET state='failed', detail=?, updated_at=? WHERE id=?",
+                       (why, time.time(), tid))
+
     def _queue_transfer(self, tid: int):
         t = self.store.one("SELECT * FROM transfers WHERE id=?", (tid,))
-        d = self._device(t["device_id"])
+        if not t:
+            return None
+        try:
+            d = self._device(t["device_id"])
+        except KeyError:
+            return self._fail_transfer(tid, "The device was removed.")
         g = self.store.one("SELECT * FROM games WHERE key=?", (t["game_key"],))
+        lib = self.config.library(g["library"]) if g else None
+        if not g or not lib:
+            return self._fail_transfer(tid, "The game is no longer in the library.")
 
         def work(job):
-            lib = self.config.library(g["library"])
             self.store.run("UPDATE transfers SET state='sending', detail='', updated_at=? WHERE id=?",
                            (time.time(), tid))
 
@@ -558,13 +569,15 @@ class Service:
                                (f"Waiting for {d['name']} to come online ({e})", time.time(), tid))
                 return {"waiting": True}
             except devices.DeviceError as e:
-                self.store.run("UPDATE transfers SET state='failed', detail=?, updated_at=? WHERE id=?",
-                               (str(e), time.time(), tid))
+                self._fail_transfer(tid, str(e))
+                raise
+            except Exception as e:  # a missing ssh, an unreadable file: never leave it "sending"
+                self._fail_transfer(tid, f"{type(e).__name__}: {e}")
                 raise
             folder = devices.folder_for(d, g["system"], g["folder"])
-            self.store.run("INSERT OR REPLACE INTO device_files(device_id, system, path, size, game_key) "
-                           "VALUES(?,?,?,?,?)", (d["id"], systems.canonical(folder) or g["system"],
-                                                 g["path"], g["size"], g["key"]))
+            self.store.run("INSERT OR REPLACE INTO device_files(device_id, system, path, size, game_key, folder) "
+                           "VALUES(?,?,?,?,?,?)", (d["id"], systems.canonical(folder) or g["system"],
+                                                   g["path"], g["size"], g["key"], folder))
             self.store.run("UPDATE transfers SET state='done', bytes=?, detail='', updated_at=? WHERE id=?",
                            (sent, time.time(), tid))
             self.notify(f"**{g['name']}** ({systems.display(g['system'])}) is on **{d['name']}**.")
@@ -584,7 +597,10 @@ class Service:
             raise KeyError(key)
 
         def work(job):
-            self.knulli.remove(d, g["system"], g["folder"], f["path"])
+            lib = self.config.library(g["library"])
+            parts = library.referenced(lib.path / g["folder"], g["path"]) if lib else []
+            self.knulli.remove(d, g["system"], g["folder"], f["path"], device_folder=f["folder"],
+                               parts=parts)
             self.store.run("DELETE FROM device_files WHERE device_id=? AND game_key=?", (device_id, key))
             return {"removed": f["path"]}
         return self.jobs.submit("device", f"remove:{device_id}:{key}",
@@ -630,21 +646,28 @@ class Service:
             self.scan_library()
             last_scan = time.time()
         while not self._stop.wait(60):
-            hours = int(self.store.setting("auto_library_hours", 6))
-            now = time.time()
-            if hours and now - last_scan > hours * 3600 and not self.jobs.busy("library"):
-                last_scan = now
-                self.scan_library()
-                if self.store.setting("auto_history", True) and self.contact() \
-                        and not self.jobs.busy("wiki"):
-                    try:
-                        self.sync_history()
-                    except wclient.ContactMissing:
-                        pass
-            if now - last_retry > 300:
-                last_retry = now
-                if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):
-                    self.retry_waiting()
+            try:
+                last_scan, last_retry = self._tick(last_scan, last_retry)
+            except Exception as e:  # the schedule must outlive any one bad pass
+                self.store.log("schedule", f"Scheduled work failed: {type(e).__name__}: {e}")
+
+    def _tick(self, last_scan: float, last_retry: float) -> tuple[float, float]:
+        hours = int(self.store.setting("auto_library_hours", 6))
+        now = time.time()
+        if hours and now - last_scan > hours * 3600 and not self.jobs.busy("library"):
+            last_scan = now
+            self.scan_library()
+            if self.store.setting("auto_history", True) and self.contact() \
+                    and not self.jobs.busy("wiki"):
+                try:
+                    self.sync_history()
+                except wclient.ContactMissing:
+                    pass
+        if now - last_retry > 300:
+            last_retry = now
+            if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):
+                self.retry_waiting()
+        return last_scan, last_retry
 
     def stop(self):
         self._stop.set()

@@ -170,7 +170,11 @@ def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progr
             progress(f"Credits and dates: {i + len(batch)} of {len(qids)}")
         known = {r["qid"] for r in store.all("SELECT qid FROM labels WHERE fetched_at > ?",
                                              (now - FACTS_DAYS * DAY,))}
-        items, labels = wikidata.describe(client, batch, known)
+        try:
+            items, labels = wikidata.describe(client, batch, known)
+        except WikiError as e:  # one bad batch must not keep every article away
+            store.log("history", f"Credits for {len(batch)} games failed: {e}")
+            continue
         store.many("""INSERT OR REPLACE INTO items(qid, label, description, enwiki, facts, fetched_at)
                       VALUES(?,?,?,?,?,?)""",
                    [(q, it["label"], it["description"], it["enwiki"],

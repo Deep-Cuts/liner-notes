@@ -22,10 +22,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     cfg = config.load()
-    if args.cmd in (None, "serve", "sync") and not _only_one(cfg):
-        print("Another Liner Notes is already running on this data folder. To gather history "
-              "while the server runs, use Gather history on its Settings page; two at once "
-              "would double the requests to Wikimedia.", file=sys.stderr)
+    if args.cmd in (None, "serve", "sync", "scan") and not _only_one(cfg):
+        print("Another Liner Notes is already running on this data folder. While the server "
+              "runs, use Read now and Gather history on its Settings page: two at once would "
+              "double the requests to Wikimedia and could undo each other's library scan.",
+              file=sys.stderr)
         return 1
     svc = Service(cfg)
     if args.cmd in (None, "serve"):

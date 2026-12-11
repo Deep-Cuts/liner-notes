@@ -51,7 +51,7 @@ class Runner:
         """Queue fn(job). Returns the existing job if one of that name is pending."""
         with self._lock:
             for j in self._jobs:
-                if j.name == name and j.state in ("queued", "running"):
+                if j.name == name and j.state in ("queued", "running") and not j.stop.is_set():
                     return j
             job = Job(lane, name, title, fn)
             self._jobs.append(job)

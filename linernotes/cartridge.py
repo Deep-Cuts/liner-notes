@@ -427,7 +427,8 @@ def _load(path: Path) -> tuple[bytes, str] | None:
         if path.stat().st_size > READ_LIMIT:
             return None
         return path.read_bytes(), path.name
-    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, NotImplementedError):
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, NotImplementedError,
+            zlib.error, EOFError):
         return None
 
 
