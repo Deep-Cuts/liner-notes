@@ -378,7 +378,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   const own = !!(system || devices); // a list with its own filter box, not search results
   const searching = !own;
   const withNotes = noteCount > 0; // notes-based controls only once some game has them
-  const state = { offset: 0, letter: system ? (params.get("letter") || "") : "" };
+  const state = { offset: 0, letter: system ? (params.get("letter") || "").toUpperCase().slice(0, 1) : "" };
   const grid = h("div", { class: "grid" });
   const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
   const count = h("span", { class: "muted" });
