@@ -74,18 +74,26 @@ class Runner:
                 continue
             job.state = "running"
             job.started = time.time()
+            # The final state goes up last, so "finished" means every write
+            # the job makes (its log line too) has happened.
             try:
                 job.result = job.fn(job)
-                job.state = "stopped" if job.stop.is_set() else "done"
+                final = "stopped" if job.stop.is_set() else "done"
             except Exception as e:  # report, keep the lane alive
-                job.state = "stopped" if job.stop.is_set() else "failed"
+                final = "stopped" if job.stop.is_set() else "failed"
                 job.error = str(e) or e.__class__.__name__
-                if self.store is not None and job.state == "failed":
-                    self.store.log("job", f"{job.title} failed: {job.error}\n"
-                                   + traceback.format_exc(limit=3))
+                if self.store is not None and final == "failed":
+                    self._log(f"{job.title} failed: {job.error}\n" + traceback.format_exc(limit=3))
+            if self.store is not None and final == "done":
+                self._log(f"{job.title}: done")
             job.finished = time.time()
-            if self.store is not None and job.state == "done":
-                self.store.log("job", f"{job.title}: done")
+            job.state = final
+
+    def _log(self, message: str) -> None:
+        try:
+            self.store.log("job", message)
+        except Exception:  # a log line must never take the lane down
+            pass
 
     def list(self) -> list[dict]:
         with self._lock:
