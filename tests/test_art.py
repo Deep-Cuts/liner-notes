@@ -478,6 +478,16 @@ class ArtTest(unittest.TestCase):
         art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
         self.assertEqual(len(fetch.urls), before)  # every miss remembered: a second pass asks nothing
 
+    def test_the_fill_counts_only_what_it_downloaded(self):
+        self.github.files[raw(GB, "Named_Titles/Lantern Moth (USA).png")] = PNG
+        self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = unreachable
+        clock = Clock()
+        gate = boxart.Gate(clock=clock, sleep=clock.sleep)
+        first = art.fill(self.svc.store, self.svc.config.data / "art", self.github, gate)
+        self.svc.store.run("UPDATE art SET retry_at = 0 WHERE error != ''")  # ten minutes on
+        second = art.fill(self.svc.store, self.svc.config.data / "art", self.github, gate)
+        self.assertEqual((first["fetched"], second["fetched"]), (1, 0))
+
     def test_background_stops_on_a_429(self):
         clock = Clock()
         gate = boxart.Gate(clock=clock, sleep=clock.sleep)

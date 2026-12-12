@@ -146,7 +146,13 @@ class Damaged(ValueError):
 
 def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate=None,
           pace: float = 0.0, floor: float = 0.0, timeout: float | None = None) -> Path | None:
-    """The fetched picture of this kind for a library game, fetching it if need be.
+    """The fetched picture of this kind for a library game, fetching it if need be (see ``get``)."""
+    return get(store, root, game, kind, fetch, gate, pace, floor, timeout)[0]
+
+
+def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate=None,
+        pace: float = 0.0, floor: float = 0.0, timeout: float | None = None) -> tuple[Path | None, bool]:
+    """The fetched picture of this kind for a library game, and whether it was downloaded just now.
 
     None when the library has its own, libretro has none, or a try is
     still remembered. A failure is remembered, then raised. Raises
@@ -154,17 +160,17 @@ def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, ga
     not remembered. `pace` spaces pictures, `floor` the requests within one.
     """
     if kind not in KINDS or not lacks(game, kind) or game["system"] not in boxart.REPOS:
-        return None
+        return None, False
     root = Path(root)
     key = game["key"]
     with boxart.lock(f"art:{key}:{kind}"):
         row = store.one("SELECT * FROM art WHERE key=? AND kind=?", (key, kind))
         if row and row["file"] and (root / row["file"]).is_file():
-            return root / row["file"]
+            return root / row["file"], False
         via = via_name(store, game)
         now = time.time()
         if row and not row["file"] and settled(row, via, now):
-            return None
+            return None, False
         todo = names(game, via)
         if row and not row["file"] and not row["error"] and now < row["retry_at"]:
             # A recent miss under the old names: only the item's new name is worth a request.
@@ -173,6 +179,7 @@ def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, ga
         for repo, name in todo:
             rel = _file(kind, game["system"], repo, name)
             path = root / rel
+            downloaded = False
             with boxart.lock(rel):  # games that share the file share the request
                 if not path.is_file():
                     try:
@@ -193,13 +200,14 @@ def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, ga
                     if not boxart.is_png(data):
                         continue
                     boxart.save(path, data)
+                    downloaded = True
             _remember(store, key, kind, rel, via)
-            return path
+            return path, downloaded
         if refused is not None:
             _failed(store, key, kind, via, refused, row, soon=False)
             raise refused
         _remember(store, key, kind, None, via)
-    return None
+    return None, False
 
 
 def _remember(store, key: str, kind: str, rel: str | None, via: str) -> None:
@@ -255,7 +263,7 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
     Stops at once when GitHub answers 429 (the gate stays closed for a
     while), and after FAILURES passing failures in a row (the gate logs the
     first). A failure that won't pass is logged and remembered, and the
-    fill goes on."""
+    fill goes on. "fetched" counts pictures downloaded, not those already here."""
     todo = order(store, kinds)
     report = {"games": len(todo), "fetched": 0, "missing": 0, "failed": 0, "stopped": ""}
     failures = 0
@@ -267,7 +275,7 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
             progress(f"Pictures: {n} of {len(todo)}")
         for kind in kinds:
             try:
-                got = image(store, root, g, kind, fetch, gate, pace, FLOOR)
+                got, new = get(store, root, g, kind, fetch, gate, pace, FLOOR)
             except boxart.NotNow:
                 report["stopped"] = "rate limited"
                 return report
@@ -282,7 +290,10 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
                     return report
                 continue
             failures = 0
-            report["fetched" if got else "missing"] += 1
+            if new:
+                report["fetched"] += 1
+            elif not got:
+                report["missing"] += 1
     return report
 
 
