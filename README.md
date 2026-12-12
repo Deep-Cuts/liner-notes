@@ -50,6 +50,12 @@ is on your Knulli handheld.
   carries its system and a corner badge (green on your server, teal on a
   handheld). Hover one for the year, developer and opening lines, and a button
   that sends it to your handheld.
+- **Hidden gems.** Further down Discover, one cult classic at a time, yours
+  or not: its cover, a screen, two lines of story and the sentence in its
+  Wikipedia article that says it has a cult following. **Another** draws
+  again. Canon (rank V) is left out, since those games are hardly hidden. A
+  few are read ahead in the background, so the band never waits, and it
+  isn't there at all until one is ready.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from
@@ -161,7 +167,9 @@ donations. Liner Notes follows the
 - **It asks for a system at a time, in bulk.** One SPARQL query lists every
   game on a platform, with its first release year and, when Wikidata knows
   it to the day, the day it came out; credits come 50 items per call;
-  article freshness is checked 50 titles per call. When an update stores
+  article freshness is checked 50 titles per call. Hidden gems cost one
+  Wikipedia search a month, plus an article for each gem read ahead, at
+  most 20 a day. When an update stores
   something new from that query, each system's catalogue is read once more
   at the next sync, one query per system at the usual pace.
 - **It reads once.** Each catalogue, game's credits and article is read
