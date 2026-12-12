@@ -131,6 +131,7 @@ class Service:
         with self._lock:
             if self._client is None:
                 self._client = wclient.Polite(contact, min_interval=interval)
+                self._client.gate.remember(self.store)  # today's count survives a restart
             else:
                 self._client.configure(contact, interval)
             return self._client

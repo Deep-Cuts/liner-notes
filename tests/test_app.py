@@ -334,6 +334,15 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.svc.jobs.list(), [])
         self.assertEqual(fake.asked_now, 0)
 
+    def test_the_client_keeps_its_count_in_the_store(self):
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.svc.store.set_setting(wclient.BUDGET_KEY, {"day": "2026-12-11", "spent": 7, "slow_until": 5.0})
+        gate = wclient.Gate()
+        with mock.patch.object(wclient, "GATE", gate):
+            self.svc.client()
+        self.assertIs(gate.store, self.svc.store)
+        self.assertEqual((gate.day, gate.spent, gate.slow_until), ("2026-12-11", 7, 5.0))
+
     def test_a_send_to_a_handheld_is_not_a_read(self):
         key, fake = self.reading_now()
         history.sync(self.svc.store, FakeWiki(), ["gb"])  # nothing left to read
