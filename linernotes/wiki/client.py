@@ -192,9 +192,10 @@ class Gate:
                    self.last_done + self.pace(interval, clock, wall))
 
     def _count(self, wall=time.time) -> int:
-        """Background requests sent today."""
+        """Background requests sent today. Only a later date starts a new
+        count: a clock set back keeps the one it has."""
         day = _day(wall())
-        if day != self.day:
+        if day > self.day:
             self.day, self.spent = day, 0
         return self.spent
 
@@ -291,19 +292,24 @@ class Gate:
 
     # -- kept across restarts --------------------------------------------------
 
-    def remember(self, store) -> None:
+    def remember(self, store, wall=time.time) -> None:
         """Keep the day's count and the half pace in `store`'s settings, and
-        pick up what an earlier run left there."""
+        pick up what an earlier run left there, within reason."""
         saved = store.setting(BUDGET_KEY, {})
         saved = saved if isinstance(saved, dict) else {}
         with self.cond:
             self.store = store
             day, spent = saved.get("day"), saved.get("spent")
-            if isinstance(day, str) and isinstance(spent, int) and day == (self.day or day):
-                self.day, self.spent = day, max(self.spent, spent)
+            if isinstance(day, str) and isinstance(spent, int) and not isinstance(spent, bool):
+                if day > self.day:
+                    self.day, self.spent = day, max(0, spent)
+                elif day == self.day:
+                    self.spent = max(self.spent, spent)
             slow = saved.get("slow_until")
             if isinstance(slow, (int, float)) and math.isfinite(slow):
-                self.slow_until = max(self.slow_until, float(slow))
+                # No longer than the longest wait plus the hour after it.
+                slow = min(float(slow), wall() + MAX_CLOSED + SLOW_FOR)
+                self.slow_until = max(self.slow_until, slow)
             self._saved = (self.day, self.spent, -math.inf)
 
     def _save(self, clock=time.monotonic, force: bool = False) -> None:

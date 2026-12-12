@@ -606,6 +606,14 @@ class PaceTest(unittest.TestCase):
             gate.acquire(False, self.fc.clock, self.fc.sleep, wall)
         gate.acquire(True, self.fc.clock, self.fc.sleep, wall)  # a person waiting still goes
 
+    def test_a_clock_set_back_keeps_the_count(self):
+        c = self.client(min_interval=1.0)
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        self.fc.now -= 2 * 86400
+        c.json("https://example.org/sync")
+        self.assertEqual(c.gate.spent, 3)
+
     def test_retries_count_against_the_ceiling(self):
         c = self.client(min_interval=1.0)
         c.gate.ceiling = 2
@@ -690,7 +698,7 @@ class PaceTest(unittest.TestCase):
 
     def restart(self, store):
         c = self.client(min_interval=1.0)
-        c.gate.remember(store)
+        c.gate.remember(store, wall=self.fc.clock)
         return c
 
     def test_the_count_survives_a_restart(self):
@@ -737,7 +745,7 @@ class PaceTest(unittest.TestCase):
                 writes.append((gate.busy, value["spent"]))
         c = self.client(min_interval=1.0)
         gate = c.gate
-        gate.remember(Store())
+        gate.remember(Store(), wall=self.fc.clock)
         for _ in range(45):
             c.json("https://example.org/sync")
             c.interactive().json("https://example.org/page")
@@ -746,6 +754,24 @@ class PaceTest(unittest.TestCase):
         self.fc.now += 30
         c.json("https://example.org/sync")
         self.assertEqual(writes[-1], (False, 46))  # or every 30 s
+
+    def test_what_a_restart_reads_is_kept_within_reason(self):
+        store = self.store()
+        today = client._day(self.fc.now)
+        store.set_setting(client.BUDGET_KEY, {"day": today, "spent": -40, "slow_until": 1e18})
+        gate = self.restart(store).gate
+        self.assertEqual(gate.spent, 0)
+        self.assertEqual(gate.slow_until, self.fc.now + client.MAX_CLOSED + 3600)
+        # A count for an earlier day is not today's ...
+        store.set_setting(client.BUDGET_KEY, {"day": "2026-12-10", "spent": 9000})
+        c = self.restart(store)
+        self.assertEqual(c.gate._count(self.fc.clock), 0)
+        # ... nor does it replace today's.
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        store.set_setting(client.BUDGET_KEY, {"day": "2026-12-10", "spent": 9000})
+        c.gate.remember(store, wall=self.fc.clock)
+        self.assertEqual(c.gate._count(self.fc.clock), 2)
 
 
 class WikipediaTest(unittest.TestCase):
