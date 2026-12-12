@@ -67,6 +67,7 @@ class Service:
             "auto_library_hours": int(self.store.setting("auto_library_hours", 6)),
             "auto_history": bool(self.store.setting("auto_history", True)),
             "show_japan": bool(self.store.setting("show_japan", False)),
+            "first_systems": history.first_systems(self.store),
             "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
             "suggest_systems": self.suggest_systems(),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
@@ -101,6 +102,12 @@ class Service:
                 if systems.get(str(sid)):
                     (quiet.discard if on else quiet.add)(str(sid))
             self.store.set_setting("quiet_systems", sorted(quiet))
+        if "first_systems" in body:
+            chosen = body["first_systems"] or []
+            if not isinstance(chosen, list) or not all(
+                    isinstance(s, str) and systems.get(s) for s in chosen):
+                raise ValueError("first_systems takes a list of system ids.")
+            self.store.set_setting("first_systems", list(dict.fromkeys(chosen)))
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
         return self.settings()

@@ -345,6 +345,10 @@ class AppTest(unittest.TestCase):
         s = self.svc.update_settings({"contact": "ops@example.org", "interval": 0.1})
         self.assertEqual(s["contact"], "ops@example.org")
         self.assertEqual(s["interval"], 0.5)
+        with self.assertRaises(ValueError):
+            self.svc.update_settings({"first_systems": ["gb", "no-such-system"]})
+        s = self.svc.update_settings({"first_systems": ["snes", "gb", "snes"]})
+        self.assertEqual(s["first_systems"], ["snes", "gb"])
 
 
 class ServerTest(unittest.TestCase):

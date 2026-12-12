@@ -9,6 +9,10 @@ Steps, each skipping work already done:
 4. articles: each new article fetched once; known ones re-checked after 30
    days, 50 per request, and fetched again only if they changed.
 
+Steps 1 to 3 are cheap (a few hundred requests for a large library) and run
+for every system before any article is read. Articles cost one request each,
+so they come in order of fame: the best-known games of every system first.
+
 A page or catalogue that fails is not asked for again for a day, then a
 week, then a month. When Wikimedia asks for a long pause or keeps failing,
 the client raises ``Unavailable`` and the sync stops.
@@ -32,6 +36,8 @@ FACTS_DAYS = 90
 ARTICLE_CHECK_DAYS = 30
 DAY = 86400
 RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures
+HEADLINER_SHARE = 0.15  # the best-known part of each system, read before the rest
+NEW_DAYS = 7  # games added this recently are read early too
 
 
 class Stopped(Exception):
@@ -62,6 +68,25 @@ def clear_failure(store, kind: str, key: str) -> None:
 
 def library_systems(store) -> list[str]:
     return [r["system"] for r in store.all("SELECT DISTINCT system FROM games ORDER BY system")]
+
+
+def first_systems(store) -> list[str]:
+    """The systems the setting ``first_systems`` asks to have read first."""
+    chosen = store.setting("first_systems", [])
+    if not isinstance(chosen, list):
+        return []
+    return list(dict.fromkeys(s for s in chosen if isinstance(s, str)))
+
+
+def system_order(store, system_ids: list[str]) -> list[str]:
+    """The chosen systems first, in the order chosen; then the rest, most
+    games first, since that is where most of the library's history is."""
+    counts = {r["system"]: r["n"] for r in
+              store.all("SELECT system, COUNT(*) AS n FROM games GROUP BY system")}
+    first = [s for s in first_systems(store) if s in system_ids]
+    rest = sorted((s for s in set(system_ids) if s not in first),
+                  key=lambda s: (-counts.get(s, 0), s))
+    return first + rest
 
 
 # -- 1. catalogue -------------------------------------------------------------
@@ -194,10 +219,56 @@ def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progr
 
 # -- 4. articles --------------------------------------------------------------
 
-def wanted_titles(store) -> list[str]:
-    rows = store.all("""SELECT DISTINCT i.enwiki FROM matches m JOIN items i ON i.qid = m.qid
-                        WHERE i.enwiki IS NOT NULL""")
-    return [r["enwiki"] for r in rows]
+def wanted_titles(store, now: float | None = None) -> list[str]:
+    """Every article the library wants, best known first.
+
+    Fame is how many Wikipedias write about a game (``catalog.links``),
+    ranked within its own system: a global ranking would leave the ZX
+    Spectrum, with few famous games but thousands of files, for last.
+    Headliners come first: the top 15% of each system, games on a handheld
+    and games added this week. Then everything else. Within each band the
+    systems take turns, one article each, so NES or arcade can't crowd the
+    rest out. Systems in ``first_systems`` go before all others.
+
+    A game counts once per Wikidata item and system, so a hundred arcade
+    sets of one game ask for one article, and a title wanted twice keeps
+    its earlier place.
+    """
+    now = now or time.time()
+    rows = store.all("""
+        WITH owned AS (
+            SELECT g.system, m.qid, MAX(g.added_at) AS added,
+                   MAX(EXISTS(SELECT 1 FROM device_files d WHERE d.game_key = g.key)) AS on_device
+            FROM matches m JOIN games g ON g.key = m.key
+            WHERE m.qid IS NOT NULL
+            GROUP BY g.system, m.qid)
+        SELECT o.system, i.enwiki, o.added, o.on_device, COALESCE(c.links, -1) AS links,
+               PERCENT_RANK() OVER (PARTITION BY o.system
+                                    ORDER BY COALESCE(c.links, -1) DESC) AS pct
+        FROM owned o JOIN items i ON i.qid = o.qid
+        LEFT JOIN catalog c ON c.system = o.system AND c.qid = o.qid
+        WHERE i.enwiki IS NOT NULL
+        ORDER BY o.system, pct, i.enwiki""")
+    chosen = set(first_systems(store))
+    order = system_order(store, list({r["system"] for r in rows}))
+    bands: dict[int, dict[str, list[str]]] = {}
+    for r in rows:
+        # Fame only makes a headliner when the catalogue knows it: before the
+        # sitelinks are read every game has 0 and would tie for the top.
+        headliner = ((r["links"] > 0 and r["pct"] < HEADLINER_SHARE) or r["on_device"]
+                     or r["added"] > now - NEW_DAYS * DAY)
+        band = (0 if headliner else 1) + (0 if r["system"] in chosen else 2)
+        bands.setdefault(band, {}).setdefault(r["system"], []).append(r["enwiki"])
+    out: list[str] = []
+    seen: set[str] = set()
+    for band in sorted(bands):
+        queues = [bands[band][s] for s in order if s in bands[band]]
+        for turn in range(max(map(len, queues))):
+            for q in queues:
+                if turn < len(q) and q[turn] not in seen:
+                    seen.add(q[turn])
+                    out.append(q[turn])
+    return out
 
 
 def save_article(store, requested: str, doc: dict) -> None:
@@ -258,7 +329,9 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
 def sync(store, client, system_ids: list[str] | None = None, stop=None, progress=None,
          force_catalog: bool = False) -> dict:
     report: dict = {"systems": {}, "facts": 0, "articles": {}}
-    for sid in system_ids or library_systems(store):
+    # Catalogues, matches and credits for every system first: they are cheap,
+    # and the article order below needs the fame they bring.
+    for sid in system_order(store, system_ids or library_systems(store)):
         _check(stop)
         sysdef = systems.get(sid)
         if not sysdef or not sysdef.platforms:
