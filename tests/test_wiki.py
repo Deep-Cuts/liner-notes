@@ -308,7 +308,7 @@ class GateTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 1.0)
         self.assertEqual(sent, ["sync1", "page"])
         self.assertTrue(waiting.is_alive())
-        c.gate.background_at = 0.0
+        c.gate.last_done = float("-inf")  # the minute is up
         wake.set()
         waiting.join(5)
         self.assertEqual(sent, ["sync1", "page", "sync2"])
@@ -491,6 +491,206 @@ class GateTest(unittest.TestCase):
         self.assertGreaterEqual(page - failed, client.BACKOFF)
         self.assertLess(page - failed, 10.0)
         self.assertGreaterEqual(sync - failed, 10.0)
+
+
+def local(*when):
+    """A local wall-clock time, so day boundaries hold in any time zone."""
+    return time.mktime((*when, 0, 0, 0, -1)[:9])
+
+
+class PaceTest(unittest.TestCase):
+    """Background work slows while someone uses the page, after a 429 or 503,
+    and after a query; it stops for the day at the ceiling. Interactive
+    requests keep their own pace and are never counted."""
+
+    def setUp(self):
+        self.fc = FakeClock()
+        self.fc.now = local(2026, 12, 11, 14, 0, 0)
+        self.sent = []
+        self.answers = []  # exceptions to raise, or seconds a request takes, in order
+
+    def opener(self, req, timeout):
+        self.sent.append((self.fc.now, req.full_url.rsplit("/", 1)[-1]))
+        if self.answers:
+            a = self.answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            self.fc.now += a
+        return Resp(b"{}")
+
+    def client(self, **kw):
+        fc = self.fc
+        return client.Polite("ops@example.org", opener=self.opener, sleep=fc.sleep,
+                             clock=fc.clock, wall=fc.clock, **kw)
+
+    def gaps(self):
+        times = [t for t, _ in self.sent]
+        return [round(b - a, 3) for a, b in zip(times, times[1:])]
+
+    def test_background_slows_while_someone_is_using_the_page(self):
+        c = self.client(min_interval=1.0)
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        touched = self.fc.now
+        c.gate.touch(self.fc.clock)  # a page asked for something
+        c.json("https://example.org/sync")
+        c.interactive().json("https://example.org/page")
+        c.json("https://example.org/sync")
+        self.assertEqual(self.gaps(), [1.0, client.ACTIVE_PACE, client.MIN_INTERVAL_FLOOR,
+                                       client.ACTIVE_PACE])
+        # Nobody has clicked since: still active until two minutes have passed.
+        self.fc.now = touched + client.ACTIVE_FOR - 2
+        for _ in range(3):
+            c.json("https://example.org/sync")
+        self.assertEqual(self.gaps()[-2:], [client.ACTIVE_PACE, 1.0])
+
+    def test_a_slower_setting_is_not_sped_up_by_activity(self):
+        c = self.client(min_interval=5.0)
+        c.gate.touch(self.fc.clock)
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        self.assertEqual(self.gaps(), [5.0])
+
+    def test_someone_arriving_mid_wait_slows_the_next_request(self):
+        c = self.client(min_interval=1.0)
+        c.json("https://example.org/sync")
+        naps = []
+
+        def sleep(s):  # a page is opened while the sync sleeps out its second
+            naps.append(s)
+            if len(naps) == 1:
+                c.gate.touch(self.fc.clock)
+            self.fc.sleep(s)
+        c._sleep = sleep
+        c.json("https://example.org/sync")
+        self.assertEqual(self.gaps(), [client.ACTIVE_PACE])
+
+    def test_never_more_than_two_a_second(self):
+        c = self.client(min_interval=0.01)
+        for _ in range(3):
+            c.json("https://example.org/sync")
+            c.interactive().json("https://example.org/page")
+        self.assertTrue(all(g >= 0.5 for g in self.gaps()), self.gaps())
+
+    def test_a_day_has_a_ceiling_for_background_work(self):
+        self.fc.now = local(2026, 12, 11, 23, 0, 0)
+        c = self.client(min_interval=1.0)
+        c.gate.ceiling = 3
+        for _ in range(3):
+            c.json("https://example.org/sync")
+        with self.assertRaises(client.Spent) as e:
+            c.json("https://example.org/sync")
+        self.assertEqual(e.exception.until, local(2026, 12, 12, 0, 0, 0))
+        self.assertIn("It goes on at 00:00", str(e.exception))
+        self.assertIsInstance(e.exception, client.Unavailable)  # a sync stops for it
+        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock),
+                         "Today's 3 requests to Wikimedia are used up, back at 00:00")
+        # A person waiting is still served, and not counted.
+        c.interactive().json("https://example.org/page")
+        c.interactive().json("https://example.org/page")
+        self.assertEqual((len(self.sent), c.gate.spent), (5, 3))
+        self.fc.now = local(2026, 12, 12, 0, 0, 1)
+        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock), "")
+        c.json("https://example.org/sync")
+        self.assertEqual(len(self.sent), 6)
+        self.assertEqual(c.gate.spent, 1)
+
+    def test_retries_count_against_the_ceiling(self):
+        c = self.client(min_interval=1.0)
+        c.gate.ceiling = 2
+        self.answers = [urllib.error.HTTPError("u", 500, "Error", {}, None)]
+        c.json("https://example.org/sync")
+        self.assertEqual(c.gate.spent, 2)
+        with self.assertRaises(client.Spent):
+            c.json("https://example.org/sync")
+
+    def test_half_pace_for_an_hour_after_a_429(self):
+        c = self.client(min_interval=1.0)
+        self.answers = [urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "30"}, None)]
+        refused = self.fc.now
+        c.json("https://example.org/sync")  # waits out the 30 s, then reads
+        c.json("https://example.org/sync")
+        c.interactive().json("https://example.org/page")
+        c.json("https://example.org/sync")
+        gaps = self.gaps()
+        self.assertGreaterEqual(gaps[0], 30)
+        self.assertEqual(gaps[1:], [2.0, client.MIN_INTERVAL_FLOOR, 2.0])
+        # The hour starts once the 30 s are over.
+        self.fc.now = refused + 30 + client.SLOW_FOR - 10
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        self.assertEqual(self.gaps()[-1], 2.0)
+        self.fc.now = refused + 30 + client.SLOW_FOR
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        self.assertEqual(self.gaps()[-1], 1.0)
+
+    def test_half_pace_after_a_503_too_and_also_while_active(self):
+        c = self.client(min_interval=1.0)
+        self.answers = [urllib.error.HTTPError("u", 503, "Unavailable", {}, None)]
+        c.json("https://example.org/sync")
+        c.gate.touch(self.fc.clock)
+        c.json("https://example.org/sync")
+        self.assertEqual(self.gaps()[1], 2 * client.ACTIVE_PACE)
+
+    def test_other_errors_keep_the_pace(self):
+        c = self.client(min_interval=1.0)
+        self.answers = [urllib.error.HTTPError("u", 500, "Error", {}, None)]
+        c.json("https://example.org/sync")
+        self.fc.now += 60
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        self.assertEqual(self.gaps()[-1], 1.0)
+
+    def test_a_query_rests_as_long_as_it_took(self):
+        c = self.client(min_interval=1.0)
+        self.answers = [8.0, 0.2, 2.0]
+        query = "https://query.wikidata.org/sparql"
+        c.json(query)                                   # took 8 s
+        c.json("https://www.wikidata.org/w/api.php")    # 8 s after it ended
+        c.json(query)                                   # 1 s, the pace (0.2 s, fast)
+        c.interactive().json("https://www.wikidata.org/w/api.php")  # only the floor
+        c.json("https://www.wikidata.org/w/api.php")    # 5 s after the 2 s query ended
+        starts = [t for t, _ in self.sent]
+        self.assertEqual(round(starts[1] - (starts[0] + 8.0), 3), 8.0)
+        self.assertEqual(round(starts[2] - (starts[1] + 0.2), 3), 1.0)
+        self.assertEqual(round(starts[3] - (starts[2] + 2.0), 3), client.MIN_INTERVAL_FLOOR)
+        # Not the query's rest plus the pace, nor plus the slow Action API pause.
+        self.assertEqual(round(starts[4] - (starts[2] + 2.0), 3), client.QUERY_PAUSE)
+
+    def test_a_pause_is_told_in_words(self):
+        c = self.client(min_interval=1.0, max_tries=1)
+        self.answers = [urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "120"}, None)]
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/sync")
+        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock),
+                         "Wikimedia asked for a pause, back at 14:02")
+        self.fc.now += 121
+        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock), "")
+        c.gate.touch(self.fc.clock)  # the ordinary pace is not a pause
+        c.json("https://example.org/sync")
+        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock), "")
+
+    def test_the_count_and_the_half_pace_survive_a_restart(self):
+        from linernotes.store import Store
+        store = Store(":memory:")
+        self.addCleanup(store._memory.close)
+        c = self.client(min_interval=1.0)
+        c.gate.remember(store)
+        self.answers = [urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "10"}, None)]
+        c.json("https://example.org/sync")
+        c.json("https://example.org/sync")
+        restarted = self.client(min_interval=1.0)
+        restarted.gate.remember(store)
+        self.assertEqual(restarted.gate.spent, 3)
+        self.assertEqual(restarted.gate.slow_until, c.gate.slow_until)
+        restarted.gate.ceiling = 5
+        restarted.json("https://example.org/sync")
+        restarted.json("https://example.org/sync")
+        with self.assertRaises(client.Spent):
+            restarted.json("https://example.org/sync")
+        self.assertEqual(self.gaps()[-1], 2.0)  # still at half pace
+        self.assertEqual(store.setting(client.BUDGET_KEY)["spent"], 5)
 
 
 class WikipediaTest(unittest.TestCase):

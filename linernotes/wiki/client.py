@@ -14,18 +14,23 @@ guest" section, the Robot policy and API:Etiquette) to:
 
 Every ``Polite`` in a process shares one ``Gate``: one request at a time,
 background work at least ``min_interval`` seconds apart (never less than
-0.5 s), whatever the settings page changes mid-sync. A request made while a
-person waits (a page opening, a pin, a search) is interactive: it goes
-ahead of queued background requests, needs only the 0.5 s floor and sends
-no ``maxlag``. When Wikimedia asks for a long pause, refuses the client
-(403), or keeps failing, the gate closes for a while and every request,
-interactive or not, raises ``Unavailable`` instead of being sent. It
-refuses to run without a contact, so nothing reaches Wikimedia anonymously.
+0.5 s), whatever the settings page changes mid-sync. Background work also
+slows to one request in 3 s while someone is using the page, runs at half
+pace for an hour after a 429 or 503, rests after each query service
+request, and stops for the day after 10,000 requests. A request made while
+a person waits (a page opening, a pin, a search) is interactive: it goes
+ahead of queued background requests, needs only the 0.5 s floor, sends no
+``maxlag`` and is not counted. When Wikimedia asks for a long pause,
+refuses the client (403), or keeps failing, the gate closes for a while and
+every request, interactive or not, raises ``Unavailable`` instead of being
+sent. It refuses to run without a contact, so nothing reaches Wikimedia
+anonymously.
 """
 
 from __future__ import annotations
 
 import collections
+import datetime
 import email.utils
 import json
 import math
@@ -53,6 +58,15 @@ GIVE_UPS = 3  # requests in a row that fail after every retry close the gate
 CLOSED_AFTER_FAILURES = 3600.0
 CLOSED_AFTER_403 = 6 * 3600.0
 PATIENCE = 15.0  # a request made inside a page load waits no longer than this for its turn
+ACTIVE_FOR = 120.0  # someone used the page this recently ...
+ACTIVE_PACE = 3.0  # ... so background requests go no faster than one in this many seconds
+SLOWED_BY = frozenset({429, 503})  # after one of these ...
+SLOW_FOR = 3600.0  # ... background work runs at half pace this long once the wait is over
+DAILY_CEILING = 10_000  # background requests a day; after that, the rest wait for tomorrow
+QUERY_SERVICE = "query.wikidata.org"
+QUERY_PAUSE = 5.0  # after a query service request, wait this long or as long as it took
+PAUSE_SHOWN = 10.0  # a hold longer than this is a pause worth explaining on the page
+BUDGET_KEY = "wiki_budget"  # the store setting that keeps the day's count and the half pace
 
 
 class ContactMissing(RuntimeError):
@@ -73,6 +87,15 @@ class Busy(Unavailable):
     """The next turn is further off than an impatient caller will wait."""
 
 
+class Spent(Unavailable):
+    """Background work has sent today's share of requests; ``until`` (wall
+    clock) is when the next day starts."""
+
+    def __init__(self, message: str, until: float):
+        super().__init__(message)
+        self.until = until
+
+
 class Gate:
     """Turns at Wikimedia, shared by every client in a process.
 
@@ -88,10 +111,19 @@ class Gate:
 
     Two holds: ``next_at`` binds everyone (the floor between requests,
     Retry-After, the pause after a slow Action API call, the least wait
-    after a 429 or 503); ``background_at`` binds only background work (the
-    configured interval, maxlag, a full back-off). A closed gate refuses
-    everyone. Background-only pacing (a slower pace while someone is using
-    the app, a daily ceiling) belongs in ``_ready``.
+    after a 429 or 503); ``background_at`` binds only background work
+    (maxlag, a full back-off, the rest after a query service request). A
+    closed gate refuses everyone.
+
+    Background work also keeps a pace, counted from the end of the last
+    request of either kind (``_ready``): the configured interval, at least
+    ``ACTIVE_PACE`` while someone has used the page in the last two minutes
+    (``touch``), doubled for an hour after a 429 or 503 (``slow_down``), and
+    never under the floor. It is checked again after every wait, so a
+    person arriving mid-wait slows the next request. Background requests
+    are counted per local day; past ``ceiling`` they raise ``Spent``.
+    Interactive requests are neither paced nor counted. ``remember`` keeps
+    the count and the half pace in the store, so a restart resets neither.
     """
 
     def __init__(self, floor: float = MIN_INTERVAL_FLOOR):
@@ -103,6 +135,15 @@ class Gate:
         self.reason = ""
         self.give_ups = 0
         self.busy = False  # a request is in flight
+        self.ceiling = DAILY_CEILING
+        self.active_at = -math.inf  # monotonic clock: someone last used the page
+        self.last_done = -math.inf  # monotonic clock: the last request ended
+        self.slow_until = 0.0  # wall clock: background work runs at half pace until then
+        self.day = ""  # the local date `spent` counts for
+        self.spent = 0  # background requests sent that day
+        self.why = ""  # why background work is held back, for the jobs line
+        self.store = None  # where the count and the half pace are kept, if anywhere
+        self._saving = threading.Lock()
         self._now: collections.deque = collections.deque()  # interactive callers in line
         self._later: collections.deque = collections.deque()  # background callers in line
 
@@ -125,13 +166,44 @@ class Gate:
     def _first(self):
         return self._now[0] if self._now else self._later[0] if self._later else None
 
-    def _ready(self, interactive: bool) -> float:
-        return self.next_at if interactive else max(self.next_at, self.background_at)
+    def touch(self, clock=time.monotonic) -> None:
+        """Someone is using the page: background work slows down for a while."""
+        self.active_at = clock()
+
+    def pace(self, interval: float, clock=time.monotonic, wall=time.time) -> float:
+        """Seconds between background requests right now, for a configured `interval`."""
+        if clock() - self.active_at < ACTIVE_FOR:
+            interval = max(interval, ACTIVE_PACE)
+        if wall() < self.slow_until:
+            interval *= 2
+        return max(interval, self.floor)
+
+    def _ready(self, interactive: bool, interval: float = 0.0, clock=time.monotonic,
+               wall=time.time) -> float:
+        if interactive:
+            return self.next_at
+        return max(self.next_at, self.background_at,
+                   self.last_done + self.pace(interval, clock, wall))
+
+    def _count(self, wall=time.time) -> int:
+        """Background requests sent today."""
+        day = _day(wall())
+        if day != self.day:
+            self.day, self.spent = day, 0
+        return self.spent
+
+    def _check_budget(self, wall=time.time) -> None:
+        if self._count(wall) >= self.ceiling:
+            until = _next_day(wall())
+            raise Spent(f"Liner Notes has sent Wikimedia {self.ceiling:,} background requests "
+                        f"today, its daily limit. It goes on at {_hhmm(until)}.", until)
 
     def acquire(self, interactive: bool, clock=time.monotonic, sleep=time.sleep,
-                wall=time.time, patience: float | None = None) -> None:
+                wall=time.time, patience: float | None = None, interval: float = 0.0) -> None:
         """Wait for the turn to send one request; `release` gives it back.
 
+        A background caller keeps `interval` seconds between requests (see
+        ``pace``) and raises ``Spent`` when today's requests are used up.
         With `patience`, raise ``Busy`` instead of waiting when everyone is
         held back longer than that (a Retry-After, a back-off)."""
         place = object()
@@ -141,14 +213,19 @@ class Gate:
             try:
                 while True:
                     self.check_open(wall)
+                    if not interactive:
+                        self._check_budget(wall)
                     _impatient(patience, self.next_at - clock())
                     if self.busy or self._first() is not place:
                         self.cond.wait()
                         continue
-                    delay = self._ready(interactive) - clock()
+                    delay = self._ready(interactive, interval, clock, wall) - clock()
                     if delay <= 1e-6:
                         self.busy = True
-                        return
+                        if not interactive:
+                            self.spent += 1
+                            self.why = ""
+                        break
                     # Sleep with the lock released: an interactive caller
                     # arriving meanwhile goes ahead of a background one.
                     self.cond.release()
@@ -159,20 +236,74 @@ class Gate:
             finally:
                 line.remove(place)
                 self.cond.notify_all()
+        if not interactive:
+            self._save()
 
-    def hold(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0) -> None:
-        """Keep the next requests back: all of them, or only background ones."""
+    def hold(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0,
+             why: str = "") -> None:
+        """Keep the next requests back: all of them, or only background ones.
+        `why` explains the hold on the jobs line while it lasts."""
         with self.cond:
             now = clock()
             self.next_at = max(self.next_at, now + everyone)
             self.background_at = max(self.background_at, now + background)
+            if why:
+                self.why = why
             self.cond.notify_all()
 
-    def release(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0) -> None:
+    def release(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0,
+                why: str = "") -> None:
         """Give the turn back after a request (sent or not)."""
         with self.cond:
             self.busy = False
-            self.hold(clock, max(self.floor, everyone), background)
+            self.last_done = clock()
+            self.hold(clock, max(self.floor, everyone), background, why)
+
+    def slow_down(self, seconds: float, wall=time.time) -> None:
+        """Run background work at half pace for the next `seconds`."""
+        with self.cond:
+            self.slow_until = max(self.slow_until, wall() + seconds)
+        self._save()
+
+    def pause(self, clock=time.monotonic, wall=time.time) -> str:
+        """Why background work is held back now, in words, or "" if it is not."""
+        with self.cond:
+            if self._count(wall) >= self.ceiling:
+                return (f"Today's {self.ceiling:,} requests to Wikimedia are used up, "
+                        f"back at {_hhmm(_next_day(wall()))}")
+            wait = max(self.next_at, self.background_at) - clock()
+            if self.why and wait > PAUSE_SHOWN:
+                return f"{self.why}, back at {_hhmm(wall() + wait)}"
+        return ""
+
+    # -- kept across restarts --------------------------------------------------
+
+    def remember(self, store) -> None:
+        """Keep the day's count and the half pace in `store`'s settings, and
+        pick up what an earlier run left there."""
+        saved = store.setting(BUDGET_KEY, {})
+        saved = saved if isinstance(saved, dict) else {}
+        with self.cond:
+            self.store = store
+            day, spent = saved.get("day"), saved.get("spent")
+            if isinstance(day, str) and isinstance(spent, int) and day == (self.day or day):
+                self.day, self.spent = day, max(self.spent, spent)
+            slow = saved.get("slow_until")
+            if isinstance(slow, (int, float)) and math.isfinite(slow):
+                self.slow_until = max(self.slow_until, float(slow))
+
+    def _save(self) -> None:
+        if self.store is None:
+            return
+        # One save at a time, each with the newest numbers, so an older
+        # count never lands after a newer one.
+        with self._saving:
+            with self.cond:
+                state = {"day": self.day, "spent": self.spent, "slow_until": self.slow_until}
+            try:
+                self.store.set_setting(BUDGET_KEY, state)
+            except Exception:  # a busy database must not stop requests; the count is kept here
+                pass
 
 
 GATE = Gate()
@@ -256,6 +387,7 @@ class Polite:
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         action_api = "/w/api.php" in url
+        query_service = urllib.parse.urlsplit(url).netloc == QUERY_SERVICE
         wait = BACKOFF
         last: Exception | None = None
         mine = 0.0  # this caller's own back-off before its next try
@@ -267,12 +399,14 @@ class Polite:
             if mine > self._clock():
                 _impatient(patience, mine - self._clock())
                 self._sleep(mine - self._clock())
-            self.gate.acquire(interactive, self._clock, self._sleep, self._wall, patience)
-            everyone, background = 0.0, self.min_interval
+            self.gate.acquire(interactive, self._clock, self._sleep, self._wall, patience,
+                              self.min_interval)
+            # The pace between requests is the gate's; these are holds on top.
+            everyone, background, why = 0.0, 0.0, ""
+            started = self._clock()
             try:
                 req = urllib.request.Request(url, data=data, headers=headers)
                 self.requests += 1
-                started = self._clock()
                 try:
                     with self._open(req, timeout=self.timeout) as resp:
                         body = resp.read(MAX_BYTES + 1)
@@ -295,6 +429,11 @@ class Polite:
                         raise WikiError(f"HTTP {e.code} for {url}") from e
                     asked = e.headers.get("Retry-After") if e.headers else None
                     pause = _retry_after(asked, wait, self._wall)
+                    if e.code in SLOWED_BY:
+                        why = "Wikimedia asked for a pause"
+                        self.gate.slow_down(pause + SLOW_FOR, self._wall)
+                    else:
+                        why = f"Wikimedia answered HTTP {e.code}"
                     if pause > MAX_PAUSE:
                         pause = min(pause, MAX_CLOSED)
                         self._close(pause, f"Wikimedia asked Liner Notes to wait {int(pause // 60)} minutes.")
@@ -303,6 +442,7 @@ class Polite:
                 except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
                     last = e
                     pause = wait
+                    why = "Wikimedia did not answer"
                 pause += random.uniform(0, 1.0)
                 # Everyone waits the documented least; background work and
                 # this caller's own retry wait out the whole back-off.
@@ -311,7 +451,12 @@ class Polite:
                 mine = self._clock() + pause
                 wait = min(wait * 2, 300.0)
             finally:
-                self.gate.release(self._clock, everyone, background)
+                if query_service:
+                    # The query service allows 60 s of work a minute: rest at
+                    # least as long as the query took before the next one.
+                    background = max(background, QUERY_PAUSE, self._clock() - started)
+                    why = why or "Giving the Wikidata query service a rest"
+                self.gate.release(self._clock, everyone, background, why)
         with self.gate.cond:
             self.gate.give_ups += 1
             closing = self.gate.give_ups >= GIVE_UPS
@@ -340,7 +485,8 @@ class Polite:
             err = doc.get("error") if isinstance(doc, dict) else None
             if err and err.get("code") == "maxlag":
                 # The servers are behind; the API asks bulk clients to wait.
-                self.gate.hold(self._clock, background=min(max(5.0, float(err.get("lag", 5))), 60.0))
+                self.gate.hold(self._clock, background=min(max(5.0, float(err.get("lag", 5))), 60.0),
+                               why="Wikimedia's servers are behind")
                 if err.get("type") == "wikibase-queryservice":
                     # Wikidata also reports the query service's lag, which
                     # exists to slow bots that edit. A read adds nothing to
@@ -366,6 +512,20 @@ class Interactive:
 
     def json(self, url: str, params: dict | None = None, **kw) -> dict:
         return self.polite.json(url, params, interactive=True, patience=self.patience, **kw)
+
+
+def _day(t: float) -> str:
+    return time.strftime("%Y-%m-%d", time.localtime(t))
+
+
+def _next_day(t: float) -> float:
+    """When the local day after the one holding `t` starts."""
+    d = datetime.date.fromtimestamp(t) + datetime.timedelta(days=1)
+    return time.mktime((d.year, d.month, d.day, 0, 0, 0, 0, 0, -1))
+
+
+def _hhmm(t: float) -> str:
+    return time.strftime("%H:%M", time.localtime(t))
 
 
 def _impatient(patience: float | None, wait: float) -> None:
