@@ -1230,6 +1230,23 @@ class ArtTest(unittest.TestCase):
         self.assertIn(("Named_Titles", "Tin"), asked[far + 3:])
         self.assertEqual(asked.count(("Named_Titles", "Hollow")), 1)
 
+    def test_one_game_you_dont_have_fetches_its_three_pictures(self):
+        self.on_this_day()
+        st, data = self.svc.store, self.svc.config.data
+        self.assertEqual(art.item_wanted(st, data / "boxart", "gb", "Q9"), ["box", "title", "snap"])
+        fetches = art.item_fetches(st, data / "art", data / "boxart", "gb", "Q9", self.github, self.svc.github)
+        self.assertEqual([k for k, _ in fetches], ["box", "title", "snap"])
+        got = [call() for _, call in fetches]
+        self.assertTrue(all(new for _, new in got))
+        self.assertEqual(got[0][0], boxart.cover_path(st, data / "boxart", "gb", "Q9"))
+        self.assertEqual(self.svc.item_picture("gb", "Q9", "box"), got[0][0])  # where Discover looks
+        self.assertEqual(self.svc.item_picture("gb", "Q9", "snap"), got[2][0])  # and its page
+        self.assertEqual(art.item_wanted(st, data / "boxart", "gb", "Q9"), [])
+        self.assertEqual([new for _, new in (call() for _, call in art.item_fetches(
+            st, data / "art", data / "boxart", "gb", "Q9", self.github, kinds=art.ITEM_PICTURES))],
+            [False, False, False])  # here already: nothing downloaded again
+        self.assertEqual(art.item_wanted(st, data / "boxart", "gb", "Q7"), [])  # no name: nothing to ask
+
     def test_a_list_of_names_that_keeps_failing_is_not_asked_for_every_hour_for_this_day(self):
         self.on_this_day()
         st = self.svc.store

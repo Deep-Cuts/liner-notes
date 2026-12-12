@@ -563,19 +563,24 @@ def _mark(marker: Path) -> None:
 
 
 def _cover(store, cache_dir: Path, system_id: str, qid: str) -> tuple[Path | None, dict | None]:
-    """Where the cover for a catalogue game is kept, and its name's row; (None, None) when
-    libretro has no name for it."""
+    """``cover_path``, and the name's row."""
     row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
     if not row or systems.get(system_id) is None:
         return None, None
     return cache_dir / system_id / f"{qid}-{version(row['name'])}.png", row
 
 
+def cover_path(store, cache_dir: Path, system_id: str, qid: str) -> Path | None:
+    """Where ``image`` keeps the cover for a catalogue game in `cache_dir`, whether it is there yet or
+    not; None when libretro has no name for it. Asks nothing of GitHub."""
+    return _cover(store, cache_dir, system_id, qid)[0]
+
+
 def cover_settled(store, cache_dir: Path, system_id: str, qid: str) -> bool:
     """Nothing to fetch for this cover: it is here, libretro has no name for it, GitHub lacked or
-    refused it (until a refresh forgets that), or a passing failure is recent. Asks nothing of
-    GitHub."""
-    path, _row = _cover(store, cache_dir, system_id, qid)
+    refused it (until a refresh forgets that), or a passing failure is recent (``image`` would
+    return at once). Asks nothing of GitHub."""
+    path = cover_path(store, cache_dir, system_id, qid)
     return path is None or path.is_file() or path.with_suffix(".miss").is_file() \
         or _fresh(path.with_suffix(".err"), RETRY_SOON)
 
