@@ -31,12 +31,15 @@ from ..app import Service
 from ..devices import DeviceError
 from ..downloads import DownloadError
 from ..wiki.client import ContactMissing, Unavailable, WikiError
+from ..wiki import client as wclient
 
 STATIC = Path(__file__).parent / "static"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
        "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'")
 MAX_BODY = 64 * 1024
+# What the page asks on a timer rather than because someone did something.
+POLLS = frozenset({"/api/jobs", "/api/badges"})
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -160,6 +163,7 @@ class Handler(BaseHTTPRequestHandler):
             # Another site's <img> or <script> must not read the library or
             # start a Wikidata search under the operator's contact.
             return self._error(403, "Only this page can use the API.")
+        self._active(url.path)
         q = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         try:
             self.route_get(url.path, q)
@@ -175,6 +179,7 @@ class Handler(BaseHTTPRequestHandler):
         if ctype != "application/json" or not self._same_origin():
             return self._error(403, "Writes must come from this page.")
         url = urllib.parse.urlparse(self.path)
+        self._active(url.path)
         try:
             body = self._body()
             self.route_post(url.path, body)
@@ -182,6 +187,13 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as e:
             self._fail(e)
+
+    def _active(self, path: str) -> None:
+        """A person is using the page: background reads slow down for a while.
+        The page's own timers (POLLS) don't count, or an open tab would
+        keep the sync slow forever."""
+        if path.startswith("/api/") and path not in POLLS:
+            wclient.GATE.touch()
 
     def _fail(self, e: Exception):
         if isinstance(e, KeyError):

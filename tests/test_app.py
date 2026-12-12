@@ -613,6 +613,24 @@ class ServerTest(unittest.TestCase):
         status, body, _ = self.get("/api/games?system=gb")
         self.assertEqual(json.loads(body)["total"], 2)  # the hidden one stays out
 
+    def test_using_the_page_slows_background_reads(self):
+        gate = wclient.Gate()
+        with mock.patch.object(wclient, "GATE", gate):
+            # The page's own timers are not someone using it.
+            self.get("/api/jobs")
+            self.get("/api/badges")
+            self.get("/")
+            self.assertEqual(gate.active_at, float("-inf"))
+            self.get("/api/home")
+            self.assertGreater(gate.active_at, time.monotonic() - 5)
+            gate.active_at = float("-inf")
+            self.post("/api/not-interested", {"qid": "Q301"})
+            self.assertGreater(gate.active_at, time.monotonic() - 5)
+            gate.active_at = float("-inf")
+            self.cfg.password = "a long enough password"
+            self.assertEqual(self.get("/api/home")[0], 401)
+            self.assertEqual(gate.active_at, float("-inf"))  # a stranger is not someone using it
+
     def test_static_paths_are_strict(self):
         for p in ("/static/../store.py", "/static/%2e%2e/app.py", "/static/app.js.bak"):
             self.assertEqual(self.get(p)[0], 404, p)
