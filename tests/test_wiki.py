@@ -375,6 +375,36 @@ class GateTest(unittest.TestCase):
             reading.join(5)
         self.assertEqual(sent, ["page", "search", "page"])
 
+    def test_a_caller_in_line_gives_up_when_the_gate_closes(self):
+        sent = []
+        first_out = threading.Event()
+
+        def opener(req, timeout):
+            sent.append(req.full_url.rsplit("/", 1)[-1])
+            first_out.wait(5)
+            return Resp(b"{}")
+        c = self.client(opener)
+        failures = []
+
+        def ask():
+            try:
+                c.interactive().json("https://example.org/page")
+            except client.Unavailable as e:
+                failures.append(e)
+        flying = self.run_in_thread(c.json, "https://example.org/sync")
+        until(lambda: c.gate.busy)
+        waiting = self.run_in_thread(ask)
+        until(lambda: c.gate.waiting() == (1, 0))
+        c.gate.close(60, "Wikimedia asked Liner Notes to wait 1 minutes.")
+        waiting.join(5)
+        # It gave up at once, while the request ahead of it was still out.
+        self.assertTrue(flying.is_alive())
+        self.assertEqual(len(failures), 1)
+        first_out.set()
+        flying.join(5)
+        self.assertEqual(sent, ["sync"])
+        self.assertEqual(c.gate.waiting(), (0, 0))
+
     def test_interactive_needs_only_the_floor(self):
         fc = FakeClock()
         sent = []
