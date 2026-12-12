@@ -354,6 +354,7 @@ def sync(store, client, system_ids: list[str] | None = None, stop=None, progress
             store.log("history", str(e))
             if stop.wait(max(1.0, e.until - time.time())):
                 raise Stopped()
+            force_catalog = False  # the catalogues read before the stop are fresh
 
 
 def _sync(store, client, system_ids, stop, progress, force_catalog) -> dict:

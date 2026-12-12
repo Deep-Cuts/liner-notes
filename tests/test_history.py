@@ -240,6 +240,23 @@ class DailyCeilingTest(unittest.TestCase):
         with self.assertRaises(history.Stopped):
             history.sync(self.store, self.wiki(spent=5), ["gb"], stop=FakeStop(stop_after=1))
 
+    def test_a_forced_sync_does_not_read_its_catalogues_again_after_the_wait(self):
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                       "VALUES('lib/nes/b', 'lib', 'nes', 'nes', 'b', 'B', 'B', 1, 1), "
+                       "('lib/nes/c', 'lib', 'nes', 'nes', 'c', 'C', 'C', 1, 1)")
+        asked = []
+
+        class Wiki:
+            def json(self, url, params=None, data=None, retry=None):
+                sid = next(s for s in ("nes", "gb") if all(
+                    f"wd:{q} " in params["query"] for q in systems.get(s).platforms))
+                asked.append(sid)
+                if asked == ["nes", "gb"]:  # the day ends at the second catalogue
+                    raise client.Spent("daily limit", time.time() + 3600)
+                return {"results": {"bindings": []}}
+        history.sync(self.store, Wiki(), ["nes", "gb"], stop=FakeStop(), force_catalog=True)
+        self.assertEqual(asked, ["nes", "gb", "gb"])
+
     def test_without_a_stop_event_it_says_so_instead(self):
         with self.assertRaises(client.Spent):
             history.sync(self.store, self.wiki(spent=1), ["gb"])
