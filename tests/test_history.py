@@ -1,7 +1,9 @@
+import time
 import unittest
 
 from linernotes import history, systems
 from linernotes.store import Store
+from linernotes.wiki import client
 
 NOW = 1_000_000_000.0
 OLD = NOW - 30 * history.DAY  # added long before this week
@@ -183,6 +185,64 @@ class ReadingOrderTest(unittest.TestCase):
 
         history.sync(self.store, Wiki())
         return asked
+
+
+
+class FakeStop:
+    """A job's stop event that records its waits instead of sleeping."""
+
+    def __init__(self, stop_after: int | None = None):
+        self.waits = []
+        self.stop_after = stop_after
+
+    def is_set(self):
+        return self.stop_after is not None and len(self.waits) >= self.stop_after
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+        return self.is_set()
+
+
+class DailyCeilingTest(unittest.TestCase):
+    """A sync that uses up the day's requests waits for the next day and goes on."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                       "VALUES('lib/gb/a', 'lib', 'gb', 'gb', 'a', 'A', 'A', 1, 1)")
+
+    def wiki(self, spent: int):
+        """Answers like an empty catalogue, after refusing `spent` times for the day."""
+        test = self
+
+        class Wiki:
+            asked = 0
+
+            def json(self, url, params=None, data=None, retry=None):
+                Wiki.asked += 1
+                if Wiki.asked <= spent:
+                    raise client.Spent("daily limit", time.time() + 3600)
+                return {"results": {"bindings": []}}
+        return Wiki()
+
+    def test_the_sync_waits_for_tomorrow_then_goes_on(self):
+        stop = FakeStop()
+        wiki = self.wiki(spent=1)
+        report = history.sync(self.store, wiki, ["gb"], stop=stop)
+        self.assertEqual(report["systems"]["gb"]["catalogue"], 0)
+        self.assertEqual(len(stop.waits), 1)
+        self.assertAlmostEqual(stop.waits[0], 3600, delta=60)
+        self.assertEqual(wiki.asked, 2)
+        self.assertIn("daily limit", self.store.events()[0]["message"])
+
+    def test_stopping_while_it_waits_ends_the_sync(self):
+        with self.assertRaises(history.Stopped):
+            history.sync(self.store, self.wiki(spent=5), ["gb"], stop=FakeStop(stop_after=1))
+
+    def test_without_a_stop_event_it_says_so_instead(self):
+        with self.assertRaises(client.Spent):
+            history.sync(self.store, self.wiki(spent=1), ["gb"])
 
 
 if __name__ == "__main__":

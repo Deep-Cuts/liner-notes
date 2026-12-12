@@ -15,7 +15,9 @@ so they come in order of fame: the best-known games of every system first.
 
 A page or catalogue that fails is not asked for again for a day, then a
 week, then a month. When Wikimedia asks for a long pause or keeps failing,
-the client raises ``Unavailable`` and the sync stops.
+the client raises ``Unavailable`` and the sync stops. When the day's share
+of background requests is used up (``Spent``), the sync waits for the next
+day and goes on.
 
 Every request goes through one ``Polite`` client, so the whole sync is a
 single, paced stream of requests however many games there are.
@@ -29,7 +31,7 @@ import time
 
 from . import match, systems
 from .wiki import wikidata, wikipedia
-from .wiki.client import Unavailable, WikiError  # noqa: F401 (WikiError for callers)
+from .wiki.client import Spent, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 
 CATALOG_DAYS = 30
 FACTS_DAYS = 90
@@ -340,6 +342,21 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
 
 def sync(store, client, system_ids: list[str] | None = None, stop=None, progress=None,
          force_catalog: bool = False) -> dict:
+    """Every step for `system_ids` (default: the whole library). With a
+    `stop` event, a day's requests used up waits for the next day (or for
+    `stop`) and starts again, skipping what is already read."""
+    while True:
+        try:
+            return _sync(store, client, system_ids, stop, progress, force_catalog)
+        except Spent as e:
+            if stop is None:
+                raise
+            store.log("history", str(e))
+            if stop.wait(max(1.0, e.until - time.time())):
+                raise Stopped()
+
+
+def _sync(store, client, system_ids, stop, progress, force_catalog) -> dict:
     report: dict = {"systems": {}, "facts": 0, "articles": {}}
     # Catalogues, matches and credits for every system first: they are cheap,
     # and the article order below needs the fame they bring.
