@@ -894,16 +894,19 @@ class Service:
                 return {"stopped": True}
             if progress:
                 progress(f"Spotlight: {g['label']}")
-            try:
-                history.refresh_item(self.store, client, g["qid"])
-            except wclient.Stopped:
-                return {"stopped": True}
-            except wclient.Unavailable as e:
-                self.store.log("history", f"The spotlight waits: {e}")
-                return {"waiting": str(e)}
-            except Exception as e:  # one game's trouble: the next one may do
-                self.store.log("history", f"Could not read {g['label']} for the spotlight: {e}")
-                continue
+            # Read once: a game whose credits and lead are here goes straight to its pictures.
+            read = self.store.one("SELECT 1 AS x FROM items WHERE qid=? AND fetched_at IS NOT NULL", (g["qid"],))
+            if not read or not spotlight.leads(self.store, [g]):
+                try:
+                    history.refresh_item(self.store, client, g["qid"])
+                except wclient.Stopped:
+                    return {"stopped": True}
+                except wclient.Unavailable as e:
+                    self.store.log("history", f"The spotlight waits: {e}")
+                    return {"waiting": str(e)}
+                except Exception as e:  # one game's trouble: the next one may do
+                    self.store.log("history", f"Could not read {g['label']} for the spotlight: {e}")
+                    continue
             if stop is not None and stop.is_set():
                 return {"stopped": True}
             try:

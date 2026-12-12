@@ -355,6 +355,18 @@ class WarmUpTest(unittest.TestCase):
         # By now the day's other game is ready too: the draw picks between them.
         self.assertEqual(sorted(g["qid"] for g in self.svc.spotlight()["games"]), ["Q900", "Q901"])
 
+    def test_a_game_read_already_goes_straight_to_its_pictures(self):
+        self.catalogue()
+        self.st.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q900', 'Day Star', "
+                    "'Day Star', '{}', 1)")
+        self.st.run("INSERT INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) "
+                    "VALUES('Day Star', 1, '<p>A star.</p>', '[]', 3, 1, 1)")
+        self.svc.update_settings({"setup_done": True})
+        self.assertEqual(wait_for(self.svc, "spotlight")["state"], "done")
+        self.assertEqual(self.wiki.asked, [])
+        self.assertEqual(self.pictures()[0], ["Named_Boxarts", "Day Star (USA).png"])
+        self.assertEqual(self.svc.spotlight()["games"][0]["qid"], "Q900")
+
     def test_stopped_for_now_it_waits_for_resume(self):
         self.catalogue()
         self.svc.stop_background()
