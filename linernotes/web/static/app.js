@@ -1753,7 +1753,8 @@ function welcomePictures(w) {
 
 function welcomePace(w) {
   const e = w.estimate || {};
-  const pace = w.interval === 1 ? "about one a second" : `one every ${w.interval} seconds`;
+  const pace = (w.interval === 1 ? "about one a second" : `one every ${w.interval} seconds`) +
+    (w.active_pace > w.interval ? ` while nobody is using the page and one every ${w.active_pace} seconds while someone is` : "");
   const reading = !!w.contact && e.requests > 0;
   const kindNames = { title: "title screens", snap: "snaps" };
   const finish = async (start) => {
@@ -1768,7 +1769,9 @@ function welcomePace(w) {
     ? para("History waits for a contact. Add one on Settings when you're ready, and Liner Notes starts from there.")
     : !e.requests
       ? para("Every game's history has been read already. From now on Liner Notes asks only about games that are new and articles that changed.")
-      : para(`Liner Notes reads one page at a time, ${pace}, and remembers what it has read. For this library that is about ${e.requests.toLocaleString()} requests: ${e.says} the first time. After that it asks only about games that are new and articles that changed.`);
+      : para(`Liner Notes reads one page at a time, ${pace}, and remembers what it has read. For this library that is about ${e.requests.toLocaleString()} requests: ${e.says} of reading the first time`,
+        e.days > 1 ? `, spread over ${e.days_say} days, since it sends Wikimedia at most ${e.ceiling.toLocaleString()} background requests a day.` : ".",
+        " After that it asks only about games that are new and articles that changed.");
   const pictures = [];
   if (e.pictures) pictures.push(`Pictures come from GitHub one every two seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
   if ((w.picture_kinds || []).includes("box")) pictures.push("A box comes when a page first shows the game.");
