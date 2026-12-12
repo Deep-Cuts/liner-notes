@@ -1640,6 +1640,18 @@ function welcomeScreen(w, steps, at) {
 
 const para = (...kids) => h("p", {}, ...kids);
 
+// The rail's "Finish setting up" line, on every page until setup is done (pollBadges keeps it current).
+function showSetup(on) {
+  const el = $("#setup-line");
+  if (el) el.hidden = !on;
+}
+
+// "Run setup again", for Settings: the welcome's screens from the start, with the answers so far.
+// Going through them changes nothing until a screen's Next; setup stays done throughout.
+function runSetupAgain() {
+  return h("a", { class: "btn ghost", href: "#/welcome" }, "Run setup again");
+}
+
 function welcomeHello(w) {
   const c = w.counts || { games: 0, systems: 0 };
   const where = (w.libraries || []).map((l) => h("p", { class: "note" }, "Reading from ", h("code", {}, l.path)));
@@ -1683,7 +1695,7 @@ function welcomeHello(w) {
         ? `Liner Notes is still reading your library: ${plural(c.games, "game")} on ${plural(c.systems, "system")} so far.`
         : `Liner Notes has read your library: ${plural(c.games, "game")} on ${plural(c.systems, "system")}.`,
         " Next it can find each game's Wikipedia article and its credits, and pictures of its box and screens where your library has none."),
-      para("That takes a few questions now and a little patience after. You can change every answer later on Settings."),
+      para("That takes a few questions now and a little patience after. You can change your answers later, or run this setup again, from Settings."),
       h("p", { class: "note" }, "Liner Notes never changes your library. What it fetches is kept in its own data folder."),
     ],
   };
@@ -1703,7 +1715,7 @@ function welcomeContact(w) {
     skip: "Not now",
     save: async () => {
       if (!input.value.trim()) { toast("Type a contact, or choose Not now."); input.focus(); return false; }
-      await api("/api/settings", { contact: input.value });
+      await api("/api/settings", { contact: input.value, during_setup: true }); // the last screen ends setup
       return true;
     },
   };
@@ -1719,7 +1731,10 @@ function welcomeSystems(w) {
         h("i", { class: "swatch", style: `--h:${hueOf(s.id)}`, "aria-hidden": "true" }), h("span", {}, s.name),
         h("small", {}, plural(s.games, "game")))))
         : para("Once the library has been read, its systems show here."),
-      h("p", { class: "note" }, "The best-known systems are listed first. Tick none and Liner Notes takes them all together. Within each system the best-known games come first: the ones the most Wikipedias write about."),
+      h("p", { class: "note" }, !picks.length ? "" : picks.some((p) => p.s.fame > 0)
+        ? "The best-known systems are listed first: the ones whose games the most Wikipedias write about. "
+        : "Systems with the most games are listed first. ",
+        "Tick none and Liner Notes takes them all together. Within each system the best-known games come first: the ones the most Wikipedias write about."),
     ],
     save: async () => {
       await api("/api/settings", { first_systems: picks.filter((p) => p.box.checked).map((p) => p.s.id) });
@@ -1742,7 +1757,7 @@ function welcomePictures(w) {
       h("h2", { class: "sec" }, "Pictures"),
       para("From libretro-thumbnails, the collection RetroArch uses, and only where your library has none of its own:"),
       h("div", { class: "picks" }, picks.map(({ label, box }) => h("label", { class: "pick" }, box, h("span", {}, label)))),
-      h("p", { class: "note" }, "Pictures your scraper saved always come first, and Liner Notes never writes into your library. What it fetches is kept in its data folder."),
+      h("p", { class: "note" }, "Pictures your scraper saved always come first, and Liner Notes never writes into your library. What it fetches is kept in its data folder. These choices are for games in your library: the covers Discover shows for games you don't have come either way."),
     ],
     save: async () => {
       await api("/api/settings", { picture_kinds: picks.filter((p) => p.box.checked).map((p) => p.k) });
@@ -1753,27 +1768,33 @@ function welcomePictures(w) {
 
 function welcomePace(w) {
   const e = w.estimate || {};
-  const pace = (w.interval === 1 ? "about one a second" : `one every ${w.interval} seconds`) +
-    (w.active_pace > w.interval ? ` while nobody is using the page and one every ${w.active_pace} seconds while someone is` : "");
+  const pace = (w.interval === 1 ? "1 request a second" : `1 request every ${w.interval} seconds`) +
+    (w.active_pace > w.interval ? ` while nobody is using the page and 1 every ${w.active_pace} seconds while someone is` : "");
+  const games = (w.counts && w.counts.games) || 0;
   const reading = !!w.contact && e.requests > 0;
   const kindNames = { title: "title screens", snap: "snaps" };
   const finish = async (start) => {
     await api("/api/settings", { setup_done: true });
+    showSetup(false);
     if (start) {
       try { await api("/api/sync", {}); toast("Reading has begun"); pollJobs(true); }
       catch (err) { toast(err.message); }
     }
     location.hash = "#/";
   };
-  const history_ = !w.contact
-    ? para("History waits for a contact. Add one on Settings when you're ready, and Liner Notes starts from there.")
-    : !e.requests
-      ? para("Every game's history has been read already. From now on Liner Notes asks only about games that are new and articles that changed.")
-      : para(`Liner Notes reads one page at a time, ${pace}, and remembers what it has read. For this library that is about ${e.requests.toLocaleString()} requests: ${e.says} of reading the first time`,
-        e.days > 1 ? `, spread over ${e.days_say} days, since it sends Wikimedia at most ${e.ceiling.toLocaleString()} background requests a day.` : ".",
+  const history_ = !games
+    ? para("Nothing is in the library yet, so there is no history to read. Once the library has been read, Liner Notes reads its history at the pace set on Settings.")
+    : !e.readable
+      ? para("None of the systems in your library are ones Wikidata lists games for, so there is no history to read here. Pictures still come where libretro-thumbnails has them.")
+      : !w.contact
+        ? para("History waits for a contact. Add one on Settings when you're ready, and Liner Notes starts from there.")
+        : !e.requests
+          ? para("Liner Notes has read all it can find for this library. From now on it asks only about games that are new and articles that changed.")
+          : para(`Liner Notes reads one page at a time, ${pace}, and remembers what it has read. For this library that is about ${e.requests.toLocaleString()} requests: ${e.says} of reading the first time`,
+        e.days > 1 ? `, spread over ${e.days} days${e.ceiling_days >= e.days ? `, since it sends Wikimedia at most ${e.ceiling.toLocaleString()} background requests a day` : ""}.` : ".",
         " After that it asks only about games that are new and articles that changed.");
   const pictures = [];
-  if (e.pictures) pictures.push(`Pictures come from GitHub one every two seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
+  if (e.pictures) pictures.push(`Pictures come from GitHub, 1 every 2 seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
   if ((w.picture_kinds || []).includes("box")) pictures.push("A box comes when a page first shows the game.");
   if (!(w.picture_kinds || []).length) pictures.push("No pictures are fetched. Your library's own still show.");
   return {
@@ -1827,6 +1848,8 @@ route(/^\/settings$/, async () => {
             try { await api("/api/sync", {}); toast("Gathering history"); pollJobs(true); } catch (e) { toast(e.message); }
           } }, svg(ICON.sync), "Gather history now"),
           h("label", { class: "toggle" }, auto, "Also after each library read")),
+        s.setup_done ? null : h("p", { class: "note", style: "margin-top:8px" }, "Reading after each library read waits until setup is finished: ",
+          h("a", { href: "#/welcome" }, "finish setting up"), ", save a contact here, or gather history once by hand."),
         h("p", { class: "note", style: "margin-top:14px" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped.")),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
@@ -1945,6 +1968,7 @@ async function pollBadges() {
       el.hidden = !n;
       el.textContent = n;
     }
+    showSetup(!!b.setup);
   } catch (e) { /* offline for a moment */ }
 }
 

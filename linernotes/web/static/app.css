@@ -79,6 +79,13 @@ svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-wi
 .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 12px; padding: 0 2px; }
 .counts { margin: 0; color: var(--dim); font-size: 13px; padding: 0 4px; }
 .jobs { display: flex; flex-direction: column; gap: 8px; }
+/* Until setup is done: one quiet line on every page, above the jobs. */
+.setup-line { display: flex; flex-direction: column; gap: 2px; padding: 9px 10px; border: 1px solid var(--line2);
+              border-left: 3px solid var(--accent); border-radius: var(--radius); background: var(--panel);
+              font-size: 12.5px; color: var(--dim); text-decoration: none; }
+.setup-line b { color: var(--text); font-weight: 600; }
+.setup-line:hover { border-color: var(--faint); border-left-color: var(--accent); }
+.setup-line[hidden] { display: none; }
 .job { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 9px 10px;
        font-size: 12.5px; color: var(--dim); }
 .job b { display: flex; align-items: center; gap: 8px; color: var(--text); font-weight: 600; }
