@@ -45,6 +45,7 @@ const ICON = {
   down: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/>',
   bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 21h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  shuffle: '<path d="M4 7h3.5c4 0 5 10 9 10H20M17 14l3 3-3 3M4 17h3.5c1.6 0 2.7-1.6 3.6-3.6M20 7h-3.5c-1.6 0-2.7 1.6-3.6 3.6M17 4l3 3-3 3"/>',
   hide: '<path d="M4 4l16 16"/><path d="M9.5 5.4A9 9 0 0 1 12 5c5 0 8.5 4.5 9.5 7a13 13 0 0 1-3 4.2M6.3 6.8A13 13 0 0 0 2.5 12c1 2.5 4.5 7 9.5 7a9 9 0 0 0 4.1-1"/>',
 };
 
@@ -399,6 +400,10 @@ route(/^\/$/, async () => {
     { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: "Each system's best-known games that you don't have yet, in turn", make: wantCard }));
   put(by.today);
   if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
+  // Hidden gems come after the systems once some are ready; until then there is nothing here at all.
+  const gemsBox = h("div", {});
+  wrap.append(gemsBox);
+  api("/api/gems").then((g) => gemsBox.replaceChildren(...hiddenGems(g.gems))).catch(() => {});
   put(by.rich);
   put(by.random);
   if (requestsOn) {
@@ -412,6 +417,65 @@ route(/^\/$/, async () => {
   }
   return wrap;
 });
+
+// Hidden gems: one cult classic the canon passed over, from the games you have and those you don't. The
+// server hands over a few ready ones (article and pictures already stored), drawn a system first;
+// "Another" goes to the next without asking the network, and tells the server it was shown, so one
+// more is readied in the background. Nothing at all while none are ready: no frame, no spinner.
+function hiddenGems(gems) {
+  if (!gems || !gems.length) return [];
+  let at = 0;
+  const band = h("div", { class: "feature-band feature-band--gem" });
+  const show = (again) => {
+    const g = gems[at];
+    const href = g.key ? gameHref(g.key) : itemHref(g.system, g.qid);
+    const glow = g.shot || g.cover;
+    if (glow) band.style.setProperty("--glow", `url("${glow}")`);
+    else band.style.removeProperty("--glow");
+    band.classList.toggle("no-cover", !g.cover);
+    band.replaceChildren(
+      h("div", { class: "feature-glow", "aria-hidden": "true" }),
+      h("div", { class: "feature-text" },
+        h("div", { class: "feature-kicker" }, h("span", {}, g.key ? "On your shelf" : "Cult classic"), " ",
+          [g.year, g.system_name].filter(Boolean).join(" · ")),
+        h("h3", { class: "feature-title" }, h("a", { href }, g.name)),
+        g.story ? h("p", { class: "feature-story" }, g.story) : null,
+        g.why ? h("blockquote", { class: "feature-quote" }, h("p", {}, g.why)) : null,
+        h("div", { class: "feature-actions" },
+          h("a", { class: "btn primary", href }, svg(ICON.disc), h("span", {}, "Read the liner notes")),
+          gems.length > 1 ? h("button", { class: "btn ghost feature-again", type: "button", title: "Another hidden gem", "aria-label": "Another hidden gem", onclick: () => {
+            at = (at + 1) % gems.length;
+            show(true);
+            api("/api/gems/seen", { title: gems[at].wiki }).catch(() => {});
+          } }, svg(ICON.shuffle), h("span", {}, "Another")) : null),
+        h("div", { class: "feature-attrib" }, "From Wikipedia's ", h("a", { href: g.wiki_url, target: "_blank", rel: "noopener" }, g.wiki), " · CC BY-SA 4.0")),
+      h("div", { class: "feature-media" },
+        g.cover ? h("img", { class: "feature-sleeve", src: g.cover, alt: "", decoding: "async" }) : null,
+        g.shot ? h("div", { class: "feature-tv" }, featureShot(g.shot)) : null));
+    if (again) { const b = $(".feature-again", band); if (b) b.focus(); }
+    // The next one's pictures load now, so "Another" shows it whole at once.
+    const next = gems[(at + 1) % gems.length];
+    for (const src of [next.cover, next.shot]) if (src) new Image().src = src;
+  };
+  show(false);
+  return [h("section", { class: "shelf gems", "aria-label": "Hidden gems" },
+    h("div", { class: "shelf-head" }, h("h2", {}, "Hidden gems"), h("span", { class: "sub" }, "Cult classics that never made the canon")),
+    band)];
+}
+
+// A screen shown whole, never cropped: its own size or a whole-number enlargement (the CSS works it out
+// from --w and --h, its size in pixels), sharp-edged when it is a low-resolution one.
+function featureShot(src) {
+  const img = h("img", { class: "feature-shot", src, alt: "", decoding: "async" });
+  img.addEventListener("load", () => {
+    img.style.setProperty("--w", img.naturalWidth);
+    img.style.setProperty("--h", img.naturalHeight);
+    img.classList.toggle("lowres", img.naturalWidth <= 512);
+    img.classList.add("in");
+  });
+  img.addEventListener("error", () => { if (img.parentNode) img.parentNode.remove(); });
+  return img;
+}
 
 // A system's tile: its name, and how much of what Wikidata lists for it is on the server.
 const HUE = { nes: 0, fds: 10, snes: 262, n64: 140, gb: 95, gbc: 300, gba: 245, virtualboy: 352, gamecube: 270,

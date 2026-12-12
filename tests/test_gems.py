@@ -1,5 +1,7 @@
 import json
 import random
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -596,6 +598,21 @@ class ServiceTest(unittest.TestCase):
             self.store.set_setting(key, value)
             self.svc._warm_gems_soon()
             self.assertFalse(self.svc.jobs.busy("gems"), key)
+
+
+class PageTest(unittest.TestCase):
+    JS = Path(app.__file__).parent / "web" / "static" / "app.js"
+
+    def test_no_band_at_all_when_none_are_ready(self):
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        src = self.JS.read_text()
+        i = src.index("function hiddenGems(")
+        piece = src[i:src.index("\n}\n", i) + 3]
+        out = subprocess.run(["node", "-e", piece + "console.log(JSON.stringify([hiddenGems([]), hiddenGems(null)]));"],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [[], []])
 
 
 if __name__ == "__main__":
