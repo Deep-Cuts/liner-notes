@@ -311,12 +311,32 @@ class CandidateTest(unittest.TestCase):
         self.w.rank("saturn", "Q10", 4)
         self.assertEqual(self.qids(), [("snes", "Q11")])
 
-    def test_a_system_not_ranked_yet_has_none(self):
-        self.w.game("snes", "Q11", "Wild Guns", rank=0)
+    def test_a_game_not_ranked_yet_is_left_out(self):
+        # The first sync: the library's games were ranked at the scan, the catalogue read since.
+        self.w.own("snes", "Qmine")
+        self.w.rank("snes", "Qmine", 1)
+        self.w.game("snes", "QEB", "EarthBound", links=90, rank=0)
+        self.w.gem("EarthBound")
+        self.assertEqual(self.qids(), [])  # it may yet turn out to be canon: it does
+        self.w.rank("snes", "QEB", 5)
+        self.assertEqual(self.qids(), [])
+        self.w.rank("snes", "QEB", 4)
+        self.assertEqual(self.qids(), [("snes", "QEB")])
+
+    def test_rank_four_everywhere_is_a_gem_and_five_anywhere_is_not(self):
+        self.w.game("snes", "Q1", "Hagane", rank=4)
+        self.w.game("pcengine", "Q1", "Hagane", rank=4)
+        self.w.game("snes", "Q2", "Wild Guns", rank=4)
+        self.w.game("megadrive", "Q2", "Wild Guns", rank=5)
+        self.w.gem("Hagane")
         self.w.gem("Wild Guns")
-        self.assertEqual(self.qids(), [])  # it may yet turn out to be canon
-        self.w.game("snes", "Q12", "Other game")
-        self.assertEqual(self.qids(), [("snes", "Q11")])
+        self.assertEqual(self.qids(), [("pcengine", "Q1"), ("snes", "Q1")])
+
+    def test_a_hack_under_a_gems_own_title_is_left_out(self):
+        self.w.game("snes", "Q1", "Wild Guns")
+        self.w.game("snes", "Q9", "Wild Guns", kind="hack")  # Wikidata points a hack at the same article
+        self.w.gem("Wild Guns")
+        self.assertEqual(self.qids(), [("snes", "Q1")])
 
     def test_not_interested_and_quiet_systems_are_left_out(self):
         self.w.game("snes", "Q11", "Wild Guns")

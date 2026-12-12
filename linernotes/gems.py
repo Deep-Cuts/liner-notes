@@ -221,15 +221,15 @@ def candidates(store) -> list[dict]:
     snippet, why, why_rev, warmed, shown, key, box}``. `key` is the library's copy on that system,
     when it has one; `box` libretro's cover name. Canon, Not interested and anything but a plain
     release are left out, and so are games you don't have on systems switched off for suggestions.
-    A system not ranked yet (its catalogue was read since the last ``rerank``) has none, so its
-    canon can't slip in before it is known."""
+    A game not ranked yet on that system (its catalogue was read since the last ``rerank``, as
+    during a first sync) is left out too, so canon can't slip in before it is known."""
     rows = store.all("""
         SELECT c.system, c.qid, c.label, c.year, gm.title, gm.snippet, gm.why, gm.why_rev, gm.warmed,
                gm.shown, b.name AS box
         FROM gems gm JOIN catalog c ON c.enwiki = gm.title
         LEFT JOIN boxart b ON b.system = c.system AND b.qid = c.qid
         WHERE COALESCE(c.kind, '') = ''
-          AND c.system IN (SELECT DISTINCT system FROM ranks)
+          AND EXISTS (SELECT 1 FROM ranks r WHERE r.system = c.system AND r.qid = c.qid)
           AND c.qid NOT IN (SELECT qid FROM ranks WHERE rank = 5)
           AND c.qid NOT IN (SELECT qid FROM not_interested)
         ORDER BY c.system, c.qid""")
