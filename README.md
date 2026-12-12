@@ -36,9 +36,10 @@ is on your Knulli handheld.
 
 ## What it does
 
-- **Game pages.** Box art, every screenshot your scraper saved, the Wikipedia
-  article with its sections (prose only; no infobox, navboxes or reference
-  lists), and the credits from Wikidata: developer, publisher, designers,
+- **Game pages.** Box art, every screenshot your scraper saved (and a title
+  screen and snap from libretro-thumbnails for games it saved none for), the
+  Wikipedia article with its sections (prose only; no infobox, navboxes or
+  reference lists), and the credits from Wikidata: developer, publisher, designers,
   directors, programmers, composers, engine, series, what it was based on,
   what came before and after, and release dates per region and platform.
   Links in the article that point to another game in your library open that
@@ -203,7 +204,7 @@ right owner.
 | Variable | Default | |
 |---|---|---|
 | `LINER_NOTES_LIBRARY` | `./library` | library folder; several with `:` |
-| `LINER_NOTES_DATA` | `./data` | database and SSH key |
+| `LINER_NOTES_DATA` | `./data` | database, SSH key and fetched pictures |
 | `LINER_NOTES_CONTACT` | | your email or URL for the Wikimedia User-Agent |
 | `LINER_NOTES_HOST` | `127.0.0.1` | address to listen on |
 | `LINER_NOTES_PORT` | `8460` | |
@@ -327,13 +328,31 @@ The code is MIT. What Liner Notes downloads is not its own: Wikipedia text is
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), and every
 article on a game page is signed with its title, revision and licence, linking
 to the revision it came from. Wikidata is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
-Box art and screenshots are whatever your scraper saved; they stay in your
-library and are never copied into the database. Covers for games you don't
-have come from libretro-thumbnails on GitHub: Liner Notes reads each system's
-list of names once a month (one GitHub API call) and fetches a picture only
-when a page first shows it, then keeps it in the data folder.
 
-The repository holds no ROMs and no game art. Tests use headers built in code,
+Box art and screenshots are first of all whatever your scraper saved; they
+stay in your library and are never copied. Where the library has none, Liner
+Notes fills the gap from
+[libretro-thumbnails](https://github.com/libretro-thumbnails) on GitHub: a
+box for a game with no cover, a title screen and a snap for a game with no
+screenshots, and covers for games you don't have. It looks for each under the
+ROM file's name first (libraries and libretro both use No-Intro names), then
+under the name it found for the game's Wikidata item. Fetched pictures are
+kept in the data folder (`data/art` and `data/boxart`), never written into
+the library, and the library's own pictures always win.
+
+Liner Notes is polite to GitHub too. Every request names Liner Notes, its
+version and this page in its User-Agent. A picture is fetched when a page
+first shows it, at most two at a time; in the background only title screens
+and snaps come, best-known games first, one request every two seconds. Box
+art (a quarter to half a megabyte each) waits for a view. Each system's list
+of names is read once a month. A picture libretro doesn't have is not asked
+for again for 30 days, and a 429 from GitHub stops every fetch for as long as
+it asks, at least a minute, longer if it happens again.
+
+Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom). Game art
+belongs to its publishers.
+
+This repository holds no ROMs and no game art. Tests use headers built in code,
 one Wikipedia article (Tennis for Two, with attribution in
 [tests/fixtures](tests/fixtures/README.md)) and Wikidata results for the
 PDP-1's games. The hero shows Spacewar! and Tennis for Two; Comet Garden,
