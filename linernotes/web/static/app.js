@@ -75,8 +75,12 @@ async function api(path, body, { poll = false } = {}) {
 const media = (g, i = "cover") => `/media?key=${encodeURIComponent(g.key)}&i=${i}${g.art ? `&v=${g.art}` : ""}`;
 
 const gameHref = (key) => `#/game/${encodeURIComponent(key)}`;
+// The page for a game you don't have, from a system's Wikidata catalogue.
+const itemHref = (system, qid) => `#/item/${encodeURIComponent(system)}/${encodeURIComponent(qid)}`;
 // The cover libretro-thumbnails has for a game you don't have, through the server's cache.
 const boxSrc = (g) => `/media/box?system=${encodeURIComponent(g.system)}&qid=${encodeURIComponent(g.qid)}&v=${g.box}`;
+// A title screen or snap for a game you don't have; its tag changes when one arrives or pictures are forgotten.
+const itemSrc = (g, i) => `/media/item?system=${encodeURIComponent(g.system)}&qid=${encodeURIComponent(g.qid)}&i=${i}&v=${g.art}`;
 const fmtBytes = (n) => {
   if (!n && n !== 0) return "";
   const u = ["bytes", "KB", "MB", "GB", "TB"];
@@ -189,25 +193,32 @@ function cover(el, src, g) {
   return art;
 }
 
-// A game you don't have: its box from libretro-thumbnails, no badge until it is asked for, then a
-// bell (waiting), a ring that fills (downloading) or a warning (needs you). Hover offers Request and
-// Not interested, as Seerr offers Request and its blocklist.
+// How the last request for a game you don't have is going: waiting (a bell), downloading or being filed
+// (a ring that fills), needing you (a warning) or filed. Null when there is none, or it failed.
+function requestState(r) {
+  if (!r || r.state === "failed") return null;
+  const pct = Math.round(r.progress || 0);
+  const [cls, icon, label] = r.state === "choose" ? ["need", ICON.alert, "Needs you: pick a file"]
+    : r.state === "done" ? ["have", ICON.check, "Requested and filed"]
+    : r.state === "importing" ? ["dl", null, "Filing into the library"]
+    : r.state === "downloading" && pct > 0 ? ["dl", null, `Downloading · ${pct}%`] : ["req", ICON.bell, "Requested"];
+  return { cls, icon, label, pct: r.state === "importing" ? 100 : pct };
+}
+
+// A game you don't have: its box from libretro-thumbnails, no badge until it is asked for, then how the
+// request is going (requestState). It opens the game's page; hover offers Request and Not interested,
+// as Seerr offers Request and its blocklist.
 function wantCard(g) {
   const el = h("div", { class: "card want" });
   const art = cover(el, g.box ? boxSrc(g) : "", g);
-  const r = g.request;
+  const rs = requestState(g.request);
   let st = null;
-  if (r && r.state !== "failed") {
-    const pct = Math.round(r.progress || 0);
-    const [cls, icon, label] = r.state === "choose" ? ["need", ICON.alert, "Needs you: pick a file"]
-      : r.state === "done" ? ["have", ICON.check, "Requested and filed"]
-      : r.state === "importing" ? ["dl", null, "Filing into the library"]
-      : r.state === "downloading" && pct > 0 ? ["dl", null, `Downloading · ${pct}%`] : ["req", ICON.bell, "Requested"];
-    st = h("span", { class: `st ${cls}`, role: "img", title: label, "aria-label": label }, icon ? svg(icon) : null);
-    if (cls === "dl") st.style.setProperty("--p", `${r.state === "importing" ? 100 : pct}%`);
+  if (rs) {
+    st = h("span", { class: `st ${rs.cls}`, role: "img", title: rs.label, "aria-label": rs.label }, rs.icon ? svg(rs.icon) : null);
+    if (rs.cls === "dl") st.style.setProperty("--p", `${rs.pct}%`);
   }
-  const asked = r && r.state !== "failed";
-  el.append(h(g.enwiki ? "a" : "div", g.enwiki ? { href: wikiUrl(g.enwiki), target: "_blank", rel: "noopener", title: "Its Wikipedia article" } : {}, art,
+  const asked = !!rs;
+  el.append(h("a", { href: itemHref(g.system, g.qid) }, art,
     h("div", { class: "t" }, g.name),
     h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · "))),
     h("div", { class: "over" }, h("div", { class: "box" },
@@ -325,7 +336,7 @@ async function draw(quiet) {
     const m = path.match(re);
     if (m) {
       // The welcome's column stays empty while its next screen loads: no shelf of skeletons there.
-      main.replaceChildren(path.startsWith("/game/") ? gameSkeleton() : path.startsWith("/welcome") ? h("div", { class: "welcome-flow" }) : loading());
+      main.replaceChildren(path.startsWith("/game/") || path.startsWith("/item/") ? gameSkeleton() : path.startsWith("/welcome") ? h("div", { class: "welcome-flow" }) : loading());
       try {
         const view = await fn(m.slice(1).map(decodeURIComponent), params);
         if (location.hash !== asked) return; // the reader moved on while this loaded
@@ -831,15 +842,16 @@ function fitPixels(img, bw, bh) {
 // poster: "library" for the library's cover, "fetched" for a box from libretro-thumbnails, which comes
 // over its sleeve and tints the header (onBox) when it lands. Fetched frames that libretro turns out not
 // to have leave quietly; with none left the gallery goes too.
-function spread(g, poster, frames, start, onBox) {
+// src is the box's address: the game's own, or, for a game you don't have, Discover's cover.
+function spread(g, poster, frames, start, onBox, src = media(g)) {
   if (!poster && !frames.length) return null;
   let box = null;
   if (poster === "fetched") {
     const sl = sleeve(g);
     box = h("div", { class: "game-box fetched" }, sl);
-    box.append(overSleeve(media(g), sl, { lazy: false, onload: (img) => { img.alt = `${g.name} box art`; onBox(img); } }));
+    box.append(overSleeve(src, sl, { lazy: false, onload: (img) => { img.alt = `${g.name} box art`; onBox(img); } }));
   } else if (poster) {
-    box = h("div", { class: "game-box" }, h("img", { src: media(g), alt: `${g.name} box art` }));
+    box = h("div", { class: "game-box" }, h("img", { src, alt: `${g.name} box art` }));
   }
   if (!frames.length) return h("div", { class: "spread box-only" }, box);
   let at = start;
@@ -1295,6 +1307,129 @@ async function picker(g) {
     } catch (e) { list.replaceChildren(h("p", { class: "muted" }, e.message)); }
   }
   load("");
+}
+
+// -- a game you don't have ---------------------------------------------------------------------------
+// Laid out as a game's page: Discover's cover, a title screen and a snap from libretro-thumbnails, the
+// Wikipedia article and the credits, with Request in place of Send. Opening it reads its history now, as
+// opening a game does. A game the library has on this system opens its own page instead.
+route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
+  const g = await api(`/api/item?system=${encodeURIComponent(system)}&qid=${encodeURIComponent(qid)}`);
+  if (g.owned) {
+    location.replace(gameHref(g.owned)); // in place, so Back doesn't land here and bounce again
+    return gameSkeleton();
+  }
+  if (g.fetching) pollJobs(true);
+  document.title = `${g.name} · Liner Notes`;
+  // Only what libretro may have; one it turns out not to have leaves quietly. Opens on the snap.
+  const frames = [["title", "Title screen"], ["snap", "In the game"]].filter(([kind]) => (g.fill || []).includes(kind))
+    .map(([kind, label]) => ({ src: itemSrc(g, kind), label, fetched: true }));
+  const start = frames.length ? frames.length - 1 : 0;
+
+  const top = h("section", { class: "game-top" });
+  const setTint = (img) => { const hue = img ? tint(img) : null; if (hue) top.style.setProperty("--tint", hue); };
+  const by = Object.fromEntries(g.facts.map((f) => [f.prop, f.values]));
+  const first = (p) => (by[p] && by[p].length ? by[p][0].text : "");
+  const devs = [first("P178"), first("P123") && first("P123") !== first("P178") ? first("P123") : null].filter(Boolean).join(" / ");
+  const meta = h("div", { class: "game-meta" }, h("div", {},
+    h("span", {}, h("a", { href: `#/system/${encodeURIComponent(g.system)}/missing`, title: `${g.system_name} games you don't have` }, g.system_name)),
+    g.year ? h("span", {}, g.year) : null,
+    devs ? h("span", {}, devs) : null,
+    first("P136") ? h("span", {}, first("P136")) : null));
+  const elsewhere = g.elsewhere.length ? h("div", { class: "also" }, "In your library on ",
+    g.elsewhere.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, a.system_name)]), ".") : null;
+  const mini = g.box ? h("img", { class: "mini", src: boxSrc(g), alt: "" }) : null;
+  const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
+    h("div", { class: "copy" }, h("h1", {}, g.name), meta, elsewhere, standing(g)),
+    itemActions(g));
+  if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
+  top.append(h("div", { class: "game-band" }, titleBand,
+    spread(g, g.box ? "fetched" : null, frames, start, setTint, g.box ? boxSrc(g) : ""),
+    frames.length ? carousel(g, [frames[start], ...frames.filter((f, i) => i !== start)]) : null));
+
+  const people = g.facts.filter((f) => f.group === "people");
+  const companies = g.facts.filter((f) => f.group === "companies");
+  const work = g.facts.filter((f) => f.group === "work");
+  const credits = [...companies, ...people];
+  const notes = h("div", { class: "notes" });
+  const side = h("aside", { class: "side" });
+  const panel = (title, ...kids) => h("div", { class: "panel" }, h("h3", {}, title), ...kids);
+  const kind = g.article ? "article" : g.facts.length ? "facts" : "plain";
+  const why = itemNote(g);
+  if (kind === "article") {
+    notes.append(...article(g).filter(Boolean));
+    if (credits.length) side.append(panel("Credits", factList(credits, creditLink)));
+  } else if (kind === "facts") {
+    notes.append(factsSummary(g), ...(why ? [h("p", { class: "note history" }, why)] : []));
+    if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink)));
+  }
+  if (g.releases.length) side.append(releasesPanel(g.releases));
+  if (work.length) side.append(panel("The work", factList(work, workLink)));
+  side.append(panel("Further reading",
+    h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
+
+  return h("div", { class: "game" }, top,
+    h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
+    h("div", { class: "game-foot" },
+      kind === "plain" && why ? h("p", { class: "provenance" }, why) : null,
+      h("p", { class: "provenance" }, `Not in your library. Wikidata lists it among ${g.system_name} games, as `,
+        h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(g.qid)}`, target: "_blank", rel: "noopener noreferrer" }, g.qid), "."),
+      g.box || frames.length ? h("p", { class: "provenance" }, credit()) : null));
+});
+
+// Why a game you don't have has no history on its page yet. The history sync reads only the library, so
+// this page's own reads are the only ones it gets: each time it is opened, when something is missing or stale.
+function itemNote(g) {
+  const st = g.history || {};
+  if (g.article) return null;
+  const title = (g.match.enwiki || "").replace(/\s*\([^)]*\)$/, "");
+  const has = title ? `Wikipedia has an article on ${title}.` : "";
+  if (!g.contact) return `${has} Add a contact on the Settings page and Liner Notes will read ${title ? "it and " : ""}the credits when you open this page.`.trim();
+  if (g.fetching && !st.facts_fetched) return `Reading its credits now${title ? `, then Wikipedia's article on ${title}` : ""}.`;
+  if (g.fetching && title) return `Reading Wikipedia's article on ${title} now.`;
+  if (!st.facts_fetched) return `${has} Liner Notes couldn't read ${title ? "it or " : ""}the credits just now, and will try again when you open this page a little later.`.trim();
+  if (!title) return `Wikipedia has no English article on ${g.name} yet.`;
+  if (st.article_failed) return `${has} Reading it failed, so Liner Notes will try again later.`;
+  return `${has} Liner Notes will read it when you open this page a little later.`;
+}
+
+// Request in place of Send: the button while nothing is asked for (with requests on), then how the request
+// is going, kept up to date while it downloads. "Needs you" leads to the Requests page, where the file is
+// picked. Once the game is filed under this item, the page gives way to the game's own.
+function itemActions(g) {
+  const box = h("div", { class: "actions" });
+  const paint = (r) => {
+    const rs = requestState(r);
+    if (!rs) {
+      box.replaceChildren(
+        requestsOn ? h("button", { class: "btn primary", type: "button", onclick: () => findRelease({ system: g.system, title: g.name, qid: g.qid, devices: DEV.list }) },
+          svg(ICON.down), h("span", {}, r && r.state === "failed" ? "Request again" : "Request")) : null,
+        notInterested(g));
+      return;
+    }
+    box.replaceChildren(h(rs.cls === "need" ? "a" : "span", { class: `spill ${rs.cls}`, href: rs.cls === "need" ? "#/requests" : null, title: r.detail || null },
+      svg(rs.icon || ICON.down), rs.label));
+    if (r.state === "downloading" || r.state === "importing") {
+      watchRequests(async () => {
+        const rows = await api("/api/requests");
+        const now = rows.find((x) => x.qid === g.qid && x.state !== "cancelled") || null;
+        if (now && now.state === "done") return refreshInPlace();
+        paint(now);
+      }, () => box.isConnected);
+    }
+  };
+  paint(g.request);
+  return box;
+}
+
+// Not interested, from the page as from the cover's hover; here it can be taken back too.
+function notInterested(g) {
+  return busyButton({ class: "btn ghost", type: "button" }, g.not_interested ? "Suggest it again" : "Not interested", async () => {
+    await api("/api/not-interested", { qid: g.qid, on: !g.not_interested });
+    g.not_interested = !g.not_interested;
+    toast(g.not_interested ? `${g.name} won't be suggested again.` : `${g.name} can be suggested again.`);
+    refreshInPlace();
+  });
 }
 
 // -- requests ---------------------------------------------------------------------------------------
@@ -1757,7 +1892,7 @@ function welcomePictures(w) {
       h("h2", { class: "sec" }, "Pictures"),
       para("From libretro-thumbnails, the collection RetroArch uses, and only where your library has none of its own:"),
       h("div", { class: "picks" }, picks.map(({ label, box }) => h("label", { class: "pick" }, box, h("span", {}, label)))),
-      h("p", { class: "note" }, "Pictures your scraper saved always come first, and Liner Notes never writes into your library. What it fetches is kept in its data folder. These choices are for games in your library: the covers Discover shows for games you don't have come either way."),
+      h("p", { class: "note" }, "Pictures your scraper saved always come first, and Liner Notes never writes into your library. What it fetches is kept in its data folder. These choices are for games in your library: the covers Discover shows for games you don't have, and the pictures on their pages, come either way."),
     ],
     save: async () => {
       await api("/api/settings", { picture_kinds: picks.filter((p) => p.box.checked).map((p) => p.k) });
@@ -1852,7 +1987,7 @@ function readingPanel(s, r, save) {
     h("dt", {}, "Articles"), h("dd", {}, of(r.articles)),
     h("dt", {}, "Today"), h("dd", {}, `${Number(r.requests.today).toLocaleString()} of the day's ${Number(r.requests.ceiling).toLocaleString()} background requests to Wikimedia`),
     h("dt", {}, "Pictures"), h("dd", {}, fetched
-      ? `${plural(r.pictures.count, "picture")} for your games and ${plural(r.covers.count, "cover")} for games you don't have, ${fmtBytes(room)} in all`
+      ? `${plural(r.pictures.count, "picture")} for game pages and ${plural(r.covers.count, "cover")} for games you don't have, ${fmtBytes(room)} in all`
       : "None fetched yet"));
 
   const gather = h("button", { class: "btn primary", onclick: async () => {
@@ -1905,7 +2040,7 @@ function readingPanel(s, r, save) {
       h("div", { class: "choices" }, firstBoxes)] : null,
     h("h3", { class: "sub" }, "Pictures where your library has none"),
     h("div", { class: "row" }, kindBoxes),
-    h("p", { class: "note" }, "A picture comes when a page first shows it, and title screens and snaps also slowly in the background. They are kept in the data folder, never written into the library, whose own pictures always win. These choices are for your own games: Discover still shows covers for games you don't have."),
+    h("p", { class: "note" }, "A picture comes when a page first shows it, and title screens and snaps also slowly in the background. They are kept in the data folder, never written into the library, whose own pictures always win. These choices are for your own games: the covers Discover shows for games you don't have, and the pictures on their pages, come either way, and only when a page shows them."),
     h("div", { class: "row", style: "margin-top:12px" }, runSetupAgain(),
       h("span", { class: "note" }, "The first questions again (your contact, these systems, these pictures), with your answers so far.")),
     forget ? h("div", { class: "row", style: "margin-top:12px" }, forget,
@@ -2023,9 +2158,13 @@ function jobView(j) {
     : h("div", { class: "job" }, kids);
 }
 
+// The key the open page's reads carry: a game's key, or for a game you don't have, art.item_key's.
 const gameOnScreen = () => {
-  if (!location.hash.startsWith("#/game/")) return null;
-  try { return decodeURIComponent(location.hash.slice(7)); } catch (e) { return null; }
+  try {
+    if (location.hash.startsWith("#/game/")) return decodeURIComponent(location.hash.slice(7));
+    const m = /^#\/item\/([^/?]+)\/(Q\d+)$/.exec(location.hash);
+    return m ? `item:${decodeURIComponent(m[1])}/${m[2]}` : null;
+  } catch (e) { return null; }
 };
 
 // A quiet re-render that leaves the reader where they were on the page.
@@ -2123,7 +2262,7 @@ window.addEventListener("hashchange", () => { document.title = "Liner Notes"; re
 api("/api/settings").then((s) => {
   requestsOn = !!(s.requests && s.requests.on);
   $('.rail nav a[data-nav="requests"]').hidden = !requestsOn;
-  if (requestsOn && /^#\/(requests|system\/)/.test(location.hash)) render({ quiet: true });
+  if (requestsOn && /^#\/(requests|system\/|item\/)/.test(location.hash)) render({ quiet: true });
 }).catch(() => {});
 render();
 pollJobs();

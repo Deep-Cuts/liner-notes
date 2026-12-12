@@ -575,6 +575,8 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .spill.req { background: rgba(214,178,74,.18); color: #ecd58e; border: 1px solid rgba(214,178,74,.45); }
 .spill.need, .spill.failed { background: rgba(229,121,123,.18); color: #f4aeb0; border: 1px solid rgba(229,121,123,.5); }
 .spill.have { background: rgba(110,184,106,.18); color: #b4e3b0; border: 1px solid rgba(110,184,106,.5); }
+/* A request's state in a game page's title band, beside the buttons */
+.actions .spill { margin-top: 0; align-self: center; padding: 6px 12px; font-size: 13px; text-decoration: none; }
 .rq .pb { height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 7px; }
 .rq .pb i { display: block; height: 100%; background: var(--accent); }
 

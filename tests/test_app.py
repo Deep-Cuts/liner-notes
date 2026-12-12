@@ -965,6 +965,26 @@ const draw = async () => { await api("/api/game"); await new Promise((r) => setT
         self.assertIn("toLocaleTimeString", self.src[self.src.index("const fmtClock"):][:200])
         self.assertNotIn("refresh()", self.piece("async function pollJobs("))
 
+    def test_an_item_pages_reads_are_known_by_art_item_key(self):
+        i = self.src.index("const gameOnScreen = () => {")
+        piece = self.src[i:self.src.index("\n};\n", i) + 4]
+        out = subprocess.run(["node", "-e", "globalThis.location = { hash: '' };\n" + piece + """
+const seen = [];
+for (const hash of ["#/item/gb/Q301", "#/item/game%20gear/Q5", "#/game/lib%2Fgb%2FA%20(USA).gb", "#/missing", "#/item/gb/Q1?x"]) {
+  location.hash = hash;
+  seen.push(gameOnScreen());
+}
+console.log(JSON.stringify(seen));
+"""], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        from linernotes import art
+        self.assertEqual(json.loads(out.stdout), [art.item_key("gb", "Q301"), art.item_key("game gear", "Q5"),
+                                                  "lib/gb/A (USA).gb", None, None])
+        # Cards for games you don't have open their page, and keep Request on the hover.
+        want = self.piece("function wantCard(")
+        self.assertIn('h("a", { href: itemHref(g.system, g.qid) }', want)
+        self.assertIn("findRelease(", want)
+
 
 class ServerTest(unittest.TestCase):
     def setUp(self):
