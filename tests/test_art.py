@@ -629,6 +629,12 @@ class ArtTest(unittest.TestCase):
                          ["box", "snap"])
         self.assertEqual(self.svc.update_settings({"picture_kinds": []})["picture_kinds"], [])
 
+    def test_picture_kinds_is_kept_once_each_in_a_fixed_order(self):
+        self.assertEqual(art.check_kinds(["snap", "box", "snap", "title", "box"]), ["box", "title", "snap"])
+        self.assertEqual(art.check_kinds(["snap", "title"]), ["title", "snap"])
+        self.svc.update_settings({"picture_kinds": ["snap", "box", "snap"]})
+        self.assertEqual(self.svc.store.setting("picture_kinds"), ["box", "snap"])  # as stored, not only as read
+
     def test_picture_kinds_takes_only_a_list_of_kind_names(self):
         for bad in ("box", None, ["box", "logo"], [1], {"box": True}):
             with self.assertRaises(ValueError, msg=bad):
