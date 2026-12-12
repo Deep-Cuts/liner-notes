@@ -621,6 +621,78 @@ class ArtTest(unittest.TestCase):
             t.join()
         self.assertEqual(gate.get(lambda u: PNG, "https://raw.githubusercontent.com/3", timeout=0), PNG)
 
+    # -- which kinds (picture_kinds) ---------------------------------------------------------------------
+
+    def test_all_three_kinds_are_on_until_the_owner_says_otherwise(self):
+        self.assertEqual(self.svc.settings()["picture_kinds"], ["box", "title", "snap"])
+        self.assertEqual(self.svc.update_settings({"picture_kinds": ["snap", "box", "snap"]})["picture_kinds"],
+                         ["box", "snap"])
+        self.assertEqual(self.svc.update_settings({"picture_kinds": []})["picture_kinds"], [])
+
+    def test_picture_kinds_takes_only_a_list_of_kind_names(self):
+        for bad in ("box", None, ["box", "logo"], [1], {"box": True}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.svc.update_settings({"picture_kinds": bad})
+        self.assertEqual(self.svc.settings()["picture_kinds"], ["box", "title", "snap"])
+        self.svc.store.set_setting("picture_kinds", "garbled")  # a hand-edited database
+        self.assertEqual(art.kinds_on(self.svc.store), ["box", "title", "snap"])
+
+    def test_a_kind_switched_off_is_never_asked_for_on_view(self):
+        self.github.files.update({raw(GB, f"Named_{k}/Lantern Moth (USA).png"): PNG
+                                  for k in ("Boxarts", "Titles", "Snaps")})
+        key = self.key("Lantern Moth (USA).gb")
+        self.svc.update_settings({"picture_kinds": ["title"]})
+        self.assertIsNone(self.svc.picture(key, "snap"))
+        self.assertIsNone(self.svc.media(key, "cover"))  # no cover of its own, and no box fetched
+        self.assertEqual(self.github.urls, [])
+        self.assertEqual(self.svc.game(key)["fill"], ["title"])
+        cards = {c["key"]: c for c in self.svc.games(system="gb")["games"]}
+        self.assertFalse(cards[key]["fill"])
+        self.assertIsNotNone(self.svc.picture(key, "title"))
+        self.assertEqual(self.github.urls, [raw(GB, "Named_Titles/Lantern Moth (USA).png")])
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM art WHERE kind != 'title'"))  # no miss recorded
+
+    def test_library_art_still_shows_with_every_kind_off(self):
+        self.svc.update_settings({"picture_kinds": []})
+        comet = self.key("Comet Garden (World).gb")
+        self.assertEqual(self.svc.media(comet, "cover").read_bytes(), b"library cover")
+        self.assertEqual(self.svc.media(self.key("Orbit Relay (USA).gb"), "0").read_bytes(), b"library snap")
+        self.assertEqual(self.svc.game(comet)["fill"], [])
+        self.assertEqual(self.github.urls, [])
+
+    def test_a_picture_fetched_before_its_kind_was_switched_off_still_shows(self):
+        key = self.key("Lantern Moth (USA).gb")
+        self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.picture(key, "box"))
+        self.svc.update_settings({"picture_kinds": ["title", "snap"]})
+        self.assertEqual(self.svc.media(key, "cover").read_bytes(), PNG)
+        self.assertIn("box", self.svc.game(key)["fill"])
+        self.assertTrue({c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]["fill"])
+        self.assertEqual(len(self.github.urls), 1)
+
+    def test_the_background_fetches_only_the_kinds_switched_on(self):
+        clock = Clock()
+        gate = boxart.Gate(clock=clock, sleep=clock.sleep)
+        self.svc.update_settings({"picture_kinds": ["box", "snap"]})
+        fetch = FakeGitHub()
+        art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
+        folders = {urllib.parse.unquote(u).rsplit("/", 2)[-2] for u in fetch.urls}
+        self.assertEqual(folders, {"Named_Snaps"})  # box still waits for a view
+        self.svc.update_settings({"picture_kinds": ["box"]})
+        self.svc.store.run("DELETE FROM art")
+        self.assertEqual(art.order(self.svc.store), [])
+        before = len(fetch.urls)
+        report = art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate, kinds=("title", "snap"))
+        self.assertEqual((report["games"], len(fetch.urls)), (0, before))
+
+    def test_the_schedule_starts_no_fill_with_title_and_snap_off(self):
+        self.svc.store.set_setting("setup_done", True)
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        self.svc.update_settings({"picture_kinds": ["box"]})
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time() - app.ART_EVERY - 1}
+        self.svc._tick()
+        self.assertEqual(self.svc.jobs.list(), [])
+
     # -- background fill and pacing ---------------------------------------------------------------------
 
     def test_background_fills_titles_and_snaps_best_known_first(self):

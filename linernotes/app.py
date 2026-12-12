@@ -80,6 +80,7 @@ class Service:
             "auto_history": bool(self.store.setting("auto_history", True)),
             "show_japan": bool(self.store.setting("show_japan", False)),
             "first_systems": history.first_systems(self.store),
+            "picture_kinds": art.kinds_on(self.store),
             "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
             "suggest_systems": self.suggest_systems(),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
@@ -120,6 +121,8 @@ class Service:
                     isinstance(s, str) and systems.get(s) for s in chosen):
                 raise ValueError("first_systems takes a list of system ids.")
             self.store.set_setting("first_systems", list(dict.fromkeys(chosen)))
+        if "picture_kinds" in body:  # which pictures art.py may fetch: "box", "title", "snap"
+            self.store.set_setting("picture_kinds", art.check_kinds(body["picture_kinds"]))
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
         return self.settings()
@@ -229,11 +232,12 @@ class Service:
 
     def _cards(self, rows: list[dict]) -> list[dict]:
         out = []
+        box_on = "box" in art.kinds_on(self.store)
         for r in rows:
             out.append({
                 "key": r["key"], "name": r["name"], "system": r["system"],
                 "system_name": systems.display(r["system"]), "year": r.get("year"),
-                "cover": bool(r.get("cover")), "fill": art.card_box(r),
+                "cover": bool(r.get("cover")), "fill": art.card_box(r, box_on),
                 "art": _art(r.get("cover"), *([r["art_file"]] if r.get("art_file") and not r.get("cover") else [])),
                 "notes": bool(r.get("article_title")),
                 "words": r.get("words") or 0,

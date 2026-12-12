@@ -37,6 +37,12 @@ What a try found is remembered in the ``art`` table:
 
 A 429 from GitHub stops every fetch to that host until the gate opens again
 (boxart.Gate); that is not remembered as anything.
+
+Which kinds are fetched at all is the setting ``picture_kinds``, a list of
+kind names (all three unless the owner says otherwise). A kind switched off
+is never asked for, on view or in the background; the library's own
+pictures show as ever, and pictures of that kind fetched earlier stay and
+still show until they are forgotten.
 """
 
 from __future__ import annotations
@@ -58,6 +64,21 @@ FLOOR = 0.5  # and between the requests within one picture (other names, symlink
 DAY = 86400
 _UNSAFE = re.compile(r'[&*/:`<>?\\|"]')
 FAILURES = 3  # the background stops after this many passing failures in a row (GitHub down, no network)
+
+
+def kinds_on(store) -> list[str]:
+    """The kinds of picture the owner wants fetched (the setting ``picture_kinds``), in KINDS order."""
+    chosen = store.setting("picture_kinds")
+    if not isinstance(chosen, list):
+        return list(KINDS)
+    return [k for k in KINDS if k in chosen]
+
+
+def check_kinds(value) -> list[str]:
+    """A ``picture_kinds`` value as the page sends it, checked: a list of kind names, maybe empty."""
+    if not isinstance(value, list) or not all(isinstance(k, str) and k in KINDS for k in value):
+        raise ValueError(f"picture_kinds takes a list of: {', '.join(KINDS)}.")
+    return [k for k in KINDS if k in value]
 
 
 def libretro_name(text: str) -> str:
@@ -108,11 +129,13 @@ def settled(row: dict | None, via: str, now: float | None = None) -> bool:
     return not via or via == row["via"]
 
 
-def fetchable(game: dict, kind: str, row: dict | None, via: str, now: float | None = None) -> bool:
-    """Worth showing a slot for: the library has none, libretro may, and it isn't a known miss."""
+def fetchable(game: dict, kind: str, row: dict | None, via: str, now: float | None = None,
+              on: bool = True) -> bool:
+    """Worth showing a slot for: the library has none, and either it was fetched already or it may be
+    (the kind is switched on, libretro may have it, and it isn't a known miss)."""
     if not lacks(game, kind) or game["system"] not in boxart.REPOS:
         return False
-    return bool(row and row["file"]) or not settled(row, via, now)
+    return bool(row and row["file"]) or (on and not settled(row, via, now))
 
 
 def rows(store, key: str) -> dict[str, dict]:
@@ -130,7 +153,8 @@ def view(store, game: dict) -> dict:
     have = rows(store, game["key"])
     via = via_name(store, game)
     now = time.time()
-    return {"fill": [k for k in KINDS if fetchable(game, k, have.get(k), via, now)],
+    on = kinds_on(store)
+    return {"fill": [k for k in KINDS if fetchable(game, k, have.get(k), via, now, k in on)],
             "fetched": [k for k in KINDS if have.get(k) and have[k]["file"] and lacks(game, k)]}
 
 
@@ -165,8 +189,8 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
         deadline: float | None = None) -> tuple[Path | None, bool]:
     """The fetched picture of this kind for a library game, and whether it was downloaded just now.
 
-    None when the library has its own, libretro has none, or a try is
-    still remembered. A failure is remembered, then raised. Raises
+    None when the library has its own, libretro has none, a try is still
+    remembered, or the kind is switched off (``picture_kinds``). A failure is remembered, then raised. Raises
     ``boxart.NotNow`` (a 429 pause, no slot or lock free within `timeout`,
     past `deadline` on the gate's clock), which is not remembered, and
     ``boxart.Unwritable``. `pace` spaces pictures (the wait comes before any
@@ -181,6 +205,8 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
     row, via, here, done = _known(store, root, game, kind)
     if done:
         return here, False
+    if kind not in kinds_on(store):
+        return None, False  # never asked for; one fetched before it was switched off still shows
     gate.pace(pace)
     with boxart.lock(f"art:{key}:{kind}", gate.left(timeout, deadline)):
         row, via, here, done = _known(store, root, game, kind)  # another view may have just fetched it
@@ -246,13 +272,23 @@ def _failed(store, key: str, kind: str, via: str, e: Exception, row: dict | None
               "VALUES(?,?,NULL,?,?,?,?,?)", (key, kind, via, now, now + wait, tries, str(e)[:300] or type(e).__name__))
 
 
-def order(store, kinds=BACKGROUND) -> list[dict]:
+def background(store, kinds=None) -> list[str]:
+    """The kinds the background fetches: title screens and snaps (or `kinds`), less those switched off."""
+    on = kinds_on(store)
+    return [k for k in (BACKGROUND if kinds is None else kinds) if k in on]
+
+
+def order(store, kinds=None) -> list[dict]:
     """Library games that still want a title screen or snap, best known first.
 
+    Only kinds switched on count (``background``): with none, nothing does.
     The ranking is the history sync's (``history.reading_order``): fame
     within each system, the headliners of every system before the rest.
     Games it doesn't rank (no match yet) come after, system by system.
     """
+    kinds = background(store, kinds)
+    if not kinds:
+        return []
     games = store.all("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, g.sort_name, m.qid
                          FROM games g LEFT JOIN matches m ON m.key = g.key
                          WHERE g.hidden = 0 AND g.screenshots IN ('', '[]')""")
@@ -278,14 +314,17 @@ def order(store, kinds=BACKGROUND) -> list[dict]:
 
 
 def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, progress=None,
-         pace: float = PACE, kinds=BACKGROUND) -> dict:
+         pace: float = PACE, kinds=None) -> dict:
     """Fetch title screens and snaps for games without screenshots, one picture every `pace` s.
+
+    Only the kinds switched on in ``picture_kinds`` (``background``).
 
     Stops at once when GitHub answers 429 (the gate stays closed for a
     while) or the data folder won't take a picture (``report["error"]``
     says why), and after FAILURES passing failures in a row (the gate logs
     the first). A failure that won't pass is logged and remembered, and the
     fill goes on. "fetched" counts pictures downloaded, not those already here."""
+    kinds = background(store, kinds)
     todo = order(store, kinds)
     report = {"games": len(todo), "fetched": 0, "missing": 0, "failed": 0, "stopped": "", "error": ""}
     failures = 0
@@ -322,10 +361,11 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
     return report
 
 
-def card_box(r: dict) -> bool:
+def card_box(r: dict, on: bool = True) -> bool:
     """Whether a card should ask for a fetched box. The row carries art_file, art_retry, art_via
-    and art_now_via (see Service.CARD_SQL)."""
+    and art_now_via (see Service.CARD_SQL); `on` is whether box art is switched on."""
     row = None
     if r.get("art_retry") is not None:
         row = {"file": r.get("art_file"), "retry_at": r["art_retry"], "via": r.get("art_via") or ""}
-    return fetchable({"system": r["system"], "cover": r.get("cover")}, "box", row, r.get("art_now_via") or "")
+    return fetchable({"system": r["system"], "cover": r.get("cover")}, "box", row, r.get("art_now_via") or "",
+                     on=on)
