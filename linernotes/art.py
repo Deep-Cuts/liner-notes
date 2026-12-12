@@ -30,8 +30,8 @@ What a try found is remembered in the ``art`` table:
 
 - a picture libretro doesn't have: 30 days, or until the item's name
   changes (a new match, a new list);
-- a failure that passes (no network, a timeout, a 5xx, a file cut short):
-  ten minutes;
+- a failure that passes (no network, a timeout, a 5xx, a file cut short, a
+  data folder that wouldn't take the picture): ten minutes;
 - a failure that won't (over 8 MB, a damaged file, a refusal): a day, then a
   week, then a month.
 
@@ -157,7 +157,8 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
     None when the library has its own, libretro has none, or a try is
     still remembered. A failure is remembered, then raised. Raises
     ``boxart.NotNow`` (a 429 pause, no free slot within `timeout`), which is
-    not remembered. `pace` spaces pictures, `floor` the requests within one.
+    not remembered, and ``boxart.Unwritable``. `pace` spaces pictures,
+    `floor` the requests within one.
     """
     if kind not in KINDS or not lacks(game, kind) or game["system"] not in boxart.REPOS:
         return None, False
@@ -199,7 +200,11 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
                         continue
                     if not boxart.is_png(data):
                         continue
-                    boxart.save(path, data)
+                    try:
+                        boxart.save(path, data)
+                    except boxart.Unwritable as e:
+                        _failed(store, key, kind, via, e, row, soon=True)  # not every view downloads it again
+                        raise
                     downloaded = True
             _remember(store, key, kind, rel, via)
             return path, downloaded
@@ -261,11 +266,12 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
     """Fetch title screens and snaps for games without screenshots, one picture every `pace` s.
 
     Stops at once when GitHub answers 429 (the gate stays closed for a
-    while), and after FAILURES passing failures in a row (the gate logs the
-    first). A failure that won't pass is logged and remembered, and the
+    while) or the data folder won't take a picture (``report["error"]``
+    says why), and after FAILURES passing failures in a row (the gate logs
+    the first). A failure that won't pass is logged and remembered, and the
     fill goes on. "fetched" counts pictures downloaded, not those already here."""
     todo = order(store, kinds)
-    report = {"games": len(todo), "fetched": 0, "missing": 0, "failed": 0, "stopped": ""}
+    report = {"games": len(todo), "fetched": 0, "missing": 0, "failed": 0, "stopped": "", "error": ""}
     failures = 0
     for n, g in enumerate(todo, 1):
         if stop is not None and stop.is_set():
@@ -278,6 +284,9 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
                 got, new = get(store, root, g, kind, fetch, gate, pace, FLOOR)
             except boxart.NotNow:
                 report["stopped"] = "rate limited"
+                return report
+            except boxart.Unwritable as e:
+                report.update(stopped="cannot save", error=str(e))
                 return report
             except Exception as e:
                 report["failed"] += 1

@@ -1,3 +1,5 @@
+import http.client
+import shutil
 import tempfile
 import threading
 import time
@@ -343,9 +345,48 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(boxart._locks, {})
         target = Path(self.tmp.name) / "taken.png"
         (target / "inside").mkdir(parents=True)  # a folder where the picture should go
-        with self.assertRaises(OSError):
+        with self.assertRaises(boxart.Unwritable):
             boxart.save(target, PNG)
         self.assertEqual([p.name for p in target.parent.iterdir() if p.name.endswith(".part")], [])
+
+    def test_a_data_folder_that_takes_no_pictures_is_said_once(self):
+        said = lambda: sum("Could not save" in e["message"] for e in self.svc.store.events(50))
+        folder = self.svc.config.data / "art"
+        folder.write_bytes(b"")  # a file where the folder should be
+        for rom in ("Lantern Moth (USA).gb", "Hollow Family (Japan).gb"):
+            self.github.files[raw(GB, f"Named_Titles/{rom[:-3]}.png")] = PNG
+            self.assertIsNone(self.svc.picture(self.key(rom), "title"))
+        self.assertIsNone(self.svc.picture(self.key("Lantern Moth (USA).gb"), "title"))
+        self.assertEqual((len(self.github.urls), said()), (2, 1))  # not fetched on every view; said once
+        row = self.svc.store.one("SELECT * FROM art WHERE key=? AND kind='title'",
+                                 (self.key("Lantern Moth (USA).gb"),))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), boxart.RETRY_SOON, delta=60)
+        self.github.files[raw(GB, "Named_Boxarts/Tin Knight Returns (USA).png")] = PNG
+        (self.svc.config.data / "boxart").write_bytes(b"")
+        self.assertIsNone(self.svc.boxart_image("gb", "Q2"))
+        self.assertEqual(said(), 1)
+        self.svc.store.run("UPDATE art SET retry_at = 0")
+        report = art.fill(self.svc.store, folder, self.github, boxart.Gate(sleep=lambda s: None))
+        self.assertEqual(report["stopped"], "cannot save")
+        # Once a picture saves, the next refusal is news again.
+        folder.unlink()
+        self.svc.store.run("UPDATE art SET retry_at = 0")
+        self.assertIsNotNone(self.svc.picture(self.key("Lantern Moth (USA).gb"), "title"))
+        shutil.rmtree(folder)
+        folder.write_bytes(b"")
+        self.assertIsNone(self.svc.picture(self.key("Hollow Family (Japan).gb"), "title"))
+        self.assertEqual(said(), 2)
+
+    def test_a_save_cut_short_leaves_no_picture(self):
+        target = self.svc.config.data / "art" / "gb" / "snap" / "x.png"
+
+        def half(path, data):
+            with open(path, "wb") as f:
+                f.write(data[:len(data) // 2])
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(Path, "write_bytes", half), self.assertRaises(boxart.Unwritable):
+            boxart.save(target, PNG)
+        self.assertEqual(list(target.parent.iterdir()), [])
 
     # -- the gate -----------------------------------------------------------------------------------------
 
@@ -552,6 +593,18 @@ class ArtTest(unittest.TestCase):
         jobs = self.svc.jobs.list()
         self.assertEqual([j["lane"] for j in jobs], ["art"])
         self.wait(self.svc.jobs.get(jobs[0]["id"]))
+
+
+class GateTest(unittest.TestCase):
+    def test_only_the_network_is_passing_trouble(self):
+        def answer(code):
+            return urllib.error.HTTPError("u", code, "x", {}, None)
+        passing = [answer(500), answer(503), answer(408), urllib.error.URLError("no route"), TimeoutError(),
+                   ConnectionResetError(), http.client.IncompleteRead(b""), boxart.Incomplete("cut short")]
+        lasting = [answer(404), answer(403), PermissionError(13, "denied"), OSError(28, "no space"),
+                   ValueError("too large"), boxart.Unwritable("full")]
+        self.assertEqual([boxart.transient(e) for e in passing], [True] * len(passing))
+        self.assertEqual([boxart.transient(e) for e in lasting], [False] * len(lasting))
 
 
 if __name__ == "__main__":

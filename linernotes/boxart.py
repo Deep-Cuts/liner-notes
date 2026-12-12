@@ -141,15 +141,20 @@ class Busy(NotNow):
     """Both slots stayed taken for longer than a page view may wait."""
 
 
-class Incomplete(OSError):
+class Incomplete(ConnectionError):
     """The connection closed before the whole file came."""
 
 
+class Unwritable(Exception):
+    """The data folder would not take a picture (no room, no permission). Not the network's fault."""
+
+
 def transient(e: BaseException) -> bool:
-    """A failure that says nothing about the picture: the network, a timeout, GitHub having a bad minute."""
+    """A failure that says nothing about the picture: the network, a timeout, GitHub having a bad minute.
+    A file system error is not one: that is ours, and saying so matters."""
     if isinstance(e, urllib.error.HTTPError):
         return e.code >= 500 or e.code == 408
-    return isinstance(e, (OSError, http.client.HTTPException))
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
 
 
 class Gate:
@@ -431,14 +436,19 @@ def lock(name: str):
 
 
 def save(path: Path, data: bytes) -> None:
-    """Write a picture whole or not at all."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Write a picture whole or not at all. ``Unwritable`` when the folder won't take it."""
     tmp = path.with_suffix(f".{threading.get_ident()}.part")
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_bytes(data)
         tmp.replace(path)
+    except OSError as e:
+        raise Unwritable(f"{path.parent}: {e.strerror or e}") from e
     finally:
-        tmp.unlink(missing_ok=True)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _fresh(marker: Path, seconds: float) -> bool:
@@ -448,14 +458,23 @@ def _fresh(marker: Path, seconds: float) -> bool:
         return False
 
 
+def _mark(marker: Path) -> None:
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    except OSError:
+        pass  # a folder that takes nothing; save() says so
+
+
 def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
           gate: Gate | None = None, timeout: float | None = None) -> Path | None:
     """The cover for a catalogue game, fetched once and kept in `cache_dir`.
 
     A cover GitHub lacks or refuses is remembered for 30 days (a ``.miss``
     file), one that failed for a passing reason (the network, a timeout, a 5xx, a file
-    cut short) for ten minutes (``.err``). Raises ``NotNow`` (a 429 pause,
-    no free slot within `timeout`), which is not remembered."""
+    cut short, a folder that wouldn't take it) for ten minutes (``.err``). Raises
+    ``NotNow`` (a 429 pause, no free slot within `timeout`), which is not
+    remembered, and ``Unwritable``."""
     row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
     if not row or systems.get(system_id) is None:
         return None
@@ -474,14 +493,16 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
             raise
         except Exception as e:
             # Passing trouble is tried again soon; a cover over 8 MB or a refusal is as good as none.
-            path.parent.mkdir(parents=True, exist_ok=True)
-            (err if transient(e) else miss).touch()
+            _mark(err if transient(e) else miss)
             raise
-        path.parent.mkdir(parents=True, exist_ok=True)
         if not is_png(data):
-            miss.touch()  # none, or not a whole picture: remembered, so every view doesn't ask again
+            _mark(miss)  # none, or not a whole picture: remembered, so every view doesn't ask again
             return None
-        save(path, data)
+        try:
+            save(path, data)
+        except Unwritable:
+            _mark(err)
+            raise
         miss.unlink(missing_ok=True)
         err.unlink(missing_ok=True)
     return path

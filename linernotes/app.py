@@ -49,6 +49,7 @@ class Service:
         self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
                                   on_change=lambda state: self.store.set_setting("github_gate", state))
         self.github.restore(self.store.setting("github_gate", {}))  # a 429's pause outlives a restart
+        self._save_failing = False  # the data folder refused a picture; said once until one saves
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
@@ -1374,26 +1375,42 @@ class Service:
         if not g:
             return None
         try:
-            return art.image(self.store, self.config.data / "art", g, kind, self._view_fetch(), self.github,
-                             timeout=boxart.SLOT_WAIT)
+            path, new = art.get(self.store, self.config.data / "art", g, kind, self._view_fetch(), self.github,
+                                timeout=boxart.SLOT_WAIT)
         except boxart.NotNow:
             return None  # a 429 is logged once, when the gate closes; a busy slot is not news
+        except boxart.Unwritable as e:
+            self._cannot_save(e)
+            return None
         except Exception as e:
             if not boxart.transient(e):  # passing trouble is logged once per outage, by the gate
                 self.store.log("pictures", f"Could not fetch the {kind} picture for {key}: {e}")
             return None
+        if new:
+            self._save_failing = False
+        return path
 
     def _view_fetch(self):
         """The picture fetcher for a page view: the real one waits ten seconds, not thirty."""
         f = self.boxart_bytes
         return functools.partial(f, timeout=boxart.VIEW_TIMEOUT) if f is boxart.fetch_bytes else f
 
+    def _cannot_save(self, e: Exception) -> None:
+        if not self._save_failing:
+            self._save_failing = True
+            self.store.log("pictures", f"Could not save a picture in the data folder ({e}). "
+                           "Said once until one saves.")
+
     def fill_pictures(self):
         """Title screens and snaps for games without screenshots, in the background (art.fill)."""
         def work(job):
             report = art.fill(self.store, self.config.data / "art", self.boxart_bytes, self.github,
                               stop=job.stop, progress=lambda m: setattr(job, "progress", m))
-            if report["fetched"] or report["stopped"]:
+            if report["stopped"] == "cannot save":
+                self._cannot_save(report["error"])
+            elif report["fetched"]:
+                self._save_failing = False
+            if report["fetched"] or report["stopped"] not in ("", "cannot save"):
                 self.store.log("pictures", f"Pictures from libretro-thumbnails: {report['fetched']} fetched, "
                                f"{report['missing']} not there, {report['failed']} failed" +
                                (f", stopped ({report['stopped']})" if report["stopped"] else ""))
@@ -1434,6 +1451,9 @@ class Service:
             return boxart.image(self.store, self.config.data / "boxart", sid, qid, self._view_fetch(),
                                 self.github, timeout=boxart.SLOT_WAIT)
         except boxart.NotNow:
+            return None
+        except boxart.Unwritable as e:
+            self._cannot_save(e)
             return None
         except Exception as e:
             if not boxart.transient(e):
