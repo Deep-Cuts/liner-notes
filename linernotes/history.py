@@ -220,7 +220,7 @@ def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progr
 
 # -- 4. articles --------------------------------------------------------------
 
-def reading_order(store, now: float | None = None) -> list[dict]:
+def reading_order(store, now: float | None = None, articles: bool = True) -> list[dict]:
     """Every article the library wants, in the order to read them.
 
     Fame is how many Wikipedias write about a game (``catalog.links``),
@@ -235,8 +235,11 @@ def reading_order(store, now: float | None = None) -> list[dict]:
     still wait behind a big system's famous ones.
 
     A game counts once per Wikidata item and system, so a hundred arcade
-    sets of one game weigh as one game. Each row is ``{title, system, band,
-    share}``; a title can appear for more than one system.
+    sets of one game weigh as one game. Each row is ``{title, qid, system,
+    band, share}``; a title can appear for more than one system.
+
+    With ``articles=False`` it ranks every matched game, with an article or
+    not (title None), for work that isn't reading Wikipedia: pictures.
     """
     now = time.time() if now is None else now
     rows = store.all("""
@@ -248,15 +251,15 @@ def reading_order(store, now: float | None = None) -> list[dict]:
             WHERE m.qid IS NOT NULL
             GROUP BY g.system, m.qid),
         first_read AS (SELECT system, MIN(added_at) AS at FROM games GROUP BY system)
-        SELECT o.system, i.enwiki AS title, o.added, o.on_device, o.opened, f.at AS first_read,
+        SELECT o.system, o.qid, i.enwiki AS title, o.added, o.on_device, o.opened, f.at AS first_read,
                COALESCE(c.links, -1) AS links,
                ROW_NUMBER() OVER (PARTITION BY o.system
-                                  ORDER BY COALESCE(c.links, -1) DESC, i.enwiki) AS rn,
+                                  ORDER BY COALESCE(c.links, -1) DESC, i.enwiki, o.qid) AS rn,
                COUNT(*) OVER (PARTITION BY o.system) AS n
-        FROM owned o JOIN items i ON i.qid = o.qid
+        FROM owned o LEFT JOIN items i ON i.qid = o.qid
         JOIN first_read f ON f.system = o.system
         LEFT JOIN catalog c ON c.system = o.system AND c.qid = o.qid
-        WHERE i.enwiki IS NOT NULL""", (now - OPENED_DAYS * DAY,))
+        WHERE i.enwiki IS NOT NULL OR ? = 0""", (now - OPENED_DAYS * DAY, int(articles)))
     chosen = set(first_systems(store))
     place = {s: n for n, s in enumerate(system_order(store, list({r["system"] for r in rows})))}
     out = []
@@ -269,7 +272,7 @@ def reading_order(store, now: float | None = None) -> list[dict]:
         # 0 and all would tie for the top.
         band = (0 if famous or r["on_device"] or new or r["opened"] else 1) \
             + (0 if r["system"] in chosen else 2)
-        out.append({"title": r["title"], "system": r["system"], "band": band,
+        out.append({"title": r["title"], "qid": r["qid"], "system": r["system"], "band": band,
                     "share": (r["rn"] - 1) / r["n"], "rn": r["rn"]})
     out.sort(key=lambda r: (r["band"], r["share"], place[r["system"]], r["rn"]))
     return out
