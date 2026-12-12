@@ -36,7 +36,7 @@ FACTS_DAYS = 90
 ARTICLE_CHECK_DAYS = 30
 DAY = 86400
 RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures
-HEADLINER_SHARE = 0.15  # the best-known part of each system, read before the rest
+HEADLINERS_PER_100 = 15  # the best-known part of each system, read before the rest
 NEW_DAYS = 7  # games added this recently are read early too
 
 
@@ -219,56 +219,63 @@ def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progr
 
 # -- 4. articles --------------------------------------------------------------
 
-def wanted_titles(store, now: float | None = None) -> list[str]:
-    """Every article the library wants, best known first.
+def reading_order(store, now: float | None = None) -> list[dict]:
+    """Every article the library wants, in the order to read them.
 
     Fame is how many Wikipedias write about a game (``catalog.links``),
     ranked within its own system: a global ranking would leave the ZX
     Spectrum, with few famous games but thousands of files, for last.
-    Headliners come first: the top 15% of each system, games on a handheld
-    and games added this week. Then everything else. Within each band the
-    systems take turns, one article each, so NES or arcade can't crowd the
-    rest out. Systems in ``first_systems`` go before all others.
+    Headliners come first: the best-known 15% of each system, games on a
+    handheld and games added since the system was first read. Then
+    everything else. Systems in ``first_systems`` go before all others.
+
+    Within each band the systems keep pace by share of their own list, not
+    by turns: when a handheld holds a whole small system, its obscure games
+    still wait behind a big system's famous ones. Games opened in the last
+    30 days should count as headliners too, once page opens are recorded.
 
     A game counts once per Wikidata item and system, so a hundred arcade
-    sets of one game ask for one article, and a title wanted twice keeps
-    its earlier place.
+    sets of one game weigh as one game. Each row is ``{title, system, band,
+    share}``; a title can appear for more than one system.
     """
-    now = now or time.time()
+    now = time.time() if now is None else now
     rows = store.all("""
         WITH owned AS (
             SELECT g.system, m.qid, MAX(g.added_at) AS added,
                    MAX(EXISTS(SELECT 1 FROM device_files d WHERE d.game_key = g.key)) AS on_device
             FROM matches m JOIN games g ON g.key = m.key
             WHERE m.qid IS NOT NULL
-            GROUP BY g.system, m.qid)
-        SELECT o.system, i.enwiki, o.added, o.on_device, COALESCE(c.links, -1) AS links,
-               PERCENT_RANK() OVER (PARTITION BY o.system
-                                    ORDER BY COALESCE(c.links, -1) DESC) AS pct
+            GROUP BY g.system, m.qid),
+        first_read AS (SELECT system, MIN(added_at) AS at FROM games GROUP BY system)
+        SELECT o.system, i.enwiki AS title, o.added, o.on_device, f.at AS first_read,
+               COALESCE(c.links, -1) AS links,
+               ROW_NUMBER() OVER (PARTITION BY o.system
+                                  ORDER BY COALESCE(c.links, -1) DESC, i.enwiki) AS rn,
+               COUNT(*) OVER (PARTITION BY o.system) AS n
         FROM owned o JOIN items i ON i.qid = o.qid
+        JOIN first_read f ON f.system = o.system
         LEFT JOIN catalog c ON c.system = o.system AND c.qid = o.qid
-        WHERE i.enwiki IS NOT NULL
-        ORDER BY o.system, pct, i.enwiki""")
+        WHERE i.enwiki IS NOT NULL""")
     chosen = set(first_systems(store))
-    order = system_order(store, list({r["system"] for r in rows}))
-    bands: dict[int, dict[str, list[str]]] = {}
+    place = {s: n for n, s in enumerate(system_order(store, list({r["system"] for r in rows})))}
+    out = []
     for r in rows:
-        # Fame only makes a headliner when the catalogue knows it: before the
-        # sitelinks are read every game has 0 and would tie for the top.
-        headliner = ((r["links"] > 0 and r["pct"] < HEADLINER_SHARE) or r["on_device"]
-                     or r["added"] > now - NEW_DAYS * DAY)
-        band = (0 if headliner else 1) + (0 if r["system"] in chosen else 2)
-        bands.setdefault(band, {}).setdefault(r["system"], []).append(r["enwiki"])
-    out: list[str] = []
-    seen: set[str] = set()
-    for band in sorted(bands):
-        queues = [bands[band][s] for s in order if s in bands[band]]
-        for turn in range(max(map(len, queues))):
-            for q in queues:
-                if turn < len(q) and q[turn] not in seen:
-                    seen.add(q[turn])
-                    out.append(q[turn])
+        famous = r["links"] > 0 and r["rn"] <= max(1, (r["n"] * HEADLINERS_PER_100 + 99) // 100)
+        # The first read dates games by their files, so a library copied in
+        # this week would be all "new". Only games that came later count.
+        new = r["added"] > now - NEW_DAYS * DAY and r["added"] > r["first_read"] + DAY
+        # Fame needs links > 0: before the sitelinks are read every game has
+        # 0 and all would tie for the top.
+        band = (0 if famous or r["on_device"] or new else 1) + (0 if r["system"] in chosen else 2)
+        out.append({"title": r["title"], "system": r["system"], "band": band,
+                    "share": (r["rn"] - 1) / r["n"], "rn": r["rn"]})
+    out.sort(key=lambda r: (r["band"], r["share"], place[r["system"]], r["rn"]))
     return out
+
+
+def wanted_titles(store, now: float | None = None) -> list[str]:
+    """The titles of ``reading_order``, each at its earliest place."""
+    return list(dict.fromkeys(r["title"] for r in reading_order(store, now)))
 
 
 def save_article(store, requested: str, doc: dict) -> None:

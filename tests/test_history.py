@@ -12,6 +12,7 @@ class ReadingOrderTest(unittest.TestCase):
 
     def setUp(self):
         self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
         self.n = 0
 
     def game(self, system, qid, links, title=None, added=OLD, on_device=False,
@@ -41,37 +42,79 @@ class ReadingOrderTest(unittest.TestCase):
     def order(self):
         return history.wanted_titles(self.store, now=NOW)
 
+    def headliners(self, system):
+        # Bands 0 and 2 are the headliners of chosen and other systems.
+        return {r["title"] for r in history.reading_order(self.store, now=NOW)
+                if r["system"] == system and r["band"] in (0, 2)}
+
     def test_headliners_of_every_system_come_before_the_rest(self):
         nes = self.system("nes", 20)  # top 15%: three games
-        gb = self.system("gb", 7)     # top 15%: one game
+        gb = self.system("gb", 6)     # top 15%: one game
         order = self.order()
-        self.assertEqual(len(order), 27)
-        headliners = set(nes[:3] + gb[:1])
-        self.assertEqual(set(order[:4]), headliners)
+        self.assertEqual(len(order), 26)
         self.assertEqual(order[:4], [nes[0], gb[0], nes[1], nes[2]])
 
-    def test_systems_take_turns(self):
+    def test_systems_keep_pace_with_each_other(self):
         nes = self.system("nes", 20)
-        gb = self.system("gb", 7)
+        gb = self.system("gb", 6)
         rest = self.order()[4:]
-        # One each, the bigger library first, until the smaller one runs out.
-        self.assertEqual(rest[:4], [nes[3], gb[1], nes[4], gb[2]])
-        self.assertEqual(rest[10:12], [nes[8], gb[6]])
-        self.assertEqual(rest[12:], nes[9:])
+        self.assertEqual([t for t in rest if t in nes], nes[3:])
+        self.assertEqual([t for t in rest if t in gb], gb[1:])
+        # Each system moves through its own list at the same pace, so the
+        # smaller one is neither done at once nor left for last.
+        self.assertEqual(rest[:3], [nes[3], gb[1], nes[4]])
+        self.assertLess(rest.index(gb[-1]), rest.index(nes[-3]))
+        self.assertGreater(rest.index(gb[-1]), rest.index(nes[-4]))
+
+    def test_ties_do_not_swell_the_headliners(self):
+        famous = [self.game("nes", f"Qf{i}", links=10 + i) for i in range(25)]
+        for i in range(75):
+            self.game("nes", f"Qtwo{i:02}", links=2)
+        for i in range(100):
+            self.game("nes", f"Qone{i:03}", links=1)
+        self.assertEqual(len(self.headliners("nes")), 30)  # 15% of 200
+        self.assertTrue(set(famous) <= self.headliners("nes"))
 
     def test_first_systems_go_before_all_others(self):
         nes = self.system("nes", 20)
-        gb = self.system("gb", 7)
+        gb = self.system("gb", 6)
         self.store.set_setting("first_systems", ["gb"])
-        self.assertEqual(self.order()[:7], gb)
-        self.assertEqual(self.order()[7:10], nes[:3])
+        self.assertEqual(self.order()[:6], gb)
+        self.assertEqual(self.order()[6:9], nes[:3])
 
-    def test_a_game_on_a_handheld_or_added_this_week_is_a_headliner(self):
+    def test_a_game_on_a_handheld_or_added_since_is_a_headliner(self):
         nes = self.system("nes", 20)
         carried = self.game("nes", "Qcarried", links=1, on_device=True)
         new = self.game("nes", "Qnew", links=1, added=NOW - history.DAY)
         # 22 games now, so the top 15% by fame is four of them.
-        self.assertEqual(self.order()[:6], nes[:4] + [carried, new])
+        self.assertEqual(self.headliners("nes"), set(nes[:4] + [carried, new]))
+
+    def test_a_library_copied_in_this_week_still_reads_famous_games_first(self):
+        # The first read dates games by their files, and a fresh copy's
+        # files are all from this week.
+        week = NOW - 3600
+        nes = [self.game("nes", f"Qn{i:02}", links=100 - i, added=week) for i in range(40)]
+        gb = [self.game("gb", f"Qg{i}", links=100 - i, added=week) for i in range(4)]
+        self.assertEqual(self.headliners("nes"), set(nes[:6]))
+        self.assertEqual(set(self.order()[:7]), set(nes[:6] + gb[:1]))
+
+    def test_a_system_folder_copied_in_this_week_is_not_all_new(self):
+        old = self.system("nes", 20)
+        week = NOW - 3 * history.DAY
+        fresh = [self.game("gb", f"Qg{i:02}", links=100 - i, added=week) for i in range(40)]
+        self.assertEqual(self.headliners("gb"), set(fresh[:6]))
+        order = self.order()
+        self.assertLess(order.index(old[3]), order.index(fresh[-1]))
+        # A game that arrives after the folder was first read is new.
+        later = self.game("gb", "Qlater", links=1, added=NOW - 3600)
+        self.assertIn(later, self.headliners("gb"))
+
+    def test_a_handheld_holding_a_whole_system_does_not_jump_the_queue(self):
+        nes = self.system("nes", 40)
+        gb = [self.game("gb", f"Qg{i}", links=100 - i, on_device=True) for i in range(4)]
+        self.assertEqual(self.headliners("gb"), set(gb))
+        order = self.order()
+        self.assertLess(order.index(nes[5]), order.index(gb[-1]))
 
     def test_arcade_sets_of_one_game_ask_for_one_article(self):
         for i in range(5):
@@ -92,7 +135,7 @@ class ReadingOrderTest(unittest.TestCase):
         pinned = self.game("nes", "Qpinned", links=0, title="Pinned", in_catalog=False)
         self.assertEqual(self.order(), nes + [pinned])
 
-    def test_sync_reads_catalogues_in_system_order(self):
+    def test_system_order(self):
         self.system("nes", 3)
         self.system("gb", 5)
         self.assertEqual(history.system_order(self.store, ["nes", "gb", "psx"]), ["gb", "nes", "psx"])
