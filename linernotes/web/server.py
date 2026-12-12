@@ -31,15 +31,12 @@ from ..app import Service
 from ..devices import DeviceError
 from ..downloads import DownloadError
 from ..wiki.client import ContactMissing, Unavailable, WikiError
-from ..wiki import client as wclient
 
 STATIC = Path(__file__).parent / "static"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
        "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'")
 MAX_BODY = 64 * 1024
-# What the page asks on a timer rather than because someone did something.
-POLLS = frozenset({"/api/jobs", "/api/badges"})
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -190,10 +187,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _active(self, path: str) -> None:
         """A person is using the page: background reads slow down for a while.
-        The page's own timers (POLLS) don't count, or an open tab would
-        keep the sync slow forever."""
-        if path.startswith("/api/") and path not in POLLS:
-            wclient.GATE.touch()
+        What the page fetches on its own (timers, a refresh after a job
+        ends) says ``X-Poll`` and doesn't count, or an open tab would keep
+        the sync slow for good."""
+        if path.startswith("/api/") and not self.headers.get("X-Poll"):
+            self.service.touch()
 
     def _fail(self, e: Exception):
         if isinstance(e, KeyError):

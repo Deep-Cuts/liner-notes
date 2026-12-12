@@ -124,6 +124,11 @@ class Service:
             self.store.run("DELETE FROM not_interested")
         return self.settings()
 
+    def touch(self) -> None:
+        """Someone is using the page: the history sync slows down for a while."""
+        client = self._client
+        (client.gate if client is not None else wclient.GATE).touch()
+
     def client(self) -> wclient.Polite:
         # One client for the life of the process; a settings change updates
         # it in place, so a running sync and a search never pace separately.

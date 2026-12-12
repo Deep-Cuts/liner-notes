@@ -48,9 +48,20 @@ const ICON = {
   hide: '<path d="M4 4l16 16"/><path d="M9.5 5.4A9 9 0 0 1 12 5c5 0 8.5 4.5 9.5 7a13 13 0 0 1-3 4.2M6.3 6.8A13 13 0 0 0 2.5 12c1 2.5 4.5 7 9.5 7a9 9 0 0 0 4.1-1"/>',
 };
 
-async function api(path, body) {
-  const opts = body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+// What the page fetches on its own (a timer, a refresh after a job ends) says so with X-Poll. The
+// server counts only the rest as someone using the page, and slows the history sync while they do;
+// an open tab polling away must not keep it slow for good.
+let polling = null; // the self-started load under way, if any
+async function unasked(fn) {
+  const me = {};
+  polling = me;
+  try { return await fn(); } finally { if (polling === me) polling = null; }
+}
+
+async function api(path, body, { poll = false } = {}) {
+  const headers = poll || polling ? { "X-Poll": "1" } : {};
+  const opts = body === undefined ? { headers } : {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
   };
   const res = await fetch(path, opts);
   let data = null;
@@ -281,12 +292,21 @@ const editing = () => {
     !!$("#main [data-dirty]") || !$("#modal").hidden || !$("#lightbox").hidden;
 };
 const refresh = () => { if (!editing()) render({ quiet: true }); };
+// The same, when nobody asked for it just now.
+const refreshUnasked = () => { if (!editing()) render({ quiet: true, poll: true }); };
 
 // -- router -----------------------------------------------------------------------------------
 const routes = [];
 const route = (re, fn) => routes.push([re, fn]);
 
-async function render({ quiet = false } = {}) {
+// A render someone asked for (a click, a link) ends the tagging of a self-started one under way.
+async function render({ quiet = false, poll = false } = {}) {
+  if (poll) return unasked(() => draw(quiet));
+  polling = null;
+  return draw(quiet);
+}
+
+async function draw(quiet) {
   if (location.hash && !location.hash.startsWith("#/")) return; // an in-page anchor, not a route
   closeOverlays();
   await devicesReady;
@@ -1280,7 +1300,7 @@ function watchRequests(reload, still = () => location.hash.split("?")[0] === "#/
   requestsTimer = setTimeout(() => {
     if (!still()) return;
     if (!$("#modal").hidden || !$("#lightbox").hidden) watchRequests(reload, still);
-    else reload().catch(() => watchRequests(reload, still));
+    else unasked(reload).catch(() => watchRequests(reload, still));
   }, 4000);
 }
 
@@ -1514,7 +1534,7 @@ function deviceCard(d) {
     : st.error ? h("span", { class: "status off" }, h("i", {}), st.error)
     : h("span", { class: "status" }, h("i", {}), "Not checked yet");
   const act = (path, label) => async () => {
-    try { await api(path, { id: d.id }); toast(label); pollJobs(true); setTimeout(refresh, 2500); }
+    try { await api(path, { id: d.id }); toast(label); pollJobs(true); setTimeout(refreshUnasked, 2500); }
     catch (e) { toast(e.message); }
   };
   const el = h("div", { class: "panel device" },
@@ -1705,14 +1725,14 @@ const gameOnScreen = () => {
 async function refreshInPlace() {
   if (editing()) return;
   const y = window.scrollY;
-  await render({ quiet: true });
+  await render({ quiet: true, poll: true });
   window.scrollTo(0, y);
 }
 
 // The counts beside Requests and Devices in the sidebar.
 async function pollBadges() {
   try {
-    const b = await api("/api/badges");
+    const b = await api("/api/badges", undefined, { poll: true });
     for (const el of $$(".rail nav .n")) {
       const n = b[el.dataset.count] || 0;
       el.hidden = !n;
@@ -1726,7 +1746,7 @@ async function pollJobs(soon) {
   let next = 15000;
   pollBadges();
   try {
-    const jobs = await api("/api/jobs");
+    const jobs = await api("/api/jobs", undefined, { poll: true });
     const live = jobs.filter((j) => j.state === "running" || j.state === "queued");
     const recentFail = jobs.filter((j) => j.state === "failed" && Date.now() / 1000 - j.finished < 120);
     // Reads for an open page ("wiki-now") show on that page, not in the rail: they come and go too often.
@@ -1745,7 +1765,7 @@ async function pollJobs(soon) {
     // Any end, not only "done": a read that failed (the gate closed mid-read) must not leave
     // the page saying it is reading.
     if (key && ended.some((j) => j.key === key)) refreshInPlace();
-    else if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
+    else if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refreshUnasked();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
   jobsTimer = setTimeout(pollJobs, soon ? 1200 : next);

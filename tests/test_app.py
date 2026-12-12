@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 import re
+import shutil
+import subprocess
 import tempfile
 import time
 import threading
@@ -626,6 +628,84 @@ class CommandLineTest(unittest.TestCase):
             f"Today's 10,000 background requests to Wikimedia are used up, back at {clock}"])
 
 
+class PageScriptTest(unittest.TestCase):
+    """What the page fetches on its own carries X-Poll, so it doesn't count as someone using it."""
+
+    JS = Path(app.__file__).parent / "web" / "static" / "app.js"
+
+    def setUp(self):
+        if not shutil.which("node"):
+            self.skipTest("node is not installed")
+        self.src = self.JS.read_text()
+
+    def piece(self, start):
+        """A top-level piece of the script, from `start` to its closing brace."""
+        i = self.src.index(start)
+        return self.src[i:self.src.index("\n}\n", i) + 3]
+
+    def run_js(self, code):
+        prelude = """
+const calls = [];
+globalThis.fetch = async (path, opts) => {
+  calls.push([path, (opts.headers || {})["X-Poll"] || "", (opts.headers || {})["Content-Type"] || ""]);
+  return { ok: true, json: async () => ({}) };
+};
+"""
+        src = prelude + self.piece("let polling = null;") + self.piece("async function api(") + code
+        out = subprocess.run(["node", "-e", src], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_self_started_fetches_say_so(self):
+        calls = self.run_js(self.piece("async function render(") + """
+let drawn = 0;
+const draw = async () => { await api("/api/game"); await new Promise((r) => setTimeout(r, 1)); await api("/api/jobs"); drawn++; };
+(async () => {
+  await api("/api/home");
+  await api("/api/jobs", undefined, { poll: true });
+  await unasked(async () => { await api("/api/requests"); await new Promise((r) => setTimeout(r, 1)); await api("/api/requests"); });
+  await api("/api/settings");
+  await unasked(() => api("/api/pin", { key: "k" }));
+  await render({ quiet: true, poll: true });
+  await render();
+  console.log(JSON.stringify(calls));
+})();
+""")
+        self.assertEqual(calls, [
+            ["/api/home", "", ""], ["/api/jobs", "1", ""],
+            ["/api/requests", "1", ""], ["/api/requests", "1", ""], ["/api/settings", "", ""],
+            ["/api/pin", "1", "application/json"],
+            ["/api/game", "1", ""], ["/api/jobs", "1", ""],   # a refresh after a job ended
+            ["/api/game", "", ""], ["/api/jobs", "", ""]])    # a page someone opened
+
+    def test_a_page_someone_opens_is_not_tagged_by_a_refresh_under_way(self):
+        calls = self.run_js(self.piece("async function render(") + """
+const draw = async () => { await api("/api/game"); await new Promise((r) => setTimeout(r, 1)); await api("/api/jobs"); };
+(async () => {
+  const refreshing = render({ quiet: true, poll: true });
+  const opened = render();
+  await Promise.all([refreshing, opened]);
+  console.log(JSON.stringify(calls));
+})();
+""")
+        self.assertEqual([c[1] for c in calls], ["1", "", "", ""])
+
+    def test_every_timer_fetch_is_tagged(self):
+        self.assertIn('api("/api/badges", undefined, { poll: true })', self.piece("async function pollBadges("))
+        self.assertIn('api("/api/jobs", undefined, { poll: true })', self.piece("async function pollJobs("))
+        watch = self.piece("function watchRequests(")
+        self.assertIn("unasked(reload)", watch)
+        self.assertNotIn("else reload()", watch)
+        self.assertIn("poll: true", self.piece("async function refreshInPlace("))
+        # Timers re-render only through the tagged refresh.
+        self.assertEqual(re.findall(r"setTimeout\((refresh\w*)", self.src), ["refreshUnasked"])
+        self.assertIn("refreshUnasked()", self.piece("async function pollJobs("))
+        # The pause's time is written by the browser, in the reader's own time zone.
+        self.assertIn("fmtClock(j.pause_until)", self.piece("function jobView("))
+        self.assertIn("toLocaleTimeString", self.src[self.src.index("const fmtClock"):][:200])
+        self.assertNotIn("refresh()", self.piece("async function pollJobs("))
+
+
 class ServerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -680,21 +760,34 @@ class ServerTest(unittest.TestCase):
 
     def test_using_the_page_slows_background_reads(self):
         gate = wclient.Gate()
+        # The service's own client's gate, not the module's.
+        self.svc._client = wclient.Polite("ops@example.org", gate=gate,
+                                          opener=lambda req, timeout: None)
+        idle = float("-inf")
+        poll = {"X-Poll": "1"}
+        # What the page fetches on its own is not someone using it, whatever it asks for.
+        for path in ("/api/jobs", "/api/badges", "/api/requests", "/api/home", "/api/game?key=x"):
+            self.get(path, poll)
+        self.post("/api/not-interested", {"qid": "Q301"}, poll)
+        self.get("/")
+        self.assertEqual(gate.active_at, idle)
+        for path in ("/api/home", "/api/jobs"):  # asked for by a person, even the jobs list
+            gate.active_at = idle
+            self.get(path)
+            self.assertGreater(gate.active_at, time.monotonic() - 5, path)
+        gate.active_at = idle
+        self.post("/api/not-interested", {"qid": "Q301"})
+        self.assertGreater(gate.active_at, time.monotonic() - 5)
+        gate.active_at = idle
+        self.cfg.password = "a long enough password"
+        self.assertEqual(self.get("/api/home")[0], 401)
+        self.assertEqual(gate.active_at, idle)  # a stranger is not someone using it
+
+    def test_before_the_first_wikimedia_request_the_shared_gate_is_marked(self):
+        gate = wclient.Gate()
         with mock.patch.object(wclient, "GATE", gate):
-            # The page's own timers are not someone using it.
-            self.get("/api/jobs")
-            self.get("/api/badges")
-            self.get("/")
-            self.assertEqual(gate.active_at, float("-inf"))
             self.get("/api/home")
-            self.assertGreater(gate.active_at, time.monotonic() - 5)
-            gate.active_at = float("-inf")
-            self.post("/api/not-interested", {"qid": "Q301"})
-            self.assertGreater(gate.active_at, time.monotonic() - 5)
-            gate.active_at = float("-inf")
-            self.cfg.password = "a long enough password"
-            self.assertEqual(self.get("/api/home")[0], 401)
-            self.assertEqual(gate.active_at, float("-inf"))  # a stranger is not someone using it
+        self.assertGreater(gate.active_at, time.monotonic() - 5)
 
     def test_static_paths_are_strict(self):
         for p in ("/static/../store.py", "/static/%2e%2e/app.py", "/static/app.js.bak"):
