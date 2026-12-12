@@ -95,7 +95,8 @@ def refresh_catalog(store, client, system_id: str, force: bool = False) -> int |
     if not sysdef or not sysdef.platforms:
         return None
     state = store.one("SELECT * FROM catalog_state WHERE system=?", (system_id,))
-    if state and not force and time.time() - state["fetched_at"] < CATALOG_DAYS * DAY:
+    fresh = bool(state) and time.time() - state["fetched_at"] < CATALOG_DAYS * DAY
+    if fresh and not force and not state["reread"]:
         return state["count"]
     if not force and failed_recently(store, "catalog", system_id):
         return state["count"] if state else None
@@ -115,8 +116,11 @@ def refresh_catalog(store, client, system_id: str, force: bool = False) -> int |
             [(system_id, it["qid"], it["names"][0], json.dumps(it["names"], ensure_ascii=False),
               it["year"], it["enwiki"], it.get("links", 0), it.get("kind", ""), it.get("released", ""))
              for it in items])
-        db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count) VALUES(?,?,?)",
-                   (system_id, time.time(), len(items)))
+        # A read only for a new column (reread) keeps the catalogue's age, so
+        # what keys on it (box art) isn't redone and the monthly read stays due.
+        fetched_at = state["fetched_at"] if fresh and not force else time.time()
+        db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count, reread) VALUES(?,?,?,0)",
+                   (system_id, fetched_at, len(items)))
     return len(items)
 
 

@@ -3,8 +3,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from linernotes import history, systems
+from linernotes import boxart, history, systems
 from linernotes.store import SCHEMA, Store
 from linernotes.wiki import client
 
@@ -249,11 +250,14 @@ class CatalogDaysTest(unittest.TestCase):
 
 
 class CatalogDaysMigrationTest(unittest.TestCase):
-    """An install from before release days reads each catalogue again, once."""
+    """An install from before release days reads each catalogue again, once,
+    without its box art being listed again."""
 
-    OLD_ROWS = """
+    WEEK_AGO = time.time() - 7 * history.DAY
+    OLD_ROWS = f"""
         INSERT INTO catalog(system, qid, label, year, links) VALUES('nes', 'Q1', 'Old', 1985, 7);
-        INSERT INTO catalog_state VALUES('nes', strftime('%s', 'now'), 1), ('gb', strftime('%s', 'now'), 0);
+        INSERT INTO catalog_state VALUES('nes', {WEEK_AGO}, 1), ('gb', {WEEK_AGO}, 0);
+        INSERT INTO boxart_state VALUES('nes', {WEEK_AGO + 60}, 1);
         INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at)
             VALUES('lib/nes/a', 'lib', 'nes', 'nes', 'a', 'A', 'A', 1, 1),
                   ('lib/gb/b', 'lib', 'gb', 'gb', 'b', 'B', 'B', 1, 1);
@@ -264,12 +268,15 @@ class CatalogDaysMigrationTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / "liner-notes.db"
         # The schema as it was before release days.
-        catalog = SCHEMA.index("CREATE TABLE IF NOT EXISTS catalog (")
-        line = SCHEMA.index("    released TEXT", catalog)
-        old = SCHEMA[:line] + SCHEMA[SCHEMA.index("\n", line) + 1:]
+        old = SCHEMA
+        for table, column in (("catalog", "released"), ("catalog_state", "reread")):
+            start = old.index(f"CREATE TABLE IF NOT EXISTS {table} (")
+            line = old.index(f"    {column} ", start)
+            old = old[:line].rstrip().rstrip(",") + "\n" + old[old.index("\n", line) + 1:]
         db = sqlite3.connect(self.path)
         db.executescript(old + self.OLD_ROWS)
         self.assertNotIn("released", {r[1] for r in db.execute("PRAGMA table_info(catalog)")})
+        self.assertNotIn("reread", {r[1] for r in db.execute("PRAGMA table_info(catalog_state)")})
         db.close()
 
     def catalogues_read(self, store):
@@ -280,31 +287,78 @@ class CatalogDaysMigrationTest(unittest.TestCase):
                 if "query" in params:
                     asked.extend(sid for sid in ("nes", "gb") if all(
                         f"wd:{q} " in params["query"] for q in systems.get(sid).platforms))
-                    return {"results": {"bindings": []}}
+                    return {"results": {"bindings": [
+                        {"item": {"value": "http://www.wikidata.org/entity/Q1"}, "label": {"value": "Old"},
+                         "year": {"value": "1985"}, "dates": {"value": "1985-06-14/11"}}]}}
                 return {"entities": {}}
         history.sync(store, Wiki())
         return sorted(asked)
+
+    def state(self, store):
+        return {r["system"]: (r["fetched_at"], r["reread"]) for r in store.all("SELECT * FROM catalog_state")}
 
     def test_the_column_is_added_and_the_old_rows_kept(self):
         store = Store(self.path)
         row = store.one("SELECT label, year, links, released FROM catalog WHERE qid='Q1'")
         self.assertEqual(row, {"label": "Old", "year": 1985, "links": 7, "released": ""})
 
-    def test_every_catalogue_is_stale_once(self):
+    def test_every_catalogue_is_read_again_once(self):
         store = Store(self.path)
-        self.assertEqual({r["fetched_at"] for r in store.all("SELECT fetched_at FROM catalog_state")}, {0})
+        self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 1), "gb": (self.WEEK_AGO, 1)})
         self.assertEqual(self.catalogues_read(store), ["gb", "nes"])
+        self.assertEqual(store.one("SELECT released FROM catalog WHERE system='nes'")["released"], "1985-06-14")
+        # The read keeps each catalogue's age, so the monthly read stays due when it was.
+        self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 0), "gb": (self.WEEK_AGO, 0)})
         # Opening the database again marks nothing, and the next sync reads nothing.
         store = Store(self.path)
-        self.assertNotIn(0, {r["fetched_at"] for r in store.all("SELECT fetched_at FROM catalog_state")})
+        self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 0), "gb": (self.WEEK_AGO, 0)})
         self.assertEqual(self.catalogues_read(store), [])
+
+    def test_the_read_again_does_not_list_box_art_again(self):
+        store = Store(self.path)
+        self.catalogues_read(store)
+
+        def fetch(*a, **kw):
+            raise AssertionError("box art listed again")
+        self.assertEqual(boxart.refresh(store, "nes", fetch=fetch), 1)
+
+    def test_a_catalogue_due_anyway_counts_the_read_as_its_monthly_one(self):
+        store = Store(self.path)
+        store.run("UPDATE catalog_state SET fetched_at = 0 WHERE system = 'gb'")
+        before = time.time()
+        self.catalogues_read(store)
+        state = self.state(store)
+        self.assertEqual(state["nes"], (self.WEEK_AGO, 0))
+        self.assertGreaterEqual(state["gb"][0], before)
+        self.assertEqual(state["gb"][1], 0)
+
+    def test_marking_and_column_are_committed_together(self):
+        real = sqlite3.connect
+
+        def failing_at(fragment):
+            class Failing(sqlite3.Connection):
+                def execute(self, sql, *args):
+                    if fragment in sql:
+                        raise sqlite3.OperationalError("disk I/O error")
+                    return super().execute(sql, *args)
+            return lambda *a, **kw: real(*a, factory=Failing, **kw)
+
+        for fragment in ("SET reread = 1", "ADD COLUMN released"):
+            with mock.patch("linernotes.store.sqlite3.connect", failing_at(fragment)):
+                with self.assertRaises(sqlite3.OperationalError):
+                    Store(self.path)
+            db = real(self.path)
+            self.assertNotIn("released", {r[1] for r in db.execute("PRAGMA table_info(catalog)")}, fragment)
+            db.close()
+        store = Store(self.path)
+        self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 1), "gb": (self.WEEK_AGO, 1)})
 
     def test_a_new_database_has_nothing_to_read_again(self):
         path = self.path.with_name("new.db")
         store = Store(path)
-        store.run("INSERT INTO catalog_state VALUES('nes', ?, 0)", (time.time(),))
-        Store(path)
-        self.assertNotEqual(store.one("SELECT fetched_at FROM catalog_state")["fetched_at"], 0)
+        store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('nes', ?, 0)", (self.WEEK_AGO,))
+        store = Store(path)
+        self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 0)})
 
 
 class FakeStop:

@@ -123,7 +123,8 @@ CREATE TABLE IF NOT EXISTS stamp_overrides (
 CREATE TABLE IF NOT EXISTS catalog_state (
     system TEXT PRIMARY KEY,
     fetched_at REAL NOT NULL,
-    count INTEGER NOT NULL
+    count INTEGER NOT NULL,
+    reread INTEGER DEFAULT 0         -- 1: read it again at the next sync, for a new column
 );
 
 CREATE TABLE IF NOT EXISTS items (
@@ -261,12 +262,16 @@ class Store:
                 db.execute("ALTER TABLE catalog ADD COLUMN kind TEXT DEFAULT ''")
                 # Read every catalogue again at the next history sync, for the new columns.
                 db.execute("UPDATE catalog_state SET fetched_at = 0")
+            if "reread" not in {r[1] for r in db.execute("PRAGMA table_info(catalog_state)")}:
+                db.execute("ALTER TABLE catalog_state ADD COLUMN reread INTEGER DEFAULT 0")
             if "released" not in cols:
                 # Read every catalogue again at the next history sync, once, for
                 # the release days: the sync asks for them one system at a time,
-                # at its usual pace. The UPDATE opens the transaction, so the
-                # new column and the stale catalogues are committed together.
-                db.execute("UPDATE catalog_state SET fetched_at = 0")
+                # at its usual pace. reread leaves fetched_at alone, so box art
+                # (boxart.refresh) doesn't list every system's pictures again.
+                # The UPDATE comes first: it opens the transaction, so the new
+                # column and the marking are committed together or not at all.
+                db.execute("UPDATE catalog_state SET reread = 1")
                 db.execute("ALTER TABLE catalog ADD COLUMN released TEXT DEFAULT ''")
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
