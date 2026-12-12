@@ -5,12 +5,13 @@ import tempfile
 import time
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from linernotes import history, library
+from linernotes import app, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.web import server
@@ -237,6 +238,26 @@ class AppTest(unittest.TestCase):
         self.assertEqual([j["name"] for j in self.svc.jobs.list()], [f"open:{key}"])
         fake.go.set()
         wait_for(self.svc, f"open:{key}")
+
+    def test_pages_left_behind_are_not_read(self):
+        key, fake = self.reading_now()
+        others = [r["key"] for r in self.svc.store.all(
+            "SELECT key FROM games WHERE key<>? ORDER BY key LIMIT 2", (key,))]
+        for n, k in enumerate(others):
+            history.pin(self.svc.store, k, f"Q{300 + n}")
+        fake.go.clear()  # the first read is still going while the person moves on
+        with mock.patch.object(app, "OPEN_QUEUED", 1):
+            for k in [key] + others:
+                self.assertTrue(self.svc.game(k)["fetching"])
+        left, current = others
+        self.assertIsNone(self.svc.jobs.pending(left, "wiki-now"))  # dropped
+        self.assertIsNotNone(self.svc.jobs.pending(current, "wiki-now"))
+        fake.go.set()
+        self.assertEqual(wait_for(self.svc, f"open:{current}")["state"], "done")
+        self.assertEqual(wait_for(self.svc, f"open:{left}")["state"], "stopped")
+        # Back on the page that was dropped, it reads after all.
+        self.assertTrue(self.svc.game(left)["fetching"])
+        wait_for(self.svc, f"open:{left}")
 
     def test_a_read_that_found_nothing_is_not_asked_again_at_once(self):
         key, fake = self.reading_now()

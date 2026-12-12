@@ -25,6 +25,7 @@ PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
 NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
 OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retried sooner
+OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
 
 
 class Service:
@@ -571,6 +572,13 @@ class Service:
             self.jobs.submit(NOW_LANE, f"open:{key}", "Reading this game's history",
                              lambda job: history.refresh_game(self.store, self.client().interactive(), key),
                              key=key)
+            # Clicking through twenty pages must not leave twenty reads
+            # running after the person has moved on: keep the newest few.
+            # A dropped page reads again when it is opened again.
+            waiting = [j for j in self.jobs.queued(NOW_LANE) if j.name.startswith("open:")]
+            for j in waiting[:-OPEN_QUEUED]:
+                self.jobs.cancel(j.id)
+                self._opened.pop(j.key, None)
         return True
 
     def _history_state(self, m: dict | None, item: dict | None, article: dict | None) -> dict:

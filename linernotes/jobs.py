@@ -113,6 +113,12 @@ class Runner:
             return next((j for j in self._jobs if key and j.key == key and j.lane == lane
                          and j.state in ("queued", "running") and not j.stop.is_set()), None)
 
+    def queued(self, lane: str) -> list[Job]:
+        """Jobs waiting to start in `lane`, oldest first."""
+        with self._lock:
+            return [j for j in self._jobs if j.lane == lane and j.state == "queued"
+                    and not j.stop.is_set()]
+
     def cancel(self, job_id: int) -> bool:
         j = self.get(job_id)
         if not j or j.state not in ("queued", "running"):
