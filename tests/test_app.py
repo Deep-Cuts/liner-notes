@@ -597,8 +597,12 @@ class AppTest(unittest.TestCase):
         self.svc.store.run("INSERT OR REPLACE INTO art(key, kind, file, via, tried_at, retry_at, tries, error) "
                            "VALUES(?,?,NULL,'',?,0,0,'')", (key, kind, tried_at or time.time() - 60))
 
-    def misses(self):
-        return sorted(r["key"] for r in self.svc.store.all("SELECT key FROM art WHERE file IS NULL"))
+    def misses(self, before=None):
+        """Keys with a picture libretro lacked; with before, only misses recorded before then."""
+        sql, args = "SELECT key FROM art WHERE file IS NULL", ()
+        if before is not None:
+            sql, args = sql + " AND tried_at < ?", (before,)
+        return sorted(r["key"] for r in self.svc.store.all(sql, args))
 
     def test_each_refresh_says_when_it_last_ran_to_its_end(self):
         key, fake = self.reading_now()
@@ -626,12 +630,15 @@ class AppTest(unittest.TestCase):
         self.assertFalse(cover.exists())
         self.assertTrue(any(e["message"].startswith("Refreshed Game Boy") for e in self.svc.store.events(20)))
         # Everything also counts for the library and every system.
+        before = time.time()
         self.svc.refresh("all")
         self.assertEqual(wait_for(self.svc, "refresh:all")["state"], "done")
         st = self.svc.refresh_state()
         self.assertEqual(st["library"]["at"], st["all"]["at"])
         self.assertEqual(st["systems"]["gb"]["at"], st["all"]["at"])
-        self.assertEqual(self.misses(), [])
+        # Every miss from before is forgotten. The picture fill the refresh starts may
+        # ask again and record a fresh one (a psx game libretro lacks), so those don't count.
+        self.assertEqual(self.misses(before), [])
         with self.assertRaises(ValueError):
             self.svc.refresh("system", system="saturn")  # not in the library
         with self.assertRaises(ValueError):
