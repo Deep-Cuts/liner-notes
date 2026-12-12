@@ -103,6 +103,18 @@ const DEV = { list: [] };
 const loadDevices = () => api("/api/devices").then((l) => { DEV.list = l.map((d) => ({ id: d.id, name: d.name })); }, () => {});
 const devicesReady = loadDevices();
 
+// A game's rank crest (I to V, bottom right) and wax stamp (bottom left), set over its cover's corners.
+// A game with no Wikidata match has neither; most games have no stamp.
+function cornerBadges(g) {
+  return [
+    g.stamp ? h("img", { class: "corner-badge stamp", src: `/static/badges/stamp-${g.stamp}.png`, alt: `Stamped ${g.stamp_label}`, decoding: "async", loading: "lazy" }) : null,
+    g.rank ? h("img", { class: "corner-badge rank", src: `/static/badges/rank-${g.rank}.png`, alt: `Ranked ${g.rank_label}`, decoding: "async", loading: "lazy" }) : null,
+  ];
+}
+
+// The hover's line naming the crest and stamp.
+const rankLine = (g) => (g.rank ? h("span", { class: "hrank" }, [g.rank_label, g.stamp_label].filter(Boolean).join(" · ")) : null);
+
 // A cover with its system in the top left corner and where the game is in the top right, as Seerr's
 // cards carry MOVIE and a status. Hovering shows the year, the maker, the first lines of the notes and
 // what can be done with it here.
@@ -118,9 +130,11 @@ function card(g) {
       h("span", { class: "pill" }, g.short || g.system_name),
       g.on ? h("span", { class: "st dev", role: "img", title: `On ${g.on_names}`, "aria-label": `On ${g.on_names}` }, svg(ICON.handheld))
         : h("span", { class: "st have", role: "img", title: "On your server", "aria-label": "On your server" }, svg(ICON.check)),
+      ...cornerBadges(g),
       h("div", { class: "hov" },
         h("span", { class: "hy" }, [g.year, g.developer].filter(Boolean).join(" · ")),
         h("span", { class: "ht" }, g.name),
+        rankLine(g),
         g.blurb ? h("p", {}, g.blurb) : null,
         cardAction(g)))));
   return el;
@@ -171,9 +185,11 @@ function wantCard(g) {
     h("div", { class: "over" }, h("div", { class: "box" },
       h("span", { class: "pill" }, g.short || g.system_name),
       st,
+      ...cornerBadges(g),
       h("div", { class: "hov" },
         h("span", { class: "hy" }, [g.year, g.system_name].filter(Boolean).join(" · ")),
         h("span", { class: "ht" }, g.name),
+        rankLine(g),
         g.links > 1 ? h("p", {}, `Written about in ${g.links} Wikipedias.`) : null,
         h("div", { class: "acts" },
           requestsOn && !asked ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
@@ -403,6 +419,15 @@ route(/^\/search$/, async (_m, params) => {
   return browse({ title: `Search: ${q}`, q, notes: all.reduce((n, s) => n + s.notes, 0), params });
 });
 
+const STAMPS = [["infamous", "Infamous"], ["remake", "Remake"], ["port", "Port"], ["import", "Import"], ["cult", "Cult classic"]];
+
+// Filter a list by wax stamp: any, one stamp, or the games with none.
+function stampSelect(value) {
+  return h("select", { "aria-label": "Stamp" }, h("option", { value: "" }, "Any stamp"),
+    STAMPS.map(([v, l]) => h("option", { value: v, selected: v === value }, l)),
+    h("option", { value: "none", selected: value === "none" }, "No stamp"));
+}
+
 const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
 
 // A grid of games with filters: one system (with an A to Z index), or the results of a search.
@@ -419,7 +444,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   const decade = h("select", { "aria-label": "Decade" }, h("option", { value: "" }, "Any decade"),
     [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020].map((d) => h("option", { value: d, selected: String(d) === params.get("decade") }, `${d}s`)));
   const sorts = [searching ? ["relevance", "Best match"] : null, ["name", "By name"], ["year", "By year"],
-    ["added", "Recently added"], withNotes ? ["notes", "Longest notes"] : null].filter(Boolean);
+    ["added", "Recently added"], ["rank", "By rank"], withNotes ? ["notes", "Longest notes"] : null].filter(Boolean);
   const defaultSort = sorts[0][0];
   const asked = sorts.some(([v]) => v === params.get("sort")) ? params.get("sort") : defaultSort;
   const sort = h("select", { "aria-label": "Sort" }, sorts.map(([v, l]) => h("option", { value: v, selected: v === asked }, l)));
@@ -431,6 +456,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
       const box = h("input", { type: "checkbox", checked: params.get(name) === "1" });
       return { name, box, el: h("label", { class: "toggle", title: hint }, box, label) };
     });
+  const stampSel = stampSelect(params.get("stamp") || "");
   const devSel = devices && devices.length > 1 ? h("select", { "aria-label": "Device" }, h("option", { value: "all" }, "Any device"),
     devices.map((d) => h("option", { value: d.id, selected: String(d.id) === params.get("device") }, d.name))) : null;
   const letters = system ? h("nav", { class: "letters", "aria-label": "Games by first letter" }) : null;
@@ -443,11 +469,12 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     }, l || "All")));
   };
   const text = () => (own ? search.value.trim() : q);
-  const filtered = () => !!(decade.value || state.letter || (devSel && devSel.value !== "all") || flags.some((f) => f.box.checked));
+  const filtered = () => !!(decade.value || stampSel.value || state.letter || (devSel && devSel.value !== "all") || flags.some((f) => f.box.checked));
   const query = () => {
     const p = new URLSearchParams();
     if (text()) p.set("q", text());
     if (decade.value) p.set("decade", decade.value);
+    if (stampSel.value) p.set("stamp", stampSel.value);
     if (sort.value !== defaultSort) p.set("sort", sort.value);
     for (const f of flags) if (f.box.checked) p.set(f.name, "1");
     if (state.letter) p.set("letter", state.letter);
@@ -483,7 +510,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     const t = text();
     const steps = [];
     if (filtered()) steps.push(h("button", { class: "btn", onclick: () => {
-      decade.value = ""; state.letter = "";
+      decade.value = ""; stampSel.value = ""; state.letter = "";
       if (devSel) devSel.value = "all";
       for (const f of flags) f.box.checked = false;
       changed();
@@ -510,14 +537,14 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   }
   let t;
   if (search) search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(changed, 250); });
-  for (const el of [decade, sort, devSel, ...flags.map((f) => f.box)].filter(Boolean)) el.addEventListener("change", changed);
+  for (const el of [decade, stampSel, sort, devSel, ...flags.map((f) => f.box)].filter(Boolean)) el.addEventListener("change", changed);
   more.addEventListener("click", () => { if (!more.disabled) load(false).catch((e) => toast(e.message)); });
   load(true).catch((e) => grid.replaceChildren(failed(e)));
   return h("div", {},
     h("h1", { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
     system ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
-    h("div", { class: "filters" }, search, devSel, decade, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
+    h("div", { class: "filters" }, search, devSel, decade, stampSel, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
     letters, grid, more);
 }
 
@@ -623,7 +650,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const mini = shown && !wide ? h("img", { class: "mini", src: media(g), alt: "" }) : null;
   top.append(h("div", { class: "game-band" },
     h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-      h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g)),
+      h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), standing(g)),
       h("div", { class: "actions" }, sendMenu(g), ...onChips)),
     spread(g, shown && !wide, frames, start),
     frames.length ? carousel(g, [frames[start], ...frames.filter((f, i) => i !== start)]) : null));
@@ -654,6 +681,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
       details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))));
   }
   if (g.releases.length) side.append(releasesPanel(g.releases));
+  if (g.rank) side.append(panel("Stamp", stampChooser(g)));
   if (work.length) side.append(panel("The work", factList(work, workLink)));
   side.append(panel("Further reading",
     h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
@@ -664,6 +692,31 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
     gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
+
+// The crest and stamp under the title, with why: "Ranked IV (Essential) for NES: top 12% by Wikimedia
+// coverage and article depth; stamped PORT (earlier 1993 MS-DOS release)".
+function standing(g) {
+  if (!g.rank) return null;
+  const why = g.rank_reason + (g.stamp ? `; stamped ${g.stamp_label.toUpperCase()}${g.stamp_reason ? ` (${g.stamp_reason})` : ""}` : "");
+  return h("div", { class: "standing" },
+    h("img", { class: "crest", src: `/static/badges/rank-${g.rank}.png`, alt: `Ranked ${g.rank_label}` }),
+    g.stamp ? h("img", { class: "crest", src: `/static/badges/stamp-${g.stamp}.png`, alt: `Stamped ${g.stamp_label}` }) : null,
+    h("p", {}, why + "."));
+}
+
+// Choose the stamp by hand, or hand it back to the rules.
+function stampChooser(g) {
+  const sel = h("select", { "aria-label": "Stamp" },
+    h("option", { value: "auto", selected: g.stamp_chosen == null }, "Decided by the rules"),
+    h("option", { value: "none", selected: g.stamp_chosen === "none" }, "No stamp"),
+    g.stamps.map((x) => h("option", { value: x.id, selected: g.stamp_chosen === x.id }, x.name)));
+  sel.addEventListener("change", async () => {
+    sel.disabled = true;
+    try { await api("/api/stamp", { key: g.key, stamp: sel.value }); render(); }
+    catch (e) { toast(e.message); sel.disabled = false; }
+  });
+  return h("div", {}, sel, h("p", { class: "muted hint" }, "Stamps say what kind of release a game is: a famous flop, a remake, a port from an earlier platform, an import or a cult classic. Most games have none."));
+}
 
 function gameSkeleton() {
   return h("div", { class: "game-skel", "aria-hidden": "true" },
@@ -1277,14 +1330,16 @@ async function wantPage(system) {
   const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
   const sort = h("select", { "aria-label": "Order" },
     system ? null : h("option", { value: "mixed" }, "Each system in turn"),
-    h("option", { value: "known" }, "Best known first"), h("option", { value: "name" }, "By name"));
+    h("option", { value: "rank" }, "By rank"), h("option", { value: "known" }, "Best known first"),
+    h("option", { value: "name" }, "By name"));
+  const stampSel = stampSelect("");
   const title = h("h1", { class: "page-title" }, "Missing from your shelf");
   const lede = h("p", { class: "lede" });
   let offset = 0, seq = 0;
   async function load(reset) {
     const mine = ++seq;
     if (reset) offset = 0;
-    const d = await api(`/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&offset=${offset}`);
+    const d = await api(`/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`);
     if (mine !== seq) return;
     if (d.system) {
       title.textContent = `${d.system.name}: games you don't have`;
@@ -1308,10 +1363,10 @@ async function wantPage(system) {
   }
   let t;
   search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
-  sort.addEventListener("change", () => load(true).catch((e) => toast(e.message)));
+  for (const el of [sort, stampSel]) el.addEventListener("change", () => load(true).catch((e) => toast(e.message)));
   more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
   await load(true);
-  return h("div", {}, title, lede, h("div", { class: "filters" }, search, sort, h("span", { class: "spacer" }), count), grid, more);
+  return h("div", {}, title, lede, h("div", { class: "filters" }, search, stampSel, sort, h("span", { class: "spacer" }), count), grid, more);
 }
 
 function findRelease({ system, title, qid, devices }) {

@@ -57,6 +57,18 @@ is on your Knulli handheld.
   Japan-only releases are left out, and **Not interested** hides a game for
   good. With requests on, the cover's Request button starts one and its
   corner shows how it is going.
+- **Rank crests and wax stamps.** A matched game carries a crest from I
+  (Footnote) to V (Canon) in its cover's bottom right corner. The rank is
+  its place among the other games on the same system, by how many Wikipedias
+  write about it, nudged by the length of its English article and its
+  awards, so a Spectrum classic can be Canon next to PlayStation 2 hits.
+  About one game in twenty is V. A few games also carry a stamp in the
+  bottom left: **Infamous** (a famous flop, held to II at most), **Remake**,
+  **Port** (out first on an earlier platform), **Import** (never released in
+  North America) or **Cult classic**. Most games have no stamp. The game page
+  says why it got its crest and stamp, and a stamp can be changed there by
+  hand. It is all worked out from what Liner Notes has already read, so a
+  game gets more accurate stamps once its article has been read.
 - **Timeline.** Your library by year, from the 1950s on, with each console's
   launch on the line.
 - **Cartridge headers.** For NES, Game Boy, GBA, SNES, Mega Drive, Master

@@ -218,7 +218,9 @@ class Handler(BaseHTTPRequestHandler):
                 offset=int(q.get("offset", "0") or 0), limit=int(q.get("limit", "120") or 120),
                 shots=q.get("shots") == "1", credits=q.get("credits") == "1",
                 matched=q.get("matched") == "1", letter=q.get("letter", ""),
-                letters=q.get("letters") == "1", device=q.get("device", "")[:12]))
+                letters=q.get("letters") == "1", device=q.get("device", "")[:12],
+                stamp=q.get("stamp", "")[:12], tier=int(q.get("tier", "0") or 0)
+                if q.get("tier", "0").isdigit() else 0))
         if path == "/api/timeline":
             return self._json(s.timeline())
         if path == "/api/year":
@@ -249,7 +251,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.requestable_systems())
         if path == "/api/missing":
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
-                                        int(q.get("offset", "0") or 0), q.get("sort", "mixed")))
+                                        int(q.get("offset", "0") or 0), q.get("sort", "mixed"),
+                                        stamp=q.get("stamp", "")[:12]))
         if path == "/media":
             return self._image(s.media(q.get("key", ""), q.get("i", "cover")), bool(q.get("v")))
         if path == "/media/box":
@@ -284,7 +287,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(404, "No such API.")
             path = "/static/index.html"
         name = path[len("/static/"):]
-        if not re.fullmatch(r"(fonts/)?[a-z0-9][a-z0-9._-]*\.(html|css|js|svg|png|woff2|ico|webmanifest)", name):
+        if not re.fullmatch(r"((fonts|badges)/)?[a-z0-9][a-z0-9._-]*\.(html|css|js|svg|png|woff2|ico|webmanifest)", name):
             return self._error(404, "Not found.")
         p = STATIC / name
         if not p.is_file():
@@ -297,8 +300,10 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "font/woff2"  # older Pythons' mimetypes don't know it
         if ctype.startswith("text/") or ctype.endswith("javascript"):
             ctype += "; charset=utf-8"
-        # A font file never changes under its name; the page and its script are revalidated.
-        cache = "public, max-age=31536000, immutable" if p.suffix == ".woff2" else "no-cache"
+        # A font file never changes under its name; a badge seldom does; the page and its
+        # script are revalidated.
+        cache = "public, max-age=31536000, immutable" if p.suffix == ".woff2" else \
+            "public, max-age=86400" if name.startswith("badges/") else "no-cache"
         self._headers(200, ctype, len(data), {"Cache-Control": cache})
         self.wfile.write(data)
 
@@ -317,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": s.jobs.cancel(int(b.get("id", 0)))})
         if path == "/api/pin":
             return self._json(s.pin(str(b.get("key", "")), b.get("qid")))
+        if path == "/api/stamp":
+            return self._json(s.set_stamp(str(b.get("key", "")), b.get("stamp")))
         if path == "/api/devices":
             return self._json(s.save_device(b, int(b["id"]) if b.get("id") else None))
         if path == "/api/devices/delete":

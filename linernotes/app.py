@@ -13,7 +13,7 @@ import urllib.request
 import zlib
 from pathlib import Path
 
-from . import boxart, cartridge, dat, devices, downloads, history, library, systems
+from . import boxart, cartridge, dat, devices, downloads, history, library, ranking, systems
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -56,6 +56,7 @@ class Service:
         self._poll_lock = threading.Lock()
         self._polled = 0.0
         self._poll_error = ("", 0.0)  # last SABnzbd error logged, and when
+        self._rank_lock = threading.Lock()
 
     # -- settings ----------------------------------------------------------------------
 
@@ -143,6 +144,7 @@ class Service:
             if self.contact():
                 for sid in history.library_systems(self.store):
                     history.match_system(self.store, sid, only_new=True)
+            self.rerank()
             return report
         return self.jobs.submit("library", "scan", "Reading the library", work)
 
@@ -159,10 +161,56 @@ class Service:
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
                            f"{a.get('changed', 0)} changed, {self.client().requests} requests so far")
             report["boxart"] = self.refresh_boxart(list(report["systems"]), force=force, job=job)
+            self.rerank()
             return report
         return self.jobs.submit("wiki", "history", "Gathering history from Wikipedia", work)
 
     # -- queries ---------------------------------------------------------------------------
+
+    # -- ranks and stamps (ranking.py) ---------------------------------------------------
+
+    def rerank(self) -> dict:
+        """Rank every game again from what is stored; quick (about a second for 30,000 games)."""
+        with self._rank_lock:
+            try:
+                return ranking.rerank(self.store)
+            except Exception as e:  # a bad rank must never stop a sync or a scan
+                self.store.log("history", f"Ranking failed: {type(e).__name__}: {e}")
+                return {}
+
+    def rerank_if_stale(self) -> None:
+        if self.store.setting("rank_version") != ranking.VERSION:
+            self.rerank()
+
+    @staticmethod
+    def _rank_fields(r: dict) -> dict:
+        """A card's crest and stamp. A game with no Wikidata match has neither."""
+        rank = r.get("rank") if r.get("rank_qid") or r.get("qid") else None
+        stamp = r.get("stamp") if rank else None
+        return {"rank": rank, "rank_label": ranking.label(rank),
+                "rank_reason": (r.get("rank_reason") or "") if rank else "",
+                "stamp": stamp, "stamp_label": ranking.STAMP_NAMES.get(stamp) if stamp else None,
+                "stamp_reason": (r.get("stamp_reason") or "") if stamp else ""}
+
+    def set_stamp(self, key: str, stamp: str | None) -> dict:
+        """Choose a game's stamp by hand: a stamp name, "" for none, or "auto" to let the
+        rules decide again."""
+        row = self.store.one("""SELECT g.system, m.qid FROM games g JOIN matches m ON m.key = g.key
+                                WHERE g.key = ?""", (key,))
+        if not row:
+            raise KeyError(key)
+        if not row["qid"]:
+            raise ValueError("Match this game to Wikidata first: only matched games carry stamps.")
+        stamp = (stamp or "").strip().lower()
+        if stamp == "auto":
+            self.store.run("DELETE FROM stamp_overrides WHERE system=? AND qid=?", (row["system"], row["qid"]))
+        elif stamp in ("", "none") or stamp in ranking.STAMPS:
+            self.store.run("INSERT OR REPLACE INTO stamp_overrides(system, qid, stamp, at) VALUES(?,?,?,?)",
+                           (row["system"], row["qid"], "" if stamp == "none" else stamp, time.time()))
+        else:
+            raise ValueError("Not a stamp: " + stamp)
+        self.rerank()
+        return {"ok": True}
 
     def _cards(self, rows: list[dict]) -> list[dict]:
         out = []
@@ -178,6 +226,7 @@ class Service:
                 "short": systems.short(r["system"]),
                 "developer": r.get("developer") or "",
                 "blurb": _blurb(r.get("lead"), r.get("description")),
+                **self._rank_fields(r),
             })
         return out
 
@@ -199,7 +248,8 @@ class Service:
 
     # on_count/on_names: the devices a game is on, for the tag on its card.
     CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
-                  a.title AS article_title, a.words, a.lead,
+                  a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
+                  rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
                   (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
@@ -208,6 +258,7 @@ class Service:
                   LEFT JOIN matches m ON m.key = g.key
                   LEFT JOIN items i ON i.qid = m.qid
                   LEFT JOIN articles a ON a.title = i.enwiki
+                  LEFT JOIN ranks rk ON rk.system = g.system AND rk.qid = m.qid
                   WHERE g.hidden = 0"""
 
     def home(self) -> dict:
@@ -299,13 +350,15 @@ class Service:
     def games(self, system: str = "", q: str = "", decade: int | None = None,
               notes: bool = False, sort: str = "", offset: int = 0, limit: int = 120,
               shots: bool = False, credits: bool = False, matched: bool = False,
-              letter: str = "", letters: bool = False, device: str = "") -> dict:
+              letter: str = "", letters: bool = False, device: str = "",
+              stamp: str = "", tier: int = 0) -> dict:
         """One page of cards. Without a sort, text is ranked by relevance and the rest by name.
 
         q matches every word in the name, developer or publisher, or the whole text in the
         name of anyone Wikidata credits. letter (A-Z, or # for the rest) keeps names that
         start with it; letters=1 also lists the initials there are, ignoring letter.
         device ("all" or a device id) keeps games that are on a device.
+        stamp keeps games with that stamp ("none" for unstamped); tier keeps rank tier or above.
         """
         sql = self.CARD_SQL
         args: list = []
@@ -339,6 +392,14 @@ class Service:
             sql += " AND g.screenshots NOT IN ('', '[]')"
         if matched:
             sql += " AND m.qid IS NOT NULL"
+        if stamp in ranking.STAMPS:
+            sql += " AND rk.stamp = ?"
+            args.append(stamp)
+        elif stamp == "none":
+            sql += " AND rk.rank IS NOT NULL AND rk.stamp IS NULL"
+        if 1 <= tier <= 5:
+            sql += " AND rk.rank >= ?"
+            args.append(tier)
         if credits:
             sql += " AND " + self.HAS_CREDITS_SQL.format(props=props)
             args += self.CREDIT_PROPS
@@ -368,6 +429,7 @@ class Service:
         else:
             order = {"name": "g.sort_name", "year": "g.year IS NULL, g.year, g.sort_name",
                      "added": "g.added_at DESC",
+                     "rank": "rk.score IS NULL, rk.score DESC, g.sort_name",
                      "notes": "a.words IS NULL, a.words DESC"}.get(sort, "g.sort_name")
         rows = self.store.all(sql + f" ORDER BY {order} LIMIT ? OFFSET ?",
                               args + order_args + [max(1, min(limit, 500)), max(0, offset)])
@@ -507,6 +569,14 @@ class Service:
                         local[r["enwiki"]] = r["key"]
         devices_ = [{"id": d["id"], "name": d["name"]} for d in self.store.all(
             "SELECT id, name FROM devices ORDER BY name")]
+        rank: dict = self._rank_fields({})
+        if m and m["qid"]:
+            rk = self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?", (g["system"], m["qid"]))
+            rank = self._rank_fields({**(rk or {}), "qid": m["qid"]})
+            chosen = self.store.one("SELECT stamp FROM stamp_overrides WHERE system=? AND qid=?",
+                                    (g["system"], m["qid"]))
+            rank["stamp_chosen"] = None if chosen is None else (chosen["stamp"] or "none")
+            rank["stamps"] = [{"id": x, "name": ranking.STAMP_NAMES[x]} for x in ranking.STAMPS]
         return {
             "key": g["key"], "name": g["name"], "system": g["system"],
             "system_name": systems.display(g["system"]), "path": g["path"],
@@ -526,7 +596,7 @@ class Service:
             "facts": facts, "releases": releases, "article": art, "links": links,
             "local_links": local, "on_devices": on, "transfers": transfers,
             "devices": devices_, "has_header": bool(sysdef and sysdef.header),
-            "contact": bool(self.contact()),
+            "contact": bool(self.contact()), **rank,
         }
 
     def _enwiki(self, system: str, m: dict | None, item: dict | None, cands: list[dict]) -> str | None:
@@ -738,12 +808,16 @@ class Service:
             history.match_system(self.store, g["system"])
         else:
             history.pin(self.store, key, qid or None)
+        self.rerank()
         if self.contact():
             with self._lock:
                 self._opened.pop(key, None)  # a new match deserves a fresh read
-            self.jobs.submit(NOW_LANE, f"pin:{key}", "Reading the chosen article",
-                             lambda job: history.refresh_game(self.store, self.client().interactive(), key),
-                             key=key)
+
+            def read(job):
+                out = history.refresh_game(self.store, self.client().interactive(), key)
+                self.rerank()  # the article's length and lead move its rank and stamp
+                return out
+            self.jobs.submit(NOW_LANE, f"pin:{key}", "Reading the chosen article", read, key=key)
         return {"ok": True}
 
     # -- devices --------------------------------------------------------------------------------
@@ -1220,6 +1294,7 @@ class Service:
         # The game is filed: nothing from here on may turn that into "failed".
         try:
             self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
+            self.rerank()  # its crest and stamp, before any sync
             if self.contact() and not self.jobs.busy("wiki"):
                 self.sync_history([sid])
             if key and r.get("device_id"):
@@ -1319,7 +1394,8 @@ class Service:
             args += [f"%{q.strip()}%"] * 2
         return " AND ".join(where), args
 
-    MISSING_FROM = "FROM catalog c LEFT JOIN boxart b ON b.system = c.system AND b.qid = c.qid"
+    MISSING_FROM = """FROM catalog c LEFT JOIN boxart b ON b.system = c.system AND b.qid = c.qid
+                      LEFT JOIN ranks rk ON rk.system = c.system AND rk.qid = c.qid"""
 
     def missing_counts(self) -> dict[str, int]:
         """For each system whose catalogue has been read: the games on it the library has nowhere."""
@@ -1331,28 +1407,36 @@ class Service:
         return counts
 
     def missing(self, sid: str = "", q: str = "", offset: int = 0, sort: str = "mixed",
-                limit: int = 120, covers_only: bool = False) -> dict:
+                limit: int = 120, covers_only: bool = False, stamp: str = "") -> dict:
         """Games Wikidata lists that the library has on no system.
 
         With no system, every catalogue at once, each game once. `sort`: "mixed" takes turns
         between systems, each system's best known game first, so the 2000s (which more
-        Wikipedias write about) don't bury the NES; "known" is best known overall; "name"."""
+        Wikipedias write about) don't bury the NES; "rank" is by rank tier, best first;
+        "known" is best known overall; "name". `stamp` keeps one stamp ("none": unstamped)."""
         sysdef = systems.get(sid) if sid else None
         if sid and not sysdef:
             raise KeyError(sid)
         where, args = self._missing_where(sid, q)
         if covers_only:
             where += " AND b.name IS NOT NULL"
+        if stamp in ranking.STAMPS:
+            where += " AND rk.stamp = ?"
+            args = args + [stamp]
+        elif stamp == "none":
+            where += " AND rk.stamp IS NULL"
         order = {"name": "c.label COLLATE NOCASE",
+                 "rank": "c.rank IS NULL, c.rank DESC, c.score DESC, c.label COLLATE NOCASE",
                  "known": "c.links DESC, c.label COLLATE NOCASE"}.get(
-            sort, "c.rk, c.links DESC, c.label COLLATE NOCASE")
+            sort, "c.rk, c.score DESC, c.links DESC, c.label COLLATE NOCASE")
         # Grouped by item: a game on three systems is one card, shown where it has a cover.
         inner = f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, b.name AS box,
+                           rk.rank, rk.score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                            MAX(b.name IS NOT NULL) AS has_box
                     {self.MISSING_FROM} WHERE {where} GROUP BY c.qid"""
         total = self.store.one(f"SELECT COUNT(*) AS n FROM ({inner})", args)["n"]
         ranked = f"""SELECT *, ROW_NUMBER() OVER (PARTITION BY system
-                                ORDER BY links DESC, label COLLATE NOCASE) AS rk FROM ({inner})"""
+                                ORDER BY score DESC, links DESC, label COLLATE NOCASE) AS rk FROM ({inner})"""
         rows = self.store.all(f"SELECT * FROM ({ranked}) c ORDER BY {order} LIMIT ? OFFSET ?",
                               args + [max(1, min(limit, 200)), max(0, offset)])
         games = [self._want_card(r) for r in rows]
@@ -1367,7 +1451,7 @@ class Service:
         return {"qid": r["qid"], "name": r["label"], "label": r["label"], "year": r["year"],
                 "enwiki": r["enwiki"], "links": r["links"] or 0, "system": r["system"],
                 "system_name": systems.display(r["system"]), "short": systems.short(r["system"]),
-                "box": boxart.version(r["box"])}
+                "box": boxart.version(r["box"]), **self._rank_fields(r)}
 
     def _add_request_state(self, games: list[dict]) -> None:
         """What became of the last request for each game, if any."""
@@ -1419,6 +1503,7 @@ class Service:
             self.scan_library()
             last_scan = time.time()
         self._last = {"scan": last_scan, "retry": last_retry}
+        self.rerank_if_stale()  # a new version may rank by new rules
         while not self._stop.wait(60):
             try:
                 self._tick()

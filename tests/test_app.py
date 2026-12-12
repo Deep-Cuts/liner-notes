@@ -121,6 +121,50 @@ class AppTest(unittest.TestCase):
         self.assertEqual(summary["games"], 1)
         self.assertEqual([x["games"] for x in summary["devices"]], [1, 1])
 
+    def test_cards_carry_a_rank_and_stamp_only_when_matched(self):
+        st = self.svc.store
+        key = "lib/gb/Comet Garden (World).gb"
+        st.many("INSERT INTO catalog(system, qid, label, links) VALUES('gb', ?, ?, ?)",
+                [(f"Q{i}", f"Game {i}", i) for i in range(1, 41)])
+        history.pin(st, key, "Q40")
+        st.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,?)",
+               ("Q40", "Comet Garden", "", json.dumps({"facts": {"P577": [
+                   {"date": "1985-05-01", "platform": "Q192851"},
+                   {"date": "1990-05-01", "platform": "Q186437"}]}}), time.time()))
+        self.svc.rerank()
+        cards = {c["key"]: c for c in self.svc.games(system="gb")["games"]}
+        comet = cards[key]
+        self.assertEqual((comet["rank"], comet["rank_label"]), (5, "V Canon"))
+        self.assertEqual((comet["stamp"], comet["stamp_label"]), ("port", "Port"))
+        self.assertEqual(comet["stamp_reason"], "earlier 1985 arcade release")
+        orbit = cards["lib/gb/Orbit, The (USA).gb"]  # no Wikidata match: no crest, no stamp
+        self.assertIsNone(orbit["rank"])
+        self.assertIsNone(orbit["stamp"])
+        # Filters and the rank order.
+        self.assertEqual([c["key"] for c in self.svc.games(stamp="port")["games"]], [key])
+        self.assertEqual(self.svc.games(stamp="cult")["total"], 0)
+        self.assertEqual(self.svc.games(system="gb", sort="rank")["games"][0]["key"], key)
+        self.assertEqual(self.svc.games(tier=5)["total"], 1)
+        # Games you don't have carry them too, and the best ranked come first.
+        want = self.svc.missing("gb", sort="rank")["games"]
+        self.assertEqual(want[0]["qid"], "Q39")
+        self.assertEqual(want[0]["rank"], 5)
+        # The game page explains them, and a stamp can be chosen by hand.
+        g = self.svc.game(key)
+        self.assertTrue(g["rank_reason"].startswith("Ranked V (Canon) for Game Boy"))
+        self.assertIsNone(g["stamp_chosen"])
+        self.svc.set_stamp(key, "cult")
+        self.assertEqual((self.svc.game(key)["stamp"], self.svc.game(key)["stamp_chosen"]), ("cult", "cult"))
+        self.svc.set_stamp(key, "none")
+        self.assertIsNone(self.svc.game(key)["stamp"])
+        self.svc.set_stamp(key, "auto")
+        self.assertEqual(self.svc.game(key)["stamp"], "port")
+        with self.assertRaises(ValueError):
+            self.svc.set_stamp(key, "gold")
+        history.pin(st, "lib/gb/Orbit, The (USA).gb", None)
+        with self.assertRaises(ValueError):
+            self.svc.set_stamp("lib/gb/Orbit, The (USA).gb", "cult")
+
     def test_device_password_is_kept_and_never_shown(self):
         d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10", "password": "linux"})
         row = lambda: self.svc.store.one("SELECT password FROM devices WHERE id=?", (d["id"],))["password"]
@@ -586,6 +630,17 @@ class ServerTest(unittest.TestCase):
         self.assertGreaterEqual(len(names), 3)
         for name in names:
             self.assertEqual(self.get("/static/" + name)[0], 200, name)
+
+    def test_rank_and_stamp_badges_are_served(self):
+        names = [f"rank-{i}" for i in range(1, 6)] + [f"stamp-{s}" for s in
+                                                      ("cult", "port", "import", "remake", "infamous")]
+        for name in names:
+            status, body, headers = self.get(f"/static/badges/{name}.png")
+            self.assertEqual(status, 200, name)
+            self.assertEqual(headers["Content-Type"], "image/png")
+            self.assertEqual(body[:4], b"\x89PNG")
+            self.assertIn("max-age=86400", headers["Cache-Control"])
+        self.assertEqual(self.get("/static/badges/../app.js")[0], 404)
 
     def test_covers_for_games_you_dont_have(self):
         st = self.svc.store
