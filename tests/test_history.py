@@ -451,6 +451,18 @@ class OnThisDayTest(unittest.TestCase):
         self.store.run("UPDATE wiki_failures SET retry_at = retry_at - ?", (3 * history.DAY,))
         self.assertTrue(history.on_this_day_due(self.store))
 
+    def test_trouble_starting_the_pictures_does_not_stop_the_sync(self):
+        today = f"1992-{days_from_today(0):%m-%d}"
+        wiki = DayWiki([("Q1", "Owned", "1990-01-01" if today[5:] != "01-01" else "1990-06-01", 99),
+                        ("Q2", "Today", today, 50)])
+        self.library("Q1")
+
+        def broken():
+            raise RuntimeError("no art lane")
+        report = history.sync(self.store, wiki, then=broken)
+        self.assertEqual(report["articles"]["fetched"], 1)  # the library's article, read after
+        self.assertTrue(any("no art lane" in e["message"] for e in self.store.events()))
+
     def test_what_is_fresh_is_not_read_again(self):
         today = f"1992-{days_from_today(0):%m-%d}"
         wiki = DayWiki([("Q2", "Today", today, 50), ("Q4", "Faint", today, 10)])

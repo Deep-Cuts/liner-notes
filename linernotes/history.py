@@ -592,7 +592,11 @@ def _sync(store, client, system_ids, stop, progress, since, then=None) -> dict:
     # The games released on these days come next, owned or not, ahead of the fame order.
     report["on_this_day"] = read_on_this_day(store, client, stop=stop, progress=progress)
     if then is not None:
-        then()
+        try:
+            then()
+        except Exception as e:  # the pictures' trouble must not stop the reading
+            store.log("history", f"Could not start the pictures for the games on this day: "
+                      f"{type(e).__name__}: {e}")
     report["facts"] = refresh_facts(store, client, stop=stop, progress=progress)
     report["articles"] = refresh_articles(store, client, stop=stop, progress=progress)
     return report
