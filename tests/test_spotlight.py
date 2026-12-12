@@ -7,7 +7,7 @@ import urllib.parse
 from pathlib import Path
 
 from linernotes import art, boxart, history, library, spotlight
-from linernotes.app import Service
+from linernotes.app import DAY_SHELF, Service
 from linernotes.config import Config, Library
 from test_app import DayNow, wait_for
 from test_art import GB, PNG, FakeGitHub
@@ -201,15 +201,42 @@ class SpotlightTest(unittest.TestCase):
         today = next(s for s in home["shelves"] if s["id"] == "today")
         self.assertEqual(today["title"], "Also released on December 12")
         self.assertEqual(today["sub"], "1 on your shelf")
+        # Yours first, then the rest best known first.
         self.assertEqual([(g["qid"], g.get("key")) for g in today["games"]],
-                         [("Q2", None), ("Q3", None), ("Q1", COMET)])
-        self.assertTrue(today["games"][1]["box"])  # Discover's covers for the games you don't have
-        self.assertEqual(today["games"][2]["name"], "Comet Garden")
+                         [("Q1", COMET), ("Q2", None), ("Q3", None)])
+        self.assertTrue(today["games"][2]["box"])  # Discover's covers for the games you don't have
+        self.assertEqual(today["games"][0]["name"], "Comet Garden")
         # Without a spotlight for today, the shelf isn't "also".
         self.st.run("DELETE FROM articles")
         home = self.svc.home(TODAY)
         self.assertIsNone(home["spotlight"])
         self.assertEqual(next(s for s in home["shelves"] if s["id"] == "today")["title"], "Released on December 12")
+
+    def test_the_shelf_caps_only_the_games_you_dont_have(self):
+        self.game("Q1", "Comet Garden", links=0, box=False, lead=False)
+        history.pin(self.st, COMET, "Q1")
+        for i in range(2, DAY_SHELF + 12):
+            self.game(f"Q{i}", f"Famous {i}", links=100 + i, box=False, lead=False)
+        self.st.run("INSERT INTO catalog_state(system, fetched_at, count, reread) VALUES('gb', 1, 3, 0)")
+        today = next(s for s in self.svc.home(TODAY)["shelves"] if s["id"] == "today")
+        self.assertEqual(today["games"][0]["key"], COMET)
+        self.assertEqual(sum(1 for g in today["games"] if not g.get("key")), DAY_SHELF)
+        self.assertEqual(today["games"][1]["qid"], f"Q{DAY_SHELF + 11}")  # the best known of the rest
+        self.assertEqual(today["sub"], "1 on your shelf")
+
+    def test_the_librarys_own_dates_count_once_the_catalogues_are_read(self):
+        # The gamelist says 1999-12-12 where Wikidata knows only 1999: still on the day's shelf, once.
+        self.st.run("UPDATE games SET released = '1999-12-12' WHERE key = ?", (COMET,))
+        self.game("Q1", "Comet Garden", released="1999", box=False, lead=False)
+        history.pin(self.st, COMET, "Q1")
+        self.game("Q2", "Stranger", box=False, lead=False)
+        self.st.run("INSERT INTO catalog_state(system, fetched_at, count, reread) VALUES('gb', 1, 3, 0)")
+        today = next(s for s in self.svc.home(TODAY)["shelves"] if s["id"] == "today")
+        self.assertEqual([(g["qid"], g.get("key")) for g in today["games"]], [("Q1", COMET), ("Q2", None)])
+        # The catalogue's date too: one card, not two.
+        self.st.run("UPDATE catalog SET released = '1999-12-12' WHERE qid = 'Q1'")
+        today = next(s for s in self.svc.home(TODAY)["shelves"] if s["id"] == "today")
+        self.assertEqual([(g["qid"], g.get("key")) for g in today["games"]], [("Q1", COMET), ("Q2", None)])
 
     def test_before_any_catalogue_the_shelf_is_the_librarys_own_dates(self):
         self.st.run("UPDATE games SET released = '1999-12-12' WHERE key = ?", (COMET,))

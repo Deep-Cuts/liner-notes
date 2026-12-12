@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import functools
 import json
@@ -659,6 +660,7 @@ class Service:
         """Discover's shelves, in the order the page shows them, a tile per system, and the
         spotlight (``spotlight``), which leads the shelf of the games released on this day."""
         today = history.today_window(now)[0]
+        pool = spotlight.day_games(self.store, today)
         spot = self.spotlight(now)
         recent = self.store.all(self.CARD_SQL + " ORDER BY g.added_at DESC LIMIT 30")
         rich = self.store.all(self.CARD_SQL + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
@@ -677,7 +679,7 @@ class Service:
              "link": "#/all?sort=added"},
             {"id": "devices", "title": f"On {holders[0]['name']}" if len(holders) == 1 else "On your devices",
              "games": self._shelf_cards(on_dev), "link": "#/on-devices"},
-            self._day_shelf(today, also=bool(spot and spot["kind"] == "today")),
+            self._day_shelf(today, pool, also=bool(spot and spot["kind"] == "today")),
             {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(rich),
              "link": "#/all?sort=notes"},
             {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(random_)},
@@ -691,50 +693,64 @@ class Service:
 
     # -- the spotlight (spotlight.py) ------------------------------------------------------
 
-    def _day_shelf(self, day: dt.date, also: bool = False) -> dict:
-        """The games first released on this day, owned or not, best known first (the catalogue's
-        dates, ``spotlight.day_games``): a card of yours for a game you have (``qid`` says which
-        item), a want card for the rest. Before any catalogue is read, the library's own dates."""
+    def _day_shelf(self, day: dt.date, pool: list[dict], also: bool = False) -> dict:
+        """The games first released on this day: every one of yours first, then up to DAY_SHELF of
+        those you don't have, best known first. Yours are the catalogue's games of the day you have
+        (`pool`, ``spotlight.day_games``), best known first, then those only the library's own
+        dates put on it (a gamelist's 1999-12-12 where Wikidata knows just 1999), oldest first:
+        your cards, each with ``qid``, one per item and per game. The rest are want cards."""
         title = f"{'Also released' if also else 'Released'} on {day.strftime('%B')} {day.day}"
-        if not self.store.one("SELECT 1 AS x FROM catalog_state LIMIT 1"):
-            rows = self.store.all(self.CARD_SQL + " AND g.released LIKE ? ORDER BY g.year LIMIT 40",
-                                  (f"%-{day.month:02d}-{day.day:02d}",))
-            return {"id": "today", "title": title, "games": self._shelf_cards(rows)}
-        games = spotlight.day_games(self.store, day)[:DAY_SHELF]
+        theirs = [g for g in pool if not g["owned"]][:DAY_SHELF]
+        order = {g["qid"]: n for n, g in enumerate(g for g in pool if g["owned"])}
+        first: dict[str, dict] = {}
+        if order:
+            q = ",".join("?" * len(order))
+            for r in self.store.all(self.CARD_SQL + f" AND m.qid IN ({q}) ORDER BY g.sort_name, g.key", list(order)):
+                first.setdefault(r["rank_qid"], r)
+        rows = sorted(first.values(), key=lambda r: order[r["rank_qid"]])
+        days = [f"%-{day.month:02d}-{day.day:02d}"]
+        if (day.month, day.day) == (2, 28) and not calendar.isleap(day.year):
+            days.append("%-02-29")  # as the catalogue's: 29 February's games have a day every year
+        seen = {r["key"] for r in rows}
+        for r in self.store.all(self.CARD_SQL + " AND (" + " OR ".join("g.released LIKE ?" for _ in days) + ")"
+                                " ORDER BY g.year, g.sort_name, g.key", days):
+            if r["key"] in seen or (r["rank_qid"] and r["rank_qid"] in first):
+                continue
+            seen.add(r["key"])
+            if r["rank_qid"]:
+                first[r["rank_qid"]] = r
+            rows.append(r)
+        qid_of = {r["key"]: r["rank_qid"] or "" for r in rows}
+        out = [{**c, "qid": qid_of[c["key"]]} for c in self._shelf_cards(rows)]
+        have = len(out)
+        want = self._want_cards(theirs)
+        out += want
+        return {"id": "today", "title": title, "games": out,
+                "sub": f"{have} on your shelf" if have and pool else ""}
+
+    def _want_cards(self, games: list[dict]) -> list[dict]:
+        """Want cards for catalogue games you don't have (``day_games``' rows), each on the first of
+        its systems libretro has a cover for, else on its first, with its request."""
         qids = [g["qid"] for g in games]
-        q = ",".join("?" * len(qids))
-        mine: dict[str, dict] = {}
-        if qids:
-            for r in self.store.all(self.CARD_SQL + f" AND m.qid IN ({q}) ORDER BY g.sort_name, g.key", qids):
-                mine.setdefault(r["rank_qid"], r)
-        cards = {c["key"]: c for c in self._cards(list(mine.values()))}
         boxes: dict[str, dict] = {}
         ranks: dict[tuple[str, str], dict] = {}
         if qids:
+            q = ",".join("?" * len(qids))
             for r in self.store.all(f"SELECT system, qid, name FROM boxart WHERE qid IN ({q})", qids):
                 boxes.setdefault(r["qid"], {})[r["system"]] = r["name"]
             ranks = {(r["system"], r["qid"]): r for r in self.store.all(
                 f"SELECT * FROM ranks WHERE qid IN ({q})", qids)}
         order = history.system_order(self.store, sorted({s for g in games for s in g["systems"]}))
         place = {s: n for n, s in enumerate(order)}
-        out, want = [], []
+        out = []
         for g in games:
-            if g["qid"] in mine:
-                out.append({**cards[mine[g["qid"]]["key"]], "qid": g["qid"]})
-                continue
-            # Shown on the first of its systems libretro has a cover for, else on its first.
             where = boxes.get(g["qid"], {})
-            listed = sorted(g["systems"], key=lambda s: (s not in where, place.get(s, 0)))
-            sid = listed[0]
-            card = self._want_card({**(ranks.get((sid, g["qid"])) or {}), "qid": g["qid"], "label": g["label"],
-                                    "year": g["year"], "enwiki": g["enwiki"], "links": g["links"],
-                                    "system": sid, "box": where.get(sid)})
-            out.append(card)
-            want.append(card)
-        self._add_request_state(want)
-        have = sum(1 for g in games if g["qid"] in mine)
-        return {"id": "today", "title": title, "games": out,
-                "sub": f"{have} on your shelf" if have else ""}
+            sid = sorted(g["systems"], key=lambda s: (s not in where, place.get(s, 0)))[0]
+            out.append(self._want_card({**(ranks.get((sid, g["qid"])) or {}), "qid": g["qid"], "label": g["label"],
+                                        "year": g["year"], "enwiki": g["enwiki"], "links": g["links"],
+                                        "system": sid, "box": where.get(sid)}))
+        self._add_request_state(out)
+        return out
 
     def spotlight(self, now: float | None = None) -> dict | None:
         """One game's story for Discover (spotlight.py), and a few more for "Another": None when no
