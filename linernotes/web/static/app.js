@@ -41,6 +41,10 @@ const ICON = {
   scan: '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3M7 12h10"/>',
   trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/>',
   sync: '<path d="M19 8a7.5 7.5 0 0 0-13.5-1.5M5 16a7.5 7.5 0 0 0 13.5 1.5"/><path d="M5 4v3.5h3.5M19 20v-3.5h-3.5"/>',
+  alert: '<path d="M12 6v8M12 18h.01"/>',
+  down: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/>',
+  bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 21h4"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 
 async function api(path, body) {
@@ -91,14 +95,24 @@ function toast(msg) {
   toast.timer = setTimeout(() => t.classList.remove("on"), 3200);
 }
 
+// The devices a card's hover can send to; read once at start and again on the Devices page.
+const DEV = { list: [] };
+const loadDevices = () => api("/api/devices").then((l) => { DEV.list = l.map((d) => ({ id: d.id, name: d.name })); }, () => {});
+const devicesReady = loadDevices();
+
+// A cover with its system in the top left corner and where the game is in the top right, as Seerr's
+// cards carry MOVIE and a status. Hovering shows the year, the maker, the first lines of the notes and
+// what can be done with it here.
 function card(g) {
+  const el = h("div", { class: "card" });
   const art = h("div", { class: "art" });
   if (g.cover) {
     const img = h("img", { src: media(g), alt: "", loading: "lazy", decoding: "async" });
-    img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, g.name)); });
+    img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, g.name)); el.style.removeProperty("--r"); });
     // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
     // so the screens don't stand under an empty band.
     img.addEventListener("load", () => {
+      if (img.naturalHeight) el.style.setProperty("--r", (img.naturalWidth / img.naturalHeight).toFixed(4));
       art.classList.toggle("wide", img.naturalWidth > img.naturalHeight);
       const grid = art.closest(".grid, .shelf-row");
       if (grid) grid.classList.toggle("wide-art", $$(".art.wide", grid).length * 2 > $$(".art", grid).length);
@@ -107,24 +121,48 @@ function card(g) {
   } else {
     art.append(h("div", { class: "noart" }, g.name));
   }
-  const badges = [
-    g.notes ? h("span", { class: "badge", title: "Has a Wikipedia history" }, "NOTES") : null,
-    g.on ? h("span", { class: "badge dev", title: `On ${g.on_names}` }, g.on === 1 ? "ON HANDHELD" : `ON ${g.on} HANDHELDS`) : null,
-  ].filter(Boolean);
-  if (badges.length) art.append(h("div", { class: "badges" }, badges));
   const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
-  return h("a", { class: "card", href: gameHref(g.key) }, art,
+  el.append(h("a", { href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
     h("div", { class: "s", title: also ? `Also on ${also.join(", ")}` : null },
-      [g.year, g.system_name].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : "")));
+      [g.year, g.system_name].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : ""))),
+    h("div", { class: "over" }, h("div", { class: "box" },
+      h("span", { class: "pill" }, g.short || g.system_name),
+      g.on ? h("span", { class: "st dev", role: "img", title: `On ${g.on_names}`, "aria-label": `On ${g.on_names}` }, svg(ICON.handheld))
+        : h("span", { class: "st have", role: "img", title: "On your server", "aria-label": "On your server" }, svg(ICON.check)),
+      h("div", { class: "hov" },
+        h("span", { class: "hy" }, [g.year, g.developer].filter(Boolean).join(" · ")),
+        h("span", { class: "ht" }, g.name),
+        g.blurb ? h("p", {}, g.blurb) : null,
+        cardAction(g)))));
+  return el;
+}
+
+// Send from the cover: straight to the one device, or to the game's page to pick one of several.
+function cardAction(g) {
+  const devs = DEV.list;
+  if (!devs.length) return null;
+  if (devs.length > 1) return h("a", { class: "btn primary", href: gameHref(g.key) }, svg(ICON.send), h("span", {}, "Send to…"));
+  const d = devs[0];
+  if ((g.on_names || "").split(", ").includes(d.name)) return h("span", { class: "on-it" }, `On ${d.name}`);
+  return h("button", { class: "btn primary", type: "button", title: `Send to ${d.name}`, "aria-label": `Send ${g.name} to ${d.name}`, onclick: async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    try { await api("/api/send", { key: g.key, device: d.id }); toast(`Sending ${g.name} to ${d.name}`); pollJobs(true); }
+    catch (err) { toast(err.message); }
+    finally { b.disabled = false; }
+  } }, svg(ICON.send), h("span", {}, "Send"));
 }
 
 const plural = (n, word) => `${Number(n).toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
 
-function shelf(title, games, link, make = card) {
+// A titled row that scrolls sideways, with "See all" when it has a page of its own.
+function shelf(title, items, { link = "", all = "See all", sub = "", make = card, row = "shelf-row" } = {}) {
   return h("section", { class: "shelf" },
-    h("div", { class: "shelf-head" }, h("h2", {}, title), link || null),
-    h("div", { class: "shelf-row" }, games.map((g) => make(g))));
+    h("div", { class: "shelf-head" }, h("h2", {}, link ? h("a", { href: link }, title) : title),
+      sub ? h("span", { class: "sub" }, sub) : null,
+      link ? h("a", { class: "all", href: link }, all, svg(ICON.next)) : null),
+    h("div", { class: row }, items.map((x) => make(x))));
 }
 
 function loading() {
@@ -164,12 +202,11 @@ const refresh = () => { if (!editing()) render({ quiet: true }); };
 // -- router -----------------------------------------------------------------------------------
 const routes = [];
 const route = (re, fn) => routes.push([re, fn]);
-let heroTimer = null;
 
 async function render({ quiet = false } = {}) {
   if (location.hash && !location.hash.startsWith("#/")) return; // an in-page anchor, not a route
-  clearInterval(heroTimer);
   closeOverlays();
+  await devicesReady;
   const asked = location.hash;
   const hash = location.hash.slice(1) || "/";
   const [path, query] = hash.split("?");
@@ -204,11 +241,12 @@ async function render({ quiet = false } = {}) {
 }
 
 // -- home ---------------------------------------------------------------------------------------
+// Discover, laid out like Seerr's: shelves under the search bar, newest first, then what is on its
+// way, what is on a device, today in history, a tile per system, and the long reads.
 route(/^\/$/, async () => {
   const d = await api("/api/home");
-  const wrap = h("div", {});
-  if (d.counts) $("#counts").textContent =
-    `${plural(d.counts.games || 0, "game")} · ${plural(d.counts.systems || 0, "system")} · ${(d.counts.notes || 0).toLocaleString()} with notes`;
+  const wrap = h("div", { class: "discover" });
+  if (d.counts) $("#counts").textContent = `${plural(d.counts.games || 0, "game")} · ${plural(d.counts.systems || 0, "system")}`;
   if (!d.counts || !d.counts.games) {
     wrap.append(h("div", { class: "panel welcome" },
       h("div", {},
@@ -218,117 +256,49 @@ route(/^\/$/, async () => {
       h("div", { class: "muted" }, h("p", {}, "Library folders are set with LINER_NOTES_LIBRARY. See the README."))));
     return wrap;
   }
-  const chips = h("div", { class: "filters status-chips" });
-  const onWay = h("div", {});
-  wrap.append(chips, onWay);
-  const od = d.on_devices || { games: 0, devices: [] };
-  // replaceChildren prints a null as the text "null", so leave the absent chips out.
-  const statusChips = (going) => chips.replaceChildren(...[
-    h("span", { class: "chip" }, "Everything on this page is on your server"),
-    od.games ? h("a", { class: "chip teal", href: "#/on-devices" }, svg(ICON.handheld),
-      od.devices.length === 1 ? `${od.games.toLocaleString()} on ${od.devices[0].name}` : `${od.games.toLocaleString()} on your devices`) : null,
-    going ? h("a", { class: "chip accent", href: "#/requests" }, `${going} on the way`) : null].filter(Boolean));
-  statusChips(0);
-  if (requestsOn) {
-    const showWay = async (rows) => {
-      rows = rows || await api("/api/requests");
-      const going = rows.filter((r) => ["downloading", "importing", "choose"].includes(r.state));
-      statusChips(going.length);
-      onWay.replaceChildren(going.length ? shelf("On the way", going,
-        h("a", { class: "chip", href: "#/requests" }, "All requests"), wayCard) : "");
-      clearTimeout(requestsTimer);
-      if (going.some((r) => r.state !== "choose")) watchRequests(showWay, () => ["", "#", "#/"].includes(location.hash));
-    };
-    showWay().catch(() => {});
-  }
-  if (d.heroes.length) wrap.append(hero(d.heroes));
   if (d.needs_contact) {
-    wrap.append(h("div", { class: "panel row", style: "margin-bottom:28px" },
+    wrap.append(h("div", { class: "panel row", style: "margin:10px 0 28px" },
       h("div", { class: "spacer" },
         h("b", {}, "History is one step away. "),
         h("span", { class: "muted" }, "Add a contact on the Settings page and Liner Notes will gather each game's Wikipedia history and Wikidata credits, politely and once.")),
       h("a", { class: "btn primary", href: "#/settings" }, "Open Settings")));
   }
-  for (const s of d.shelves) wrap.append(shelf(s.title, s.games));
+  const by = Object.fromEntries(d.shelves.map((x) => [x.id, x]));
+  const put = (x) => { if (x) wrap.append(shelf(x.title, x.games, { link: x.link })); };
+  const requested = h("div", {});
+  put(by.recent);
+  wrap.append(requested);
+  put(by.devices);
+  put(by.today);
+  if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
+  put(by.rich);
+  put(by.random);
+  if (requestsOn) {
+    const show = async () => {
+      const rows = (await api("/api/requests")).filter((r) => r.state !== "cancelled").slice(0, 12);
+      requested.replaceChildren(...(rows.length ? [shelf("Recent requests", rows, { link: "#/requests", all: "All requests", make: reqCard, row: "reqs" })] : []));
+      clearTimeout(requestsTimer);
+      if (rows.some((r) => ["downloading", "importing"].includes(r.state))) watchRequests(show, () => ["", "#", "#/"].includes(location.hash));
+    };
+    show().catch(() => {});
+  }
   return wrap;
 });
 
-function hero(items) {
-  const el = h("section", { class: "hero", "aria-roledescription": "carousel" });
-  const dots = h("div", { class: "dots" });
-  let at = 0;
-  const slides = items.map((it, i) => {
-    // The screenshot sits whole on the right, over the matte: a gameplay shot (shot 0 is usually the title
-    // screen), never cropped or zoomed. A small native capture is enlarged by a whole number, kept sharp.
-    const shot = it.shots ? h("img", { src: media(it, it.shots > 1 ? 1 : 0), alt: "", decoding: "async" }) : null;
-    if (shot) {
-      shot.addEventListener("load", () => pixelFit(shot));
-      shot.addEventListener("error", () => shot.remove());
-    }
-    const poster = h("img", { class: "poster", src: media(it), alt: "" });
-    poster.addEventListener("error", () => poster.remove());
-    // A landscape "cover" (a ZX Spectrum loading screen) is a screen, not a sleeve; the screenshot stands in.
-    poster.addEventListener("load", () => { if (shot && poster.naturalWidth > poster.naturalHeight) poster.remove(); });
-    const s = h("div", { class: "slide" + (i === 0 ? " on" : ""), "aria-hidden": i === 0 ? "false" : "true" },
-      h("div", { class: "copy" }, poster,
-        h("div", { class: "words" },
-          h("div", { class: "kicker" }, [it.system_name, it.year].filter(Boolean).join(", ")),
-          h("h2", {}, it.name),
-          it.developer || it.genre ? h("div", { class: "meta" }, [it.developer, it.genre].filter(Boolean).join(" · ")) : null,
-          it.blurb ? h("p", {}, it.blurb) : null,
-          it.from_wikipedia && it.article ? h("div", { class: "attrib-mini" }, "From Wikipedia's ",
-            h("a", { href: it.article_url, target: "_blank", rel: "noopener" }, it.article),
-            ", ", h("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener" }, "CC BY-SA 4.0")) : null,
-          h("a", { class: "btn primary", href: gameHref(it.key) }, svg(ICON.disc), h("span", {}, `See ${it.name}`)))),
-      shot ? h("div", { class: "screen" }, shot) : null);
-    if (i !== 0) $$("a", s).forEach((a) => a.setAttribute("tabindex", "-1"));
-    const dot = h("button", { class: i === 0 ? "on" : "", "aria-label": `Show ${it.name}`, onclick: () => show(i) });
-    dots.append(dot);
-    return s;
-  });
-  function show(i) {
-    slides[at].classList.remove("on");
-    slides[at].setAttribute("aria-hidden", "true");
-    $$("a", slides[at]).forEach((a) => a.setAttribute("tabindex", "-1"));
-    dots.children[at].classList.remove("on");
-    at = (i + slides.length) % slides.length;
-    slides[at].classList.add("on");
-    slides[at].setAttribute("aria-hidden", "false");
-    $$("a", slides[at]).forEach((a) => a.removeAttribute("tabindex"));
-    dots.children[at].classList.add("on");
-  }
-  el.append(...slides);
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  let paused = reduce;
-  if (slides.length > 1) {
-    const pause = h("button", { class: "pause", "aria-pressed": String(paused) }, paused ? "Play" : "Pause");
-    pause.addEventListener("click", () => {
-      paused = !paused;
-      pause.textContent = paused ? "Play" : "Pause";
-      pause.setAttribute("aria-pressed", String(paused));
-    });
-    dots.prepend(pause);
-    el.append(dots);
-    const timer = setInterval(() => {
-      if (!el.isConnected) { clearInterval(timer); return; } // the reader left before it showed
-      if (!paused && !el.matches(":hover") && !el.contains(document.activeElement)) show(at + 1);
-    }, 9000);
-    heroTimer = timer;
-  }
-  return el;
-}
-
-// Enlarge a small native capture (Spectrum 256x192, Game Boy 160x144) by the largest whole number that fits its
-// box, with hard pixel edges. Anything else, such as the library's pre-scaled 940x529 JPEGs, scales smoothly.
-function pixelFit(img) {
-  const box = img.parentElement;
-  const w = img.naturalWidth, ht = img.naturalHeight;
-  if (!box || !w || !ht || w > 640) return;
-  const n = Math.floor(Math.min(box.clientWidth / w, box.clientHeight / ht));
-  if (n < 2) return;
-  img.style.width = `${w * n}px`;
-  img.style.height = `${ht * n}px`;
-  img.classList.add("pixel");
+// A system's tile: its name, and how much of what Wikidata lists for it is on the server.
+const HUE = { nes: 0, fds: 10, snes: 262, n64: 140, gb: 95, gbc: 300, gba: 245, virtualboy: 352, gamecube: 270,
+  megadrive: 220, mastersystem: 205, gamegear: 190, sega32x: 230, segacd: 212, saturn: 200, dreamcast: 28,
+  psx: 215, ps2: 225, psp: 235, pcengine: 18, arcade: 330, neogeo: 45, atari2600: 30, atari5200: 36,
+  atari7800: 24, lynx: 40, jaguar: 8, zxspectrum: 168, c64: 232, amiga: 12, dos: 120, ngpc: 280, colecovision: 50 };
+const hueOf = (id) => HUE[id] ?? [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7);
+function tile(sy) {
+  const known = typeof sy.missing === "number";
+  const pct = known ? Math.round(100 * sy.games / Math.max(1, sy.games + sy.missing)) : 100;
+  return h("a", { class: "tile", href: `#/system/${encodeURIComponent(sy.id)}`, style: `--h:${hueOf(sy.id)}` },
+    h("b", {}, sy.name),
+    h("div", {},
+      h("div", { class: "m" }, known ? `${sy.games.toLocaleString()} on your server · ${sy.missing.toLocaleString()} to find` : plural(sy.games, "game")),
+      known ? h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })) : null));
 }
 
 // -- systems ------------------------------------------------------------------------------------
@@ -344,7 +314,9 @@ route(/^\/systems$/, async () => {
       h("h3", {}, s.name),
       h("div", { class: "m" }, [s.maker, plural(s.games, "game")].filter(Boolean).join(" · ")),
       h("div", { class: "meter", title: `${s.notes} with notes` }, h("i", { style: `width:${s.games ? Math.round(100 * s.notes / s.games) : 0}%` })),
-      h("div", { class: "m" }, `${s.notes.toLocaleString()} with liner notes`)))));
+      h("div", { class: "m" }, `${s.notes.toLocaleString()} with liner notes`),
+      typeof s.missing === "number" && s.missing && requestsOn
+        ? h("div", { class: "m find" }, `${s.missing.toLocaleString()} you don't have`) : null))));
 });
 
 route(/^\/system\/([^/]+)$/, async ([id], params) => {
@@ -353,6 +325,12 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   if (!sys) return h("div", { class: "empty" }, h("h2", {}, "No such system in the library"),
     h("p", {}, h("a", { href: "#/systems" }, "See every system")));
   return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
+});
+
+route(/^\/all$/, async (_m, params) => {
+  const all = await api("/api/systems");
+  return browse({ title: "The library", sub: "Every game on your server.", every: true,
+    notes: all.reduce((n, s) => n + s.notes, 0), params });
 });
 
 route(/^\/on-devices$/, async (_m, params) => {
@@ -377,12 +355,12 @@ const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
 
 // A grid of games with filters: one system (with an A to Z index), or the results of a search.
 // The filters are kept in the address, so going back to the list finds it as it was.
-function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null }) {
-  const own = !!(system || devices); // a list with its own filter box, not search results
+function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null, every = false }) {
+  const own = !!(system || devices || every); // a list with its own filter box, not search results
   const searching = !own;
   const withNotes = noteCount > 0; // notes-based controls only once some game has them
   const state = { offset: 0, letter: system ? (params.get("letter") || "").toUpperCase().slice(0, 1) : "" };
-  const grid = h("div", { class: "grid" });
+  const grid = h("div", { class: system ? "grid one-system" : "grid" });
   const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
   const count = h("span", { class: "muted" });
   const search = own ? h("input", { class: "text", type: "search", placeholder: "Filter by name, maker or credit", "aria-label": "Filter by name, maker or credit", value: params.get("q") || "" }) : null;
@@ -474,7 +452,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   }
   function changed() {
     const p = query();
-    const path = system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : "/search";
+    const path = system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : every ? "/all" : "/search";
     history.replaceState(history.state, "", `#${path}${p.toString() ? "?" + p : ""}`);
     load(true).catch((e) => grid.replaceChildren(failed(e)));
   }
@@ -1125,19 +1103,29 @@ function watchRequests(reload, still = () => location.hash.split("?")[0] === "#/
   }, 4000);
 }
 
-// A request on Discover's "On the way" shelf: no cover yet, so a sleeve.
-function wayCard(r) {
+// A request on Discover, after Seerr's request cards: what was asked for, when, and how it is going.
+function reqCard(r) {
   const queued = r.state === "downloading" && /^(Queued|Paused|Grabbing|Fetching)/i.test(r.detail || "");
-  const label = r.state === "choose" ? "Pick a file" : r.state === "importing" ? "Filing into the library"
-    : queued ? "Waiting in SABnzbd" : `Downloading · ${Math.round(r.progress || 0)}%`;
-  return h("a", { class: `card req ${r.state}`, href: "#/requests", title: r.detail || "" },
-    h("div", { class: "art sleeve" },
-      h("span", { class: "badge st" }, r.state === "choose" ? "NEEDS YOU" : "REQUESTED"),
-      h("div", { class: "sl-sys" }, r.system_name), h("div", { class: "sl-t" }, r.title)),
-    h("div", { class: "t" }, r.title),
-    h("div", { class: `s state ${queued ? "queued" : r.state}` }, label),
-    r.state === "downloading" && !queued ? h("div", { class: "progress", role: "progressbar", "aria-valuenow": Math.round(r.progress || 0), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
-      h("i", { style: `width:${Math.max(2, Math.min(100, r.progress || 0))}%` })) : null);
+  const pct = Math.round(r.progress || 0);
+  const [cls, icon, label] = r.state === "choose" ? ["need", ICON.alert, "Needs you: pick a file"]
+    : r.state === "importing" ? ["dl", ICON.down, "Filing into the library"]
+    : r.state === "done" ? ["have", ICON.check, "In your library"]
+    : r.state === "failed" ? ["failed", ICON.alert, r.detail ? `Failed: ${r.detail}` : "Failed"]
+    : queued ? ["req", ICON.bell, "Waiting in SABnzbd"] : ["dl", ICON.down, `Downloading · ${pct}%`];
+  const pic = r.game_key ? media({ key: r.game_key, art: r.art }) : null;
+  const img = pic ? h("img", { src: pic, alt: "", loading: "lazy" }) : null;
+  if (img) img.addEventListener("error", () => img.parentElement.remove());
+  return h("a", { class: "rq", href: r.state === "done" && r.game_key ? gameHref(r.game_key) : "#/requests", title: r.detail || null },
+    pic ? h("div", { class: "bg", style: `background-image:url("${pic}")` }) : null,
+    h("div", { class: "in" },
+      h("div", { class: "tx" },
+        h("span", { class: "yy" }, r.system_name),
+        h("span", { class: "tt" }, r.game || r.title),
+        h("span", { class: "by" }, `Requested ${ago(r.created_at)}${r.device ? ` · then to ${r.device}` : ""}`),
+        h("span", { class: `spill ${cls}` }, svg(icon), label),
+        r.state === "downloading" && !queued ? h("div", { class: "pb", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
+          h("i", { style: `width:${Math.max(2, Math.min(100, pct))}%` })) : null),
+      img ? h("div", { class: "thumb" }, img) : null));
 }
 
 // A button that stays disabled while its call is in flight.
@@ -1295,6 +1283,7 @@ function findRelease({ system, title, qid, devices }) {
 // -- devices ----------------------------------------------------------------------------------------
 route(/^\/devices$/, async () => {
   const [list, key, transfers] = await Promise.all([api("/api/devices"), api("/api/devices/key"), api("/api/transfers")]);
+  DEV.list = list.map((d) => ({ id: d.id, name: d.name }));
   const wrap = h("div", {},
     h("h1", { class: "page-title" }, "Devices"),
     h("p", { class: "lede" }, "Knulli handhelds on your network. Liner Notes sees what is on each one and can send games to it, with box art, over SSH."));
@@ -1503,9 +1492,22 @@ async function refreshInPlace() {
   window.scrollTo(0, y);
 }
 
+// The counts beside Requests and Devices in the sidebar.
+async function pollBadges() {
+  try {
+    const b = await api("/api/badges");
+    for (const el of $$(".rail nav .n")) {
+      const n = b[el.dataset.count] || 0;
+      el.hidden = !n;
+      el.textContent = n;
+    }
+  } catch (e) { /* offline for a moment */ }
+}
+
 async function pollJobs(soon) {
   clearTimeout(jobsTimer);
   let next = 15000;
+  pollBadges();
   try {
     const jobs = await api("/api/jobs");
     const live = jobs.filter((j) => j.state === "running" || j.state === "queued");

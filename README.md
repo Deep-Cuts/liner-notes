@@ -43,9 +43,12 @@ is on your Knulli handheld.
   what came before and after, and release dates per region and platform.
   Links in the article that point to another game in your library open that
   game's page instead.
-- **Discover.** "Released on this day", the games with the longest notes,
-  what you added recently, and a hero carousel of games with both screenshots
-  and a long article.
+- **Discover.** Shelves of covers in the manner of Seerr: what you added
+  recently, your latest requests, what's on your handhelds, "Released on this
+  day", a tile per system, and the games with the longest notes. Each cover
+  carries its system and a corner badge (green on your server, teal on a
+  handheld). Hover one for the year, developer and opening lines, and a button
+  that sends it to your handheld.
 - **Timeline.** Your library by year, from the 1950s on, with each console's
   launch on the line.
 - **Cartridge headers.** For NES, Game Boy, GBA, SNES, Mega Drive, Master
