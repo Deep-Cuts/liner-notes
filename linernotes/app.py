@@ -13,7 +13,7 @@ import urllib.request
 import zlib
 from pathlib import Path
 
-from . import cartridge, dat, devices, downloads, history, library, systems
+from . import boxart, cartridge, dat, devices, downloads, history, library, systems
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -36,6 +36,9 @@ class Service:
         self.dats = dat.Index(config.dats) if config.dats else None
         self._client = None
         self._client_key = None
+        # How box art reaches GitHub; tests swap these for fakes.
+        self.boxart_fetch = boxart.fetch_json
+        self.boxart_bytes = boxart.fetch_bytes
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
@@ -63,6 +66,8 @@ class Service:
             "discord": bool(self.store.setting("discord")),
             "auto_library_hours": int(self.store.setting("auto_library_hours", 6)),
             "auto_history": bool(self.store.setting("auto_history", True)),
+            "show_japan": bool(self.store.setting("show_japan", False)),
+            "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
             "dats": str(self.config.dats) if self.config.dats else "",
             "requests": self._requests_info(),
@@ -87,6 +92,10 @@ class Service:
             self.store.set_setting("auto_library_hours", max(0, int(body["auto_library_hours"])))
         if "auto_history" in body:
             self.store.set_setting("auto_history", bool(body["auto_history"]))
+        if "show_japan" in body:
+            self.store.set_setting("show_japan", bool(body["show_japan"]))
+        if body.get("clear_not_interested"):
+            self.store.run("DELETE FROM not_interested")
         return self.settings()
 
     def client(self) -> wclient.Polite:
@@ -131,6 +140,7 @@ class Service:
             a = report["articles"]
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
                            f"{a.get('changed', 0)} changed, {self.client().requests} requests so far")
+            report["boxart"] = self.refresh_boxart(list(report["systems"]), force=force, job=job)
             return report
         return self.jobs.submit("wiki", "history", "Gathering history from Wikipedia", work)
 
@@ -212,7 +222,9 @@ class Service:
             {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(random_)},
         ]
         tiles = sorted(self.systems_list(), key=lambda t: -t["games"])
+        want = self.missing(sort="known", limit=30, covers_only=True)
         return {"shelves": [s for s in shelves if s["games"]], "systems": tiles,
+                "missing": {"games": want["games"], "total": self.missing(limit=1)["total"]} if want["catalog"] else None,
                 "counts": counts, "needs_contact": not self.contact(), "on_devices": od}
 
     def badges(self) -> dict:
@@ -258,14 +270,6 @@ class Service:
     # another: Lunar on Sega CD is not a gap in the Mega Drive shelf because Wikidata lists both.
     OWNED_SQL = """SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
                    WHERE g.hidden = 0 AND m.qid IS NOT NULL"""
-
-    def missing_counts(self) -> dict[str, int]:
-        """For each system whose catalogue has been read: the games on it the library has nowhere."""
-        rows = self.store.all(
-            f"""SELECT s.system, (SELECT COUNT(*) FROM catalog c WHERE c.system = s.system
-                                  AND c.qid NOT IN ({self.OWNED_SQL})) AS n
-                FROM catalog_state s""")
-        return {r["system"]: r["n"] for r in rows}
 
     # Wikidata items that credit someone (a person or company) whose name contains the text.
     CREDITED_SQL = """SELECT i.qid FROM items i, json_each(i.facts, '$.facts') p, json_each(p.value) v
@@ -991,13 +995,15 @@ class Service:
         if self.requests_on() and time.time() - self._polled > 4 and not self._poll_lock.locked():
             threading.Thread(target=self._poll_quietly, daemon=True, name="requests-poll").start()
         rows = self.store.all(
-            """SELECT r.*, d.name AS device, g.name AS game, g.cover AS game_cover FROM requests r
+            """SELECT r.*, d.name AS device, g.name AS game, g.cover AS game_cover, b.name AS box FROM requests r
                LEFT JOIN devices d ON d.id=r.device_id LEFT JOIN games g ON g.key=r.game_key
+               LEFT JOIN boxart b ON b.system=r.system AND b.qid=r.qid
                ORDER BY r.id DESC LIMIT 100""")
         for r in rows:
             r["files"] = json.loads(r["files"] or "[]")
             r["system_name"] = systems.display(r["system"])
             r["art"] = _art(r.pop("game_cover", None))
+            r["box"] = boxart.version(r["box"])
         return rows
 
     def _poll_quietly(self) -> None:
@@ -1189,26 +1195,114 @@ class Service:
             except downloads.DownloadError as e:
                 self.store.log("requests", f"Could not tell SABnzbd to drop {r['title']}: {e}")
 
-    def missing(self, sid: str, q: str = "", offset: int = 0) -> dict:
-        """Games Wikidata lists for a system that the library has on no system."""
-        sysdef = systems.get(sid)
-        if not sysdef:
-            raise KeyError(sid)
-        args: list = [sid]
-        where = ""
+    def refresh_boxart(self, system_ids: list[str], force: bool = False, job=None) -> dict:
+        """Read libretro-thumbnails' cover names for the systems, a month apart (boxart.py)."""
+        out = {}
+        for sid in system_ids:
+            if job is not None and job.stop.is_set():
+                break
+            if sid not in boxart.REPOS:
+                continue
+            if job is not None:
+                job.progress = f"Box art names: {systems.display(sid)}"
+            try:
+                out[sid] = boxart.refresh(self.store, sid, self.boxart_fetch, force=force)
+            except Exception as e:  # GitHub down or rate limited: the next sync tries again
+                self.store.log("history", f"Box art names for {systems.display(sid)} failed: {e}")
+        return out
+
+    def boxart_image(self, sid: str, qid: str) -> Path | None:
+        if not re.fullmatch(r"Q\d+", qid or ""):
+            return None
+        try:
+            return boxart.image(self.store, self.config.data / "boxart", sid, qid, self.boxart_bytes)
+        except Exception as e:
+            self.store.log("history", f"Could not fetch the cover for {qid}: {e}")
+            return None
+
+    def _missing_where(self, sid: str = "", q: str = "") -> tuple[str, list]:
+        """The catalogue games that count as missing: not owned on any system, a real release,
+        not passed on, and not Japan-only unless the settings ask for those."""
+        where = [f"c.qid NOT IN ({self.OWNED_SQL})", "COALESCE(c.kind, '') = ''",
+                 "c.qid NOT IN (SELECT qid FROM not_interested)"]
+        args: list = []
+        if not self.store.setting("show_japan", False):
+            where.append("COALESCE(b.japan, 0) = 0")
+        if sid:
+            where.append("c.system = ?")
+            args.append(sid)
         if q.strip():
-            where = " AND (c.label LIKE ? OR c.aliases LIKE ?)"
+            where.append("(c.label LIKE ? OR c.aliases LIKE ?)")
             args += [f"%{q.strip()}%"] * 2
-        base = f"""FROM catalog c WHERE c.system=? AND c.qid NOT IN ({self.OWNED_SQL}){where}"""
-        total = self.store.one(f"SELECT COUNT(*) n {base}", args)["n"]
-        rows = self.store.all(f"SELECT c.qid, c.label, c.year, c.enwiki {base} "
-                              "ORDER BY c.label COLLATE NOCASE LIMIT 120 OFFSET ?", args + [max(0, offset)])
-        asked = {r["qid"]: r["state"] for r in self.store.all(
-            "SELECT qid, state FROM requests WHERE system=? AND qid IS NOT NULL ORDER BY id", (sid,))}
-        for r in rows:
-            r["requested"] = asked.get(r["qid"])
-        return {"system": {"id": sysdef.id, "name": sysdef.name}, "total": total, "games": rows,
-                "catalog": bool(self.store.one("SELECT 1 AS x FROM catalog_state WHERE system=?", (sid,)))}
+        return " AND ".join(where), args
+
+    MISSING_FROM = "FROM catalog c LEFT JOIN boxart b ON b.system = c.system AND b.qid = c.qid"
+
+    def missing_counts(self) -> dict[str, int]:
+        """For each system whose catalogue has been read: the games on it the library has nowhere."""
+        where, args = self._missing_where()
+        rows = self.store.all(f"SELECT c.system, COUNT(*) AS n {self.MISSING_FROM} WHERE {where} "
+                              "GROUP BY c.system", args)
+        counts = {r["system"]: 0 for r in self.store.all("SELECT system FROM catalog_state")}
+        counts.update({r["system"]: r["n"] for r in rows})
+        return counts
+
+    def missing(self, sid: str = "", q: str = "", offset: int = 0, sort: str = "known",
+                limit: int = 120, covers_only: bool = False) -> dict:
+        """Games Wikidata lists that the library has on no system, best known first.
+
+        With no system, every catalogue at once, each game once."""
+        sysdef = systems.get(sid) if sid else None
+        if sid and not sysdef:
+            raise KeyError(sid)
+        where, args = self._missing_where(sid, q)
+        if covers_only:
+            where += " AND b.name IS NOT NULL"
+        order = "c.label COLLATE NOCASE" if sort == "name" else \
+            "c.links DESC, c.label COLLATE NOCASE"
+        # Grouped by item: a game on three systems is one card, shown where it has a cover.
+        inner = f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, b.name AS box,
+                           MAX(b.name IS NOT NULL) AS has_box
+                    {self.MISSING_FROM} WHERE {where} GROUP BY c.qid"""
+        total = self.store.one(f"SELECT COUNT(*) AS n FROM ({inner})", args)["n"]
+        rows = self.store.all(f"SELECT * FROM ({inner}) c ORDER BY {order} LIMIT ? OFFSET ?",
+                              args + [max(1, min(limit, 200)), max(0, offset)])
+        games = [self._want_card(r) for r in rows]
+        self._add_request_state(games)
+        return {"system": {"id": sysdef.id, "name": sysdef.name} if sysdef else None,
+                "total": total, "games": games,
+                "catalog": bool(self.store.one(
+                    "SELECT 1 AS x FROM catalog_state" + (" WHERE system=?" if sid else " LIMIT 1"),
+                    (sid,) if sid else ()))}
+
+    def _want_card(self, r: dict) -> dict:
+        return {"qid": r["qid"], "name": r["label"], "label": r["label"], "year": r["year"],
+                "enwiki": r["enwiki"], "links": r["links"] or 0, "system": r["system"],
+                "system_name": systems.display(r["system"]), "short": systems.short(r["system"]),
+                "box": boxart.version(r["box"])}
+
+    def _add_request_state(self, games: list[dict]) -> None:
+        """What became of the last request for each game, if any."""
+        qids = [g["qid"] for g in games]
+        asked: dict[str, dict] = {}
+        for i in range(0, len(qids), 400):
+            chunk = qids[i:i + 400]
+            for r in self.store.all(
+                    f"SELECT qid, state, progress FROM requests WHERE qid IN ({','.join('?' * len(chunk))}) "
+                    "AND state != 'cancelled' ORDER BY id", chunk):
+                asked[r["qid"]] = {"state": r["state"], "progress": r["progress"] or 0}
+        for g in games:
+            g["request"] = asked.get(g["qid"])
+            g["requested"] = g["request"]["state"] if g["request"] else None
+
+    def not_interested(self, qid: str, on: bool = True) -> dict:
+        if not re.fullmatch(r"Q\d+", qid or ""):
+            raise ValueError("Not a Wikidata item.")
+        if on:
+            self.store.run("INSERT OR REPLACE INTO not_interested(qid, at) VALUES(?, ?)", (qid, time.time()))
+        else:
+            self.store.run("DELETE FROM not_interested WHERE qid=?", (qid,))
+        return {"ok": True}
 
     # -- notifications --------------------------------------------------------------------------
 

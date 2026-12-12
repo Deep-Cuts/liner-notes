@@ -417,6 +417,19 @@ class ServerTest(unittest.TestCase):
         for name in names:
             self.assertEqual(self.get("/static/" + name)[0], 200, name)
 
+    def test_covers_for_games_you_dont_have(self):
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('gb', 'Q301', 'Lantern Moth', '[]')")
+        st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('gb', 'Q301', 'R', 'Lantern Moth (USA).png')")
+        self.svc.boxart_bytes = lambda url: b"\x89PNG fake"
+        status, body, headers = self.get("/media/box?system=gb&qid=Q301&v=1")
+        self.assertEqual((status, body), (200, b"\x89PNG fake"))
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertEqual(self.get("/media/box?system=gb&qid=Q302")[0], 404)
+        self.assertEqual(self.get("/media/box?system=gb&qid=Q301", {"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.post("/api/not-interested", {"qid": "Q301"}), (200, {"ok": True}))
+        self.assertEqual(self.svc.missing("gb")["total"], 0)
+
     def test_media(self):
         key = urllib.parse.quote("lib/gb/Comet Garden (World).gb")
         status, body, headers = self.get(f"/media?key={key}&i=cover")

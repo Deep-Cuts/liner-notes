@@ -511,6 +511,12 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .tile .bar i { display: block; height: 100%; background: #fff; }
 .sys .m.find { color: var(--accent); }
 .card .hov .btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* A game you don't have: Request and Not interested side by side on hover */
+.card .hov .acts { display: flex; gap: 6px; pointer-events: auto; }
+.card .hov .acts .btn.primary { flex: 1; min-width: 0; }
+.card .hov .acts .btn.icon { flex: none; width: 32px; padding: 6px 0; color: #d6cfc1; border-color: rgba(255,255,255,.22); }
+.card .hov .acts .btn.icon:hover { color: #fff; border-color: rgba(255,255,255,.5); }
+.card.want .noart { background: repeating-linear-gradient(135deg, #1d1914 0 10px, #19160f 10px 20px); }
 .chip svg { width: 14px; height: 14px; }
 .dropdown { max-height: min(70vh, 480px); overflow-y: auto; }
 .dropdown input.text { width: calc(100% - 12px); margin: 6px; }

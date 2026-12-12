@@ -45,6 +45,7 @@ const ICON = {
   down: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/>',
   bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 21h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  hide: '<path d="M4 4l16 16"/><path d="M9.5 5.4A9 9 0 0 1 12 5c5 0 8.5 4.5 9.5 7a13 13 0 0 1-3 4.2M6.3 6.8A13 13 0 0 0 2.5 12c1 2.5 4.5 7 9.5 7a9 9 0 0 0 4.1-1"/>',
 };
 
 async function api(path, body) {
@@ -62,6 +63,8 @@ async function api(path, body) {
 const media = (g, i = "cover") => `/media?key=${encodeURIComponent(g.key)}&i=${i}${g.art ? `&v=${g.art}` : ""}`;
 
 const gameHref = (key) => `#/game/${encodeURIComponent(key)}`;
+// The cover libretro-thumbnails has for a game you don't have, through the server's cache.
+const boxSrc = (g) => `/media/box?system=${encodeURIComponent(g.system)}&qid=${encodeURIComponent(g.qid)}&v=${g.box}`;
 const fmtBytes = (n) => {
   if (!n && n !== 0) return "";
   const u = ["bytes", "KB", "MB", "GB", "TB"];
@@ -105,22 +108,7 @@ const devicesReady = loadDevices();
 // what can be done with it here.
 function card(g) {
   const el = h("div", { class: "card" });
-  const art = h("div", { class: "art" });
-  if (g.cover) {
-    const img = h("img", { src: media(g), alt: "", loading: "lazy", decoding: "async" });
-    img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, g.name)); el.style.removeProperty("--r"); });
-    // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
-    // so the screens don't stand under an empty band.
-    img.addEventListener("load", () => {
-      if (img.naturalHeight) el.style.setProperty("--r", (img.naturalWidth / img.naturalHeight).toFixed(4));
-      art.classList.toggle("wide", img.naturalWidth > img.naturalHeight);
-      const grid = art.closest(".grid, .shelf-row");
-      if (grid) grid.classList.toggle("wide-art", $$(".art.wide", grid).length * 2 > $$(".art", grid).length);
-    });
-    art.append(img);
-  } else {
-    art.append(h("div", { class: "noart" }, g.name));
-  }
+  const art = cover(el, g.cover ? media(g) : "", g.name);
   const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
   el.append(h("a", { href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
@@ -135,6 +123,68 @@ function card(g) {
         h("span", { class: "ht" }, g.name),
         g.blurb ? h("p", {}, g.blurb) : null,
         cardAction(g)))));
+  return el;
+}
+
+// The picture on a card, which tells the card its shape once it loads so the badges sit on its corners.
+function cover(el, src, name) {
+  const art = h("div", { class: "art" });
+  if (src) {
+    const img = h("img", { src, alt: "", loading: "lazy", decoding: "async" });
+    img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, name)); el.style.removeProperty("--r"); });
+    // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
+    // so the screens don't stand under an empty band.
+    img.addEventListener("load", () => {
+      if (img.naturalHeight) el.style.setProperty("--r", (img.naturalWidth / img.naturalHeight).toFixed(4));
+      art.classList.toggle("wide", img.naturalWidth > img.naturalHeight);
+      const grid = art.closest(".grid, .shelf-row");
+      if (grid) grid.classList.toggle("wide-art", $$(".art.wide", grid).length * 2 > $$(".art", grid).length);
+    });
+    art.append(img);
+  } else {
+    art.append(h("div", { class: "noart" }, name));
+  }
+  return art;
+}
+
+// A game you don't have: its box from libretro-thumbnails, no badge until it is asked for, then a
+// bell (waiting), a ring that fills (downloading) or a warning (needs you). Hover offers Request and
+// Not interested, as Seerr offers Request and its blocklist.
+function wantCard(g) {
+  const el = h("div", { class: "card want" });
+  const art = cover(el, g.box ? boxSrc(g) : "", g.name);
+  const r = g.request;
+  let st = null;
+  if (r && r.state !== "failed") {
+    const pct = Math.round(r.progress || 0);
+    const [cls, icon, label] = r.state === "choose" ? ["need", ICON.alert, "Needs you: pick a file"]
+      : r.state === "done" ? ["have", ICON.check, "Requested and filed"]
+      : r.state === "importing" ? ["dl", null, "Filing into the library"]
+      : r.state === "downloading" && pct > 0 ? ["dl", null, `Downloading · ${pct}%`] : ["req", ICON.bell, "Requested"];
+    st = h("span", { class: `st ${cls}`, role: "img", title: label, "aria-label": label }, icon ? svg(icon) : null);
+    if (cls === "dl") st.style.setProperty("--p", `${r.state === "importing" ? 100 : pct}%`);
+  }
+  const asked = r && r.state !== "failed";
+  el.append(h(g.enwiki ? "a" : "div", g.enwiki ? { href: wikiUrl(g.enwiki), target: "_blank", rel: "noopener", title: "Its Wikipedia article" } : {}, art,
+    h("div", { class: "t" }, g.name),
+    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · "))),
+    h("div", { class: "over" }, h("div", { class: "box" },
+      h("span", { class: "pill" }, g.short || g.system_name),
+      st,
+      h("div", { class: "hov" },
+        h("span", { class: "hy" }, [g.year, g.system_name].filter(Boolean).join(" · ")),
+        h("span", { class: "ht" }, g.name),
+        g.links > 1 ? h("p", {}, `Written about in ${g.links} Wikipedias.`) : null,
+        h("div", { class: "acts" },
+          requestsOn && !asked ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
+            onclick: () => findRelease({ system: g.system, title: g.name, qid: g.qid, devices: DEV.list }) }, svg(ICON.down), h("span", {}, "Request")) : null,
+          !asked ? h("button", { class: "btn ghost icon", type: "button", title: "Not interested", "aria-label": `Not interested in ${g.name}`, onclick: async () => {
+            try {
+              await api("/api/not-interested", { qid: g.qid, on: true });
+              el.remove();
+              toast(`${g.name} won't be suggested again. Settings can bring it back.`);
+            } catch (e) { toast(e.message); }
+          } }, svg(ICON.hide)) : null)))));
   return el;
 }
 
@@ -242,7 +292,7 @@ async function render({ quiet = false } = {}) {
 
 // -- home ---------------------------------------------------------------------------------------
 // Discover, laid out like Seerr's: shelves under the search bar, newest first, then what is on its
-// way, what is on a device, today in history, a tile per system, and the long reads.
+// way, what is on a device, what you don't have, today in history, a tile per system, and the long reads.
 route(/^\/$/, async () => {
   const d = await api("/api/home");
   const wrap = h("div", { class: "discover" });
@@ -269,6 +319,8 @@ route(/^\/$/, async () => {
   put(by.recent);
   wrap.append(requested);
   put(by.devices);
+  if (d.missing && d.missing.games.length) wrap.append(shelf("Missing from your shelf", d.missing.games,
+    { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: "The best-known games for your systems that you don't have yet", make: wantCard }));
   put(by.today);
   if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
   put(by.rich);
@@ -315,7 +367,7 @@ route(/^\/systems$/, async () => {
       h("div", { class: "m" }, [s.maker, plural(s.games, "game")].filter(Boolean).join(" · ")),
       h("div", { class: "meter", title: `${s.notes} with notes` }, h("i", { style: `width:${s.games ? Math.round(100 * s.notes / s.games) : 0}%` })),
       h("div", { class: "m" }, `${s.notes.toLocaleString()} with liner notes`),
-      typeof s.missing === "number" && s.missing && requestsOn
+      typeof s.missing === "number" && s.missing
         ? h("div", { class: "m find" }, `${s.missing.toLocaleString()} you don't have`) : null))));
 });
 
@@ -464,7 +516,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   return h("div", {},
     h("h1", { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
-    system && requestsOn ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
+    system ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
     h("div", { class: "filters" }, search, devSel, decade, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
     letters, grid, more);
 }
@@ -1112,7 +1164,7 @@ function reqCard(r) {
     : r.state === "done" ? ["have", ICON.check, "In your library"]
     : r.state === "failed" ? ["failed", ICON.alert, r.detail ? `Failed: ${r.detail}` : "Failed"]
     : queued ? ["req", ICON.bell, "Waiting in SABnzbd"] : ["dl", ICON.down, `Downloading · ${pct}%`];
-  const pic = r.game_key ? media({ key: r.game_key, art: r.art }) : null;
+  const pic = r.game_key ? media({ key: r.game_key, art: r.art }) : r.box ? boxSrc(r) : null;
   const img = pic ? h("img", { src: pic, alt: "", loading: "lazy" }) : null;
   if (img) img.addEventListener("error", () => img.parentElement.remove());
   return h("a", { class: "rq", href: r.state === "done" && r.game_key ? gameHref(r.game_key) : "#/requests", title: r.detail || null },
@@ -1208,42 +1260,51 @@ function requestsOff() {
     h("p", {}, "They need your own Prowlarr and SABnzbd. The README's Requests section says how to set them up."));
 }
 
-route(/^\/system\/([^/]+)\/missing$/, async ([id]) => {
-  if (!requestsOn) return requestsOff();
-  const devices = await api("/api/devices");
-  const list = h("div", { class: "missing-list" });
+// Games you don't have, as covers, best known first: for one system or for every system at once.
+route(/^\/system\/([^/]+)\/missing$/, async ([id]) => wantPage(id));
+route(/^\/missing$/, async () => wantPage(""));
+
+async function wantPage(system) {
+  const grid = h("div", { class: system ? "grid one-system" : "grid" });
   const count = h("span", { class: "muted" });
   const more = h("button", { class: "btn", style: "margin:20px auto 0;display:none" }, "Show more");
   const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
-  let offset = 0, seq = 0, sysName = id;
+  const sort = h("select", { "aria-label": "Order" }, h("option", { value: "known" }, "Best known first"), h("option", { value: "name" }, "By name"));
+  const title = h("h1", { class: "page-title" }, "Missing from your shelf");
+  const lede = h("p", { class: "lede" });
+  let offset = 0, seq = 0;
   async function load(reset) {
     const mine = ++seq;
     if (reset) offset = 0;
-    const d = await api(`/api/missing?system=${encodeURIComponent(id)}&q=${encodeURIComponent(search.value)}&offset=${offset}`);
+    const d = await api(`/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&offset=${offset}`);
     if (mine !== seq) return;
-    sysName = d.system.name;
-    title.textContent = `${d.system.name}: games you don't have`;
-    if (reset) list.replaceChildren();
-    if (!d.catalog) list.replaceChildren(h("p", { class: "muted" }, "Liner Notes hasn't read Wikidata's list for this system yet. Gather history on the Settings page first, or request a game by name on the Requests page."));
-    list.append(...d.games.map((g) => h("div", { class: "cand" },
-      h("span", { class: "yr" }, g.year || ""),
-      h("div", { class: "grow" }, h("b", {}, g.label), g.enwiki ? h("div", { class: "note" }, h("a", { href: wikiUrl(g.enwiki), target: "_blank", rel: "noopener" }, "Wikipedia")) : null),
-      g.requested && !["failed", "cancelled"].includes(g.requested) ? h("span", { class: "chip accent" }, g.requested === "done" ? "Requested" : "On the way") :
-        h("button", { class: "btn small", "aria-label": `Request ${g.label}`, onclick: () => findRelease({ system: id, title: g.label, qid: g.qid, devices }) }, "Request"))));
+    if (d.system) {
+      title.textContent = `${d.system.name}: games you don't have`;
+      lede.replaceChildren(`Every ${d.system.name} game Wikidata lists that isn't on your server on any system, the best known first. `,
+        h("a", { href: `#/system/${encodeURIComponent(system)}` }, "Back to the library"));
+    } else {
+      lede.replaceChildren("Every game Wikidata lists for your systems that isn't on your server, the best known first: how many Wikipedias write about a game decides its place. Homebrew, hacks, bootlegs and games that never came out are left out.");
+    }
+    if (reset) grid.replaceChildren();
+    if (!d.catalog) {
+      grid.replaceChildren(h("p", { class: "muted" }, "Liner Notes hasn't read Wikidata's lists yet. Gather history on the Settings page first."));
+      count.textContent = "";
+      more.style.display = "none";
+      return;
+    }
+    grid.append(...d.games.map(wantCard));
     offset += d.games.length;
     count.textContent = plural(d.total, "game");
     more.style.display = offset < d.total ? "flex" : "none";
-    if (d.catalog && !d.total) list.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : "You have every game Wikidata lists for it."));
+    if (!d.total) grid.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : "You have every game Wikidata lists."));
   }
-  const title = h("h1", { class: "page-title" }, "Games you don't have");
   let t;
   search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
+  sort.addEventListener("change", () => load(true).catch((e) => toast(e.message)));
   more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
   await load(true);
-  return h("div", {}, title,
-    h("p", { class: "lede" }, `Every ${sysName} game Wikidata knows of that the library doesn't have, by name. `, h("a", { href: `#/system/${encodeURIComponent(id)}` }, "Back to the library")),
-    h("div", { class: "filters" }, search, h("span", { class: "spacer" }), count), list, more);
-});
+  return h("div", {}, title, lede, h("div", { class: "filters" }, search, sort, h("span", { class: "spacer" }), count), grid, more);
+}
 
 function findRelease({ system, title, qid, devices }) {
   const results = h("div", {}, h("p", { class: "muted" }, "Asking Prowlarr… this can take a minute."));
@@ -1381,6 +1442,8 @@ route(/^\/settings$/, async () => {
   const hours = h("input", { class: "text", type: "number", min: "0", value: s.auto_library_hours, style: "width:100px" });
   const auto = h("input", { type: "checkbox", checked: s.auto_history });
   auto.addEventListener("change", () => save({ auto_history: auto.checked }));
+  const japan = h("input", { type: "checkbox", checked: s.show_japan });
+  japan.addEventListener("change", () => save({ show_japan: japan.checked }));
   const save = async (body, msg) => { try { await api("/api/settings", body); toast(msg || "Saved"); } catch (e) { toast(e.message); } };
   return h("div", {},
     h("h1", { class: "page-title" }, "Settings"),
@@ -1410,6 +1473,14 @@ route(/^\/settings$/, async () => {
           h("span", { class: "spacer" }),
           h("button", { class: "btn", onclick: () => save({ auto_library_hours: +hours.value }) }, "Save"),
           h("button", { class: "btn primary", onclick: async () => { await api("/api/scan", {}); toast("Reading the library"); pollJobs(true); } }, svg(ICON.scan), "Read now"))),
+      h("div", { class: "panel" },
+        h("h2", {}, "Games you don't have"),
+        h("p", { class: "muted" }, "Discover suggests games from Wikidata's list for each of your systems, with covers from libretro-thumbnails on GitHub, fetched when a page first shows one and kept on the server."),
+        h("label", { class: "toggle" }, japan, "Include games that only came out in Japan"),
+        h("div", { class: "row", style: "margin-top:12px" },
+          h("span", { class: "muted" }, s.not_interested ? `${plural(s.not_interested, "game")} marked Not interested` : "Nothing marked Not interested"),
+          h("span", { class: "spacer" }),
+          s.not_interested ? h("button", { class: "btn ghost", onclick: () => save({ clear_not_interested: true }, "They're back").then(() => render({ quiet: true })) }, "Suggest them again") : null)),
       h("div", { class: "panel" },
         h("h2", {}, "Requests"),
         s.requests.on ? [

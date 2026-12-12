@@ -49,6 +49,14 @@ is on your Knulli handheld.
   carries its system and a corner badge (green on your server, teal on a
   handheld). Hover one for the year, developer and opening lines, and a button
   that sends it to your handheld.
+- **Missing from your shelf.** The games Wikidata lists for your systems that
+  aren't on your server on any system, best known first (how many Wikipedias
+  write about each), with box art from
+  [libretro-thumbnails](https://github.com/libretro-thumbnails). Homebrew,
+  hacks, bootlegs, games that never came out and, unless you ask for them,
+  Japan-only releases are left out, and **Not interested** hides a game for
+  good. With requests on, the cover's Request button starts one and its
+  corner shows how it is going.
 - **Timeline.** Your library by year, from the 1950s on, with each console's
   launch on the line.
 - **Cartridge headers.** For NES, Game Boy, GBA, SNES, Mega Drive, Master
@@ -294,7 +302,10 @@ The code is MIT. What Liner Notes downloads is not its own: Wikipedia text is
 article on a game page is signed with its title, revision and licence, linking
 to the revision it came from. Wikidata is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
 Box art and screenshots are whatever your scraper saved; they stay in your
-library and are never copied into the database.
+library and are never copied into the database. Covers for games you don't
+have come from libretro-thumbnails on GitHub: Liner Notes reads each system's
+list of names once a month (one GitHub API call) and fetches a picture only
+when a page first shows it, then keeps it in the data folder.
 
 The repository holds no ROMs and no game art. Tests use headers built in code,
 one Wikipedia article (Tennis for Two, with attribution in

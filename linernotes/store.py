@@ -59,7 +59,28 @@ CREATE TABLE IF NOT EXISTS catalog (
     aliases TEXT DEFAULT '[]',
     year INTEGER,
     enwiki TEXT,
+    links INTEGER DEFAULT 0,         -- how many Wikipedias write about it
+    kind TEXT DEFAULT '',            -- homebrew, hack, bootleg, unreleased, accessory, or ''
     PRIMARY KEY (system, qid)
+);
+-- A cover from libretro-thumbnails for a catalogue game (boxart.py).
+CREATE TABLE IF NOT EXISTS boxart (
+    system TEXT NOT NULL,
+    qid TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    name TEXT NOT NULL,
+    japan INTEGER DEFAULT 0,         -- every release of it was in Japan or elsewhere in Asia
+    PRIMARY KEY (system, qid)
+);
+CREATE TABLE IF NOT EXISTS boxart_state (
+    system TEXT PRIMARY KEY,
+    fetched_at REAL NOT NULL,
+    count INTEGER NOT NULL
+);
+-- Games you told Discover you don't want ("Not interested").
+CREATE TABLE IF NOT EXISTS not_interested (
+    qid TEXT PRIMARY KEY,
+    at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS catalog_state (
     system TEXT PRIMARY KEY,
@@ -196,6 +217,12 @@ class Store:
             cols = {r[1] for r in db.execute("PRAGMA table_info(device_files)")}
             if "folder" not in cols:
                 db.execute("ALTER TABLE device_files ADD COLUMN folder TEXT")
+            cols = {r[1] for r in db.execute("PRAGMA table_info(catalog)")}
+            if "links" not in cols:
+                db.execute("ALTER TABLE catalog ADD COLUMN links INTEGER DEFAULT 0")
+                db.execute("ALTER TABLE catalog ADD COLUMN kind TEXT DEFAULT ''")
+                # Read every catalogue again at the next history sync, for the new columns.
+                db.execute("UPDATE catalog_state SET fetched_at = 0")
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")

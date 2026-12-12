@@ -3,8 +3,10 @@
 Two kinds of request, both batched so a whole library costs few of them:
 
 - ``catalog``: one SPARQL query per system lists every video game Wikidata
-  files under that platform, with its names, first release year and English
-  Wikipedia article. Matching happens locally against this list.
+  files under that platform, with its names, first release year, English
+  Wikipedia article, how many Wikipedias write about it (to rank the games
+  you don't have) and whether it is homebrew, a hack or never came out.
+  Matching happens locally against this list.
 - ``entities``: ``wbgetentities`` takes up to 50 ids per request and returns
   each game's statements (developer, designers, composers, series...); a
   second batch turns the ids those statements point at into names.
@@ -49,6 +51,13 @@ FACTS = {
     "P577": "Release",
 }
 PLACE_OF_PUBLICATION = "P291"
+# Items under a platform that are not a game you could buy for it: Discover
+# leaves them out of what you don't have. Unlicensed games stay, since Tengen's
+# Tetris is one. Series stay too, since Tetris's item is both a game and a series.
+NOT_A_RELEASE = {
+    "Q123002395": "homebrew", "Q598205": "homebrew", "Q64139617": "hack",
+    "Q2910554": "bootleg", "Q61475894": "unreleased", "Q7927908": "accessory",
+}
 IDENTIFIERS = {
     "P1933": ("MobyGames", "https://www.mobygames.com/game/{}"),
     "P11688": ("MobyGames", "https://www.mobygames.com/game/{}"),
@@ -60,11 +69,15 @@ IDENTIFIERS = {
 def catalog_query(platforms: list[str]) -> str:
     values = " ".join(f"wd:{q}" for q in platforms if q.startswith("Q") and q[1:].isdigit())
     langs = ", ".join(f'"{l}"' for l in LANGS)
+    odd = " ".join(f"wd:{q}" for q in NOT_A_RELEASE)
     return f"""
 SELECT ?item
   (GROUP_CONCAT(DISTINCT ?name; separator="{SEP}") AS ?names)
   (MIN(YEAR(?date)) AS ?year)
   (SAMPLE(?art) AS ?article)
+  (SAMPLE(COALESCE(?en, ?mul)) AS ?label)
+  (MAX(?links) AS ?sitelinks)
+  (SAMPLE(?odd) AS ?kind)
 WHERE {{
   VALUES ?platform {{ {values} }}
   ?item wdt:P400 ?platform .
@@ -72,6 +85,10 @@ WHERE {{
   OPTIONAL {{ ?item rdfs:label|skos:altLabel ?name FILTER(LANG(?name) IN ({langs})) }}
   OPTIONAL {{ ?item wdt:P577 ?date }}
   OPTIONAL {{ ?art schema:about ?item ; schema:isPartOf <https://en.wikipedia.org/> }}
+  OPTIONAL {{ ?item rdfs:label ?en FILTER(LANG(?en) = "en") }}
+  OPTIONAL {{ ?item rdfs:label ?mul FILTER(LANG(?mul) = "mul") }}
+  OPTIONAL {{ ?item wikibase:sitelinks ?links }}
+  OPTIONAL {{ VALUES ?odd {{ {odd} }} ?item wdt:P31 ?odd }}
 }}
 GROUP BY ?item
 """
@@ -97,15 +114,21 @@ def catalog(client, platforms: list[str]) -> list[dict]:
     out = []
     for b in doc.get("results", {}).get("bindings", []):
         qid = b["item"]["value"].rsplit("/", 1)[-1]
-        names = list(dict.fromkeys(n for n in b.get("names", {}).get("value", "").split(SEP) if n))
+        # The item's own label first: the aliases come back in no order ("SMB1").
+        label = b.get("label", {}).get("value", "")
+        names = list(dict.fromkeys(n for n in [label, *b.get("names", {}).get("value", "").split(SEP)] if n))
         if not names:
             continue
         year = b.get("year", {}).get("value")
+        links = b.get("sitelinks", {}).get("value", "")
+        kind = b.get("kind", {}).get("value", "").rsplit("/", 1)[-1]
         out.append({
             "qid": qid,
             "names": names,
             "year": int(year) if year and year.lstrip("-").isdigit() else None,
             "enwiki": article_title(b.get("article", {}).get("value")),
+            "links": int(links) if links.isdigit() else 0,
+            "kind": NOT_A_RELEASE.get(kind, ""),
         })
     return out
 

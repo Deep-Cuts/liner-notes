@@ -249,13 +249,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.requestable_systems())
         if path == "/api/missing":
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
-                                        int(q.get("offset", "0") or 0)))
+                                        int(q.get("offset", "0") or 0), q.get("sort", "known")))
         if path == "/media":
-            return self._media(q.get("key", ""), q.get("i", "cover"), bool(q.get("v")))
+            return self._image(s.media(q.get("key", ""), q.get("i", "cover")), bool(q.get("v")))
+        if path == "/media/box":
+            # A cover for a game you don't have, from libretro-thumbnails (boxart.py).
+            return self._image(s.boxart_image(q.get("system", ""), q.get("qid", "")), bool(q.get("v")))
         return self._static(path)
 
-    def _media(self, key: str, which: str, versioned: bool = False):
-        p = self.service.media(key, which)
+    def _image(self, p, versioned: bool = False):
         if not p:
             return self._error(404, "No image.")
         st = p.stat()
@@ -345,6 +347,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/requests/choose":
             s.choose_file(int(b.get("id", 0)), str(b.get("path", "")))
             return self._json({"ok": True})
+        if path == "/api/not-interested":
+            return self._json(s.not_interested(str(b.get("qid", "")), bool(b.get("on", True))))
         if path == "/api/requests/cancel":
             s.cancel_request(int(b.get("id", 0)))
             return self._json({"ok": True})

@@ -86,9 +86,10 @@ def refresh_catalog(store, client, system_id: str, force: bool = False) -> int |
     with store._write_lock, store.connect() as db:
         db.execute("DELETE FROM catalog WHERE system=?", (system_id,))
         db.executemany(
-            "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki) VALUES(?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki, links, kind) "
+            "VALUES(?,?,?,?,?,?,?,?)",
             [(system_id, it["qid"], it["names"][0], json.dumps(it["names"], ensure_ascii=False),
-              it["year"], it["enwiki"]) for it in items])
+              it["year"], it["enwiki"], it.get("links", 0), it.get("kind", "")) for it in items])
         db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count) VALUES(?,?,?)",
                    (system_id, time.time(), len(items)))
     return len(items)
