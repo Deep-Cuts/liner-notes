@@ -14,6 +14,7 @@ from linernotes import history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.web import server
+from linernotes.wiki import client as wclient
 from test_library import make_library
 
 FIX = Path(__file__).parent / "fixtures"
@@ -50,6 +51,36 @@ class FakeWiki:
     def get(self, url, params=None, accept=None, data=None):
         self.requests.append((url, params))
         return (FIX / "tennis-for-two.html").read_bytes(), {"content-revision-id": "1369467010"}
+
+
+class FakeNow(FakeWiki):
+    """A client for reads a person waits on: counts them, and can hold one open."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = wclient.Gate()
+        self.asked_now = 0
+        self.go = threading.Event()
+        self.go.set()
+
+    def interactive(self):
+        self.asked_now += 1
+        return self
+
+    def json(self, url, params=None, data=None, retry=None):
+        self.go.wait(5)
+        return super().json(url, params, data, retry)
+
+
+def wait_for(svc, name, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        job = next((j for j in svc.jobs.list() if j["name"] == name), None)
+        if job and job["state"] not in ("queued", "running"):
+            return job
+        if time.monotonic() > deadline:
+            raise AssertionError(f"{name} did not finish")
+        time.sleep(0.01)
 
 
 class AppTest(unittest.TestCase):
@@ -161,6 +192,71 @@ class AppTest(unittest.TestCase):
         self.assertEqual(g["match"]["enwiki"], "Comet Garden")
         history.record_failure(store, "article", "Comet Garden", RuntimeError("timeout"))
         self.assertTrue(self.svc.game(key)["history"]["article_failed"])
+
+    def reading_now(self):
+        """Matched, nothing read yet, a contact set, and a fake Wikimedia behind the gate."""
+        key = "lib/gb/Comet Garden (World).gb"
+        self.svc.store.set_setting("contact", "ops@example.org")
+        history.pin(self.svc.store, key, "Q100")
+        fake = FakeNow()
+        self.svc.client = lambda: fake
+        return key, fake
+
+    def test_opening_a_game_reads_its_history_once(self):
+        key, fake = self.reading_now()
+        fake.go.clear()  # keep the read going while the page is opened again
+        self.assertTrue(self.svc.game(key)["fetching"])
+        self.assertTrue(self.svc.game(key)["fetching"])
+        self.assertEqual(len([j for j in self.svc.jobs.list() if j["key"] == key]), 1)
+        job = next(j for j in self.svc.jobs.list() if j["key"] == key)
+        self.assertEqual(job["lane"], "wiki-now")
+        fake.go.set()
+        self.assertEqual(wait_for(self.svc, job["name"])["state"], "done")
+        g = self.svc.game(key)
+        self.assertFalse(g["fetching"])
+        self.assertEqual(g["article"]["title"], "Tennis for Two")
+        self.assertEqual(fake.asked_now, 1)
+        self.assertEqual(len(self.svc.jobs.list()), 1)
+
+    def test_a_read_that_found_nothing_is_not_asked_again_at_once(self):
+        key, fake = self.reading_now()
+        fake.json = lambda *a, **k: (_ for _ in ()).throw(history.WikiError("HTTP 500"))
+        self.assertTrue(self.svc.game(key)["fetching"])
+        wait_for(self.svc, f"open:{key}")
+        self.assertIsNone(self.svc.game(key)["article"])
+        self.assertFalse(self.svc.game(key)["fetching"])  # the refresh after it asks nothing
+        self.assertEqual(len(self.svc.jobs.list()), 1)
+
+    def test_nothing_is_read_for_a_game_that_needs_nothing(self):
+        key, fake = self.reading_now()
+        orbit = "lib/gb/Orbit, The (USA).gb"
+        history.sync(self.svc.store, FakeWiki(), ["gb"])
+        self.assertFalse(self.svc.game(key)["fetching"])  # credits and article are fresh
+        self.assertFalse(self.svc.game(orbit)["fetching"])  # fresh credits, no article to read
+        history.pin(self.svc.store, orbit, None)
+        self.svc.store.run("DELETE FROM items")
+        self.assertFalse(self.svc.game(orbit)["fetching"])  # not matched
+        fake.gate.close(60, "Wikimedia asked Liner Notes to wait 1 minutes.")
+        self.assertFalse(self.svc.game(key)["fetching"])  # the gate is closed: not now
+        self.assertEqual(self.svc.jobs.list(), [])
+        self.assertEqual(fake.asked_now, 0)
+
+    def test_a_pin_does_not_wait_behind_a_sync(self):
+        key, fake = self.reading_now()
+        sync_out = threading.Event()
+        self.svc.jobs.submit("wiki", "history", "Gathering history", lambda job: sync_out.wait(5))
+        self.svc.pin(key, "Q100")
+        pin = wait_for(self.svc, f"pin:{key}")
+        self.assertEqual((pin["state"], pin["lane"], pin["key"]), ("done", "wiki-now", key))
+        self.assertTrue(self.svc.jobs.busy("wiki"))  # the sync is still going
+        self.assertEqual(fake.asked_now, 1)
+        sync_out.set()
+
+    def test_searches_are_interactive(self):
+        key, fake = self.reading_now()
+        fake.json = lambda url, params=None, **k: {"search": [{"id": "Q100", "label": "Comet Garden"}]}
+        self.assertEqual(self.svc.candidates(key, "comet")[0]["qid"], "Q100")
+        self.assertEqual(fake.asked_now, 1)
 
     def test_game_page_links_the_library(self):
         store = self.svc.store

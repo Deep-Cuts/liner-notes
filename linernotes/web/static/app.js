@@ -589,6 +589,9 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   ]);
   // The cover's shape decides the layout and its colour tints the header. Only a game that has one
   // asks for it (no 404 for the rest), and a slow one still shows, as a portrait box with no tint.
+  // Opening a game whose history is missing or stale asks for it now; a quick poll
+  // sees the read end, and pollJobs then refreshes this page in place.
+  if (g.fetching) pollJobs(true);
   const cover = g.cover ? await loadImage(media(g), 4000) : null;
   document.title = `${g.name} · Liner Notes`;
   const shown = !!g.cover;
@@ -867,6 +870,8 @@ function historyNote(g, job) {
   const title = (g.match.enwiki || "").replace(/\s*\([^)]*\)$/, "");
   const has = title ? `Wikipedia has an article on ${title}.` : "";
   if (!g.contact) return `${has} Add a contact on the Settings page and Liner Notes will ${title ? "read it" : "gather its credits"}.`.trim();
+  if (g.fetching && !st.facts_fetched) return `Reading its credits now${title ? `, then Wikipedia's article on ${title}` : ""}.`;
+  if (g.fetching && title) return `Reading Wikipedia's article on ${title} now.`;
   if (!st.facts_fetched) {
     if (job && job.phase === "credits") return `Credits are on their way (${job.at}).${title ? ` After them, Liner Notes will read Wikipedia's article on ${title}.` : ""}`;
     if (job) return `Credits are on their way.${title ? ` After them, Liner Notes will read Wikipedia's article on ${title}.` : ""}`;
@@ -1592,8 +1597,10 @@ async function pollJobs(soon) {
     const jobs = await api("/api/jobs");
     const live = jobs.filter((j) => j.state === "running" || j.state === "queued");
     const recentFail = jobs.filter((j) => j.state === "failed" && Date.now() / 1000 - j.finished < 120);
-    $("#jobs").replaceChildren(...live.slice(0, 3).map(jobView),
-      ...recentFail.slice(0, 1).map((j) => h("div", { class: "job" }, h("b", { style: "color:var(--bad)" }, j.title), j.error)));
+    // Reads for an open page ("wiki-now") show on that page, not in the rail: they come and go too often.
+    const rail = (j) => j.lane !== "wiki-now";
+    $("#jobs").replaceChildren(...live.filter(rail).slice(0, 3).map(jobView),
+      ...recentFail.filter(rail).slice(0, 1).map((j) => h("div", { class: "job" }, h("b", { style: "color:var(--bad)" }, j.title), j.error)));
     // Jobs that finished since the last poll, including ones too quick to be seen running.
     const ended = jobs.filter((j) => !live.includes(j) && (jobsSeen.has(j.id) ? ["running", "queued"].includes(jobsSeen.get(j.id)) : pollJobs.primed));
     jobsSeen.clear();

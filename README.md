@@ -102,6 +102,12 @@ donations. Liner Notes follows the
   change can't add up to two streams. Wikimedia allows 200 a minute to
   identified clients; Liner Notes uses under a third of that. Responses come
   gzipped.
+- **A person waiting goes first.** Opening a game whose credits or article
+  are missing or stale reads that one game now, and a pin or a search does
+  the same. These requests go ahead of the sync's next one and need only the
+  half-second floor, but they still take their turn at the same gate: never
+  two at once, and a Retry-After or a closed gate stops them too. A page
+  read that comes back empty isn't asked again for 15 minutes.
 - **It backs off, and knows when to stop.** A 429 or 503 waits for
   `Retry-After` or an exponential delay. A Retry-After over ten minutes, a
   403, or three requests in a row that fail after every retry stop the sync

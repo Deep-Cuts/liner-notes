@@ -23,6 +23,8 @@ from .wiki import wikidata, wikipedia
 FACT_ORDER = list(wikidata.FACTS)
 PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
+NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
+OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retried sooner
 
 
 class Service:
@@ -49,6 +51,7 @@ class Service:
             self.sabnzbd = sabnzbd or downloads.Sabnzbd(config.sabnzbd, config.sabnzbd_key,
                                                         config.sab_category)
         self._found: dict[str, tuple[float, dict]] = {}  # search token -> (expires, result)
+        self._opened: dict[str, float] = {}  # game key -> when opening its page last asked Wikimedia
         self._poll_lock = threading.Lock()
         self._polled = 0.0
         self._poll_error = ("", 0.0)  # last SABnzbd error logged, and when
@@ -515,6 +518,7 @@ class Service:
                       "description": item["description"] if item else None,
                       "enwiki": self._enwiki(g["system"], m, item, cands)},
             "history": self._history_state(m, item, article),
+            "fetching": self._read_on_open(key, m, item, article),
             "also": self._also(g, m["qid"] if m else None),
             "facts": facts, "releases": releases, "article": art, "links": links,
             "local_links": local, "on_devices": on, "transfers": transfers,
@@ -532,6 +536,39 @@ class Service:
         if row and row["enwiki"]:
             return row["enwiki"]
         return next((c.get("enwiki") for c in cands if c.get("qid") == m["qid"] and c.get("enwiki")), None)
+
+    def _read_on_open(self, key: str, m: dict | None, item: dict | None, article: dict | None) -> bool:
+        """Opening a matched game whose credits or article are missing or stale
+        reads them now, ahead of any sync. Returns whether a read for this game
+        is queued or running, so the page can say so and refresh when it ends."""
+        if self.jobs.pending(key):
+            return True
+        if not (m and m["qid"]) or not self.contact():
+            return False
+        now = time.time()
+        facts_due = not item or (item["fetched_at"] or 0) < now - history.FACTS_DAYS * history.DAY
+        title = item["enwiki"] if item else None
+        article_due = bool(title) and not history.failed_recently(self.store, "article", title, now) \
+            and (not article or (article["checked_at"] or 0) < now - history.ARTICLE_CHECK_DAYS * history.DAY)
+        if not (facts_due or article_due):
+            return False
+        try:
+            if self.client().gate.closed_until > time.time():
+                return False  # Wikimedia asked for quiet; the page says history comes later
+        except (wclient.ContactMissing, ValueError):
+            return False
+        with self._lock:
+            # A read that came back with nothing (Wikidata down, no such item)
+            # must not turn every refresh of the page into another request.
+            if now - self._opened.get(key, 0) < OPEN_AGAIN:
+                return False
+            if len(self._opened) > 1000:
+                self._opened = {k: t for k, t in self._opened.items() if now - t < OPEN_AGAIN}
+            self._opened[key] = now
+        self.jobs.submit(NOW_LANE, f"open:{key}", "Reading this game's history",
+                         lambda job: history.refresh_game(self.store, self.client().interactive(), key),
+                         key=key)
+        return True
 
     def _history_state(self, m: dict | None, item: dict | None, article: dict | None) -> dict:
         """What has been read for this game so far, so the page never claims more or less."""
@@ -673,7 +710,7 @@ class Service:
         if text:
             if not self.contact():
                 raise wclient.ContactMissing("Add a contact under Settings to search Wikidata.")
-            return wikidata.search(self.client(), text)
+            return wikidata.search(self.client().interactive(), text)
         cat = history.load_catalog(self.store, g["system"])
         from . import match
         return match.Index(cat).candidates(dict(g), limit=8) if cat else []
@@ -688,8 +725,11 @@ class Service:
         else:
             history.pin(self.store, key, qid or None)
         if self.contact():
-            self.jobs.submit("wiki", f"pin:{key}", "Reading the chosen article",
-                             lambda job: history.refresh_game(self.store, self.client(), key))
+            with self._lock:
+                self._opened.pop(key, None)  # a new match deserves a fresh read
+            self.jobs.submit(NOW_LANE, f"pin:{key}", "Reading the chosen article",
+                             lambda job: history.refresh_game(self.store, self.client().interactive(), key),
+                             key=key)
         return {"ok": True}
 
     # -- devices --------------------------------------------------------------------------------

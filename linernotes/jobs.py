@@ -1,8 +1,11 @@
 """Background work: one queue per lane, one job at a time per lane.
 
 Lanes keep unrelated work apart: a long history sync ("wiki") never delays
-a file going to a handheld ("device"). A job of the same name that is
-already queued or running is not queued twice.
+a file going to a handheld ("device"), and reads a person is waiting on
+("wiki-now": a game page opening, a pin) never wait behind the sync. Lanes
+only decide what runs; how fast Wikimedia is asked is the shared gate's
+business (``wiki.client.Gate``), so two wiki lanes are still one stream. A
+job of the same name that is already queued or running is not queued twice.
 """
 
 from __future__ import annotations
@@ -103,6 +106,12 @@ class Runner:
     def get(self, job_id: int) -> Job | None:
         with self._lock:
             return next((j for j in self._jobs if j.id == job_id), None)
+
+    def pending(self, key: str) -> Job | None:
+        """A queued or running job about this game, if there is one."""
+        with self._lock:
+            return next((j for j in self._jobs if key and j.key == key
+                         and j.state in ("queued", "running") and not j.stop.is_set()), None)
 
     def cancel(self, job_id: int) -> bool:
         j = self.get(job_id)
