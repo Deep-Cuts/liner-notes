@@ -2,16 +2,27 @@
 
 Steps, each skipping work already done:
 
-1. catalogue: one Wikidata query per system, refreshed after 30 days;
+1. catalogue: one Wikidata query per system, read once;
 2. match: local, no network; pinned choices are kept;
-3. facts: Wikidata statements for matched items, 50 per request, refreshed
-   after 90 days;
-4. articles: each new article fetched once; known ones re-checked after 30
-   days, 50 per request, and fetched again only if they changed.
+3. facts: Wikidata statements for matched items, 50 per request, read once;
+4. articles: each article fetched once.
 
 Steps 1 to 3 are cheap (a few hundred requests for a large library) and run
 for every system before any article is read. Articles cost one request each,
 so they come in order of fame: the best-known games of every system first.
+
+The sync only ever reads what has never been read: a new library's first
+read, then the games added since. Nothing read is read again on its own
+schedule. It is read again only when someone asks (``refresh``): one game,
+a system, the library, or everything, and then only what changed: credits
+are read again, 50 games per request, and an article is downloaded again
+only when its revision moved (checked 50 per request). Opening a game's page
+is the one exception: a game whose credits are 90 days old, or whose article
+was last checked 30 days ago, is read again then (``refresh_item``).
+
+A refresh remembers when it began (`since`), and everything read since
+counts as done: one that stopped part way (stopped, a pause Wikimedia asked
+for, the day's requests spent) carries on from there when asked again.
 
 A page or catalogue that fails is not asked for again for a day, then a
 week, then a month. When Wikimedia asks for a long pause or keeps failing,
@@ -35,9 +46,8 @@ from . import match, systems
 from .wiki import wikidata, wikipedia
 from .wiki.client import Spent, Stopped, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 
-CATALOG_DAYS = 30
-FACTS_DAYS = 90
-ARTICLE_CHECK_DAYS = 30
+FACTS_DAYS = 90  # a page opened reads its credits again after this long
+ARTICLE_CHECK_DAYS = 30  # and checks its article for edits after this long
 DAY = 86400
 RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures
 HEADLINERS_PER_100 = 15  # the best-known part of each system, read before the rest
@@ -92,15 +102,27 @@ def system_order(store, system_ids: list[str]) -> list[str]:
 
 # -- 1. catalogue -------------------------------------------------------------
 
-def refresh_catalog(store, client, system_id: str, force: bool = False) -> int | None:
+def catalog_due(state: dict | None, since: float | None = None) -> bool:
+    """Whether a system's catalogue wants reading: never read (or marked for a new column), or,
+    for a refresh that began at `since`, last read before it."""
+    if not state or not state["fetched_at"] or state["reread"]:
+        return True
+    return since is not None and state["fetched_at"] < since
+
+
+def refresh_catalog(store, client, system_id: str, since: float | None = None) -> int | None:
+    """Read the system's catalogue if it is due (``catalog_due``). A refresh (`since`) tries one
+    that failed lately too: someone asked for it."""
     sysdef = systems.get(system_id)
     if not sysdef or not sysdef.platforms:
         return None
     state = store.one("SELECT * FROM catalog_state WHERE system=?", (system_id,))
-    fresh = bool(state) and time.time() - state["fetched_at"] < CATALOG_DAYS * DAY
-    if fresh and not force and not state["reread"]:
+    if not catalog_due(state, since):
         return state["count"]
-    if not force and failed_recently(store, "catalog", system_id):
+    # Read only for a new column (reread): it keeps the catalogue's age, so what keys on it (box
+    # art) isn't redone.
+    only_reread = bool(state) and bool(state["fetched_at"]) and not (since is not None and state["fetched_at"] < since)
+    if since is None and failed_recently(store, "catalog", system_id):
         return state["count"] if state else None
     try:
         items = wikidata.catalog(client, list(sysdef.platforms))
@@ -118,9 +140,7 @@ def refresh_catalog(store, client, system_id: str, force: bool = False) -> int |
             [(system_id, it["qid"], it["names"][0], json.dumps(it["names"], ensure_ascii=False),
               it["year"], it["enwiki"], it.get("links", 0), it.get("kind", ""), it.get("released", ""))
              for it in items])
-        # A read only for a new column (reread) keeps the catalogue's age, so
-        # what keys on it (box art) isn't redone and the monthly read stays due.
-        fetched_at = state["fetched_at"] if fresh and not force else time.time()
+        fetched_at = state["fetched_at"] if only_reread else time.time()
         db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count, reread) VALUES(?,?,?,0)",
                    (system_id, fetched_at, len(items)))
     return len(items)
@@ -230,14 +250,19 @@ def unpin(store, key: str) -> None:
 
 # -- 3. facts -----------------------------------------------------------------
 
-def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progress=None) -> int:
+def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progress=None,
+                  since: float | None = None) -> int:
+    """Read Wikidata's statements for `qids`, 50 per request. With none given, every matched
+    item never read. With `since` (a refresh), only those of `qids` last read before it."""
     now = time.time()
     if qids is None:
         rows = store.all("""SELECT DISTINCT m.qid FROM matches m
                             LEFT JOIN items i ON i.qid = m.qid
-                            WHERE m.qid IS NOT NULL AND (i.qid IS NULL OR i.fetched_at < ?)""",
-                         (now - FACTS_DAYS * DAY,))
+                            WHERE m.qid IS NOT NULL AND i.qid IS NULL""")
         qids = [r["qid"] for r in rows]
+    if since is not None and qids:
+        read = {r["qid"] for r in store.all("SELECT qid FROM items WHERE fetched_at >= ?", (since,))}
+        qids = [q for q in qids if q not in read]
     done = 0
     for i in range(0, len(qids), 50):
         _check(stop)
@@ -341,12 +366,23 @@ def save_article(store, requested: str, doc: dict) -> None:
 
 
 def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
-                     progress=None) -> dict:
+                     progress=None, since: float | None = None, check_after: float | None = None) -> dict:
+    """Fetch the articles never read among `titles` (default: every one the library wants).
+
+    Articles already here are checked for edits (50 per request) and fetched again only when
+    their revision moved, and only when asked: with `since` (a refresh), those last checked
+    before it; with `check_after` (a page opened), those last checked that many seconds ago.
+    A refresh also tries again an article whose read failed lately: someone asked for it."""
     now = time.time()
     titles = titles if titles is not None else wanted_titles(store)
     have = {r["title"]: r for r in store.all("SELECT title, revid, checked_at FROM articles")}
     new = [t for t in titles if t not in have]
-    stale = [t for t in titles if t in have and now - have[t]["checked_at"] > ARTICLE_CHECK_DAYS * DAY]
+    if since is not None:
+        stale = [t for t in titles if t in have and have[t]["checked_at"] < since]
+    elif check_after is not None:
+        stale = [t for t in titles if t in have and now - have[t]["checked_at"] > check_after]
+    else:
+        stale = []
     changed: list[str] = []
     for i in range(0, len(stale), 50):
         _check(stop)
@@ -364,7 +400,7 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
                 changed.append(t)
             else:
                 store.run("UPDATE articles SET checked_at=? WHERE title=?", (now, t))
-    todo = [t for t in new + changed if not failed_recently(store, "article", t, now)]
+    todo = [t for t in new + changed if since is not None or not failed_recently(store, "article", t, now)]
     fetched = failed = 0
     for n, t in enumerate(todo, 1):
         _check(stop)
@@ -387,28 +423,32 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
 
 # -- all together -------------------------------------------------------------
 
-def sync(store, client, system_ids: list[str] | None = None, stop=None, progress=None,
-         force_catalog: bool = False) -> dict:
-    """Every step for `system_ids` (default: the whole library). With a
-    `stop` event, a day's requests used up waits for the next day (or for
-    `stop`) and starts again, skipping what is already read."""
+def _patient(store, stop, work):
+    """Run `work()`. With a `stop` event, a day's requests used up waits for the next day (or
+    for `stop`) and runs it again: it skips what is already read."""
     while True:
         try:
-            return _sync(store, client, system_ids, stop, progress, force_catalog)
+            return work()
         except Spent as e:
             if stop is None:
                 raise
             store.log("history", str(e))
             if stop.wait(max(1.0, e.until - time.time())):
                 raise Stopped()
-            force_catalog = False  # the catalogues read before the stop are fresh
 
 
-def _sync(store, client, system_ids, stop, progress, force_catalog) -> dict:
-    report: dict = {"systems": {}, "facts": 0, "articles": {}}
-    # Catalogues, matches and credits for every system first: they are cheap,
-    # and the article order below needs the fame they bring.
-    for sid in system_order(store, system_ids or library_systems(store)):
+def sync(store, client, system_ids: list[str] | None = None, stop=None, progress=None,
+         force_catalog: bool = False) -> dict:
+    """Every step for `system_ids` (default: the whole library), reading only what was never
+    read. `force_catalog` reads their catalogues again too (once: those read since it began
+    are not read again after a wait)."""
+    since = time.time() if force_catalog else None
+    return _patient(store, stop, lambda: _sync(store, client, system_ids, stop, progress, since))
+
+
+def _catalogues(store, client, system_ids, stop, progress, since, report) -> None:
+    """Catalogues and matches, system by system (``system_order``)."""
+    for sid in system_order(store, system_ids):
         _check(stop)
         sysdef = systems.get(sid)
         if not sysdef or not sysdef.platforms:
@@ -416,7 +456,7 @@ def _sync(store, client, system_ids, stop, progress, force_catalog) -> dict:
         if progress:
             progress(f"Wikidata catalogue: {sysdef.name}")
         try:
-            count = refresh_catalog(store, client, sid, force=force_catalog)
+            count = refresh_catalog(store, client, sid, since=since)
         except (Stopped, Unavailable):
             raise
         except Exception as e:
@@ -425,9 +465,100 @@ def _sync(store, client, system_ids, stop, progress, force_catalog) -> dict:
         res = match_system(store, sid)
         res["catalogue"] = count
         report["systems"][sid] = res
+
+
+def _sync(store, client, system_ids, stop, progress, since) -> dict:
+    report: dict = {"systems": {}, "facts": 0, "articles": {}}
+    # Catalogues, matches and credits for every system first: they are cheap,
+    # and the article order below needs the fame they bring.
+    _catalogues(store, client, system_ids or library_systems(store), stop, progress, since, report)
     report["facts"] = refresh_facts(store, client, stop=stop, progress=progress)
     report["articles"] = refresh_articles(store, client, stop=stop, progress=progress)
     return report
+
+
+# -- refreshing by hand ---------------------------------------------------------
+
+SCOPES = ("system", "library", "all")
+
+
+def scope_qids(store, scope: str, system: str | None = None) -> list[str]:
+    """The Wikidata items a refresh reads again, best known first.
+
+    - library: the items the library's games are matched to;
+    - system: those of the system's games, and the games you don't have
+      whose page was read (any item read that the system's catalogue lists);
+    - all: every item read, the library's and the rest.
+    """
+    if scope == "library":
+        rows = store.all("SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key "
+                         "WHERE m.qid IS NOT NULL")
+    elif scope == "system":
+        rows = store.all("""SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
+                            WHERE m.qid IS NOT NULL AND g.system = ?
+                            UNION SELECT i.qid FROM items i JOIN catalog c ON c.qid = i.qid
+                            WHERE c.system = ?""", (system, system))
+    elif scope == "all":
+        rows = store.all("SELECT qid FROM matches WHERE qid IS NOT NULL UNION SELECT qid FROM items")
+    else:
+        raise ValueError(f"A refresh is one of: {', '.join(SCOPES)}.")
+    qids = {r["qid"] for r in rows}
+    order = [r["qid"] for r in reading_order(store, articles=False)
+             if r["qid"] in qids and (scope != "system" or r["system"] == system)]
+    return list(dict.fromkeys(order + sorted(qids)))
+
+
+def scope_systems(store, scope: str, system: str | None = None) -> list[str]:
+    """The systems whose catalogues a refresh reads again: none for the library alone."""
+    return [system] if scope == "system" else library_systems(store) if scope == "all" else []
+
+
+def refresh(store, client, scope: str, since: float, system: str | None = None, stop=None,
+            progress=None) -> dict:
+    """Read again what `scope` covers (``scope_qids``, and ``scope_systems``' catalogues), all of
+    it last read before `since`: credits, and articles whose revision moved."""
+    if scope == "system" and not systems.get(system or ""):
+        raise ValueError(f"No such system: {system}")
+
+    def work():
+        report: dict = {"systems": {}, "facts": 0, "articles": {}}
+        # What it covered before the catalogues were read again, and what it covers after (new
+        # matches): a game you don't have that a catalogue dropped is still read again.
+        before = scope_qids(store, scope, system)
+        _catalogues(store, client, scope_systems(store, scope, system), stop, progress, since, report)
+        qids = list(dict.fromkeys(scope_qids(store, scope, system) + before))
+        report["facts"] = refresh_facts(store, client, qids, stop, progress, since=since)
+        titles = _titles(store, qids)
+        report["articles"] = refresh_articles(store, client, titles, stop, progress, since=since)
+        return report
+    return _patient(store, stop, work)
+
+
+def _titles(store, qids: list[str]) -> list[str]:
+    """The English articles of `qids`, in their order."""
+    have: dict[str, str] = {}
+    for i in range(0, len(qids), 500):
+        batch = qids[i:i + 500]
+        for r in store.all(f"SELECT qid, enwiki FROM items WHERE enwiki IS NOT NULL AND qid IN "
+                           f"({','.join('?' * len(batch))})", batch):
+            have[r["qid"]] = r["enwiki"]
+    return list(dict.fromkeys(have[q] for q in qids if q in have))
+
+
+def refreshed(store, scope_qids_: list[str], since: float) -> int:
+    """How many of the items have been read since `since`: credits, and their article (if any)
+    checked, or its read failed. For a refresh's "N of M"."""
+    done = 0
+    for i in range(0, len(scope_qids_), 500):
+        batch = scope_qids_[i:i + 500]
+        done += store.one(f"""SELECT COUNT(*) AS n FROM items i
+                              LEFT JOIN articles a ON a.title = i.enwiki
+                              WHERE i.qid IN ({",".join("?" * len(batch))}) AND i.fetched_at >= ?
+                              AND (i.enwiki IS NULL OR a.checked_at >= ? OR EXISTS(
+                                  SELECT 1 FROM wiki_failures f WHERE f.kind = 'article'
+                                  AND f.key = i.enwiki AND f.retry_at > ?))""",
+                          (*batch, since, since, since))["n"]
+    return done
 
 
 def refresh_game(store, client, key: str) -> None:
@@ -438,13 +569,24 @@ def refresh_game(store, client, key: str) -> None:
     refresh_item(store, client, m["qid"])
 
 
-def refresh_item(store, client, qid: str) -> None:
+def refresh_item(store, client, qid: str, since: float | None = None) -> None:
     """A Wikidata item's facts and article, read now: for a pin, or a page someone opened
-    (a game in the library, or one you don't have). What is fresh by the time it runs (read by
-    another job queued for the same item) is not asked for again."""
+    (a game in the library, or one you don't have), when they are missing or old (FACTS_DAYS,
+    ARTICLE_CHECK_DAYS). With `since` (Refresh on its page), whatever was read before it. What
+    is fresh by the time it runs (read by another job queued for the same item) is not asked
+    for again."""
     row = store.one("SELECT fetched_at FROM items WHERE qid=?", (qid,))
-    if not row or (row["fetched_at"] or 0) < time.time() - FACTS_DAYS * DAY:
+    due = time.time() - FACTS_DAYS * DAY if since is None else since
+    if not row or (row["fetched_at"] or 0) < due:
         refresh_facts(store, client, [qid])
     item = store.one("SELECT enwiki FROM items WHERE qid=?", (qid,))
     if item and item["enwiki"]:
-        refresh_articles(store, client, [item["enwiki"]])
+        refresh_articles(store, client, [item["enwiki"]], since=since,
+                         check_after=ARTICLE_CHECK_DAYS * DAY if since is None else None)
+
+
+def read_at(item: dict | None, article: dict | None) -> float | None:
+    """When a game's history was last read: its credits, or its article's last check if that
+    came earlier. None when nothing is read yet."""
+    times = [t for t in ((item or {}).get("fetched_at"), (article or {}).get("checked_at")) if t]
+    return min(times) if times else None

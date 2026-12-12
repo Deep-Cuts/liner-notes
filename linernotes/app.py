@@ -252,6 +252,130 @@ class Service:
                 raise Paused()
             return self.jobs.submit("wiki", "history", "Gathering history from Wikipedia", work)
 
+    # -- refreshing by hand --------------------------------------------------------------------
+    # Nothing read is read again on a schedule (history.py). A person refreshes one game (its page),
+    # a system, the library or everything (Settings), and the date each last finished is kept in
+    # the setting "refreshed": {"all"|"library"|"system:<id>": {"at": when the last refresh that ran
+    # to its end began, "began": when the one not yet finished began}}.
+
+    def refresh(self, scope: str, system: str | None = None, key: str | None = None,
+                qid: str | None = None) -> dict:
+        """Read again what `scope` covers: "game" (`key`), "item" (a game you don't have:
+        `system`, `qid`), "system", "library" or "all". Credits are read again, articles only
+        when they changed, and pictures libretro lacked are asked for again; pictures here stay."""
+        if scope == "game":
+            g = self.store.one("SELECT key, system FROM games WHERE key=?", (key or "",))
+            if not g:
+                raise KeyError(key)
+            m = self.store.one("SELECT qid FROM matches WHERE key=?", (g["key"],))
+            return self._refresh_one(m["qid"] if m else None, [g["key"]])
+        if scope == "item":
+            if not re.fullmatch(r"Q\d+", qid or "") or not systems.get(system or ""):
+                raise KeyError(qid)
+            boxart.forget_misses(self.config.data / "boxart", system, qid)
+            return self._refresh_one(qid, [art.item_key(system, qid)])
+        if scope not in history.SCOPES:
+            raise ValueError(f"A refresh is one of: game, item, {', '.join(history.SCOPES)}.")
+        if scope == "system" and system not in history.library_systems(self.store):
+            raise ValueError(f"{system} is not one of the library's systems.")
+        if not self.contact():
+            raise wclient.ContactMissing(
+                "Add a contact under Settings first: Wikimedia asks every client for one.")
+        sid = _scope_id(scope, system)
+        what = {"all": "everything", "library": "the library"}.get(scope) or systems.display(system)
+
+        def work(job):
+            since = (self._stamps().get(sid) or {}).get("began") or time.time()
+            self._stamp(sid, began=since)  # before any request, so a stop part way is remembered
+            data = self.config.data
+            if scope == "library":
+                forgot = art.forget_misses(self.store, items=False, before=since)
+            else:
+                forgot = art.forget_misses(self.store, system=system, before=since) + \
+                    boxart.forget_misses(data / "boxart", system, before=since)
+            job.pause = self.client().gate.pause
+            with wclient.stop_on(job.stop):
+                report = history.refresh(self.store, self.client(), scope, since, system, stop=job.stop,
+                                         progress=lambda m: setattr(job, "progress", m))
+            job.pause = None
+            sids = [x for x in history.scope_systems(self.store, scope, system) if x in boxart.REPOS]
+            report["boxart"] = self.refresh_boxart(sids, job=job, since=since)
+            self.rerank()
+            if job.stop.is_set():
+                return report
+            behind = [x for x in sids if (self.store.one("SELECT fetched_at FROM boxart_state WHERE system=?", (x,))
+                                          or {"fetched_at": 0})["fetched_at"] < since
+                      and self.store.one("SELECT 1 AS x FROM catalog_state WHERE system=?", (x,))]
+            a = report["articles"]
+            self.store.log("history", f"Refreshed {what}: {report['facts']} games' credits read again, "
+                           f"{a.get('changed', 0)} articles changed and read again, "
+                           f"{forgot} pictures libretro lacked to ask for again" +
+                           (f"; picture names for {', '.join(systems.display(x) for x in behind)} could not be "
+                            "read, so it is not finished: refresh again to carry on" if behind else ""))
+            if not behind:
+                done = [sid] + (["library"] + [_scope_id("system", x) for x in history.library_systems(self.store)]
+                                if scope == "all" else [])
+                for d in done:
+                    self._stamp(d, at=since, began=None)
+            self._fill_soon()
+            return report
+        with self._background:
+            if self._paused:
+                raise Paused()
+            job = self.jobs.submit("wiki", f"refresh:{sid}", f"Refreshing {what}", work)
+        return job.view()
+
+    def _refresh_one(self, qid: str | None, keys: list[str]) -> dict:
+        """One game's refresh, from its page: what libretro lacked is asked for again on view, and
+        its credits and article are read now (articles only if changed), as a page-open read is."""
+        forgot = art.forget_misses(self.store, keys)
+        if not qid or not self.contact():
+            return {"reading": False, "pictures": forgot}
+        since = time.time()
+        rkey = read_key(qid)
+        with self._lock:
+            self._opened[rkey] = since  # the page reloading meanwhile doesn't queue a second read
+        self.jobs.submit(NOW_LANE, f"refresh:{rkey}", "Refreshing this game's history",
+                         lambda job: history.refresh_item(self.store, self.client().interactive(), qid, since=since),
+                         key=rkey)
+        return {"reading": True, "pictures": forgot}
+
+    def _fill_soon(self) -> None:
+        """Start the picture fill now, if there is something for it and nothing holds it."""
+        try:
+            if not self.jobs.busy("art") and not self.github.closed(boxart.RAW_HOST) and art.order(self.store):
+                self.fill_pictures()
+        except Paused:
+            pass
+
+    def _stamps(self) -> dict:
+        st = self.store.setting("refreshed", {})
+        return st if isinstance(st, dict) else {}
+
+    def _stamp(self, sid: str, **change) -> None:
+        with self._lock:
+            st = self._stamps()
+            st[sid] = {**(st.get(sid) if isinstance(st.get(sid), dict) else {}), **change}
+            self.store.set_setting("refreshed", st)
+
+    def refresh_state(self) -> dict:
+        """When each refresh last ran to its end, and how far one not yet finished got: for Settings.
+        ``{all, library, systems: {id: ...}}``, each ``{at, began, running}``, and ``done`` and
+        ``of`` (games read again since it began) while one is unfinished."""
+        stamps = self._stamps()
+        running = {j["name"] for j in self.jobs.list() if j["state"] in ("queued", "running")}
+
+        def view(scope: str, system: str | None = None) -> dict:
+            sid = _scope_id(scope, system)
+            e = stamps.get(sid) if isinstance(stamps.get(sid), dict) else {}
+            out = {"at": e.get("at"), "began": e.get("began"), "running": f"refresh:{sid}" in running}
+            if out["began"]:
+                qids = history.scope_qids(self.store, scope, system)
+                out.update(done=history.refreshed(self.store, qids, out["began"]), of=len(qids))
+            return out
+        return {"all": view("all"), "library": view("library"),
+                "systems": {x: view("system", x) for x in history.library_systems(self.store)}}
+
     # -- stop for now ------------------------------------------------------------------------
 
     @property
@@ -266,9 +390,12 @@ class Service:
             was = self._paused
             self._paused = True
             for j in self.jobs.list():
-                if BACKGROUND.get(j["lane"]) == j["name"] and j["state"] in ("queued", "running") \
-                        and self.jobs.cancel(j["id"]):
+                if j["state"] not in ("queued", "running"):
+                    continue
+                if BACKGROUND.get(j["lane"]) == j["name"] and self.jobs.cancel(j["id"]):
                     self._held.add(j["name"])
+                elif j["lane"] == "wiki" and j["name"].startswith("refresh:"):
+                    self.jobs.cancel(j["id"])  # remembered as unfinished: Refresh carries it on
         if not was:
             self.store.log("background", "Stopped reading Wikimedia and fetching pictures in the background "
                            "for now. Pages you open still read their history and show their pictures.")
@@ -287,7 +414,7 @@ class Service:
         sizes = self._on_disk()
         return {"games": row["games"], "credits": row["credits"] or 0, "articles": row["articles"] or 0,
                 "pictures": sizes["art"], "covers": sizes["boxart"], "stopped": self._paused,
-                "requests": self._requests_today(),
+                "requests": self._requests_today(), "refreshed": self.refresh_state(),
                 "systems": sorted(({"id": s, "name": systems.display(s)}
                                    for s in history.library_systems(self.store)), key=lambda s: s["name"])}
 
@@ -437,7 +564,7 @@ class Service:
     CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
                   a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
                   rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
-                  ab.file AS art_file, ab.retry_at AS art_retry, ab.via AS art_via,
+                  ab.file AS art_file, ab.retry_at AS art_retry, ab.error AS art_error, ab.via AS art_via,
                   bx.repo || '/' || bx.name AS art_now_via,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
@@ -981,6 +1108,7 @@ class Service:
             "article_fetched": bool(article),
             "article_failed": bool(enwiki and not article and
                                    history.failed_recently(self.store, "article", enwiki)),
+            "read_at": history.read_at(item, article if enwiki else None),
         }
 
     def _local_values(self, facts: list[dict], key: str, system: str) -> None:
@@ -1820,8 +1948,10 @@ class Service:
         self.store.log("pictures", f"Could not reach GitHub ({host}) for pictures: {error}. "
                        "Said once until it answers again.")
 
-    def refresh_boxart(self, system_ids: list[str], force: bool = False, job=None) -> dict:
-        """Read libretro-thumbnails' cover names for the systems, a month apart (boxart.py)."""
+    def refresh_boxart(self, system_ids: list[str], force: bool = False, job=None,
+                       since: float | None = None) -> dict:
+        """Read libretro-thumbnails' cover names for the systems: once, then for a refresh that
+        began at `since` (boxart.refresh)."""
         out = {}
         for sid in system_ids:
             if job is not None and job.stop.is_set():
@@ -1831,7 +1961,8 @@ class Service:
             if job is not None:
                 job.progress = f"Box art names: {systems.display(sid)}"
             try:
-                out[sid] = boxart.refresh(self.store, sid, self.boxart_fetch, force=force, gate=self.github)
+                out[sid] = boxart.refresh(self.store, sid, self.boxart_fetch, force=force, gate=self.github,
+                                          since=since)
             except boxart.RateLimited:
                 break  # the rest wait for the next sync
             except Exception as e:  # GitHub down or rate limited: the next sync tries again
@@ -2052,6 +2183,11 @@ class Service:
 
     def stop(self):
         self._stop.set()
+
+
+def _scope_id(scope: str, system: str | None = None) -> str:
+    """A refresh's name in the setting "refreshed" and the jobs list: "all", "library", "system:nes"."""
+    return f"system:{system}" if scope == "system" else scope
 
 
 def read_key(qid: str) -> str:

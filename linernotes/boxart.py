@@ -3,8 +3,10 @@
 libretro-thumbnails (github.com/libretro-thumbnails) keeps a repository per
 system with a front cover for most commercial releases, named after the
 No-Intro or Redump entry: ``Mega Man 2 (USA).png``. Liner Notes asks GitHub
-once a month for each system's list of names (one API call), matches the names
-against the system's Wikidata catalogue, and keeps one picture name per game.
+for each system's list of names once (one API call), and again only when
+someone refreshes the system or everything, or its catalogue was read again;
+it matches the names against the system's Wikidata catalogue and keeps one
+picture name per game.
 
 A picture is fetched only when a page shows it, then kept in the data folder.
 The names also say where a game came out: a game whose every name carries
@@ -35,9 +37,7 @@ from . import __version__, match, systems
 
 TREE = "https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master:Named_Boxarts"
 RAW = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{path}"
-DAYS = 30
 MAX_BYTES = 8 * 1024 * 1024
-MISS_DAYS = 30  # a picture GitHub doesn't have is asked for again after this long
 AGENT = f"LinerNotes/{__version__} (+https://github.com/NathanielInman/liner-notes)"
 SLOTS = 2  # GitHub asks for requests one after another; RetroArch makes one at a time
 TIMEOUT = 30  # seconds for a request in the background
@@ -418,8 +418,9 @@ def assign(catalog: list[dict], listing: list[tuple[str, str]]) -> dict[str, dic
 
 
 def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
-            gate: Gate | None = None) -> int | None:
-    """Read the system's picture names again when they are a month old."""
+            gate: Gate | None = None, since: float | None = None) -> int | None:
+    """Read the system's picture names: never read, read before its catalogue was, or (a
+    refresh, `since`) read before the refresh began. `force` reads them whatever."""
     repos = REPOS.get(system_id)
     if not repos:
         return None
@@ -427,8 +428,8 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
     cat_state = store.one("SELECT fetched_at FROM catalog_state WHERE system=?", (system_id,))
     if not cat_state:
         return None  # nothing to match against yet
-    if state and not force and time.time() - state["fetched_at"] < DAYS * 86400 \
-            and state["fetched_at"] >= cat_state["fetched_at"]:
+    if state and not force and state["fetched_at"] >= cat_state["fetched_at"] \
+            and (since is None or state["fetched_at"] >= since):
         return state["count"]
     listing = []
     for repo in repos:
@@ -515,8 +516,8 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
           gate: Gate | None = None, timeout: float | None = None, deadline: float | None = None) -> Path | None:
     """The cover for a catalogue game, fetched once and kept in `cache_dir`.
 
-    A cover GitHub lacks or refuses is remembered for 30 days (a ``.miss``
-    file), one that failed for a passing reason (the network, a timeout, a 5xx, a file
+    A cover GitHub lacks or refuses is remembered until a refresh forgets it
+    (a ``.miss`` file; ``forget_misses``), one that failed for a passing reason (the network, a timeout, a 5xx, a file
     cut short, a folder that wouldn't take it) for ten minutes (``.err``). Raises
     ``NotNow`` (a 429 pause, no free slot or lock within `timeout`, past `deadline`),
     which is not remembered, and ``Unwritable``."""
@@ -528,7 +529,7 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
     miss, err = path.with_suffix(".miss"), path.with_suffix(".err")
     if path.is_file():
         return path
-    if _fresh(miss, MISS_DAYS * 86400) or _fresh(err, RETRY_SOON):
+    if miss.is_file() or _fresh(err, RETRY_SOON):
         return None
     with lock(str(path), gate.left(timeout, deadline)):
         if path.is_file():
@@ -556,6 +557,27 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
         miss.unlink(missing_ok=True)
         err.unlink(missing_ok=True)
     return path
+
+
+def forget_misses(cache_dir: Path, system_id: str | None = None, qid: str | None = None,
+                  before: float | None = None) -> int:
+    """A refresh: forget the covers GitHub lacked (``.miss``) and those waiting after a failure
+    (``.err``), for one game, a system, or every system, so they are asked for on the next view.
+    Covers here stay. Only notes older than `before` (when a refresh began). Returns how many."""
+    folders = [cache_dir / system_id] if system_id else [p for p in cache_dir.glob("*") if p.is_dir()]
+    n = 0
+    for folder in folders:
+        for note in [*folder.glob(f"{qid or ''}*.miss"), *folder.glob(f"{qid or ''}*.err")]:
+            if qid and not note.name.startswith(f"{qid}-"):
+                continue  # Q12 is not Q123
+            try:
+                if before is not None and note.stat().st_mtime >= before:
+                    continue
+                note.unlink()
+                n += 1
+            except OSError:
+                continue
+    return n
 
 
 def follow(repo: str, rel: str, fetch, gate: Gate | None = None, pace: float = 0.0,

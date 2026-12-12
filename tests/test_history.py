@@ -453,5 +453,151 @@ class DailyCeilingTest(unittest.TestCase):
             history.sync(self.store, self.wiki(spent=1), ["gb"])
 
 
+class Wiki:
+    """Wikidata and Wikipedia as history.py reads them, counting each kind of request."""
+
+    def __init__(self, revs=None):
+        self.asked = {"catalog": [], "describe": [], "revisions": [], "fetch": []}
+        self.revs = revs or {}  # title -> revision Wikipedia has now
+
+    def patch(self, test):
+        for mod, name, fn in ((history.wikidata, "catalog", self.catalog), (history.wikidata, "describe", self.describe),
+                              (history.wikipedia, "revisions", self.revisions), (history.wikipedia, "fetch", self.fetch)):
+            p = mock.patch.object(mod, name, fn)
+            p.start()
+            test.addCleanup(p.stop)
+        return self
+
+    def catalog(self, client, platforms):
+        self.asked["catalog"].append(next(s for s in ("nes", "gb") if set(platforms) == set(systems.get(s).platforms)))
+        return []
+
+    def describe(self, client, qids, known=frozenset()):
+        self.asked["describe"].extend(qids)
+        return ({q: {"label": q, "description": "", "enwiki": f"Article {q}", "facts": {}, "identifiers": {}}
+                 for q in qids}, {})
+
+    def revisions(self, client, titles):
+        self.asked["revisions"].extend(titles)
+        return {t: self.revs.get(t, 1) for t in titles}
+
+    def fetch(self, client, title):
+        self.asked["fetch"].append(title)
+        return {"revid": self.revs.get(title, 1), "lead": "", "sections": [], "words": 1}
+
+
+class ReadOnceTest(unittest.TestCase):
+    """The sync reads only what was never read; a refresh reads again what it covers."""
+
+    LONG_AGO = time.time() - 400 * history.DAY
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+        self.wiki = Wiki().patch(self)
+        self.n = 0
+
+    def game(self, system, qid, read=True):
+        """A library game matched to `qid`; `read`: its credits, article and catalogue long ago."""
+        self.n += 1
+        s = self.store
+        key = f"lib/{system}/{self.n}"
+        s.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+              "VALUES(?,?,?,?,?,?,?,?,?)", (key, "lib", system, system, str(self.n), qid, qid, 1, 1))
+        s.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?,?,'pinned',1)", (key, qid))
+        s.run("INSERT OR REPLACE INTO catalog(system, qid, label, aliases, enwiki) VALUES(?,?,?,'[]',?)",
+              (system, qid, qid, f"Article {qid}"))
+        s.run("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count, reread) VALUES(?,?,1,0)",
+              (system, self.LONG_AGO))
+        if read:
+            self.read(qid)
+        return key
+
+    def read(self, qid, at=None):
+        at = at or self.LONG_AGO
+        self.store.run("INSERT OR REPLACE INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,'{}',?)",
+                       (qid, qid, f"Article {qid}", at))
+        self.store.run("INSERT OR REPLACE INTO articles(title, revid, fetched_at, checked_at) VALUES(?,1,?,?)",
+                       (f"Article {qid}", at, at))
+
+    def test_the_sync_reads_nothing_again_however_old(self):
+        self.game("nes", "Q1")
+        self.game("gb", "Q2")
+        report = history.sync(self.store, object())
+        self.assertEqual(self.wiki.asked, {"catalog": [], "describe": [], "revisions": [], "fetch": []})
+        self.assertEqual(report["articles"], {"new": 0, "changed": 0, "fetched": 0, "failed": 0})
+
+    def test_the_sync_reads_new_games_once(self):
+        self.game("nes", "Q1")
+        self.game("nes", "Q3", read=False)
+        history.sync(self.store, object())
+        self.assertEqual((self.wiki.asked["describe"], self.wiki.asked["fetch"]), (["Q3"], ["Article Q3"]))
+        history.sync(self.store, object())
+        self.assertEqual(len(self.wiki.asked["describe"]), 1)
+
+    def test_a_catalogue_never_read_is_read(self):
+        self.game("nes", "Q1")
+        self.store.run("DELETE FROM catalog_state")
+        history.sync(self.store, object())
+        self.assertEqual(self.wiki.asked["catalog"], ["nes"])
+
+    def test_opening_a_page_still_reads_an_old_game_again(self):
+        self.game("nes", "Q1")
+        history.refresh_item(self.store, object(), "Q1")
+        self.assertEqual((self.wiki.asked["describe"], self.wiki.asked["revisions"]), (["Q1"], ["Article Q1"]))
+        self.assertEqual(self.wiki.asked["fetch"], [])  # unchanged: not downloaded again
+        history.refresh_item(self.store, object(), "Q1")  # fresh now
+        self.assertEqual(len(self.wiki.asked["describe"]), 1)
+
+    def test_refreshing_one_game_reads_it_whatever_its_age(self):
+        self.game("nes", "Q1")
+        self.read("Q1", at=time.time() - 60)
+        self.wiki.revs["Article Q1"] = 2
+        history.refresh_item(self.store, object(), "Q1", since=time.time())
+        self.assertEqual(self.wiki.asked["describe"], ["Q1"])
+        self.assertEqual(self.wiki.asked["fetch"], ["Article Q1"])  # its revision moved
+
+    def test_refreshing_the_library_reads_credits_and_only_changed_articles(self):
+        self.game("nes", "Q1")
+        self.game("gb", "Q2")
+        self.wiki.revs["Article Q2"] = 5
+        report = history.refresh(self.store, object(), "library", time.time())
+        self.assertEqual(sorted(self.wiki.asked["describe"]), ["Q1", "Q2"])
+        self.assertEqual(sorted(self.wiki.asked["revisions"]), ["Article Q1", "Article Q2"])
+        self.assertEqual(self.wiki.asked["fetch"], ["Article Q2"])
+        self.assertEqual(self.wiki.asked["catalog"], [])  # the library alone reads no catalogue
+        self.assertEqual(report["articles"]["changed"], 1)
+
+    def test_a_system_covers_its_games_and_the_pages_read_for_those_you_dont_have(self):
+        self.game("nes", "Q1")
+        self.game("gb", "Q2")
+        self.store.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('nes', 'Q9', 'Q9', '[]')")
+        self.read("Q9")  # a game you don't have, whose page was opened
+        self.assertEqual(sorted(history.scope_qids(self.store, "system", "nes")), ["Q1", "Q9"])
+        self.assertEqual(sorted(history.scope_qids(self.store, "library")), ["Q1", "Q2"])
+        self.assertEqual(sorted(history.scope_qids(self.store, "all")), ["Q1", "Q2", "Q9"])
+        history.refresh(self.store, object(), "system", time.time(), "nes")
+        self.assertEqual(self.wiki.asked["catalog"], ["nes"])
+        self.assertEqual(sorted(self.wiki.asked["describe"]), ["Q1", "Q9"])
+        with self.assertRaises(ValueError):
+            history.scope_qids(self.store, "everything")
+
+    def test_a_refresh_stopped_part_way_carries_on_from_there(self):
+        for i in range(1, 4):
+            self.game("nes", f"Q{i}")
+        since = time.time()
+        self.assertEqual(history.refreshed(self.store, history.scope_qids(self.store, "library"), since), 0)
+        self.read("Q2", at=since + 1)  # read again before it stopped
+        history.refresh(self.store, object(), "library", since)
+        self.assertEqual(sorted(self.wiki.asked["describe"]), ["Q1", "Q3"])
+        self.assertEqual(sorted(self.wiki.asked["revisions"]), ["Article Q1", "Article Q3"])
+        self.assertEqual(history.refreshed(self.store, history.scope_qids(self.store, "library"), since), 3)
+
+    def test_read_at_is_the_older_of_credits_and_article(self):
+        self.assertIsNone(history.read_at(None, None))
+        self.assertEqual(history.read_at({"fetched_at": 20}, {"checked_at": 10}), 10)
+        self.assertEqual(history.read_at({"fetched_at": 20}, None), 20)
+
+
 if __name__ == "__main__":
     unittest.main()

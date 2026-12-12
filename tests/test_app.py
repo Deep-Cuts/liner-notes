@@ -225,7 +225,7 @@ class AppTest(unittest.TestCase):
         store = self.svc.store
         g = self.svc.game(key)
         self.assertEqual(g["history"], {"matched": False, "facts_fetched": False,
-                                        "article_fetched": False, "article_failed": False})
+                                        "article_fetched": False, "article_failed": False, "read_at": None})
         self.assertIsNone(g["match"]["enwiki"])
         # Matched from the catalogue, credits not read yet: the catalogue knows the article.
         store.run("INSERT INTO catalog(system, qid, label, enwiki) VALUES('gb', 'Q100', 'Comet Garden', 'Comet Garden')")
@@ -362,7 +362,7 @@ class AppTest(unittest.TestCase):
         g = self.svc.item("gb", "Q200", open_=True)
         self.assertEqual((g["name"], g["year"], g["system_name"], g["qid"]), ("The Orbit", 1990, "Game Boy", "Q200"))
         self.assertEqual(g["history"], {"matched": True, "facts_fetched": False, "article_fetched": False,
-                                        "article_failed": False})
+                                        "article_failed": False, "read_at": None})
         self.assertIsNone(g["article"])
         self.assertFalse(g["fetching"])  # no contact: nothing is read
         self.assertEqual((g["box"], g["fill"], g["elsewhere"], g["request"]), ("", [], [], None))
@@ -570,6 +570,107 @@ class AppTest(unittest.TestCase):
         self.assertEqual(fake.patience, wclient.PATIENCE)  # it never holds the page's request long
 
     # -- stop for now ----------------------------------------------------------------------------------
+
+    # -- refreshing by hand ---------------------------------------------------------------------------
+
+    def miss(self, key, kind="snap", tried_at=None):
+        self.svc.store.run("INSERT OR REPLACE INTO art(key, kind, file, via, tried_at, retry_at, tries, error) "
+                           "VALUES(?,?,NULL,'',?,0,0,'')", (key, kind, tried_at or time.time() - 60))
+
+    def misses(self):
+        return sorted(r["key"] for r in self.svc.store.all("SELECT key FROM art WHERE file IS NULL"))
+
+    def test_each_refresh_says_when_it_last_ran_to_its_end(self):
+        key, fake = self.reading_now()
+        self.svc.boxart_fetch = lambda url: {"tree": []}
+        history.sync(self.svc.store, FakeWiki(), ["gb"])
+        st = self.svc.refresh_state()
+        self.assertEqual(st["library"], {"at": None, "began": None, "running": False})
+        self.assertIn("gb", st["systems"])
+        cover = self.cfg.data / "boxart" / "gb" / "Q200-0.miss"
+        cover.parent.mkdir(parents=True)
+        cover.write_bytes(b"")
+        self.miss(key)
+        self.miss("item:gb/Q200")
+        self.miss("lib/psx/Other Game")  # another system's (or a game since gone)
+        before = time.time()
+        self.svc.refresh("system", system="gb")
+        self.assertEqual(wait_for(self.svc, "refresh:system:gb")["state"], "done")
+        st = self.svc.refresh_state()
+        self.assertGreaterEqual(st["systems"]["gb"]["at"], before)
+        self.assertIsNone(st["systems"]["gb"]["began"])
+        self.assertIsNone(st["library"]["at"])  # a system is not the library
+        self.assertIsNone(st["all"]["at"])
+        # Its games' pictures libretro lacked, and its covers, are asked for again; other systems' stay.
+        self.assertEqual(self.misses(), ["lib/psx/Other Game"])
+        self.assertFalse(cover.exists())
+        self.assertTrue(any(e["message"].startswith("Refreshed Game Boy") for e in self.svc.store.events(20)))
+        # Everything also counts for the library and every system.
+        self.svc.refresh("all")
+        self.assertEqual(wait_for(self.svc, "refresh:all")["state"], "done")
+        st = self.svc.refresh_state()
+        self.assertEqual(st["library"]["at"], st["all"]["at"])
+        self.assertEqual(st["systems"]["gb"]["at"], st["all"]["at"])
+        self.assertEqual(self.misses(), [])
+        with self.assertRaises(ValueError):
+            self.svc.refresh("system", system="saturn")  # not in the library
+        with self.assertRaises(ValueError):
+            self.svc.refresh("everything")
+
+    def test_the_library_refresh_leaves_games_you_dont_have_alone(self):
+        key, fake = self.reading_now()
+        history.sync(self.svc.store, FakeWiki(), ["gb"])
+        self.miss(key)
+        self.miss("item:gb/Q200")
+        self.svc.refresh("library")
+        self.assertEqual(wait_for(self.svc, "refresh:library")["state"], "done")
+        self.assertEqual(self.misses(), ["item:gb/Q200"])
+        self.assertIsNotNone(self.svc.refresh_state()["library"]["at"])
+
+    def test_a_refresh_stopped_part_way_carries_on_from_there(self):
+        key, fake = self.reading_now()
+        history.sync(self.svc.store, FakeWiki(), ["gb"])
+        fake.go.clear()  # the refresh's first request waits here
+        job = self.svc.refresh("library")
+        deadline = time.monotonic() + 5
+        while self.svc.jobs.get(job["id"]).state != "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        time.sleep(0.05)
+        self.svc.stop_background()
+        fake.go.set()
+        self.assertEqual(wait_for(self.svc, "refresh:library")["state"], "stopped")
+        st = self.svc.refresh_state()["library"]
+        self.assertIsNone(st["at"])
+        began = st["began"]
+        self.assertIsNotNone(began)
+        self.assertLess(st["done"], st["of"])  # "N of M games" read again so far
+        with self.assertRaises(app.Paused):
+            self.svc.refresh("library")
+        self.svc.resume_background()
+        self.assertEqual(self.svc.jobs.busy("wiki"), False)  # a refresh is not started again on its own
+        self.svc.refresh("library")
+        self.assertEqual(wait_for(self.svc, "refresh:library")["state"], "done")
+        self.assertEqual(self.svc.refresh_state()["library"]["at"], began)  # dated from when it began
+
+    def test_refreshing_one_game_from_its_page(self):
+        key, fake = self.reading_now()
+        history.sync(self.svc.store, FakeWiki(), ["gb"])
+        read = self.svc.game(key)["history"]["read_at"]
+        self.assertIsNotNone(read)
+        self.miss(key)
+        self.assertEqual(self.svc.refresh("game", key=key), {"reading": True, "pictures": 1})
+        self.assertEqual(wait_for(self.svc, "refresh:qid:Q100")["state"], "done")
+        self.assertGreater(self.svc.game(key)["history"]["read_at"], read)
+        self.assertEqual(fake.asked_now, 1)
+        # A game you don't have, from its page; and one that isn't a game at all.
+        self.miss("item:gb/Q200")
+        self.assertEqual(self.svc.refresh("item", system="gb", qid="Q200"), {"reading": True, "pictures": 1})
+        self.assertEqual(wait_for(self.svc, "refresh:qid:Q200")["state"], "done")
+        with self.assertRaises(KeyError):
+            self.svc.refresh("game", key="lib/gb/nothing.gb")
+        with self.assertRaises(KeyError):
+            self.svc.refresh("item", system="gb", qid="nope")
 
     def test_stop_for_now_stops_the_sync_but_not_what_a_person_waits_on(self):
         key, fake = self.reading_now()

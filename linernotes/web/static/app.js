@@ -99,6 +99,8 @@ const fmtDate = (s) => {
                  : { year: "numeric", month: "long", timeZone: "UTC" };
   return dt.toLocaleDateString(undefined, opts);
 };
+// An epoch time as a day: "12 December 2026".
+const fmtDay = (t) => new Date(t * 1000).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 const ago = (t) => {
   if (!t) return "never";
   const s = Date.now() / 1000 - t;
@@ -1060,7 +1062,24 @@ function gameFoot(g, why) {
         g.match.method === "pinned" ? " (chosen by hand)" : "", ". ", find)
     : h("p", { class: "provenance" }, "Not matched to Wikidata. ", find);
   return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line,
+    readLine(g, { scope: "game", key: g.key }),
     g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
+}
+
+// When the game's history was last read, and Refresh: its credits again, its article if it changed, and
+// the pictures libretro didn't have. Nothing is read again on its own, except on opening a page whose
+// credits are 90 days old or whose article was last checked 30 days ago.
+function readLine(g, body) {
+  const st = g.history || {};
+  if (g.fetching) return h("p", { class: "provenance" }, "Reading its history now.");
+  const refresh = busyButton({ class: "linkish" }, st.matched ? "Refresh" : "Look for its pictures again", async () => {
+    const out = await api("/api/refresh", body);
+    toast(out.reading ? "Reading it again" : out.pictures ? "Its pictures will be asked for again" : "Nothing more to ask for");
+    if (out.reading) pollJobs(true);
+    render({ quiet: true });
+  });
+  const when = !st.matched ? "" : st.read_at ? `History last read ${fmtDay(st.read_at)}. ` : "History not read yet. ";
+  return h("p", { class: "provenance" }, when, refresh);
 }
 
 // Shown wherever pictures from libretro-thumbnails may be on the page, as its own README credits them.
@@ -1376,6 +1395,7 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
       kind === "plain" && why ? h("p", { class: "provenance" }, why) : null,
       h("p", { class: "provenance" }, `Not in your library. Wikidata lists it among ${g.system_name} games, as `,
         h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(g.qid)}`, target: "_blank", rel: "noopener noreferrer" }, g.qid), "."),
+      readLine(g, { scope: "item", system: g.system, qid: g.qid }),
       g.box || frames.length ? h("p", { class: "provenance" }, credit()) : null));
 });
 
@@ -2021,6 +2041,28 @@ function readingPanel(s, r, save) {
     again();
   }) : null;
 
+  // Refresh: everything, the library, or one system, each with when it last ran to its end.
+  const rf = r.refreshed || { systems: {} };
+  const refreshRow = (label, st, body) => {
+    st = st || {};
+    const counted = st.began && st.of ? `${Number(st.done).toLocaleString()} of ${plural(st.of, "game")}` : "";
+    const status = st.running ? `Refreshing now${counted ? `: ${counted}` : ""}`
+      : st.began ? `Stopped part way${counted ? ` (${counted})` : ""}. Refresh carries on from there.`
+      : st.at ? `Last refreshed ${fmtDay(st.at)}` : "Not refreshed since its first read";
+    const btn = busyButton({ class: "btn small", "aria-label": `Refresh ${label}` }, "Refresh", async () => {
+      await api("/api/refresh", body);
+      toast(`Refreshing ${label}`);
+      pollJobs(true);
+      again();
+    });
+    btn.disabled = !!st.running || r.stopped;
+    return h("tr", {}, h("td", {}, label), h("td", { class: "muted" }, status), h("td", { style: "text-align:right" }, btn));
+  };
+  const refreshes = h("table", { class: "list" }, h("tbody", {},
+    refreshRow("Everything", rf.all, { scope: "all" }),
+    refreshRow("Your library", rf.library, { scope: "library" }),
+    r.systems.map((sy) => refreshRow(sy.name, rf.systems[sy.id], { scope: "system", system: sy.id }))));
+
   return h("div", { class: "panel" },
     h("h2", {}, "Reading and pictures"),
     h("p", { class: "muted" }, "History comes from Wikidata and Wikipedia, read slowly in the background. Pictures fill the gaps in your library and give Discover its covers for games you don't have."),
@@ -2033,7 +2075,10 @@ function readingPanel(s, r, save) {
       r.stopped ? "After you resume, reading after each library read and pictures in the background still wait until setup is finished: "
         : "Reading after each library read and pictures in the background wait until setup is finished: ",
       h("a", { href: "#/welcome" }, "finish setting up"), ", save a contact here, or gather history once by hand."),
-    h("p", { class: "muted", style: "margin-top:22px" }, "Wikimedia asks every program that reads its sites to say who runs it, so they can get in touch if something goes wrong. Liner Notes sends only this contact, one request at a time, at most one per the pause below, and reads each article once (later only articles that changed)."),
+    h("h3", { class: "sub" }, "Refresh"),
+    h("p", { class: "note" }, "Liner Notes reads each game's history and pictures once, and new games as they arrive. Nothing is read again on its own: refresh reads the credits again, an article only if it changed since, and asks libretro again for the pictures it didn't have. Pictures already here stay. A system covers its games you have and the pages you opened for those you don't; everything covers every system and the library. One game refreshes from its own page, and opening a page reads it again when its credits are 90 days old or its article was last checked 30 days ago."),
+    refreshes,
+    h("p", { class: "muted", style: "margin-top:22px" }, "Wikimedia asks every program that reads its sites to say who runs it, so they can get in touch if something goes wrong. Liner Notes sends only this contact, one request at a time, at most one per the pause below, and reads each article once (again only when you refresh and it changed)."),
     h("label", { class: "field" }, "Your contact: an email address, a web page or a User: page (several joined with ;)", contact),
     h("div", { class: "row", style: "margin-top:12px" },
       h("label", { class: "field" }, "Seconds between requests", interval),
@@ -2226,6 +2271,7 @@ async function pollJobs(soon) {
     // the page saying it is reading.
     if (ended.some((j) => j.key && keys.includes(j.key))) refreshInPlace();
     else if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refreshUnasked();
+    else if (ended.some((j) => (j.name || "").startsWith("refresh:")) && location.hash.startsWith("#/settings")) refreshUnasked();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
   jobsTimer = setTimeout(pollJobs, soon ? 1200 : next);

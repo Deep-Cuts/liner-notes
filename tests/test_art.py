@@ -434,13 +434,14 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(len(self.github.urls), 1)  # kept, not asked again
         # The tag changes once it is here, so no browser keeps the miss it saw before.
         self.assertNotEqual(self.svc.item("gb", "Q9")["art"], page["art"])
-        # A snap libretro doesn't have is remembered for 30 days, and the page stops asking for it.
+        # A snap libretro doesn't have is remembered until a refresh, and the page stops asking for it.
         self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
         self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
         self.assertEqual(len(self.github.urls), 2)
-        row = self.svc.store.one("SELECT * FROM art WHERE key=? AND kind='snap'", (art.item_key("gb", "Q9"),))
-        self.assertAlmostEqual(row["retry_at"] - time.time(), 30 * 86400, delta=60)
+        self.svc.store.run("UPDATE art SET tried_at = tried_at - 400 * 86400")  # however long ago
         self.assertEqual(self.svc.item("gb", "Q9")["fill"], ["title"])
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
+        self.assertEqual(len(self.github.urls), 2)
         # Its box is Discover's cover.
         self.github.files[raw(GB, "Named_Boxarts/Far Shore (USA).png")] = PNG
         box = self.svc.item_picture("gb", "Q9", "box")
@@ -517,20 +518,24 @@ class ArtTest(unittest.TestCase):
 
     # -- misses -------------------------------------------------------------------------------------
 
-    def test_a_miss_is_remembered_for_30_days(self):
+    def test_a_miss_is_remembered_until_a_refresh(self):
         key = self.key("Lantern Moth (USA).gb")
         self.assertIsNone(self.svc.picture(key, "snap"))
         self.assertIsNone(self.svc.picture(key, "snap"))
         self.assertEqual(len(self.github.urls), 1)
-        row = self.svc.store.one("SELECT * FROM art WHERE key=? AND kind='snap'", (key,))
-        self.assertAlmostEqual(row["retry_at"] - time.time(), 30 * 86400, delta=60)
+        # Not for a while: for good, however long ago it was.
+        self.svc.store.run("UPDATE art SET tried_at = 0, retry_at = 0")
+        self.assertIsNone(self.svc.picture(key, "snap"))
+        self.assertEqual(len(self.github.urls), 1)
         self.assertEqual(self.svc.game(key)["fill"], ["box", "title"])
         card = {c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]
         self.assertTrue(card["fill"])  # the box hasn't been tried
         self.assertIsNone(self.svc.picture(key, "box"))
         card = {c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]
         self.assertFalse(card["fill"])
-        self.svc.store.run("UPDATE art SET retry_at = 0")
+        # Refresh on the game's page forgets both; GitHub is asked again on the next view.
+        self.assertEqual(self.svc.refresh("game", key=key), {"reading": False, "pictures": 2})
+        self.assertEqual(self.svc.game(key)["fill"], ["box", "title", "snap"])
         self.assertIsNone(self.svc.picture(key, "snap"))
         self.assertEqual(len(self.github.urls), 3)
 

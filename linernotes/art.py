@@ -26,10 +26,14 @@ When to fetch:
   every two seconds (the requests within one, half a second apart). Box art
   is 0.25 to 0.5 MB a picture, so it waits for a view.
 
+Each picture is asked for once. A picture here is never fetched again, and
+one libretro lacks is not asked for again until someone refreshes.
+
 What a try found is remembered in the ``art`` table:
 
-- a picture libretro doesn't have: 30 days, or until the item's name
-  changes (a new match, a new list);
+- a picture libretro doesn't have: until a refresh forgets it (``forget_misses``:
+  Refresh on the game's page, its system, the library or everything), or
+  the item's name changes (a new match, a new list);
 - a failure that passes (no network, a timeout, a 5xx, a file cut short, a
   data folder that wouldn't take the picture): ten minutes;
 - a failure that won't (over 8 MB, a damaged file, a refusal): a day, then a
@@ -65,7 +69,6 @@ from . import boxart, history
 KINDS = {"box": "Named_Boxarts", "title": "Named_Titles", "snap": "Named_Snaps"}
 BACKGROUND = ("title", "snap")  # what the background fill fetches; box waits for a view
 ITEM_KINDS = ("title", "snap")  # what an item page fetches here; its box is boxart.py's
-MISS_DAYS = 30
 RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures that won't pass
 PACE = 2.0  # seconds between the background's pictures
 FLOOR = 0.5  # and between the requests within one picture (other names, symlinks)
@@ -128,15 +131,16 @@ def names(game: dict, via: str) -> list[tuple[str, str]]:
 
 
 def settled(row: dict | None, via: str, now: float | None = None) -> bool:
-    """Nothing to fetch: the picture is here, or a recent try is still remembered and no new
-    name has come up since."""
+    """Nothing to fetch: the picture is here, or libretro lacks it (until a refresh forgets
+    that), or a failure is still waiting its turn; and no new name has come up since."""
     if not row:
         return False
     if row["file"]:
         return True
-    now = time.time() if now is None else now
-    if now >= row["retry_at"]:
-        return False
+    if row.get("error"):
+        now = time.time() if now is None else now
+        if now >= row["retry_at"]:
+            return False
     return not via or via == row["via"]
 
 
@@ -259,8 +263,8 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
             return here, False
         now = time.time()
         todo = names(game, via)
-        if row and not row["file"] and not row["error"] and now < row["retry_at"]:
-            # A recent miss under the old names: only the item's new name is worth a request.
+        if row and not row["file"] and not row["error"]:
+            # A miss under the old names: only the item's new name is worth a request.
             todo = todo[len(names(game, "")):]
         refused = None
         for repo, name in todo:
@@ -303,10 +307,36 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
 
 
 def _remember(store, key: str, kind: str, rel: str | None, via: str) -> None:
-    """A picture found (rel), or none under any name tried: asked again after MISS_DAYS."""
-    now = time.time()
+    """A picture found (rel), or none under any name tried: not asked again until a refresh."""
     store.run("INSERT OR REPLACE INTO art(key, kind, file, via, tried_at, retry_at, tries, error) "
-              "VALUES(?,?,?,?,?,?,0,'')", (key, kind, rel, via, now, 0 if rel else now + MISS_DAYS * DAY))
+              "VALUES(?,?,?,?,?,0,0,'')", (key, kind, rel, via, time.time()))
+
+
+def forget_misses(store, keys: list[str] | None = None, system: str | None = None,
+                  items: bool = True, before: float | None = None) -> int:
+    """A refresh: forget what libretro lacked, and failures still waiting, so they are asked for
+    again (on view, or by the background fill). Pictures here stay: they never change. Either
+    `keys`, or every library game (of `system`, if given) and, with `items`, the games you
+    don't have (of `system`). Only tries made before `before` (when the refresh began), so a
+    refresh carried on does not forget what it already asked. Returns how many it forgot."""
+    clause, args = "file IS NULL", []
+    if before is not None:
+        clause += " AND tried_at < ?"
+        args.append(before)
+    if keys is not None:
+        n = 0
+        for i in range(0, len(keys), 500):
+            batch = keys[i:i + 500]
+            n += store.run(f"DELETE FROM art WHERE {clause} AND key IN ({','.join('?' * len(batch))})",
+                           [*args, *batch])
+        return n
+    if not system and items:  # everything: every game's, and rows of games since gone
+        return store.run(f"DELETE FROM art WHERE {clause}", args)
+    own = "key IN (SELECT key FROM games" + (" WHERE system = ?)" if system else ")")
+    scope = [own] + (["key LIKE ? ESCAPE '\\'"] if items else [])
+    scope_args = ([system] if system else []) + \
+        ([item_key(system, "%").replace("_", "\\_") if system else "item:%"] if items else [])
+    return store.run(f"DELETE FROM art WHERE {clause} AND ({' OR '.join(scope)})", [*args, *scope_args])
 
 
 def _failed(store, key: str, kind: str, via: str, e: Exception, row: dict | None, soon: bool) -> None:
@@ -341,7 +371,7 @@ def order(store, kinds=None) -> list[dict]:
     if not games:
         return []
     have: dict[tuple[str, str], dict] = {(r["key"], r["kind"]): r for r in store.all(
-        "SELECT key, kind, file, via, retry_at FROM art")}
+        "SELECT key, kind, file, via, retry_at, error FROM art")}
     vias = {(r["system"], r["qid"]): f"{r['repo']}/{r['name']}" for r in store.all(
         "SELECT system, qid, repo, name FROM boxart")}
     now = time.time()
@@ -407,10 +437,11 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
 
 
 def card_box(r: dict, on: bool = True) -> bool:
-    """Whether a card should ask for a fetched box. The row carries art_file, art_retry, art_via
-    and art_now_via (see Service.CARD_SQL); `on` is whether box art is switched on."""
+    """Whether a card should ask for a fetched box. The row carries art_file, art_retry, art_error,
+    art_via and art_now_via (see Service.CARD_SQL); `on` is whether box art is switched on."""
     row = None
     if r.get("art_retry") is not None:
-        row = {"file": r.get("art_file"), "retry_at": r["art_retry"], "via": r.get("art_via") or ""}
+        row = {"file": r.get("art_file"), "retry_at": r["art_retry"], "error": r.get("art_error") or "",
+               "via": r.get("art_via") or ""}
     return fetchable({"system": r["system"], "cover": r.get("cover")}, "box", row, r.get("art_now_via") or "",
                      on=on)
