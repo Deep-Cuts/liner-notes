@@ -13,7 +13,7 @@ import urllib.request
 import zlib
 from pathlib import Path
 
-from . import art, boxart, cartridge, dat, devices, downloads, history, library, ranking, systems
+from . import art, boxart, cartridge, dat, devices, downloads, history, library, ranking, systems, welcome
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -35,6 +35,7 @@ class Service:
                  prowlarr=None, sabnzbd=None):
         self.config = config
         self.store = store or Store(config.db)
+        welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
         self.jobs = Runner(self.store)
         self.keys = devices.Keys(config.data)
         self.knulli = knulli or devices.Knulli(self.keys)
@@ -81,6 +82,7 @@ class Service:
             "show_japan": bool(self.store.setting("show_japan", False)),
             "first_systems": history.first_systems(self.store),
             "picture_kinds": art.kinds_on(self.store),
+            "setup_done": welcome.done(self.store),
             "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
             "suggest_systems": self.suggest_systems(),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
@@ -123,6 +125,8 @@ class Service:
             self.store.set_setting("first_systems", list(dict.fromkeys(chosen)))
         if "picture_kinds" in body:  # which pictures art.py may fetch: "box", "title", "snap"
             self.store.set_setting("picture_kinds", art.check_kinds(body["picture_kinds"]))
+        if "setup_done" in body:
+            self.store.set_setting("setup_done", bool(body["setup_done"]))
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
         return self.settings()
@@ -131,6 +135,25 @@ class Service:
         """Someone is using the page: the history sync slows down for a while."""
         client = self._client
         (client.gate if client is not None else wclient.GATE).touch()
+
+    def welcome(self) -> dict:
+        """What the first-run screens (#/welcome) show: the library, the choices so far, and how long
+        the first reading will take at the configured pace (welcome.py)."""
+        counts = self.store.one("SELECT COUNT(*) AS games, COUNT(DISTINCT system) AS systems "
+                                "FROM games WHERE hidden = 0")
+        interval = float(self.store.setting("interval", 1.0))
+        return {
+            "setup_done": welcome.done(self.store),
+            "counts": counts,
+            "reading_library": self.jobs.busy("library"),
+            "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
+            "contact": self.contact(),
+            "contact_from_server": bool(self.config.contact),  # LINER_NOTES_CONTACT: the screen is skipped
+            "systems": welcome.library_systems(self.store),
+            "picture_kinds": art.kinds_on(self.store),
+            "interval": interval,
+            "estimate": welcome.estimate(self.store, interval),
+        }
 
     def client(self) -> wclient.Polite:
         # One client for the life of the process; a settings change updates
@@ -319,7 +342,8 @@ class Service:
         want = self.missing(sort="mixed", limit=30, covers_only=True)
         return {"shelves": [s for s in shelves if s["games"]], "systems": tiles,
                 "missing": {"games": want["games"], "total": self.missing(limit=1)["total"]} if want["catalog"] else None,
-                "counts": counts, "needs_contact": not self.contact(), "on_devices": od}
+                "counts": counts, "needs_contact": not self.contact(), "on_devices": od,
+                "setup_done": welcome.done(self.store)}
 
     def badges(self) -> dict:
         """The counts beside Requests and Devices in the sidebar."""
@@ -1630,10 +1654,12 @@ class Service:
         # Times live on self, so a pass that fails half way still counts.
         hours = int(self.store.setting("auto_library_hours", 6))
         now = time.time()
+        # A new install reads nothing from the web on its own until its owner has finished the welcome.
+        ready = welcome.done(self.store)
         if hours and now - self._last["scan"] > hours * 3600 and not self.jobs.busy("library"):
             self._last["scan"] = now
             self.scan_library()
-            if self.store.setting("auto_history", True) and self.contact() \
+            if ready and self.store.setting("auto_history", True) and self.contact() \
                     and not self.jobs.busy("wiki"):
                 try:
                     self.sync_history()
@@ -1644,7 +1670,7 @@ class Service:
         if self.requests_on() and now - self._last.get("recover", 0) > 60:
             self._last["recover"] = now
             self._recover_imports()
-        if now - self._last.get("art", now) > ART_EVERY and not self.jobs.busy("art") \
+        if ready and now - self._last.get("art", now) > ART_EVERY and not self.jobs.busy("art") \
                 and not self.github.closed(boxart.RAW_HOST):
             self._last["art"] = now
             if art.order(self.store):

@@ -245,6 +245,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.candidates(q.get("key", ""), q.get("q", "")[:120]))
         if path == "/api/settings":
             return self._json(s.settings())
+        if path == "/api/welcome":
+            return self._json(s.welcome())
         if path == "/api/jobs":
             return self._json(s.jobs.list())
         if path == "/api/events":

@@ -1,0 +1,133 @@
+"""The first run: a few questions before Liner Notes reads anything from the web.
+
+The page asks them at ``#/welcome``: who to name as the contact, which
+systems to read first, which kinds of picture to fetch, and then says how
+long the first reading will take. ``setup_done`` (a setting) says whether
+that has been done. Until it has, Discover shows one "Finish setting up"
+line, and the schedule neither starts the history sync nor fills pictures
+in the background; a page view, a pin or "Gather history now" still work.
+
+``setup_done`` is decided once, the first time a version that knows it
+starts (``settle``). An install that has been used already is marked done
+and never sees the questions. It counts as used when it has a contact saved
+from Settings, or anything matched to Wikidata or read from it (matches,
+credits, articles, a system's catalogue). A library read alone doesn't
+count, since a new install reads its library before anyone opens the page,
+and neither does a contact from LINER_NOTES_CONTACT, which a new Docker
+install sets before its first start.
+"""
+
+from __future__ import annotations
+
+import math
+
+from . import art, history, systems
+
+# A first sync, measured: about 5,700 requests for a library of 15,000 games (catalogues, credits 50
+# at a time, then one request per article), which took 2 to 2.5 hours at one request a second.
+REQUESTS_PER_GAME = 5700 / 15000
+SLOW = 1.4  # the pauses after slow requests and retries: 5,700 requests at 1 s took about 2.2 h
+USED = ("matches", "items", "articles", "catalog_state")  # tables only a used install has rows in
+
+
+def used_before(store) -> bool:
+    """Whether this database belongs to an install that was in use before setup existed."""
+    if str(store.setting("contact") or "").strip():
+        return True
+    return any(store.one(f"SELECT 1 AS x FROM {table} LIMIT 1") for table in USED)
+
+
+def settle(store) -> bool:
+    """Decide ``setup_done`` the first time, and keep that answer: a new install that has since
+    matched games or saved a contact during setup is still a new install until setup ends."""
+    if store.setting("setup_done") is None:
+        store.set_setting("setup_done", used_before(store))
+    return done(store)
+
+
+def done(store) -> bool:
+    return bool(store.setting("setup_done", True))
+
+
+def library_systems(store) -> list[dict]:
+    """The library's systems that Wikidata can be asked about, best known first.
+
+    Fame is how many Wikipedias write about the system's games in this
+    library, added up (``catalog.links``). Before any catalogue has been read
+    every system has none, and the one with the most games comes first.
+    """
+    chosen = history.first_systems(store)
+    rows = store.all("""SELECT g.system, COUNT(*) AS games, COALESCE(SUM(c.links), 0) AS fame
+                        FROM games g LEFT JOIN matches m ON m.key = g.key
+                        LEFT JOIN catalog c ON c.system = g.system AND c.qid = m.qid
+                        WHERE g.hidden = 0 GROUP BY g.system""")
+    out = []
+    for r in rows:
+        s = systems.get(r["system"])
+        if not s or not s.platforms:
+            continue
+        out.append({"id": s.id, "name": s.name, "year": s.year, "games": r["games"], "fame": r["fame"],
+                    "first": s.id in chosen})
+    out.sort(key=lambda s: (-s["fame"], -s["games"], s["name"]))
+    return out
+
+
+def history_requests(store) -> int:
+    """About how many requests to Wikimedia the library still needs before every game is read.
+
+    A system whose catalogue hasn't been read counts at the measured rate per
+    game. For the rest: one request per article not yet read, and one per 50
+    matched items whose credits haven't come.
+    """
+    catalogued = {r["system"] for r in store.all("SELECT system FROM catalog_state")}
+    n = 0
+    for r in store.all("SELECT system, COUNT(*) AS games FROM games WHERE hidden = 0 GROUP BY system"):
+        s = systems.get(r["system"])
+        if s and s.platforms and r["system"] not in catalogued:
+            n += math.ceil(r["games"] * REQUESTS_PER_GAME)
+    n += store.one("""SELECT COUNT(DISTINCT c.enwiki) AS n FROM games g
+                      JOIN matches m ON m.key = g.key
+                      JOIN catalog c ON c.system = g.system AND c.qid = m.qid
+                      WHERE g.hidden = 0 AND COALESCE(c.enwiki, '') != ''
+                        AND c.enwiki NOT IN (SELECT title FROM articles)""")["n"]
+    credits = store.one("""SELECT COUNT(DISTINCT m.qid) AS n FROM matches m
+                           LEFT JOIN items i ON i.qid = m.qid
+                           WHERE m.qid IS NOT NULL AND i.qid IS NULL""")["n"]
+    return n + math.ceil(credits / 50)
+
+
+def estimate(store, interval: float) -> dict:
+    """How long the first reading takes at this pace (`interval`, seconds between requests), and the
+    background's pictures at theirs: numbers, and the words the page shows."""
+    requests = history_requests(store)
+    seconds = requests * max(float(interval), 0.0) * SLOW
+    kinds = art.background(store)
+    pictures = len(art.order(store, kinds)) * len(kinds) if kinds else 0
+    picture_seconds = pictures * art.PACE
+    return {"requests": requests, "seconds": round(seconds), "says": rough(seconds),
+            "pictures": pictures, "picture_kinds": kinds, "picture_seconds": round(picture_seconds),
+            "pictures_say": rough(picture_seconds)}
+
+
+WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+         "eleven", "twelve")
+
+
+def _count(n: int) -> str:
+    return WORDS[n] if 0 <= n < len(WORDS) else str(n)
+
+
+def rough(seconds: float) -> str:
+    """A length of time as a person would say it, never more exact than it can be."""
+    minutes = seconds / 60
+    if minutes < 2:
+        return "a minute or two"
+    if minutes < 50:
+        return f"about {max(5, 5 * round(minutes / 5))} minutes"
+    hours = seconds / 3600
+    if hours < 1.5:
+        return "about an hour"
+    if hours < 36:
+        return f"about {_count(round(hours))} hours"
+    days = round(hours / 24)
+    return f"about {_count(days)} days"

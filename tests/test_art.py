@@ -803,6 +803,7 @@ class ArtTest(unittest.TestCase):
     # -- the schedule ---------------------------------------------------------------------------------
 
     def test_the_schedule_fills_only_when_there_is_work_and_not_at_once(self):
+        self.svc.store.set_setting("setup_done", True)  # a new install waits for its welcome (test_welcome)
         self.svc.github = boxart.Gate(sleep=lambda s: None)
         self.svc._stop.set()
         self.svc._schedule()  # sets the clocks, then stops at once
