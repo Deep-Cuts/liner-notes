@@ -428,7 +428,8 @@ kept in the data folder (`data/art` and `data/boxart`), never written into
 the library, and the library's own pictures always win. **Forget fetched
 pictures** on the Settings page deletes both folders' pictures and never
 touches the library's; what libretro doesn't have is still remembered, so
-GitHub isn't asked for those again, and the rest come back as pages show them.
+GitHub isn't asked for those again, and the rest come back as pages show them
+and as the background fills them in.
 
 Liner Notes is polite to GitHub too. Every request names Liner Notes, its
 version and this page in its User-Agent. The kinds of picture chosen during

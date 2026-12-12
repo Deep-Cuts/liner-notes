@@ -2094,7 +2094,7 @@ function readingPanel(s, r, save) {
     h("div", { class: "row", style: "margin-top:12px" }, runSetupAgain(),
       h("span", { class: "note" }, "The first questions again (your contact, these systems, these pictures), with your answers so far.")),
     forget ? h("div", { class: "row", style: "margin-top:12px" }, forget,
-      h("span", { class: "note" }, "They come back as pages show them.")) : null,
+      h("span", { class: "note" }, "They come back as pages show them, and in the background.")) : null,
     h("p", { class: "note", style: "margin-top:14px" }, credit()),
     h("p", { class: "note" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped."));
 }

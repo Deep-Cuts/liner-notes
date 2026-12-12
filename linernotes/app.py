@@ -2010,7 +2010,7 @@ class Service:
         failed = kept + kept_covers
         self.store.log("pictures", f"Forgot {_count(pictures, 'fetched picture')} and "
                        f"{_count(covers, 'cover')} for games you don't have ({_size(size + more)}). "
-                       "They come back as pages show them." +
+                       "They come back as pages show them and as the background fills them in." +
                        (f" {_count(failed, 'picture')} could not be deleted: {why or why_covers}." if failed else ""))
         return {"rows": rows, "pictures": pictures, "covers": covers, "bytes": size + more, "failed": failed}
 
