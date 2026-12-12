@@ -568,15 +568,17 @@ def _patient(store, stop, work):
 
 
 def sync(store, client, system_ids: list[str] | None = None, stop=None, progress=None,
-         force_catalog: bool = False, then=None) -> dict:
+         force_catalog: bool = False, then=None, first=None) -> dict:
     """Every step for `system_ids` (default: the whole library), reading only what was never
     read. `force_catalog` reads their catalogues again too (once: those read since it began
     are not read again after a wait). After a wait for the next day the sync starts again:
-    the new day's games on this day first. `then()` is called each time those are read,
-    before the rest (the service fetches their pictures)."""
+    the new day's games on this day first. `first()` is called once the catalogues are read,
+    before those (the service reads Discover's spotlight there, after setup); `then()` each
+    time those are read, before the rest (the service fetches their pictures). Both run in
+    this thread, so neither reads a game while the sync reads it too."""
     since = time.time() if force_catalog else None
     return _patient(store, stop,
-                    lambda: _sync(store, client, system_ids, stop, progress, since, then))
+                    lambda: _sync(store, client, system_ids, stop, progress, since, then, first))
 
 
 def _catalogues(store, client, system_ids, stop, progress, since, report) -> None:
@@ -600,11 +602,13 @@ def _catalogues(store, client, system_ids, stop, progress, since, report) -> Non
         report["systems"][sid] = res
 
 
-def _sync(store, client, system_ids, stop, progress, since, then=None) -> dict:
+def _sync(store, client, system_ids, stop, progress, since, then=None, first=None) -> dict:
     report: dict = {"systems": {}, "on_this_day": {}, "facts": 0, "articles": {}}
     # Catalogues, matches and credits for every system first: they are cheap,
     # and the article order below needs the fame they bring.
     _catalogues(store, client, system_ids or library_systems(store), stop, progress, since, report)
+    if first is not None:
+        first()
     # The games released on these days come next, owned or not, ahead of the fame order.
     report["on_this_day"] = read_on_this_day(store, client, stop=stop, progress=progress)
     if then is not None:
