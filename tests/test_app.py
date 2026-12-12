@@ -476,6 +476,36 @@ class AppTest(unittest.TestCase):
             self.svc.client()
         self.assertEqual(self.svc.reading()["requests"]["today"], 9)  # the gate's own, once it is up
 
+    def test_stop_for_now_stops_a_sync_waiting_for_tomorrow(self):
+        key, fake = self.reading_now()
+        self.svc.boxart_fetch = lambda url: {"tree": []}
+        asked = []
+
+        def spent(*a, **k):
+            asked.append(1)
+            raise wclient.Spent("daily limit", time.time() + 3600)
+        fake.json = spent
+
+        def waiting(n):
+            deadline = time.monotonic() + 5
+            while len(asked) < n:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.005)
+        job = self.svc.sync_history(["gb"])
+        waiting(1)  # the day's requests are used up: it waits for tomorrow inside its job
+        self.assertEqual(self.svc.jobs.get(job.id).state, "running")
+        self.svc.stop_background()
+        self.assertEqual(wait_for(self.svc, "history", timeout=2)["state"], "stopped")
+        # Resume starts it again; it asks once, finds the day still used up and waits again.
+        self.svc.resume_background()
+        waiting(2)
+        again = max((j for j in self.svc.jobs.list() if j["name"] == "history"), key=lambda j: j["id"])
+        self.assertNotEqual(again["id"], job.id)
+        self.assertEqual(again["state"], "running")
+        self.assertEqual(len(asked), 2)
+        self.svc.stop_background()
+        self.assertEqual(wait_for(self.svc, "history", timeout=2)["state"], "stopped")
+
     def test_the_schedule_holds_off_while_stopped_and_a_restart_clears_it(self):
         self.svc.store.set_setting("setup_done", True)  # setup's own hold is another test's
         self.svc.store.set_setting("contact", "ops@example.org")
