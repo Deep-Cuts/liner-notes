@@ -4,6 +4,9 @@ Steps, each skipping work already done:
 
 1. catalogue: one Wikidata query per system, read once;
 2. match: local, no network; pinned choices are kept;
+   then the games first released on this day and the next two, owned or not
+   (``on_this_day``): their credits and articles, so Discover always has one
+   ready;
 3. facts: Wikidata statements for matched items, 50 per request, read once;
 4. articles: each article fetched once.
 
@@ -45,6 +48,7 @@ import time
 from . import match, systems
 from .wiki import wikidata, wikipedia
 from .wiki.client import Spent, Stopped, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
+from .wiki.client import _day
 
 FACTS_DAYS = 90  # a page opened reads its credits again after this long
 ARTICLE_CHECK_DAYS = 30  # and checks its article for edits after this long
@@ -53,6 +57,8 @@ RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures
 HEADLINERS_PER_100 = 15  # the best-known part of each system, read before the rest
 NEW_DAYS = 7  # games added this recently are read early too
 OPENED_DAYS = 30  # and games whose page was opened this recently
+TODAY_GAMES = 40  # games read ahead for each release day, best known first, owned or not
+TODAY_AHEAD = 2  # days after today read ahead too, so a day's games are ready before it comes
 
 
 def _check(stop: threading.Event | None):
@@ -194,6 +200,70 @@ def catalog_on_day(store, month: int, day: int, limit: int | None = None,
     for r in rows:
         r["systems"] = sorted(r["systems"].split(" "))
     return rows
+
+
+def today_window(now: float | None = None) -> list[datetime.date]:
+    """Today and the TODAY_AHEAD days after it. Today is the server's local date, as the Wikimedia
+    gate counts its daily ceiling, so both turn over at the same midnight."""
+    first = datetime.date.fromisoformat(_day(time.time() if now is None else now))
+    return [first + datetime.timedelta(days=n) for n in range(TODAY_AHEAD + 1)]
+
+
+def on_this_day(store, now: float | None = None, per_day: int = TODAY_GAMES) -> list[dict]:
+    """The games to have ready for "on this day": for today and each day of ``today_window``, the
+    `per_day` best known games first released on it (``catalog_on_day``, owned or not, across every
+    system), today's first. Each row as ``catalog_on_day``'s, with ``day``, the date it is for. A game
+    counts once. Reads the database only."""
+    out, seen = [], set()
+    for d in today_window(now):
+        for r in catalog_on_day(store, d.month, d.day, limit=per_day, year=d.year):
+            if r["qid"] not in seen:
+                seen.add(r["qid"])
+                out.append({**r, "day": d.isoformat()})
+    return out
+
+
+def _on_this_day_todo(store, now: float | None = None) -> tuple[list[str], list[str]]:
+    """The set's items never read, and the titles of its articles known so far, in the set's
+    order. Reads the database only."""
+    games = on_this_day(store, now)
+    if not games:
+        return [], []
+    qids = [g["qid"] for g in games]
+    q = ",".join("?" * len(qids))
+    items = {r["qid"]: r for r in store.all(f"SELECT qid, enwiki FROM items WHERE qid IN ({q})", qids)}
+    due = [g["qid"] for g in games if g["qid"] not in items]
+    titles = [(items[g["qid"]]["enwiki"] if g["qid"] in items else g["enwiki"]) for g in games]
+    return due, list(dict.fromkeys(t for t in titles if t))
+
+
+def on_this_day_due(store, now: float | None = None) -> bool:
+    """Whether the set has anything to read: credits never read, or an article never read (and
+    not failed lately). Reads the database only."""
+    due, titles = _on_this_day_todo(store, now)
+    if due:
+        return True
+    if not titles:
+        return False
+    have = {r["title"] for r in store.all(
+        f"SELECT title FROM articles WHERE title IN ({','.join('?' * len(titles))})", titles)}
+    t = time.time()
+    return any(title not in have and not failed_recently(store, "article", title, t)
+               for title in titles)
+
+
+def read_on_this_day(store, client, now: float | None = None, stop=None, progress=None) -> dict:
+    """Read the credits (50 at a time) and then the articles of the games ``on_this_day`` picks.
+    What was read is not asked for again, so a set already read costs no request.
+
+    A game you don't have is read like an opened page: its credits and article are kept, and
+    ranking.py doesn't count them, so this moves no rank."""
+    due, _ = _on_this_day_todo(store, now)
+    say = (lambda m: progress(f"On this day: {m}")) if progress else None
+    facts = refresh_facts(store, client, due, stop=stop, progress=say) if due else 0
+    _, titles = _on_this_day_todo(store, now)  # with the titles the credits just brought
+    articles = refresh_articles(store, client, titles, stop=stop, progress=say) if titles else {}
+    return {"facts": facts, "articles": articles}
 
 
 # -- 2. match -----------------------------------------------------------------
@@ -438,12 +508,15 @@ def _patient(store, stop, work):
 
 
 def sync(store, client, system_ids: list[str] | None = None, stop=None, progress=None,
-         force_catalog: bool = False) -> dict:
+         force_catalog: bool = False, then=None) -> dict:
     """Every step for `system_ids` (default: the whole library), reading only what was never
     read. `force_catalog` reads their catalogues again too (once: those read since it began
-    are not read again after a wait)."""
+    are not read again after a wait). After a wait for the next day the sync starts again:
+    the new day's games on this day first. `then()` is called each time those are read,
+    before the rest (the service fetches their pictures)."""
     since = time.time() if force_catalog else None
-    return _patient(store, stop, lambda: _sync(store, client, system_ids, stop, progress, since))
+    return _patient(store, stop,
+                    lambda: _sync(store, client, system_ids, stop, progress, since, then))
 
 
 def _catalogues(store, client, system_ids, stop, progress, since, report) -> None:
@@ -467,11 +540,15 @@ def _catalogues(store, client, system_ids, stop, progress, since, report) -> Non
         report["systems"][sid] = res
 
 
-def _sync(store, client, system_ids, stop, progress, since) -> dict:
-    report: dict = {"systems": {}, "facts": 0, "articles": {}}
+def _sync(store, client, system_ids, stop, progress, since, then=None) -> dict:
+    report: dict = {"systems": {}, "on_this_day": {}, "facts": 0, "articles": {}}
     # Catalogues, matches and credits for every system first: they are cheap,
     # and the article order below needs the fame they bring.
     _catalogues(store, client, system_ids or library_systems(store), stop, progress, since, report)
+    # The games released on these days come next, owned or not, ahead of the fame order.
+    report["on_this_day"] = read_on_this_day(store, client, stop=stop, progress=progress)
+    if then is not None:
+        then()
     report["facts"] = refresh_facts(store, client, stop=stop, progress=progress)
     report["articles"] = refresh_articles(store, client, stop=stop, progress=progress)
     return report

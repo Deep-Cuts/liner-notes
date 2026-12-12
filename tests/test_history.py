@@ -1,7 +1,9 @@
+import datetime
 import sqlite3
 import tempfile
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
@@ -265,6 +267,167 @@ class CatalogDaysTest(unittest.TestCase):
         self.assertEqual(self.on_day(2, 28, year=2024), ["Q28"])
         self.assertEqual(self.on_day(2, 28, year=2026), ["Qleap", "Q28"])
         self.assertEqual(self.on_day(3, 1, year=2026), [])
+
+
+
+def local(day: str, hour: int = 12) -> float:
+    """A moment on that day in the server's time zone."""
+    d = datetime.date.fromisoformat(day)
+    return time.mktime((d.year, d.month, d.day, hour, 0, 0, 0, 0, -1))
+
+
+def days_from_today(n: int) -> datetime.date:
+    return datetime.date.fromisoformat(client._day(time.time())) + datetime.timedelta(days=n)
+
+
+class DayWiki:
+    """Wikidata and Wikipedia for a sync: a catalogue of `games` ((qid, label, released, links)),
+    credits for any item with its label as its article, and the same article for every title.
+    Notes each request in `asked`, in order."""
+
+    FIX = Path(__file__).parent / "fixtures" / "tennis-for-two.html"
+
+    def __init__(self, games):
+        self.games = games
+        self.asked = []
+
+    def json(self, url, params=None, data=None, retry=None):
+        if "query.wikidata.org" in url:
+            self.asked.append(("catalogue",))
+            return {"results": {"bindings": [
+                {"item": {"value": f"http://www.wikidata.org/entity/{q}"}, "label": {"value": label},
+                 "year": {"value": released[:4]}, "dates": {"value": f"{released}/11"},
+                 "article": {"value": f"https://en.wikipedia.org/wiki/{label.replace(' ', '_')}"},
+                 "sitelinks": {"value": str(links)}} for q, label, released, links in self.games]}}
+        if params.get("action") == "wbgetentities":
+            ids = params["ids"].split("|")
+            self.asked.append(("credits", ids))
+            names = {q: label for q, label, *_ in self.games}
+            return {"entities": {q: {"id": q, "labels": {"en": {"value": names.get(q, q)}},
+                                     "sitelinks": {"enwiki": {"title": names.get(q, q)}}, "claims": {}}
+                                 for q in ids}}
+        if params.get("action") == "query":
+            titles = params["titles"].split("|")
+            self.asked.append(("revisions", titles))
+            return {"query": {"pages": [{"title": t, "lastrevid": 1} for t in titles]}}
+        raise AssertionError(url)
+
+    def get(self, url, params=None, accept=None, data=None):
+        title = urllib.parse.unquote(url.rsplit("/page/", 1)[1].rsplit("/html", 1)[0]).replace("_", " ")
+        self.asked.append(("article", title))
+        return self.FIX.read_bytes(), {"content-revision-id": "1"}
+
+
+class OnThisDayTest(unittest.TestCase):
+    """The games released today and the next two days, read before the rest, every day."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+
+    def add(self, qid, released, links, system="nes", label=None):
+        self.store.run("INSERT INTO catalog(system, qid, label, year, released, links, enwiki) "
+                       "VALUES(?,?,?,?,?,?,?)", (system, qid, label or qid, int(released[:4]), released, links,
+                                                 label or qid))
+
+    def days(self, now):
+        return sorted({r["day"] for r in history.on_this_day(self.store, now)})
+
+    def test_the_window_is_today_and_the_next_two_days(self):
+        self.assertEqual([d.isoformat() for d in history.today_window(local("2026-06-10"))],
+                         ["2026-06-10", "2026-06-11", "2026-06-12"])
+        # Midnight in the server's time zone, the boundary the Wikimedia ceiling counts by.
+        self.assertEqual(history.today_window(local("2026-06-10", hour=0))[0].isoformat(), "2026-06-10")
+        self.assertEqual(history.today_window(local("2026-06-09", hour=23))[0].isoformat(), "2026-06-09")
+        self.assertEqual(history.today_window(local("2026-06-10"))[0].isoformat(),
+                         client._day(local("2026-06-10")))
+
+    def test_the_window_wraps_the_year(self):
+        for day, qid in (("1985-12-30", "Qdec30"), ("1991-12-31", "Qdec31"), ("1990-01-01", "Qjan1"),
+                         ("1993-01-02", "Qjan2"), ("1994-01-03", "Qjan3")):
+            self.add(qid, day, links=5)
+        rows = history.on_this_day(self.store, local("2026-12-31"))
+        self.assertEqual([(r["qid"], r["day"]) for r in rows],
+                         [("Qdec31", "2026-12-31"), ("Qjan1", "2027-01-01"), ("Qjan2", "2027-01-02")])
+
+    def test_29_february_has_a_day_every_year(self):
+        self.add("Qleap", "1992-02-29", links=9)
+        self.add("Q28", "1993-02-28", links=1)
+        self.add("Qmar1", "1994-03-01", links=1)
+        # Not a leap year: the 29th's games come with the 28th's.
+        rows = history.on_this_day(self.store, local("2027-02-27"))
+        self.assertEqual([(r["qid"], r["day"]) for r in rows],
+                         [("Qleap", "2027-02-28"), ("Q28", "2027-02-28"), ("Qmar1", "2027-03-01")])
+        # A leap year: the 29th is a day of its own.
+        rows = history.on_this_day(self.store, local("2028-02-28"))
+        self.assertEqual([(r["qid"], r["day"]) for r in rows],
+                         [("Q28", "2028-02-28"), ("Qleap", "2028-02-29"), ("Qmar1", "2028-03-01")])
+        self.assertEqual([r["qid"] for r in history.on_this_day(self.store, local("2027-03-01"))], ["Qmar1"])
+
+    def test_each_day_keeps_its_best_known_games_up_to_the_cap(self):
+        n = history.TODAY_GAMES + 10
+        for i in range(n):
+            self.add(f"Qa{i}", "1990-06-10", links=i)  # today
+            self.add(f"Qb{i}", "1990-06-11", links=100 + i)  # tomorrow: better known, still after today
+        self.add("Qa0", "1990-06-10", links=0, system="gb")  # on two systems: one game
+        rows = history.on_this_day(self.store, local("2026-06-10"))
+        self.assertEqual(len(rows), 2 * history.TODAY_GAMES)
+        today = [r["qid"] for r in rows if r["day"] == "2026-06-10"]
+        self.assertEqual(rows[:history.TODAY_GAMES], [r for r in rows if r["day"] == "2026-06-10"])
+        self.assertEqual(today, [f"Qa{i}" for i in range(n - 1, n - 1 - history.TODAY_GAMES, -1)])
+        self.assertEqual(history.TODAY_GAMES, 40)
+
+    def library(self, *games):
+        """Library games on the NES, each pinned to its item."""
+        for n, qid in enumerate(games):
+            key = f"lib/nes/{n}"
+            self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, "
+                           "seen_at) VALUES(?, 'lib', 'nes', 'nes', ?, ?, ?, 1, 1)", (key, str(n), qid, qid))
+            history.pin(self.store, key, qid)
+
+    def test_the_first_sync_reads_the_games_on_this_day_before_the_rest(self):
+        today, tomorrow, later = (f"1992-{days_from_today(n):%m-%d}" for n in (0, 1, 3))
+        elsewhen = f"1992-{days_from_today(10):%m-%d}"
+        wiki = DayWiki([("Q1", "Owned", elsewhen, 99), ("Q2", "Today", today, 50),
+                        ("Q3", "Tomorrow", tomorrow, 90), ("Q4", "Faint", today, 10), ("Q5", "Later", later, 99)])
+        self.library("Q1")
+        read = []
+        history.sync(self.store, wiki, then=lambda: read.append(len(wiki.asked)))
+        self.assertEqual(wiki.asked, [
+            ("catalogue",),
+            ("credits", ["Q2", "Q4", "Q3"]),  # one batch, today's first, best known first
+            ("article", "Today"), ("article", "Faint"), ("article", "Tomorrow"),
+            ("credits", ["Q1"]), ("article", "Owned")])  # then the library, in its fame order
+        self.assertEqual(read, [5])  # the pictures are asked for once these are read
+        # A game you don't have keeps what was read, as an opened page does.
+        self.assertTrue(self.store.one("SELECT 1 AS x FROM articles WHERE title = 'Tomorrow'"))
+
+    def test_what_is_fresh_is_not_read_again(self):
+        today = f"1992-{days_from_today(0):%m-%d}"
+        wiki = DayWiki([("Q2", "Today", today, 50), ("Q4", "Faint", today, 10)])
+        self.add("Q2", today, 50, label="Today")
+        self.add("Q4", today, 10, label="Faint")
+        self.assertTrue(history.on_this_day_due(self.store))
+        history.read_on_this_day(self.store, wiki)
+        self.assertEqual(len(wiki.asked), 3)
+        self.assertFalse(history.on_this_day_due(self.store))
+        wiki.asked.clear()
+        self.assertEqual(history.read_on_this_day(self.store, wiki), {"facts": 0, "articles": {
+            "new": 0, "changed": 0, "fetched": 0, "failed": 0}})
+        self.assertEqual(wiki.asked, [])
+        # A year on, still nothing: what was read is read again only on a refresh.
+        self.store.run("UPDATE articles SET checked_at = ?", (time.time() - 365 * history.DAY,))
+        self.store.run("UPDATE items SET fetched_at = ?", (time.time() - 365 * history.DAY,))
+        self.assertFalse(history.on_this_day_due(self.store))
+        history.read_on_this_day(self.store, wiki)
+        self.assertEqual(wiki.asked, [])
+
+    def test_nothing_on_these_days_asks_nothing(self):
+        wiki = DayWiki([])
+        self.add("Q6", f"1992-{days_from_today(5):%m-%d}", 50)
+        self.assertFalse(history.on_this_day_due(self.store))
+        self.assertEqual(history.read_on_this_day(self.store, wiki), {"facts": 0, "articles": {}})
+        self.assertEqual(wiki.asked, [])
 
 
 class CatalogDaysMigrationTest(unittest.TestCase):
