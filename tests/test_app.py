@@ -410,14 +410,17 @@ class AppTest(unittest.TestCase):
         comet = "lib/gb/Comet Garden (World).gb"
         history.pin(st, comet, "Q100")
         self.assertEqual(self.svc.item("gb", "Q100"), {"owned": comet})
-        # On another system it is still one you don't have here, and the page says where it is.
+        # On another system it is still one you don't have here, and the page says where it is:
+        # once per system, however many copies there are.
         st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('nes', 'Q100', 'Comet Garden', '[]')")
+        history.pin(st, "lib/gb/Orbit, The (USA).gb", "Q100")
         g = self.svc.item("nes", "Q100")
         self.assertEqual(g["elsewhere"], [{"key": comet, "name": "Comet Garden", "system": "gb",
                                            "system_name": "Game Boy"}])
         # A hidden game is not one you have.
-        st.run("UPDATE games SET hidden=1 WHERE key=?", (comet,))
+        st.run("UPDATE games SET hidden=1 WHERE system='gb'")
         self.assertEqual(self.svc.item("gb", "Q100")["qid"], "Q100")
+        self.assertEqual(self.svc.item("nes", "Q100")["elsewhere"], [])
 
     def test_opening_a_game_you_dont_have_reads_its_history_once(self):
         fake = self.reading_items()
@@ -1053,6 +1056,25 @@ console.log(JSON.stringify(seen));
         want = self.piece("function wantCard(")
         self.assertIn('h("a", { href: itemHref(g.system, g.qid) }', want)
         self.assertIn("findRelease(", want)
+
+    def test_a_game_you_have_opens_its_own_page_in_place(self):
+        i = self.src.index("route(/^\\/item\\/")
+        piece = self.src[i:self.src.index("\n});\n", i) + 5]
+        out = self.node("""
+let handler = null;
+const route = (re, fn) => { handler = fn; };
+const asked = [], replaced = [];
+globalThis.location = { replace: (to) => replaced.push(to) };
+const api = async (path) => { asked.push(path); return { owned: "lib/gb/A (USA).gb" }; };
+const gameSkeleton = () => "skeleton";
+""" + self.src[self.src.index("const gameHref = "):].split("\n", 1)[0] + "\n" + piece + """
+(async () => {
+  const view = await handler(["gb", "Q1"]);
+  console.log(JSON.stringify({ view, asked, replaced }));
+})();
+""")
+        self.assertEqual(out, {"view": "skeleton", "asked": ["/api/item?system=gb&qid=Q1&open=1"],
+                               "replaced": ["#/game/lib%2Fgb%2FA%20(USA).gb"]})
 
     def test_a_requests_watch_ends_with_its_page_and_waits_for_the_reader(self):
         out = self.node("""
