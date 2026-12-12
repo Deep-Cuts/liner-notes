@@ -250,9 +250,24 @@ def on_this_day(store, now: float | None = None, per_day: int = TODAY_GAMES) -> 
     return out
 
 
+def _tried_in_window(store, titles: list[str], now: float) -> set[str]:
+    """Titles whose article failed within the window's length: the day before already asked for it
+    as one of its next days' games, so the window asks once, whatever ``RETRY_DAYS`` would allow."""
+    if not titles:
+        return set()
+    since = now - (TODAY_AHEAD + 1) * DAY
+    out = set()
+    for r in store.all(f"""SELECT key, tries, retry_at FROM wiki_failures WHERE kind = 'article'
+                           AND key IN ({",".join("?" * len(titles))})""", titles):
+        tried = r["retry_at"] - RETRY_DAYS[min(max(r["tries"], 1), len(RETRY_DAYS)) - 1] * DAY
+        if tried > since:
+            out.add(r["key"])
+    return out
+
+
 def _on_this_day_todo(store, now: float | None = None) -> tuple[list[str], list[str]]:
     """The set's items never read, and the titles of its articles known so far, in the set's
-    order. Reads the database only."""
+    order, less those that failed within the window. Reads the database only."""
     games = on_this_day(store, now)
     if not games:
         return [], []
@@ -260,8 +275,10 @@ def _on_this_day_todo(store, now: float | None = None) -> tuple[list[str], list[
     q = ",".join("?" * len(qids))
     items = {r["qid"]: r for r in store.all(f"SELECT qid, enwiki FROM items WHERE qid IN ({q})", qids)}
     due = [g["qid"] for g in games if g["qid"] not in items]
-    titles = [(items[g["qid"]]["enwiki"] if g["qid"] in items else g["enwiki"]) for g in games]
-    return due, list(dict.fromkeys(t for t in titles if t))
+    titles = list(dict.fromkeys(title for title in ((items[g["qid"]]["enwiki"] if g["qid"] in items
+                                                     else g["enwiki"]) for g in games) if title))
+    tried = _tried_in_window(store, titles, time.time())
+    return due, [title for title in titles if title not in tried]
 
 
 def on_this_day_due(store, now: float | None = None) -> bool:

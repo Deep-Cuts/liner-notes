@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+import urllib.error
 import urllib.parse
 from pathlib import Path
 from unittest import mock
@@ -428,6 +429,27 @@ class OnThisDayTest(unittest.TestCase):
         rows = history.on_this_day(s, today)
         self.assertEqual(len(rows), history.TODAY_GAMES)
         self.assertNotIn("Q2", [r["qid"] for r in rows])
+
+    def test_a_dead_article_is_asked_for_once_a_window(self):
+        today = f"1992-{days_from_today(0):%m-%d}"
+        wiki = DayWiki([("Q2", "Today", today, 50)])
+        self.add("Q2", today, 50, label="Today")
+
+        def dead(url, params=None, accept=None, data=None):
+            wiki.asked.append(("article", "Today"))
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        wiki.get = dead
+        history.read_on_this_day(self.store, wiki)
+        self.assertEqual(wiki.asked, [("credits", ["Q2"]), ("article", "Today")])
+        # A day on, the day-1 retry is due, but the window has tried it: no request, nothing due.
+        self.store.run("UPDATE wiki_failures SET retry_at = retry_at - ?", (history.DAY + 1,))
+        self.assertTrue(history.failed_recently(self.store, "article", "Today") is False)
+        self.assertFalse(history.on_this_day_due(self.store))
+        history.read_on_this_day(self.store, wiki)
+        self.assertEqual(len(wiki.asked), 2)
+        # Once the window has passed, it may be asked again (next year, as its day comes round).
+        self.store.run("UPDATE wiki_failures SET retry_at = retry_at - ?", (3 * history.DAY,))
+        self.assertTrue(history.on_this_day_due(self.store))
 
     def test_what_is_fresh_is_not_read_again(self):
         today = f"1992-{days_from_today(0):%m-%d}"
