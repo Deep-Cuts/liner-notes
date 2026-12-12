@@ -285,69 +285,6 @@ img.fade.in { opacity: 1; }
 
 .card[hidden], .shelf[hidden] { display: none; }
 
-/* -- the spotlight: one game's story, its cover and its screen whole, on a glow taken from the screen -- */
-.spot { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 40px;
-        margin: 4px 0 30px; padding: 34px 40px 34px 36px; border-radius: 8px; overflow: hidden; isolation: isolate;
-        background: #100e0b; }
-.spot-glow { position: absolute; inset: -60px; z-index: -1; background: var(--glow, none) center / cover;
-             filter: blur(56px) saturate(1.5); opacity: .42; transform: scale(1.1); }
-.spot::after { content: ""; position: absolute; inset: 0; z-index: -1;
-               background: linear-gradient(to right, #100e0b 0%, rgba(16,14,11,.82) 40%, rgba(16,14,11,.35) 100%); }
-.spot-text { min-width: 0; max-width: 560px; }
-.spot-kicker { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; font-weight: 600; color: var(--label); }
-.spot-kicker span { color: var(--accent); }
-.spot h2 { font: 600 44px/1.02 var(--serif); margin: 10px 0 12px; letter-spacing: -.01em; text-wrap: balance; }
-.spot h2 a { text-decoration: none; }
-.spot h2 a:hover { text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 5px; }
-.spot-story { margin: 0 0 20px; color: #ddd7cb; font: 17px/1.55 var(--serif); max-width: 52ch;
-              display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.spot-credits { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 22px; }
-.spot-credits dt { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
-.spot-credits dd { margin: 2px 0 0; color: var(--text); font-size: 14px; }
-.spot-actions { display: flex; gap: 10px; align-items: center; }
-.spot-again, .spot-req { background: rgba(14,12,10,.5); }
-.spot-actions .spill { margin-top: 0; padding: 6px 12px; font-size: 13px; text-decoration: none; }
-.spot-attrib { margin-top: 14px; font-size: 11.5px; color: var(--faint); }
-.spot-attrib a { color: var(--faint); }
-/* The cover beside the screen, never over it; the screen never cropped: its own size or a whole-number
-   enlargement (the script sets its height once it loads, and --w, its width in pixels). */
-.spot-media { display: flex; align-items: flex-end; gap: 18px; }
-.spot-tv { position: relative; display: inline-block; line-height: 0; }
-.spot-tv .shot { --w: 256; display: block; width: auto; max-width: 100%; border-radius: 3px;
-                 box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 24px 60px rgba(0,0,0,.6); }
-.spot-tv .shot.px { image-rendering: pixelated; }
-.spot-ticks { display: flex; gap: 6px; justify-content: center; margin-top: 12px; }
-.spot-ticks button { width: 18px; height: 4px; padding: 0; border: 0; border-radius: 2px; background: rgba(255,255,255,.4); cursor: pointer; }
-.spot-ticks button.on { background: #fff; }
-.spot-sleeve { flex: none; width: 150px; height: auto; border-radius: var(--sleeve); box-shadow: 0 18px 40px rgba(0,0,0,.7); }
-@media (max-width: 1250px) {
-  .spot { grid-template-columns: minmax(0, 1fr) minmax(0, 52%); gap: 28px; }
-  .spot-media { min-width: 0; }
-  .spot-sleeve { width: 26%; }
-  .spot-tv { min-width: 0; flex: 1; }
-  .spot-tv .shot { height: auto !important; width: 100%; }
-  .spot h2 { font-size: 38px; }
-}
-@media (max-width: 820px) {
-  .spot { grid-template-columns: 70px minmax(0, 1fr); grid-template-areas: "tv tv" "sl ki" "sl ti" "st st" "cr cr" "ac ac" "at at";
-          column-gap: 14px; row-gap: 0; align-items: start; padding: 16px 16px 20px; container-type: inline-size;
-          margin: 0 0 26px; border-radius: 6px; }
-  .spot.no-sleeve { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tv" "ki" "ti" "st" "cr" "ac" "at"; }
-  .spot::after { background: linear-gradient(to bottom, rgba(16,14,11,.25) 0%, rgba(16,14,11,.85) 45%, #100e0b 75%); }
-  .spot-media, .spot-text { display: contents; }
-  .spot-tv { grid-area: tv; justify-self: center; margin-bottom: 16px; }
-  .spot-tv .shot { width: min(100cqw - 32px, var(--w) * 2px) !important; height: auto !important; }
-  .spot-sleeve { grid-area: sl; width: 70px; align-self: start; box-shadow: 0 4px 12px rgba(0,0,0,.5); margin-bottom: 14px; }
-  .spot-kicker { grid-area: ki; align-self: end; }
-  .spot h2 { grid-area: ti; font-size: 28px; margin: 4px 0 14px; align-self: start; }
-  .spot-story { grid-area: st; margin-top: 2px; font-size: 16px; -webkit-line-clamp: 4; }
-  .spot-credits { grid-area: cr; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
-  .spot-actions { grid-area: ac; }
-  .spot-attrib { grid-area: at; }
-  .spot-actions .btn.primary { flex: 1; justify-content: center; }
-  .spot-again span, .spot-req span { display: none; }
-}
-
 /* -- systems ------------------------------------------------------------------------- */
 .systems { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
 .sys { display: flex; flex-direction: column; gap: 8px; padding: 16px 0 6px; border-top: 1px solid var(--line2);
@@ -559,8 +496,9 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 
 /* -- feature bands ---------------------------------------------------------------------- */
 /* One game at a time: its story beside its cover and a screen shown whole, on a glow taken from the
-   screen. The base is shared; a modifier sizes it (--gem, Hidden gems, is the smaller kind). A screen is
-   never cropped: its own size or a whole-number enlargement, within --shot-max-w and --shot-max-h. */
+   screen. The base is shared, sized for Discover's spotlight (--spot); a modifier sizes it otherwise (--gem,
+   Hidden gems, is the smaller kind). A screen is never cropped: its own size or a whole-number
+   enlargement, within --shot-max-w and --shot-max-h. */
 .feature-band { --title: 44px; --sleeve-w: 150px; --shot-max-w: 46cqw; --shot-max-h: 320px; --story-lines: 3;
                 position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
                 gap: 40px; padding: 34px 40px 34px 36px; border-radius: 8px; overflow: hidden; isolation: isolate;
@@ -581,8 +519,12 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .feature-quote p { margin: 0; font: italic 15.5px/1.5 var(--serif); color: var(--text); }
 .feature-quote p::before { content: "\201C"; }
 .feature-quote p::after { content: "\201D"; }
+.feature-credits { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 22px; }
+.feature-credits dt { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+.feature-credits dd { margin: 2px 0 0; color: var(--text); font-size: 14px; }
 .feature-actions { display: flex; gap: 10px; align-items: center; }
-.feature-again { background: rgba(14,12,10,.5); }
+.feature-again, .feature-req { background: rgba(14,12,10,.5); }
+.feature-actions .spill { margin-top: 0; padding: 6px 12px; font-size: 13px; text-decoration: none; }
 .feature-attrib { margin-top: 12px; font-size: 11.5px; color: var(--faint); }
 .feature-attrib a { color: var(--faint); }
 .feature-media { display: flex; align-items: flex-end; gap: 18px; min-width: 0; }
@@ -600,6 +542,12 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 }
 .feature-shot.in { opacity: 1; }
 .feature-shot.lowres { image-rendering: pixelated; }
+/* Small bars under the screen flip between a game's screens. */
+.feature-ticks { display: flex; gap: 6px; justify-content: center; margin-top: 12px; }
+.feature-ticks button { width: 18px; height: 4px; padding: 0; border: 0; border-radius: 2px; background: rgba(255,255,255,.4); cursor: pointer; }
+.feature-ticks button.on { background: #fff; }
+.feature-band--spot { margin: 4px 0 30px; }
+.feature-band--spot .feature-story { font-size: 17px; max-width: 52ch; margin-bottom: 20px; }
 .feature-band--gem { --title: 30px; --sleeve-w: 104px; --shot-max-w: 40cqw; --shot-max-h: 290px; --story-lines: 2;
                      gap: 32px; padding: 26px 30px 26px 28px; }
 @media (max-width: 1250px) {
@@ -609,9 +557,9 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 @media (max-width: 820px) {
   /* The screen on top, as wide as the phone allows in whole multiples; the cover small beside the title. */
   .feature-band { --shot-max-w: 100cqw; --shot-max-h: 70vh; grid-template-columns: 64px minmax(0, 1fr);
-                  grid-template-areas: "tv tv" "sl ki" "sl ti" "st st" "qu qu" "ac ac" "at at";
+                  grid-template-areas: "tv tv" "sl ki" "sl ti" "st st" "qu qu" "cr cr" "ac ac" "at at";
                   column-gap: 14px; row-gap: 0; align-items: start; padding: 16px 16px 20px; border-radius: 6px; }
-  .feature-band.no-cover { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tv" "ki" "ti" "st" "qu" "ac" "at"; }
+  .feature-band.no-cover { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tv" "ki" "ti" "st" "qu" "cr" "ac" "at"; }
   .feature-band::after { background: linear-gradient(to bottom, rgba(16,14,11,.25) 0%, rgba(16,14,11,.85) 45%, #100e0b 75%); }
   .feature-media, .feature-text { display: contents; }
   .feature-tv { grid-area: tv; justify-self: center; margin-bottom: 16px; }
@@ -620,10 +568,14 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
   .feature-title { grid-area: ti; font-size: 24px; margin: 4px 0 14px; align-self: start; }
   .feature-story { grid-area: st; --story-lines: 3; }
   .feature-quote { grid-area: qu; }
+  .feature-credits { grid-area: cr; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
   .feature-actions { grid-area: ac; }
   .feature-actions .btn.primary { flex: 1; justify-content: center; }
-  .feature-again span { display: none; }
+  .feature-again span, .feature-req span { display: none; }
   .feature-attrib { grid-area: at; }
+  .feature-band--spot { margin: 0 0 26px; }
+  .feature-band--spot .feature-title { font-size: 28px; }
+  .feature-band--spot .feature-story { font-size: 16px; --story-lines: 4; }
 }
 
 /* -- small screens ---------------------------------------------------------------------- */
