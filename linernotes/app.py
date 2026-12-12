@@ -660,8 +660,8 @@ class Service:
         """Discover's shelves, in the order the page shows them, a tile per system, and the
         spotlight (``spotlight``), which leads the shelf of the games released on this day."""
         today = history.today_window(now)[0]
-        pool = spotlight.day_games(self.store, today)
-        spot = self.spotlight(now)
+        pool = spotlight.day_games(self.store, today)  # read once, for the spotlight and its shelf
+        spot = self.spotlight(now, pool)
         recent = self.store.all(self.CARD_SQL + " ORDER BY g.added_at DESC LIMIT 30")
         rich = self.store.all(self.CARD_SQL + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
         random_ = self.store.all(self.CARD_SQL + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
@@ -752,16 +752,17 @@ class Service:
         self._add_request_state(out)
         return out
 
-    def spotlight(self, now: float | None = None) -> dict | None:
+    def spotlight(self, now: float | None = None, pool: list[dict] | None = None) -> dict | None:
         """One game's story for Discover (spotlight.py), and a few more for "Another": None when no
         game is ready. ``{kind: "today"|"archive", day, games}``; each game names its Wikidata item
         and system, its pictures (``key``, ``art`` and ``cover`` for one you have, which /media
         serves; ``box`` and ``art`` for one you don't, which /media/box and /media/item serve;
         ``shots``, what to ask for, gameplay first), the first sentences of its article's lead,
-        up to four credits and its request. The database and the disk only, never the network."""
+        up to four credits and its request. `pool` is today's ``spotlight.day_games`` when the caller
+        has it. The database and the disk only, never the network."""
         day = history.today_window(now)[0]
         try:
-            spot = spotlight.choose(self.store, self.config.data, self.config, day)
+            spot = spotlight.choose(self.store, self.config.data, self.config, day, pool=pool)
         except Exception as e:  # Discover must load whatever the spotlight's trouble
             self.store.log("history", f"The spotlight could not be chosen: {type(e).__name__}: {e}")
             return None

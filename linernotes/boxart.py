@@ -565,9 +565,15 @@ def _mark(marker: Path) -> None:
 def _cover(store, cache_dir: Path, system_id: str, qid: str) -> tuple[Path | None, dict | None]:
     """``cover_path``, and the name's row."""
     row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
-    if not row or systems.get(system_id) is None:
-        return None, None
-    return cache_dir / system_id / f"{qid}-{version(row['name'])}.png", row
+    path = cover_at(cache_dir, system_id, qid, row["name"]) if row else None
+    return (path, row) if path else (None, None)
+
+
+def cover_at(cache_dir: Path, system_id: str, qid: str, name: str) -> Path | None:
+    """``cover_path`` for a libretro name already read from ``boxart``: for callers that read many."""
+    if systems.get(system_id) is None:
+        return None
+    return cache_dir / system_id / f"{qid}-{version(name)}.png"
 
 
 def cover_path(store, cache_dir: Path, system_id: str, qid: str) -> Path | None:

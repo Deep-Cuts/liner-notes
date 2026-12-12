@@ -251,9 +251,14 @@ def shown(store, rows: list[dict]) -> tuple[list[dict], set[str]]:
             f"""SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key
                 WHERE g.hidden = 0 AND m.qid IN ({q})""", batch)}
         passed |= {r["qid"] for r in store.all(f"SELECT qid FROM not_interested WHERE qid IN ({q})", batch)}
-        if not japan_ok:
+    if not japan_ok:  # by (system, qid), the table's key, so a big catalogue isn't read through
+        pairs = [(s, r["qid"]) for r in rows for s in r["systems"]]
+        for i in range(0, len(pairs), 400):
+            batch = pairs[i:i + 400]
             japan |= {(r["system"], r["qid"]) for r in store.all(
-                f"SELECT system, qid FROM boxart WHERE japan = 1 AND qid IN ({q})", batch)}
+                f"""SELECT system, qid FROM boxart WHERE japan = 1
+                    AND (system, qid) IN (VALUES {",".join("(?,?)" for _ in batch)})""",
+                [v for pair in batch for v in pair])}
     out = []
     for r in rows:
         if r["qid"] not in owned:

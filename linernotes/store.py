@@ -64,6 +64,8 @@ CREATE TABLE IF NOT EXISTS catalog (
     released TEXT DEFAULT '',        -- YYYY-MM-DD of the first release, when known to the day; or ''
     PRIMARY KEY (system, qid)
 );
+-- The best known first, for the spotlight's archive (spotlight.archive_games).
+CREATE INDEX IF NOT EXISTS catalog_links ON catalog(links, qid);
 -- A cover from libretro-thumbnails for a catalogue game (boxart.py).
 CREATE TABLE IF NOT EXISTS boxart (
     system TEXT NOT NULL,
