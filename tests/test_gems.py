@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from linernotes import app, boxart, gems, history, ranking
+from linernotes import app, art, boxart, gems, history, ranking
 from linernotes.app import Service
 from linernotes.config import Config
 from linernotes.store import Store
@@ -485,7 +485,7 @@ class WarmTest(unittest.TestCase):
         self.store = self.w.store
         self.fetched = []
 
-    def pictures(self, system, qid):
+    def pictures(self, system, qid, key):
         self.fetched.append((system, qid))
         self.w.cover(system, qid)
 
@@ -509,7 +509,7 @@ class WarmTest(unittest.TestCase):
         self.w.game("snes", "Q1", "Wild Guns")
         self.w.gem("Wild Guns")
         fake = FakeWiki({"Wild Guns": "Wild Guns is a game."}, {"Q1": "Wild Guns"})
-        self.assertEqual(gems.warm(self.store, fake, lambda s, q: None, self.w.data), {"warmed": 1, "ready": 0})
+        self.assertEqual(gems.warm(self.store, fake, lambda s, q, k: None, self.w.data), {"warmed": 1, "ready": 0})
         self.assertEqual(gems.to_warm(self.store, self.w.data), [])
         self.store.run("UPDATE gems SET warmed = ?", (time.time() - 31 * DAY,))
         self.assertEqual(len(gems.to_warm(self.store, self.w.data)), 1)
@@ -635,6 +635,26 @@ class ServiceTest(unittest.TestCase):
         self.store.run("UPDATE gems SET shown = NULL")
         self.svc.gem_seen(g["title"])
         self.assertIsNotNone(self.store.one("SELECT shown FROM gems")["shown"])
+
+    def test_every_fetch_in_a_warm_waits_its_turn(self):
+        paced = []
+        self.svc.github.pace = lambda seconds: paced.append(seconds)
+        self.svc.boxart_bytes = lambda url: PNG if "Named_Boxarts" in url else None  # no snap, no title
+        self.svc._gem_pictures("snes", "Q0")
+        self.assertEqual([p for p in paced if p], [art.PACE] * 3)  # the cover, the snap, the title screen
+
+    def test_your_copy_fetches_as_the_library_does_and_picture_kinds_holds(self):
+        key = self.w.own("snes", "Q0")
+        self.store.set_setting("picture_kinds", [])
+        asked = []
+        self.svc.boxart_bytes = lambda url: asked.append(url) or PNG
+        self.svc._gem_pictures("snes", "Q0", key)
+        self.assertEqual(asked, [])
+        self.store.set_setting("picture_kinds", ["box", "snap"])
+        self.svc._gem_pictures("snes", "Q0", key)
+        self.assertEqual({r["kind"] for r in self.store.all("SELECT kind FROM art WHERE key=? AND file IS NOT NULL",
+                                                           (key,))}, {"box", "snap"})
+        self.assertIsNone(self.store.one("SELECT 1 AS x FROM art WHERE key LIKE 'item:%'"))
 
     def test_another_marks_the_gem_shown(self):
         self.w.gem("Wild Guns")

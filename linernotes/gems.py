@@ -414,8 +414,9 @@ def due(store, data: Path, ready_rows: list[dict] | None = None) -> bool:
 def warm(store, client, fetch_pictures, data: Path, stop=None, progress=None) -> dict:
     """Warm the gems ``to_warm`` picks: read each one's credits and article now (``client`` is a
     background one), then, when the article has a lead and no picture is here yet, call
-    ``fetch_pictures(system, qid)``. Raises what stops the round (a stop, Wikimedia unavailable,
-    the day's requests spent, GitHub's pause); the gem it was on is tried again next round."""
+    ``fetch_pictures(system, qid, key)``, `key` being your copy's on that system or None. Raises
+    what stops the round (a stop, Wikimedia unavailable, the day's requests spent, GitHub's pause);
+    the gem it was on is tried again next round."""
     todo = to_warm(store, data)
     report = {"warmed": 0, "ready": 0}
     for n, r in enumerate(todo, 1):
@@ -428,7 +429,7 @@ def warm(store, client, fetch_pictures, data: Path, stop=None, progress=None) ->
         if a and _plain(a["lead"]):
             pics = pictures(store, data, r)
             if not (pics["cover"] or pics["shot"]):
-                fetch_pictures(r["system"], r["qid"])
+                fetch_pictures(r["system"], r["qid"], r["key"])
         store.run("UPDATE gems SET warmed=? WHERE title=?", (time.time(), r["title"]))
         report["warmed"] += 1
         if ready(store, data, [r]):
