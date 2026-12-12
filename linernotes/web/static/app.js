@@ -446,7 +446,7 @@ function hiddenGems(gems) {
           gems.length > 1 ? h("button", { class: "btn ghost feature-again", type: "button", title: "Another hidden gem", "aria-label": "Another hidden gem", onclick: () => {
             at = (at + 1) % gems.length;
             show(true);
-            api("/api/gems/seen", { title: gems[at].wiki }).catch(() => {});
+            api("/api/gems/seen", { title: gems[at].title }).catch(() => {});
           } }, svg(ICON.shuffle), h("span", {}, "Another")) : null),
         h("div", { class: "feature-attrib" }, "From Wikipedia's ", h("a", { href: g.wiki_url, target: "_blank", rel: "noopener" }, g.wiki), " · CC BY-SA 4.0")),
       h("div", { class: "feature-media" },

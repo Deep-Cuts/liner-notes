@@ -2240,7 +2240,8 @@ class Service:
         return {"qid": r["qid"], "system": r["system"], "system_name": systems.display(r["system"]),
                 "short": systems.short(r["system"]), "name": r["label"], "year": r["year"], "key": key,
                 "cover": cover, "shot": shot, "story": gems.story(a["lead"], why), "why": why,
-                "wiki": a["title"], "wiki_url": wikipedia.revision_url(a["title"], a["revid"])}
+                "wiki": a["title"], "wiki_url": wikipedia.revision_url(a["title"], a["revid"]),
+                "title": r["title"]}  # the gem's own key, which "Another" marks shown
 
     def warm_gems(self):
         """The hidden gems' background work (gems.py): the monthly search when it is due, then a few
