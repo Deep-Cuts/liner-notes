@@ -1112,6 +1112,22 @@ class AppTest(unittest.TestCase):
         self.svc._tick()
         self.assertEqual(len(self.svc.jobs.list()), 1)
 
+    def test_the_daily_job_runs_with_reading_after_library_reads_off(self):
+        wiki = self.on_this_day()
+        self.svc.update_settings({"auto_history": False})
+        self.svc.stop_background()
+        self.ticks("2000-01-01")
+        self.svc._tick()
+        self.assertEqual((self.svc.jobs.list(), self.svc._held, wiki.asked), ([], {"today"}, []))  # held
+        self.svc.resume_background()
+        self.assertEqual(wait_for(self.svc, "today")["state"], "done")
+        self.assertEqual(len(wiki.asked), 4)
+        self.svc.store.run("DELETE FROM items")
+        self.ticks("2000-01-02")
+        self.svc._tick()
+        self.assertEqual(wait_for(self.svc, "today")["state"], "done")
+        self.assertEqual(len(wiki.asked), 5)  # the credits again, the articles already here
+
     def test_the_daily_job_runs_after_a_start(self):
         self.on_this_day()
         self.svc._stop.set()

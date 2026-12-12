@@ -516,10 +516,9 @@ class Service:
                     if self.contact():
                         self.sync_history()
                 elif name == "today":
-                    if self.contact() and self.store.setting("auto_history", True):
+                    self._today_pictures()  # from GitHub: they need no credits first
+                    if self.contact():
                         self.read_today()
-                    else:
-                        self._today_pictures()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -2276,8 +2275,10 @@ class Service:
             if self._paused:
                 self._held.add("today")  # resume looks again: nothing, if it has all been read meanwhile
                 return
-        if self.contact() and self.store.setting("auto_history", True) and history.on_this_day_due(self.store):
-            self._restart("today")  # its pictures follow it
+        # Not held back by "also after each library read" (auto_history): that is about syncing after
+        # scans, and Discover's spotlight needs the day's games, about 45 requests a day.
+        if self.contact() and history.on_this_day_due(self.store):
+            self._restart("today")  # the pictures first (they need no credits), then the reading
         else:
             self._today_pictures()
 

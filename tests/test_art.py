@@ -1230,6 +1230,20 @@ class ArtTest(unittest.TestCase):
         self.assertIn(("Named_Titles", "Tin"), asked[far + 3:])
         self.assertEqual(asked.count(("Named_Titles", "Hollow")), 1)
 
+    def test_a_new_day_asks_for_pictures_before_the_reading_ends(self):
+        self.on_this_day()
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.svc.store.set_setting("auto_history", False)  # the day's games are read either way
+        seen = []
+
+        def read_today():
+            seen.append([j["name"] for j in self.svc.jobs.list()])
+        self.svc.read_today = read_today
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "day": "2000-01-01"}
+        self.svc._tick()
+        self.assertEqual(seen, [["pictures"]])  # the pictures were already on their way
+        self.wait(self.svc.jobs.get(self.svc.jobs.list()[0]["id"]))
+
     def test_one_game_you_dont_have_fetches_its_three_pictures(self):
         self.on_this_day()
         st, data = self.svc.store, self.svc.config.data
