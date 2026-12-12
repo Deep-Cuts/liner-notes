@@ -682,26 +682,70 @@ class PaceTest(unittest.TestCase):
         c.json("https://example.org/sync")
         self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock), "")
 
-    def test_the_count_and_the_half_pace_survive_a_restart(self):
+    def store(self):
         from linernotes.store import Store
         store = Store(":memory:")
         self.addCleanup(store._memory.close)
+        return store
+
+    def restart(self, store):
         c = self.client(min_interval=1.0)
         c.gate.remember(store)
-        self.answers = [urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "10"}, None)]
-        c.json("https://example.org/sync")
-        c.json("https://example.org/sync")
-        restarted = self.client(min_interval=1.0)
-        restarted.gate.remember(store)
-        self.assertEqual(restarted.gate.spent, 3)
-        self.assertEqual(restarted.gate.slow_until, c.gate.slow_until)
-        restarted.gate.ceiling = 5
-        restarted.json("https://example.org/sync")
-        restarted.json("https://example.org/sync")
+        return c
+
+    def test_the_count_survives_a_restart(self):
+        store = self.store()
+        c = self.restart(store)
+        for _ in range(25):
+            c.json("https://example.org/sync")
+        # Written on the day's first request, then every 20: a restart may forget the last few.
+        self.assertEqual(self.restart(store).gate.spent, 21)
+        c.gate.ceiling = 25
+        with self.assertRaises(client.Spent):
+            c.json("https://example.org/sync")
+        restarted = self.restart(store)  # the stop for the day is written at once
+        self.assertEqual(restarted.gate.spent, 25)
+        restarted.gate.ceiling = 25
         with self.assertRaises(client.Spent):
             restarted.json("https://example.org/sync")
-        self.assertEqual(self.gaps()[-1], 2.0)  # still at half pace
-        self.assertEqual(store.setting(client.BUDGET_KEY)["spent"], 5)
+
+    def test_the_half_pace_survives_a_restart_right_after_the_429(self):
+        store = self.store()
+        c = self.restart(store)
+        c.max_tries = 1
+        self.answers = [0.0, urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "10"}, None)]
+        c.json("https://example.org/sync")  # the day's first request: the count is written
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/sync")  # a second later, far from the next regular write
+        refused = self.sent[-1][0]
+        restarted = self.restart(store)  # no request since the 429
+        self.assertEqual(restarted.gate.slow_until, refused + 10 + 3600)
+        self.fc.now += 20
+        restarted.json("https://example.org/sync")
+        restarted.json("https://example.org/sync")
+        self.assertEqual(self.gaps()[-1], 2.0)
+
+    def test_the_count_is_written_with_the_turn_given_back_and_not_every_time(self):
+        gate = None
+        writes = []
+
+        class Store:
+            def setting(self, key, default=None):
+                return default
+
+            def set_setting(self, key, value):
+                writes.append((gate.busy, value["spent"]))
+        c = self.client(min_interval=1.0)
+        gate = c.gate
+        gate.remember(Store())
+        for _ in range(45):
+            c.json("https://example.org/sync")
+            c.interactive().json("https://example.org/page")
+        # 45 s: the day's first request, then every 20.
+        self.assertEqual(writes, [(False, 1), (False, 21), (False, 41)])
+        self.fc.now += 30
+        c.json("https://example.org/sync")
+        self.assertEqual(writes[-1], (False, 46))  # or every 30 s
 
 
 class WikipediaTest(unittest.TestCase):

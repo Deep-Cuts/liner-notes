@@ -67,6 +67,8 @@ QUERY_SERVICE = "query.wikidata.org"
 QUERY_PAUSE = 5.0  # after a query service request, wait this long or as long as it took
 PAUSE_SHOWN = 10.0  # a hold longer than this is a pause worth explaining on the page
 BUDGET_KEY = "wiki_budget"  # the store setting that keeps the day's count and the half pace
+SAVE_EVERY = 20  # the count is written to the store every this many requests ...
+SAVE_SECONDS = 30.0  # ... or this often, whichever comes first, and at once on Spent or a slow-down
 
 
 class ContactMissing(RuntimeError):
@@ -122,8 +124,11 @@ class Gate:
     never under the floor. It is checked again after every wait, so a
     person arriving mid-wait slows the next request. Background requests
     are counted per local day; past ``ceiling`` they raise ``Spent``.
-    Interactive requests are neither paced nor counted. ``remember`` keeps
-    the count and the half pace in the store, so a restart resets neither.
+    Interactive requests are neither paced nor counted.
+    ``remember`` keeps the count and the half pace in the store, so a
+    restart resets neither; the count is written after the turn is given
+    back, and only every ``SAVE_EVERY`` requests or ``SAVE_SECONDS``, so no
+    request waits on the database.
     """
 
     def __init__(self, floor: float = MIN_INTERVAL_FLOOR):
@@ -144,6 +149,7 @@ class Gate:
         self.why = ""  # why background work is held back, for the jobs line
         self.store = None  # where the count and the half pace are kept, if anywhere
         self._saving = threading.Lock()
+        self._saved = ("", 0, -math.inf)  # (day, spent, monotonic time) of the last save
         self._now: collections.deque = collections.deque()  # interactive callers in line
         self._later: collections.deque = collections.deque()  # background callers in line
 
@@ -208,6 +214,13 @@ class Gate:
         held back longer than that (a Retry-After, a back-off)."""
         place = object()
         line = self._now if interactive else self._later
+        try:
+            self._claim(place, line, interactive, clock, sleep, wall, patience, interval)
+        except Spent:
+            self._save(clock, force=True)
+            raise
+
+    def _claim(self, place, line, interactive, clock, sleep, wall, patience, interval) -> None:
         with self.cond:
             line.append(place)
             try:
@@ -236,8 +249,6 @@ class Gate:
             finally:
                 line.remove(place)
                 self.cond.notify_all()
-        if not interactive:
-            self._save()
 
     def hold(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0,
              why: str = "") -> None:
@@ -253,17 +264,19 @@ class Gate:
 
     def release(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0,
                 why: str = "") -> None:
-        """Give the turn back after a request (sent or not)."""
+        """Give the turn back after a request (sent or not), then note the
+        day's count in the store if it is due."""
         with self.cond:
             self.busy = False
             self.last_done = clock()
             self.hold(clock, max(self.floor, everyone), background, why)
+        self._save(clock)
 
-    def slow_down(self, seconds: float, wall=time.time) -> None:
+    def slow_down(self, seconds: float, wall=time.time, clock=time.monotonic) -> None:
         """Run background work at half pace for the next `seconds`."""
         with self.cond:
             self.slow_until = max(self.slow_until, wall() + seconds)
-        self._save()
+        self._save(clock, force=True)
 
     def pause(self, clock=time.monotonic, wall=time.time) -> str:
         """Why background work is held back now, in words, or "" if it is not."""
@@ -291,19 +304,31 @@ class Gate:
             slow = saved.get("slow_until")
             if isinstance(slow, (int, float)) and math.isfinite(slow):
                 self.slow_until = max(self.slow_until, float(slow))
+            self._saved = (self.day, self.spent, -math.inf)
 
-    def _save(self) -> None:
+    def _save(self, clock=time.monotonic, force: bool = False) -> None:
+        """Write the count and the half pace to the store: when forced, or
+        every SAVE_EVERY requests or SAVE_SECONDS. Never called with the
+        turn held, so no request waits on the database."""
         if self.store is None:
             return
         # One save at a time, each with the newest numbers, so an older
         # count never lands after a newer one.
         with self._saving:
+            now = clock()
             with self.cond:
                 state = {"day": self.day, "spent": self.spent, "slow_until": self.slow_until}
+                day, spent, at = self._saved
+                due = force or (state["day"], state["spent"]) != (day, spent) and (
+                    state["day"] != day or state["spent"] - spent >= SAVE_EVERY
+                    or now - at >= SAVE_SECONDS)
+            if not due:
+                return
             try:
                 self.store.set_setting(BUDGET_KEY, state)
             except Exception:  # a busy database must not stop requests; the count is kept here
-                pass
+                return
+            self._saved = (state["day"], state["spent"], now)
 
 
 GATE = Gate()
@@ -431,7 +456,7 @@ class Polite:
                     pause = _retry_after(asked, wait, self._wall)
                     if e.code in SLOWED_BY:
                         why = "Wikimedia asked for a pause"
-                        self.gate.slow_down(pause + SLOW_FOR, self._wall)
+                        self.gate.slow_down(pause + SLOW_FOR, self._wall, self._clock)
                     else:
                         why = f"Wikimedia answered HTTP {e.code}"
                     if pause > MAX_PAUSE:
