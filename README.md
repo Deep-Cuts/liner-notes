@@ -79,6 +79,15 @@ is on your Knulli handheld.
   history right away, as a library game's page does; the history sync
   itself reads only your library. A game you have on that system opens its
   own page instead.
+- **Search beyond your shelf.** A search lists your games first, then under
+  **Not on your shelf** every other game it knows by that name on your
+  systems: Wikidata's catalogues and the names, years and makers in
+  [libretro-database](https://github.com/libretro/libretro-database), about
+  14,000 games for DOS alone. Words can come in any order, and a typo still
+  finds the game. A name Wikidata knows opens its page; one only libretro
+  knows shows its year, maker and genre, a link to look for it on Wikidata
+  and, with requests on, **Request**. Only names and facts are kept, never
+  pictures or text.
 - **Rank crests and wax stamps.** A matched game carries a crest from I
   (Footnote) to V (Canon) in its cover's bottom right corner. The rank is
   its place among the other games on the same system, by how many Wikipedias
@@ -483,6 +492,17 @@ again in ten minutes rather than on every view.
 Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom). Game art
 belongs to its publishers.
 
+The names, years, makers and genres for games you don't have come from
+[libretro-database](https://github.com/libretro/libretro-database),
+[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), credited
+under every search that shows them. Liner Notes reads one file per system in
+your library (`rdb/<system>.rdb`, from a few kilobytes to 15 MB for the ZX
+Spectrum) once its Wikidata catalogue has been read, through the same gate as
+the pictures, and again a month later or when you refresh. A file GitHub
+refuses is asked for again after a day, then a week, then a month. The dumps
+of one game become one name per system; prototypes, demos, hacks and pirate
+copies are left out.
+
 This repository holds no ROMs and no game art. Tests use headers built in code,
 one Wikipedia article (Tennis for Two, with attribution in
 [tests/fixtures](tests/fixtures/README.md)) and Wikidata results for the
@@ -495,6 +515,9 @@ Lantern Moth and Orbit Relay are made up.
 - **A shared history dataset**, built with one well-behaved crawl and
   published as a download, so a new install reads it instead of Wikimedia.
 - More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).
+- **Pictures captured from your own games**: a title screen and a gameplay
+  shot, taken on your server from the copies you have, for games no scraper
+  or libretro picture covers. Never shared.
 
 ## Development
 
