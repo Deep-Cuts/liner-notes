@@ -237,6 +237,11 @@ class ArtTest(unittest.TestCase):
         seen["page"].add(self.svc.game(lantern)["art"])
         box = self.svc.missing("gb")["games"][0]
         self.assertEqual(box["qid"], "Q9")
+        # The Requests page: a request filed as a game without its own cover, and one still a wish.
+        for qid, key in (("Q1", lantern), ("Q9", None)):
+            st.run("INSERT INTO requests(system, title, qid, state, game_key, created_at, updated_at) "
+                   "VALUES('gb', ?, ?, 'done', ?, 0, 0)", (qid, qid, key))
+        before = {r["qid"]: (r["art"], r["box"]) for r in self.svc.requests()}
         comet_tag = self.cards()[comet]["art"]
         library_cover = self.svc.media(comet, "cover")
 
@@ -249,6 +254,9 @@ class ArtTest(unittest.TestCase):
         self.assertNotIn(self.cards()[lantern]["art"], seen["card"])
         self.assertNotIn(self.svc.game(lantern)["art"], seen["page"])
         self.assertNotEqual(self.svc.missing("gb")["games"][0]["box"], box["box"])
+        after = {r["qid"]: (r["art"], r["box"]) for r in self.svc.requests()}
+        self.assertNotEqual(after["Q1"][0], before["Q1"][0])  # its game's fetched box
+        self.assertNotEqual(after["Q9"][1], before["Q9"][1])  # its Discover cover
         self.assertEqual(self.cards()[comet]["art"], comet_tag)  # a library cover keeps its tag
         self.assertEqual(Service(self.svc.config)._era, 1)  # browsers outlive a restart
         self.assertTrue(any(e["message"].startswith("Forgot 2 fetched pictures and 1 cover for games you don't")
@@ -986,12 +994,16 @@ class ArtTest(unittest.TestCase):
         with self.assertRaises(app.Paused):
             self.svc.fill_pictures()
         self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time() - app.ART_EVERY - 1}
-        self.svc._tick()
+        with mock.patch.object(art, "order", wraps=art.order) as order:
+            self.svc._tick()
+        order.assert_not_called()  # the schedule doesn't even look for work
         self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["pictures"])  # no new fill
-        # A page still gets its pictures.
+        # A page still gets its pictures, and Discover its covers.
         self.github.fail = None
         self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG
+        self.github.files[raw(GB, "Named_Boxarts/Tin Knight Returns (USA).png")] = PNG
         self.assertIsNotNone(self.svc.picture(self.key("Lantern Moth (USA).gb"), "box"))
+        self.assertIsNotNone(self.svc.boxart_image("gb", "Q2"))
         # Resume starts the stopped fill again.
         self.svc.resume_background()
         again = max(self.svc.jobs.list(), key=lambda j: j["id"])
