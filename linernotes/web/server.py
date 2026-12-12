@@ -249,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.requestable_systems())
         if path == "/api/missing":
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
-                                        int(q.get("offset", "0") or 0), q.get("sort", "known")))
+                                        int(q.get("offset", "0") or 0), q.get("sort", "mixed")))
         if path == "/media":
             return self._image(s.media(q.get("key", ""), q.get("i", "cover")), bool(q.get("v")))
         if path == "/media/box":

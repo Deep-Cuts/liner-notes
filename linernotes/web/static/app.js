@@ -320,7 +320,7 @@ route(/^\/$/, async () => {
   wrap.append(requested);
   put(by.devices);
   if (d.missing && d.missing.games.length) wrap.append(shelf("Missing from your shelf", d.missing.games,
-    { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: "The best-known games for your systems that you don't have yet", make: wantCard }));
+    { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: "Each system's best-known games that you don't have yet, in turn", make: wantCard }));
   put(by.today);
   if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
   put(by.rich);
@@ -1269,7 +1269,9 @@ async function wantPage(system) {
   const count = h("span", { class: "muted" });
   const more = h("button", { class: "btn", style: "margin:20px auto 0;display:none" }, "Show more");
   const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
-  const sort = h("select", { "aria-label": "Order" }, h("option", { value: "known" }, "Best known first"), h("option", { value: "name" }, "By name"));
+  const sort = h("select", { "aria-label": "Order" },
+    system ? null : h("option", { value: "mixed" }, "Each system in turn"),
+    h("option", { value: "known" }, "Best known first"), h("option", { value: "name" }, "By name"));
   const title = h("h1", { class: "page-title" }, "Missing from your shelf");
   const lede = h("p", { class: "lede" });
   let offset = 0, seq = 0;
@@ -1283,7 +1285,7 @@ async function wantPage(system) {
       lede.replaceChildren(`Every ${d.system.name} game Wikidata lists that isn't on your server on any system, the best known first. `,
         h("a", { href: `#/system/${encodeURIComponent(system)}` }, "Back to the library"));
     } else {
-      lede.replaceChildren("Every game Wikidata lists for your systems that isn't on your server, the best known first: how many Wikipedias write about a game decides its place. Homebrew, hacks, bootlegs and games that never came out are left out.");
+      lede.replaceChildren("Every game Wikidata lists for your systems that isn't on your server. How many Wikipedias write about a game decides its place within its system, and the systems take turns, so the NES isn't buried under the 2000s. Homebrew, hacks, bootlegs and games that never came out are left out, and Settings chooses which systems to suggest from.");
     }
     if (reset) grid.replaceChildren();
     if (!d.catalog) {
@@ -1444,6 +1446,11 @@ route(/^\/settings$/, async () => {
   auto.addEventListener("change", () => save({ auto_history: auto.checked }));
   const japan = h("input", { type: "checkbox", checked: s.show_japan });
   japan.addEventListener("change", () => save({ show_japan: japan.checked }));
+  const suggest = (s.suggest_systems || []).map((sy) => {
+    const box = h("input", { type: "checkbox", checked: sy.on });
+    box.addEventListener("change", () => save({ suggest: { [sy.id]: box.checked } }, box.checked ? `Suggesting ${sy.name} games` : `No more ${sy.name} suggestions`));
+    return h("label", { class: "toggle" }, box, sy.name);
+  });
   const save = async (body, msg) => { try { await api("/api/settings", body); toast(msg || "Saved"); } catch (e) { toast(e.message); } };
   return h("div", {},
     h("h1", { class: "page-title" }, "Settings"),
@@ -1477,6 +1484,8 @@ route(/^\/settings$/, async () => {
         h("h2", {}, "Games you don't have"),
         h("p", { class: "muted" }, "Discover suggests games from Wikidata's list for each of your systems, with covers from libretro-thumbnails on GitHub, fetched when a page first shows one and kept on the server."),
         h("label", { class: "toggle" }, japan, "Include games that only came out in Japan"),
+        suggest.length ? h("p", { class: "note", style: "margin:14px 0 6px" }, "Suggest games from these systems on Discover. A system's own page still lists all of them.") : null,
+        suggest.length ? h("div", { class: "suggest-systems" }, suggest) : null,
         h("div", { class: "row", style: "margin-top:12px" },
           h("span", { class: "muted" }, s.not_interested ? `${plural(s.not_interested, "game")} marked Not interested` : "Nothing marked Not interested"),
           h("span", { class: "spacer" }),

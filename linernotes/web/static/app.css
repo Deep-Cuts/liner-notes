@@ -521,3 +521,4 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .dropdown { max-height: min(70vh, 480px); overflow-y: auto; }
 .dropdown input.text { width: calc(100% - 12px); margin: 6px; }
 .dropdown [hidden] { display: none; }
+.suggest-systems { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px 14px; }

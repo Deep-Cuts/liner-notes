@@ -68,6 +68,7 @@ class Service:
             "auto_history": bool(self.store.setting("auto_history", True)),
             "show_japan": bool(self.store.setting("show_japan", False)),
             "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
+            "suggest_systems": self.suggest_systems(),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
             "dats": str(self.config.dats) if self.config.dats else "",
             "requests": self._requests_info(),
@@ -94,6 +95,12 @@ class Service:
             self.store.set_setting("auto_history", bool(body["auto_history"]))
         if "show_japan" in body:
             self.store.set_setting("show_japan", bool(body["show_japan"]))
+        if isinstance(body.get("suggest"), dict):
+            quiet = set(self.store.setting("quiet_systems", []) or [])
+            for sid, on in body["suggest"].items():
+                if systems.get(str(sid)):
+                    (quiet.discard if on else quiet.add)(str(sid))
+            self.store.set_setting("quiet_systems", sorted(quiet))
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
         return self.settings()
@@ -222,7 +229,7 @@ class Service:
             {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(random_)},
         ]
         tiles = sorted(self.systems_list(), key=lambda t: -t["games"])
-        want = self.missing(sort="known", limit=30, covers_only=True)
+        want = self.missing(sort="mixed", limit=30, covers_only=True)
         return {"shelves": [s for s in shelves if s["games"]], "systems": tiles,
                 "missing": {"games": want["games"], "total": self.missing(limit=1)["total"]} if want["catalog"] else None,
                 "counts": counts, "needs_contact": not self.contact(), "on_devices": od}
@@ -1220,9 +1227,19 @@ class Service:
             self.store.log("history", f"Could not fetch the cover for {qid}: {e}")
             return None
 
+    def suggest_systems(self) -> list[dict]:
+        """The systems Discover may suggest games from: every one with a catalogue, each with
+        its switch in Settings."""
+        quiet = set(self.store.setting("quiet_systems", []) or [])
+        rows = self.store.all("SELECT system FROM catalog_state")
+        out = [{"id": r["system"], "name": systems.display(r["system"]), "on": r["system"] not in quiet,
+                "year": (systems.get(r["system"]).year if systems.get(r["system"]) else 9999)} for r in rows]
+        return sorted(out, key=lambda x: (x["year"], x["name"]))
+
     def _missing_where(self, sid: str = "", q: str = "") -> tuple[str, list]:
         """The catalogue games that count as missing: not owned on any system, a real release,
-        not passed on, and not Japan-only unless the settings ask for those."""
+        not passed on, and not Japan-only unless the settings ask for those. Across all systems,
+        only the systems switched on for suggestions; a system's own page lists all of its games."""
         where = [f"c.qid NOT IN ({self.OWNED_SQL})", "COALESCE(c.kind, '') = ''",
                  "c.qid NOT IN (SELECT qid FROM not_interested)"]
         args: list = []
@@ -1231,6 +1248,11 @@ class Service:
         if sid:
             where.append("c.system = ?")
             args.append(sid)
+        else:
+            quiet = [x for x in (self.store.setting("quiet_systems", []) or []) if isinstance(x, str)]
+            if quiet:
+                where.append(f"c.system NOT IN ({','.join('?' * len(quiet))})")
+                args += quiet
         if q.strip():
             where.append("(c.label LIKE ? OR c.aliases LIKE ?)")
             args += [f"%{q.strip()}%"] * 2
@@ -1247,25 +1269,30 @@ class Service:
         counts.update({r["system"]: r["n"] for r in rows})
         return counts
 
-    def missing(self, sid: str = "", q: str = "", offset: int = 0, sort: str = "known",
+    def missing(self, sid: str = "", q: str = "", offset: int = 0, sort: str = "mixed",
                 limit: int = 120, covers_only: bool = False) -> dict:
-        """Games Wikidata lists that the library has on no system, best known first.
+        """Games Wikidata lists that the library has on no system.
 
-        With no system, every catalogue at once, each game once."""
+        With no system, every catalogue at once, each game once. `sort`: "mixed" takes turns
+        between systems, each system's best known game first, so the 2000s (which more
+        Wikipedias write about) don't bury the NES; "known" is best known overall; "name"."""
         sysdef = systems.get(sid) if sid else None
         if sid and not sysdef:
             raise KeyError(sid)
         where, args = self._missing_where(sid, q)
         if covers_only:
             where += " AND b.name IS NOT NULL"
-        order = "c.label COLLATE NOCASE" if sort == "name" else \
-            "c.links DESC, c.label COLLATE NOCASE"
+        order = {"name": "c.label COLLATE NOCASE",
+                 "known": "c.links DESC, c.label COLLATE NOCASE"}.get(
+            sort, "c.rk, c.links DESC, c.label COLLATE NOCASE")
         # Grouped by item: a game on three systems is one card, shown where it has a cover.
         inner = f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, b.name AS box,
                            MAX(b.name IS NOT NULL) AS has_box
                     {self.MISSING_FROM} WHERE {where} GROUP BY c.qid"""
         total = self.store.one(f"SELECT COUNT(*) AS n FROM ({inner})", args)["n"]
-        rows = self.store.all(f"SELECT * FROM ({inner}) c ORDER BY {order} LIMIT ? OFFSET ?",
+        ranked = f"""SELECT *, ROW_NUMBER() OVER (PARTITION BY system
+                                ORDER BY links DESC, label COLLATE NOCASE) AS rk FROM ({inner})"""
+        rows = self.store.all(f"SELECT * FROM ({ranked}) c ORDER BY {order} LIMIT ? OFFSET ?",
                               args + [max(1, min(limit, 200)), max(0, offset)])
         games = [self._want_card(r) for r in rows]
         self._add_request_state(games)

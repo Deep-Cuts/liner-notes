@@ -103,6 +103,20 @@ class MissingTest(unittest.TestCase):
         with mock.patch.dict(boxart.REPOS, {"gb": ("Nintendo_-_Game_Boy", "Second")}):
             self.assertEqual(boxart.refresh(self.svc.store, "gb", jaguar_cd), 3)
 
+    def test_systems_take_turns_and_can_be_switched_off(self):
+        self.svc.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('nes', 1, 1)")
+        self.svc.store.run("INSERT INTO catalog(system, qid, label, aliases, links) "
+                           "VALUES('nes', 'Q401', 'Orbit Relay', '[\"Orbit Relay\"]', 3)")
+        every = lambda **kw: [g["name"] for g in self.svc.missing(**kw)["games"]]
+        self.assertEqual(every(), ["Lantern Moth", "Orbit Relay", "Hollow Family", "Tin Knight"])
+        self.assertEqual(every(sort="known"), ["Lantern Moth", "Hollow Family", "Tin Knight", "Orbit Relay"])
+        self.svc.update_settings({"suggest": {"gb": False}})
+        self.assertEqual(every(), ["Orbit Relay"])
+        self.assertEqual(self.names(), ["Lantern Moth", "Hollow Family", "Tin Knight"])  # its own page lists all
+        self.assertEqual({x["id"]: x["on"] for x in self.svc.settings()["suggest_systems"]}, {"gb": False, "nes": True})
+        self.svc.update_settings({"suggest": {"gb": True, "nope": False}})
+        self.assertEqual(self.svc.store.setting("quiet_systems"), [])
+
     def test_not_interested_and_back(self):
         self.svc.not_interested("Q301")
         self.assertEqual(self.names(), ["Hollow Family", "Tin Knight"])  # no box art read yet: nothing is Japan-only
