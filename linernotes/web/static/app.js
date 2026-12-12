@@ -95,13 +95,15 @@ function card(g) {
   if (g.cover) {
     const img = h("img", { src: media(g.key), alt: "", loading: "lazy", decoding: "async" });
     img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, g.name)); });
-    img.addEventListener("load", () => art.classList.toggle("wide", img.naturalWidth > img.naturalHeight));
     art.append(img);
   } else {
     art.append(h("div", { class: "noart" }, g.name));
   }
-  if (g.notes) art.append(h("span", { class: "badge", title: "Has a Wikipedia history" }, "NOTES"));
-  if (g.on) art.append(h("span", { class: "badge dev", title: `On ${g.on_names}` }, g.on === 1 ? "ON HANDHELD" : `ON ${g.on} HANDHELDS`));
+  const badges = [
+    g.notes ? h("span", { class: "badge", title: "Has a Wikipedia history" }, "NOTES") : null,
+    g.on ? h("span", { class: "badge dev", title: `On ${g.on_names}` }, g.on === 1 ? "ON HANDHELD" : `ON ${g.on} HANDHELDS`) : null,
+  ].filter(Boolean);
+  if (badges.length) art.append(h("div", { class: "badges" }, badges));
   const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
   return h("a", { class: "card", href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
