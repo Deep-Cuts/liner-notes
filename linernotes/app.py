@@ -533,7 +533,12 @@ class Service:
                     v["key"] = found[v["qid"]]
 
     def _also(self, g: dict, qid: str | None, limit: int = 24) -> list[dict]:
-        """The same game elsewhere in the library: the same Wikidata item, or the same name."""
+        """The same game elsewhere in the library: the same Wikidata item, or the same name.
+
+        A same-name game only counts when nothing says it is a different game: not when both are
+        matched to different Wikidata items (Top Gun on ZX and on NES are separate games), nor
+        when their release years are more than three years apart (Batman, 1986 and 1993).
+        """
         from . import match
         rows = []
         if qid:
@@ -545,10 +550,16 @@ class Service:
         words = sorted(match.tokens(name), key=len, reverse=True)
         if want and words and len(words[0]) >= 3:
             for r in self.store.all(
-                    """SELECT key, name, system, year, cover FROM games
-                       WHERE hidden=0 AND key != ? AND name LIKE ?""", (g["key"], f"%{words[0]}%")):
-                if match.key(match.POSSESSIVE_RE.sub("", r["name"])) == want:
-                    rows.append(r)
+                    """SELECT g.key, g.name, g.system, g.year, g.cover, m.qid FROM games g
+                       LEFT JOIN matches m ON m.key = g.key
+                       WHERE g.hidden=0 AND g.key != ? AND g.name LIKE ?""", (g["key"], f"%{words[0]}%")):
+                if match.key(match.POSSESSIVE_RE.sub("", r["name"])) != want:
+                    continue
+                if qid and r["qid"] and r["qid"] != qid:
+                    continue
+                if g.get("year") and r["year"] and abs(int(g["year"]) - int(r["year"])) > 3:
+                    continue
+                rows.append(r)
         out, seen = [], set()
         for r in sorted(rows, key=lambda r: (systems.display(r["system"]), r["key"])):
             if r["key"] in seen:

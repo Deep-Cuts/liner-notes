@@ -162,13 +162,18 @@ class AppTest(unittest.TestCase):
         comet, orbit = "lib/gb/Comet Garden (World).gb", "lib/gb/Orbit, The (USA).gb"
         # The same game on another system, by Wikidata item and by name.
         now = time.time()
-        for k, system, name in [("lib/nes/Comet Garden.nes", "nes", "Comet Garden"),
-                                ("lib/gba/Comet Garden.gba", "gba", "Someone's Comet Garden"),
-                                ("lib/snes/Comet Garden 2.sfc", "snes", "Comet Garden 2")]:
-            store.run("""INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at)
-                         VALUES(?, 'lib', ?, ?, ?, ?, ?, ?, ?)""", (k, system, system, k, name, name.lower(), now, now))
+        # A same-name game matched to another item, or released years apart, is a different game.
+        store.run("UPDATE games SET year=2019 WHERE key=?", (comet,))
+        for k, system, name, year in [("lib/nes/Comet Garden.nes", "nes", "Comet Garden", None),
+                                      ("lib/gba/Comet Garden.gba", "gba", "Someone's Comet Garden", 2020),
+                                      ("lib/snes/Comet Garden 2.sfc", "snes", "Comet Garden 2", None),
+                                      ("lib/md/Comet Garden.md", "md", "Comet Garden", None),
+                                      ("lib/c64/Comet Garden.d64", "c64", "Comet Garden", 1985)]:
+            store.run("""INSERT INTO games(key, library, folder, system, path, name, sort_name, year, added_at, seen_at)
+                         VALUES(?, 'lib', ?, ?, ?, ?, ?, ?, ?, ?)""", (k, system, system, k, name, name.lower(), year, now, now))
         history.pin(store, comet, "Q100")
         history.pin(store, "lib/nes/Comet Garden.nes", "Q100")
+        history.pin(store, "lib/md/Comet Garden.md", "Q300")
         history.pin(store, orbit, "Q200")
         also = [a["key"] for a in self.svc.game(comet)["also"]]
         self.assertEqual(sorted(also), ["lib/gba/Comet Garden.gba", "lib/nes/Comet Garden.nes"])
