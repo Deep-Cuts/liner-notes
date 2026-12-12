@@ -269,9 +269,16 @@ Or put them in `data/config.json`, where the environment still wins:
 }
 ```
 
-The page's Settings hold the rest: request pace, rescan schedule, automatic
-history, which systems to read first, which kinds of picture to fetch, and
-the Discord webhook.
+The page's Settings hold the rest: rescan schedule, Discover's suggestions and
+the Discord webhook, and a **Reading and pictures** panel. That panel counts
+the games with credits and with a Wikipedia article and the pictures fetched
+so far, with the room they take, and holds the contact, request pace,
+automatic history, the systems to read first and which pictures to fetch
+(the box, the title screen, a screen from the game). **Stop for now** pauses
+the history sync and the picture fill until you resume or Liner Notes next
+starts; pages you open still read their history and show their pictures.
+**Forget fetched pictures** deletes them, after asking, to give the room
+back.
 
 Liner Notes has no user accounts, and whoever can open the page can send
 games to and delete games from your handhelds. So it refuses to listen
@@ -375,7 +382,10 @@ screenshots, and covers for games you don't have. It looks for each under the
 ROM file's name first (libraries and libretro both use No-Intro names), then
 under the name it found for the game's Wikidata item. Fetched pictures are
 kept in the data folder (`data/art` and `data/boxart`), never written into
-the library, and the library's own pictures always win.
+the library, and the library's own pictures always win. **Forget fetched
+pictures** on the Settings page deletes both folders' pictures and never
+touches the library's; what libretro doesn't have is still remembered, so
+GitHub isn't asked for those again, and the rest come back as pages show them.
 
 Liner Notes is polite to GitHub too. Every request names Liner Notes, its
 version and this page in its User-Agent. The kinds of picture chosen during
