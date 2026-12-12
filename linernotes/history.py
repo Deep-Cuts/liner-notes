@@ -215,39 +215,55 @@ def on_this_day(store, now: float | None = None, per_day: int = TODAY_GAMES) -> 
     today's first. Each row as ``catalog_on_day``'s, with ``day``, the date it is for. A game counts
     once. Reads the database only.
 
-    A game in the library always counts. One you don't have counts only where Discover would show
-    it, so the places go to games the spotlight can use: not passed on (``not_interested``), and
-    only on the systems suggestions are switched on for (``quiet_systems``), less those where its
-    box art names say Japan-only while ``show_japan`` is off. Its ``systems`` keep only those."""
-    quiet = {s for s in (store.setting("quiet_systems", []) or []) if isinstance(s, str)}
-    japan_ok = bool(store.setting("show_japan", False))
+    Only games Discover would show count (``shown``), so the places go to games the spotlight can
+    use."""
     out, seen = [], set()
     for d in today_window(now):
-        rows = [r for r in catalog_on_day(store, d.month, d.day, year=d.year) if r["qid"] not in seen]
-        if not rows:
-            continue
-        qids = [r["qid"] for r in rows]
-        q = ",".join("?" * len(qids))
-        owned = {r["qid"] for r in store.all(
-            f"""SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key
-                WHERE g.hidden = 0 AND m.qid IN ({q})""", qids)}
-        passed = {r["qid"] for r in store.all(f"SELECT qid FROM not_interested WHERE qid IN ({q})", qids)}
-        japan = set() if japan_ok else {(r["system"], r["qid"]) for r in store.all(
-            f"SELECT system, qid FROM boxart WHERE japan = 1 AND qid IN ({q})", qids)}
-        kept = 0
-        for r in rows:
-            if kept >= per_day:
-                break
-            if r["qid"] not in owned:
-                if r["qid"] in passed:
-                    continue
-                r["systems"] = [s for s in r["systems"] if s not in quiet and (s, r["qid"]) not in japan]
-                if not r["systems"]:
-                    continue
+        rows, _owned = shown(store, [r for r in catalog_on_day(store, d.month, d.day, year=d.year)
+                                     if r["qid"] not in seen])
+        for r in rows[:per_day]:
             seen.add(r["qid"])
             out.append({**r, "day": d.isoformat()})
-            kept += 1
     return out
+
+
+def shown(store, rows: list[dict]) -> tuple[list[dict], set[str]]:
+    """Of catalogue rows (``catalog_on_day``'s: ``qid`` and ``systems``), those Discover would show,
+    in their order, and the qids of those the library has.
+
+    A game in the library always counts. One you don't have counts only when not passed on
+    (``not_interested``), and only on the systems suggestions are switched on for
+    (``quiet_systems``), less those where its box art names say Japan-only while ``show_japan`` is
+    off. A kept row's ``systems`` keep only those (the rows are changed in place). Reads the
+    database only."""
+    if not rows:
+        return [], set()
+    quiet = {s for s in (store.setting("quiet_systems", []) or []) if isinstance(s, str)}
+    japan_ok = bool(store.setting("show_japan", False))
+    owned: set[str] = set()
+    passed: set[str] = set()
+    japan: set[tuple[str, str]] = set()
+    qids = [r["qid"] for r in rows]
+    for i in range(0, len(qids), 500):
+        batch = qids[i:i + 500]
+        q = ",".join("?" * len(batch))
+        owned |= {r["qid"] for r in store.all(
+            f"""SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key
+                WHERE g.hidden = 0 AND m.qid IN ({q})""", batch)}
+        passed |= {r["qid"] for r in store.all(f"SELECT qid FROM not_interested WHERE qid IN ({q})", batch)}
+        if not japan_ok:
+            japan |= {(r["system"], r["qid"]) for r in store.all(
+                f"SELECT system, qid FROM boxart WHERE japan = 1 AND qid IN ({q})", batch)}
+    out = []
+    for r in rows:
+        if r["qid"] not in owned:
+            if r["qid"] in passed:
+                continue
+            r["systems"] = [s for s in r["systems"] if s not in quiet and (s, r["qid"]) not in japan]
+            if not r["systems"]:
+                continue
+        out.append(r)
+    return out, owned
 
 
 def _tried_in_window(store, titles: list[str], now: float) -> set[str]:
