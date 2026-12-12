@@ -130,11 +130,15 @@ class SearchTest(unittest.TestCase):
         self.assertEqual(self.found("latern moth"), [])
         self.assertEqual(self.found("hollow"), [("The Hollow Family", None)])
 
-    def test_the_name_itself_comes_first(self):
-        self.data = rdb([{"name": "Moth"}, {"name": "Moth Lantern Deluxe"}, {"name": "Mothball"}])
+    def test_the_name_itself_comes_first_then_the_best_known(self):
+        self.data = rdb([{"name": "Moth"}, {"name": "Moth Lantern Deluxe"}, {"name": "Mothball"},
+                         {"name": "Moth Hunter"}])
         self.svc.refresh_names(["gb"])
+        self.svc.store.run("UPDATE catalog SET label = 'Moth Hunter', aliases = '[\"Moth Hunter\"]', links = 9 "
+                           "WHERE qid = 'Q302'")
+        names.link(self.svc.store, "gb")
         self.assertEqual([g["name"] for g in self.svc.known("moth")["games"]],
-                         ["Moth", "Mothball", "Moth Lantern Deluxe", "Lantern Moth"])
+                         ["Moth", "Moth Hunter", "Lantern Moth", "Mothball", "Moth Lantern Deluxe"])
 
     def test_read_once_a_month_and_on_refresh(self):
         self.svc.refresh_names(["gb"])

@@ -350,7 +350,7 @@ def link(store, system_id: str) -> int:
 def search(store, q: str) -> list[dict]:
     """Names for the text, best first, at most ``WIDE``: each known_names row with ``tier``
     (0 the name itself, 1 a name that starts with it, 2 one with every word in it, 3 one alike
-    with a typo) and ``score`` (how alike, for tier 3)."""
+    with a typo), ``score`` (how alike, for tier 3) and ``links`` (its catalogue game's fame)."""
     toks = match.tokens(q)
     text = " ".join(toks) or q.lower().strip()
     if len(text) < 2:
@@ -373,14 +373,16 @@ def search(store, q: str) -> list[dict]:
     if not where:
         return []
     found: dict[int, dict] = {}
-    for r in store.all(f"SELECT k.* FROM known_names k WHERE {' AND '.join(where)} LIMIT ?", args + [WIDE]):
+    for r in store.all(f"SELECT k.*, COALESCE(c.links, 0) AS links FROM known_names k {FAME} "
+                       f"WHERE {' AND '.join(where)} LIMIT ?", args + [WIDE]):
         s = r["search"]
         r["tier"] = 0 if r["key"] == qkey else 1 if s.startswith(text) else 2
         r["score"] = 1.0
         found[r["id"]] = r
     if trigram and len(found) < 30 and long_:
         grams = list(dict.fromkeys(t[i:i + 3] for t in long_ for i in range(len(t) - 2)))
-        rows = store.all("SELECT k.* FROM known_fts f JOIN known_names k ON k.id = f.rowid "
+        rows = store.all(f"SELECT k.*, COALESCE(c.links, 0) AS links FROM known_fts f "
+                         f"JOIN known_names k ON k.id = f.rowid {FAME} "
                          "WHERE known_fts MATCH ? ORDER BY f.rank LIMIT 500",
                          (" OR ".join(_quote(g) for g in grams),))
         for r in rows:
@@ -390,7 +392,14 @@ def search(store, q: str) -> list[dict]:
             if score >= FUZZY:
                 r["tier"], r["score"] = 3, score
                 found[r["id"]] = r
-    return sorted(found.values(), key=lambda r: (r["tier"], -r["score"], len(r["search"]), r["title"].lower()))
+    # The name itself first; then, of those with every word, the games Wikidata knows, best known
+    # first (how many Wikipedias write about them), so "zelda" leads with Nintendo's and not a fan's;
+    # then the rest; names alike only with a typo last.
+    return sorted(found.values(), key=lambda r: (r["tier"] > 0, r["tier"] == 3, -r["links"], r["tier"],
+                                                 -r["score"], len(r["search"]), r["title"].lower()))
+
+
+FAME = "LEFT JOIN catalog c ON c.system = k.system AND c.qid = k.qid"
 
 
 def alike(want: list[str], have: list[str]) -> float:
