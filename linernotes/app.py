@@ -29,6 +29,16 @@ NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
 OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retried sooner
 CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
+# The background work "Stop for now" holds, by lane: the history sync and the picture fill. Reads a
+# person waits on (NOW_LANE, pins, searches, pictures fetched on view) never stop.
+BACKGROUND = {"wiki": "history", "art": "pictures"}
+
+
+class Paused(ValueError):
+    """Background reading and pictures are stopped for now; nothing new starts until they resume."""
+
+    def __init__(self):
+        super().__init__("Background reading is stopped for now. Resume it under Settings first.")
 
 
 class Service:
@@ -66,6 +76,11 @@ class Service:
         self._polled = 0.0
         self._poll_error = ("", 0.0)  # last SABnzbd error logged, and when
         self._rank_lock = threading.Lock()
+        # "Stop for now" lives only in memory, so the next start clears it. The lock makes stopping
+        # and starting background work one step each, so a stop never misses a job just queued.
+        self._background = threading.Lock()
+        self._paused = False
+        self._held: set[str] = set()  # background jobs a stop put off (BACKGROUND names), for resume
 
     # -- settings ----------------------------------------------------------------------
 
@@ -222,7 +237,52 @@ class Service:
             # new install set up by hand never waits on the welcome's questions.
             welcome.finish(self.store)
             return report
-        return self.jobs.submit("wiki", "history", "Gathering history from Wikipedia", work)
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("wiki", "history", "Gathering history from Wikipedia", work)
+
+    # -- stop for now ------------------------------------------------------------------------
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    def stop_background(self) -> dict:
+        """Stop for now: the history sync and the picture fill stop at their next step, and the
+        schedule starts neither again until ``resume_background`` or the next start. What a person
+        is waiting on carries on: page-open reads, pins, searches, pictures fetched on view."""
+        with self._background:
+            was = self._paused
+            self._paused = True
+            for j in self.jobs.list():
+                if BACKGROUND.get(j["lane"]) == j["name"] and j["state"] in ("queued", "running") \
+                        and self.jobs.cancel(j["id"]):
+                    self._held.add(j["name"])
+        if not was:
+            self.store.log("background", "Stopped reading Wikimedia and fetching pictures in the background "
+                           "for now. Pages you open still read their history and show their pictures.")
+        return {"stopped": True}
+
+    def resume_background(self) -> dict:
+        """Undo ``stop_background``, and start again what it stopped (or the schedule held off)."""
+        with self._background:
+            was = self._paused
+            self._paused = False
+            held, self._held = self._held, set()
+        if was:
+            self.store.log("background", "Background reading and pictures carry on.")
+        if "history" in held and self.contact():
+            try:
+                self.sync_history()
+            except (wclient.ContactMissing, Paused):
+                pass
+        if "pictures" in held:
+            try:
+                self.fill_pictures()
+            except Paused:
+                pass  # stopped again already
+        return {"stopped": self._paused}
 
     # -- queries ---------------------------------------------------------------------------
 
@@ -1373,7 +1433,7 @@ class Service:
         try:
             self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
             self.rerank()  # its crest and stamp, before any sync
-            if self.contact() and not self.jobs.busy("wiki"):
+            if self.contact() and not self.paused and not self.jobs.busy("wiki"):
                 self.sync_history([sid])
             if key and r.get("device_id"):
                 self.send(key, r["device_id"])
@@ -1473,7 +1533,10 @@ class Service:
                                f"{report['missing']} not there, {report['failed']} failed" +
                                (f", stopped ({report['stopped']})" if report["stopped"] else ""))
             return report
-        return self.jobs.submit("art", "pictures", "Fetching title screens and snaps", work)
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("art", "pictures", "Fetching title screens and snaps", work)
 
     def _github_paused(self, host: str, seconds: float) -> None:
         until = dt.datetime.now() + dt.timedelta(seconds=seconds)
@@ -1683,16 +1746,24 @@ class Service:
                     self.sync_history()
                 except wclient.ContactMissing:
                     pass
+                except Paused:
+                    with self._background:
+                        if self._paused:
+                            self._held.add("history")  # this sync comes when they resume
         if self.requests_on() and now - self._polled > 50:
             self._poll_quietly()
         if self.requests_on() and now - self._last.get("recover", 0) > 60:
             self._last["recover"] = now
             self._recover_imports()
-        if ready and now - self._last.get("art", now) > ART_EVERY and not self.jobs.busy("art") \
+        if ready and now - self._last.get("art", now) > ART_EVERY and not self.paused \
+                and not self.jobs.busy("art") \
                 and not self.github.closed(boxart.RAW_HOST):
             self._last["art"] = now
             if art.order(self.store):
-                self.fill_pictures()
+                try:
+                    self.fill_pictures()
+                except Paused:
+                    self._last["art"] = 0.0  # stopped just now: look again once they resume
         if now - self._last["retry"] > 300:
             self._last["retry"] = now
             if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):

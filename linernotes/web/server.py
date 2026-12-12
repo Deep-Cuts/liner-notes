@@ -330,6 +330,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/sync":
             systems_ = b.get("systems") or None
             return self._json(s.sync_history(systems_, force=bool(b.get("force"))).view())
+        if path == "/api/reading/stop":
+            return self._json(s.stop_background())
+        if path == "/api/reading/resume":
+            return self._json(s.resume_background())
         if path == "/api/jobs/cancel":
             return self._json({"ok": s.jobs.cancel(int(b.get("id", 0)))})
         if path == "/api/pin":

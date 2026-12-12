@@ -414,6 +414,55 @@ class AppTest(unittest.TestCase):
         self.assertEqual(fake.asked_now, 1)
         self.assertEqual(fake.patience, wclient.PATIENCE)  # it never holds the page's request long
 
+    # -- stop for now ----------------------------------------------------------------------------------
+
+    def test_stop_for_now_stops_the_sync_but_not_what_a_person_waits_on(self):
+        key, fake = self.reading_now()
+        self.svc.boxart_fetch = lambda url: {"tree": []}
+        fake.go.clear()  # the sync's first request waits here
+        sync = self.svc.sync_history()
+        deadline = time.monotonic() + 5
+        while sync.state != "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        self.assertEqual(self.svc.stop_background(), {"stopped": True})
+        self.assertTrue(sync.stop.is_set())
+        fake.go.set()
+        self.assertEqual(wait_for(self.svc, "history")["state"], "stopped")
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM articles"))  # it stopped before them
+        with self.assertRaises(app.Paused):
+            self.svc.sync_history()
+        # A page, a pin and a search still read.
+        self.assertTrue(self.svc.game(key)["fetching"])
+        self.assertEqual(wait_for(self.svc, f"open:{key}")["state"], "done")
+        self.assertEqual(self.svc.game(key)["article"]["title"], "Tennis for Two")
+        self.svc.pin(key, "Q100")
+        self.assertEqual(wait_for(self.svc, f"pin:{key}")["state"], "done")
+        fake.json = lambda url, params=None, **k: {"search": [{"id": "Q100", "label": "Comet Garden"}]}
+        self.assertEqual(self.svc.candidates(key, "comet")[0]["qid"], "Q100")
+        self.assertTrue(any("Stopped reading" in e["message"] for e in self.svc.store.events(20)))
+        # Resume starts the stopped sync again.
+        self.svc.client = lambda: FakeNow()
+        self.assertEqual(self.svc.resume_background(), {"stopped": False})
+        self.assertEqual(wait_for(self.svc, "history")["state"], "done")
+
+    def test_the_schedule_holds_off_while_stopped_and_a_restart_clears_it(self):
+        self.svc.store.set_setting("setup_done", True)  # setup's own hold is another test's
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.svc.boxart_fetch = lambda url: {"tree": []}
+        self.svc.client = lambda: FakeNow()
+        self.svc.stop_background()
+        self.svc._last = {"scan": 0.0, "retry": time.time(), "art": time.time()}
+        self.svc._tick()  # the library is read again, which a sync would follow
+        self.assertEqual(wait_for(self.svc, "scan")["state"], "done")
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["scan"])  # no sync
+        again = Service(self.cfg)
+        self.assertFalse(again.paused)
+        self.assertTrue(self.svc.paused)
+        self.svc.resume_background()  # the sync the schedule held off comes now
+        self.assertEqual(wait_for(self.svc, "history")["state"], "done")
+        self.assertTrue(self.svc.store.one("SELECT 1 AS x FROM articles"))
+
     def test_game_page_links_the_library(self):
         store = self.svc.store
         comet, orbit = "lib/gb/Comet Garden (World).gb", "lib/gb/Orbit, The (USA).gb"
@@ -850,6 +899,15 @@ class ServerTest(unittest.TestCase):
         self.svc.store.run("UPDATE games SET cover='images/other.png' WHERE key=?", (key,))
         again = json.loads(self.get("/api/game?key=" + urllib.parse.quote(key))[1])
         self.assertNotEqual(again["art"], game["art"])
+
+    def test_stop_for_now_and_resume(self):
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.assertEqual(self.post("/api/reading/stop", {}), (200, {"stopped": True}))
+        status, body = self.post("/api/sync", {})
+        self.assertEqual(status, 400)
+        self.assertIn("stopped for now", body["error"])
+        self.assertEqual(self.post("/api/reading/resume", {}), (200, {"stopped": False}))
+        self.assertEqual(self.svc.jobs.list(), [])  # nothing was running, so nothing starts
 
     def test_writes_need_json_from_this_site(self):
         req = urllib.request.Request(self.base + "/api/settings", data=b"contact=x",

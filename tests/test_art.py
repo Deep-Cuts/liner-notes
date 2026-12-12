@@ -801,6 +801,37 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(job.result["fetched"], 1)
         self.assertIn("snap", self.svc.game(self.key("Lantern Moth (USA).gb"))["fetched"])
 
+    def test_stop_for_now_stops_the_fill_and_the_schedule_but_not_a_view(self):
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        started, go = threading.Event(), threading.Event()
+
+        def slow(url):
+            started.set()
+            go.wait(5)
+            return PNG
+        self.github.fail = slow
+        job = self.svc.fill_pictures()
+        self.assertTrue(started.wait(5))
+        self.svc.stop_background()
+        go.set()
+        self.wait(job)
+        self.assertEqual((job.state, job.result["stopped"]), ("stopped", "stopped"))  # at its next game
+        with self.assertRaises(app.Paused):
+            self.svc.fill_pictures()
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time() - app.ART_EVERY - 1}
+        self.svc._tick()
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["pictures"])  # no new fill
+        # A page still gets its pictures.
+        self.github.fail = None
+        self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.picture(self.key("Lantern Moth (USA).gb"), "box"))
+        # Resume starts the stopped fill again.
+        self.svc.resume_background()
+        again = max(self.svc.jobs.list(), key=lambda j: j["id"])
+        self.assertEqual(again["name"], "pictures")
+        self.wait(self.svc.jobs.get(again["id"]))
+        self.assertEqual(self.svc.jobs.get(again["id"]).state, "done")
+
     def wait(self, job):
         deadline = time.time() + 3
         while job.state in ("queued", "running") and time.time() < deadline:
