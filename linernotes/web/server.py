@@ -249,10 +249,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
                                         int(q.get("offset", "0") or 0)))
         if path == "/media":
-            return self._media(q.get("key", ""), q.get("i", "cover"))
+            return self._media(q.get("key", ""), q.get("i", "cover"), bool(q.get("v")))
         return self._static(path)
 
-    def _media(self, key: str, which: str):
+    def _media(self, key: str, which: str, versioned: bool = False):
         p = self.service.media(key, which)
         if not p:
             return self._error(404, "No image.")
@@ -266,7 +266,9 @@ class Handler(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         if not ctype.startswith("image/"):
             return self._error(404, "No image.")
-        self._headers(200, ctype, st.st_size, {"ETag": etag, "Cache-Control": "private, max-age=86400"})
+        # A URL with the art tag (v) names one version of the picture, so it can be kept for good.
+        cache = "private, max-age=31536000, immutable" if versioned else "private, max-age=86400"
+        self._headers(200, ctype, st.st_size, {"ETag": etag, "Cache-Control": cache})
         with open(p, "rb") as f:
             while chunk := f.read(65536):
                 self.wfile.write(chunk)

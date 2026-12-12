@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 from . import cartridge, dat, devices, downloads, history, library, systems
@@ -141,7 +142,7 @@ class Service:
             out.append({
                 "key": r["key"], "name": r["name"], "system": r["system"],
                 "system_name": systems.display(r["system"]), "year": r.get("year"),
-                "cover": bool(r.get("cover")),
+                "cover": bool(r.get("cover")), "art": _art(r.get("cover")),
                 "notes": bool(r.get("article_title")),
                 "words": r.get("words") or 0,
                 "on": r.get("on_count") or 0,
@@ -204,6 +205,7 @@ class Service:
                            "system_name": systems.display(f["system"]),
                            "developer": f["developer"] or "", "genre": f["genre"] or "",
                            "shots": len(json.loads(f["screenshots"] or "[]")),
+                           "art": _art(f["cover"], f["screenshots"]),
                            "blurb": _first_sentences(f["lead"] or "", 2),
                            "from_wikipedia": bool(f["title"]),
                            "article": f["title"],
@@ -479,6 +481,7 @@ class Service:
             "publisher": g["publisher"], "genre": g["genre"], "players": g["players"],
             "description": g["description"], "size": g["size"],
             "cover": bool(g["cover"]), "shots": len(json.loads(g["screenshots"] or "[]")),
+            "art": _art(g["cover"], g["screenshots"]),
             "match": {"qid": m["qid"] if m else None, "method": m["method"] if m else None,
                       "score": m["score"] if m else None, "candidates": cands,
                       "label": item["label"] if item else None,
@@ -1264,6 +1267,12 @@ def _md(text: str) -> str:
     import re
     text = re.sub(r"([\\*_~`|>#\[\]()<:-])", r"\\\1", str(text))
     return text.replace("://", ":\u2060//")[:200]
+
+
+def _art(*paths: str | None) -> str:
+    """A short tag for a game's art files. Image URLs carry it, so a browser that cached the old
+    pictures asks for the new ones when a scraper changes them."""
+    return format(zlib.crc32("\n".join(p or "" for p in paths).encode()), "08x")
 
 
 def _first_sentences(html_text: str, n: int) -> str:

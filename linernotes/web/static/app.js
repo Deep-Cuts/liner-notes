@@ -54,7 +54,8 @@ async function api(path, body) {
   return data;
 }
 
-const media = (key, i = "cover") => `/media?key=${encodeURIComponent(key)}&i=${i}`;
+// The art tag changes when the scraper changes a game's pictures, so cached images never go stale.
+const media = (g, i = "cover") => `/media?key=${encodeURIComponent(g.key)}&i=${i}${g.art ? `&v=${g.art}` : ""}`;
 
 const gameHref = (key) => `#/game/${encodeURIComponent(key)}`;
 const fmtBytes = (n) => {
@@ -93,7 +94,7 @@ function toast(msg) {
 function card(g) {
   const art = h("div", { class: "art" });
   if (g.cover) {
-    const img = h("img", { src: media(g.key), alt: "", loading: "lazy", decoding: "async" });
+    const img = h("img", { src: media(g), alt: "", loading: "lazy", decoding: "async" });
     img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, g.name)); });
     // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
     // so the screens don't stand under an empty band.
@@ -259,12 +260,12 @@ function hero(items) {
   const slides = items.map((it, i) => {
     // The screenshot sits whole on the right, over the matte: a gameplay shot (shot 0 is usually the title
     // screen), never cropped or zoomed. A small native capture is enlarged by a whole number, kept sharp.
-    const shot = it.shots ? h("img", { src: media(it.key, it.shots > 1 ? 1 : 0), alt: "", decoding: "async" }) : null;
+    const shot = it.shots ? h("img", { src: media(it, it.shots > 1 ? 1 : 0), alt: "", decoding: "async" }) : null;
     if (shot) {
       shot.addEventListener("load", () => pixelFit(shot));
       shot.addEventListener("error", () => shot.remove());
     }
-    const poster = h("img", { class: "poster", src: media(it.key), alt: "" });
+    const poster = h("img", { class: "poster", src: media(it), alt: "" });
     poster.addEventListener("error", () => poster.remove());
     // A landscape "cover" (a ZX Spectrum loading screen) is a screen, not a sleeve; the screenshot stands in.
     poster.addEventListener("load", () => { if (shot && poster.naturalWidth > poster.naturalHeight) poster.remove(); });
@@ -558,16 +559,16 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   ]);
   // The cover's shape decides the layout and its colour tints the header. Only a game that has one
   // asks for it (no 404 for the rest), and a slow one still shows, as a portrait box with no tint.
-  const cover = g.cover ? await loadImage(media(key), 4000) : null;
+  const cover = g.cover ? await loadImage(media(g), 4000) : null;
   document.title = `${g.name} · Liner Notes`;
   const shown = !!g.cover;
   // A landscape "cover" (a Spectrum loading screen, a scan of a wide box) is a screen, not a poster.
   const wide = !!(cover && cover.naturalWidth > cover.naturalHeight);
   const frames = [];
-  if (wide) frames.push({ src: media(g.key), label: "Cover" });
+  if (wide) frames.push({ src: media(g), label: "Cover" });
   // Shot 0 is usually the title screen, so with two or more the stage opens on the second.
   const lead = g.shots >= 2 ? 1 : 0;
-  for (let i = 0; i < g.shots; i++) frames.push({ src: media(g.key, i), label: `Screenshot ${i + 1}` });
+  for (let i = 0; i < g.shots; i++) frames.push({ src: media(g, i), label: `Screenshot ${i + 1}` });
   // A lone shot is often a menu (Joe Blade IV asks for a joystick); a loading screen says more.
   const start = g.shots >= 2 ? lead + (wide ? 1 : 0) : 0;
 
@@ -586,7 +587,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const known = g.match.label && !sameName(g.match.label, g.name)
     ? h("div", { class: "wd" }, `Known to Wikidata as ${g.match.label}.`) : null;
   const onChips = deviceChips(g);
-  const mini = shown && !wide ? h("img", { class: "mini", src: media(g.key), alt: "" }) : null;
+  const mini = shown && !wide ? h("img", { class: "mini", src: media(g), alt: "" }) : null;
   top.append(h("div", { class: "game-band" },
     h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
       h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g)),
@@ -687,7 +688,7 @@ function fitPixels(img, bw, bh) {
 
 function spread(g, poster, frames, start) {
   if (!poster && !frames.length) return null;
-  const box = poster ? h("div", { class: "game-box" }, h("img", { src: media(g.key), alt: `${g.name} box art` })) : null;
+  const box = poster ? h("div", { class: "game-box" }, h("img", { src: media(g), alt: `${g.name} box art` })) : null;
   if (!frames.length) return h("div", { class: "spread box-only" }, box);
   let at = start;
   const img = h("img", { alt: "" });

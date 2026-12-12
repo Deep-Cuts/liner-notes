@@ -417,7 +417,18 @@ class ServerTest(unittest.TestCase):
         status, body, headers = self.get(f"/media?key={key}&i=cover")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"img")
+        self.assertEqual(headers["Cache-Control"], "private, max-age=86400")
         self.assertEqual(self.get(f"/media?key={key}&i=../../x")[0], 404)
+
+    def test_media_urls_change_with_the_art(self):
+        key = "lib/gb/Comet Garden (World).gb"
+        game = json.loads(self.get("/api/game?key=" + urllib.parse.quote(key))[1])
+        self.assertRegex(game["art"], r"^[0-9a-f]{8}$")
+        headers = self.get(f"/media?key={urllib.parse.quote(key)}&i=cover&v={game['art']}")[2]
+        self.assertEqual(headers["Cache-Control"], "private, max-age=31536000, immutable")
+        self.svc.store.run("UPDATE games SET cover='images/other.png' WHERE key=?", (key,))
+        again = json.loads(self.get("/api/game?key=" + urllib.parse.quote(key))[1])
+        self.assertNotEqual(again["art"], game["art"])
 
     def test_writes_need_json_from_this_site(self):
         req = urllib.request.Request(self.base + "/api/settings", data=b"contact=x",
