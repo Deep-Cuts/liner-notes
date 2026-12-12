@@ -1601,6 +1601,7 @@ class Service:
         first: the forgetting takes its turn in the art lane, after it. Waits up to `wait` seconds
         for it; "done" is False when it is still going (it finishes on its own), and "stopped" says
         it was cancelled before it began."""
+        self._picture_folders()  # refused at once, before a fill is stopped for nothing
         with self._background:
             for j in self.jobs.list():
                 if j["lane"] == "art" and j["name"] == "pictures" and j["state"] in ("queued", "running"):
@@ -1622,19 +1623,30 @@ class Service:
         covers (data/boxart). The library's own art is never touched. What libretro doesn't have,
         and failures still waiting to be tried again, stay remembered, so forgetting pictures sends
         GitHub no requests for pictures it never had."""
+        art_dir, boxart_dir = self._picture_folders()
         # The tag moves first: should a picture refuse to go, no card keeps the tag a browser
         # cached it under, and the next view asks for it again.
         self._era += 1
         self.store.set_setting("pictures_era", self._era)
         rows = self.store.run("DELETE FROM art WHERE file IS NOT NULL")
-        pictures, size, kept, why = _delete_pngs(self.config.data / "art")
-        covers, more, kept_covers, why_covers = _delete_pngs(self.config.data / "boxart")
+        pictures, size, kept, why = _delete_pngs(art_dir)
+        covers, more, kept_covers, why_covers = _delete_pngs(boxart_dir)
         failed = kept + kept_covers
         self.store.log("pictures", f"Forgot {_count(pictures, 'fetched picture')} and "
                        f"{_count(covers, 'cover')} for games you don't have ({_size(size + more)}). "
                        "They come back as pages show them." +
                        (f" {_count(failed, 'picture')} could not be deleted: {why or why_covers}." if failed else ""))
         return {"rows": rows, "pictures": pictures, "covers": covers, "bytes": size + more, "failed": failed}
+
+    def _picture_folders(self) -> tuple[Path, Path]:
+        """data/art and data/boxart, the folders a forget deletes pictures from. Either one being a
+        link is refused: a forget never deletes anything through a link into some other folder."""
+        folders = (self.config.data / "art", self.config.data / "boxart")
+        for folder in folders:
+            if folder.is_symlink():
+                raise ValueError(f"{folder} is a link to another folder, so Liner Notes won't delete "
+                                 "pictures through it. Delete them there yourself.")
+        return folders
 
     def _github_paused(self, host: str, seconds: float) -> None:
         until = dt.datetime.now() + dt.timedelta(seconds=seconds)

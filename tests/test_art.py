@@ -314,6 +314,22 @@ class ArtTest(unittest.TestCase):
         self.wait(fill)
         self.assertEqual(got, [{"done": False, "stopped": True}])
 
+    def test_forgetting_refuses_a_picture_folder_that_is_a_link(self):
+        data = self.svc.config.data
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "keep.png").write_bytes(PNG)
+        for name in ("art", "boxart"):
+            (data / name).symlink_to(elsewhere, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, "link to another folder"):
+                self.svc.forget_pictures()
+            with self.assertRaisesRegex(ValueError, "link to another folder"):
+                self.svc._forget(None)  # the job itself checks again
+            (data / name).unlink()
+        self.assertTrue((elsewhere / "keep.png").is_file())
+        self.assertEqual(self.svc._era, 0)
+        self.assertFalse(any(j["name"] == "forget" for j in self.svc.jobs.list()))
+
     def test_forgetting_waits_for_a_running_fill_to_stop(self):
         self.svc.github = boxart.Gate(sleep=lambda s: None)
         started, go = threading.Event(), threading.Event()
