@@ -405,6 +405,11 @@ class ArtTest(unittest.TestCase):
         self.assertFalse(boxart.is_png(PNG[:-1]))
         self.assertFalse(boxart.is_png(b"GIF89a" + PNG))
 
+    def test_too_big_a_picture_is_refused(self):
+        with mock.patch("urllib.request.urlopen", return_value=Response(b"\0" * (boxart.MAX_BYTES + 1))):
+            with self.assertRaises(ValueError):
+                boxart.fetch_bytes(raw(GB, "Named_Snaps/x.png"))
+
     def test_a_discover_cover_cut_short_is_tried_again_soon(self):
         self.github.files[raw(GB, "Named_Boxarts/Tin Knight Returns (USA).png")] = PNG[:30]  # no length to check
         self.assertIsNone(self.svc.boxart_image("gb", "Q2"))
