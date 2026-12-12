@@ -192,6 +192,15 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(gems.refresh(self.store, fake), 3)
         self.assertEqual(len(fake.requests), 2)
 
+    def test_the_search_is_due_after_thirty_days_not_before(self):
+        now = time.time()
+        self.store.set_setting(gems.STATE, {"at": now - 29 * DAY, "count": 3})
+        self.assertFalse(gems.search_due(self.store, now))
+        self.store.set_setting(gems.STATE, {"at": now - gems.SEARCH_DAYS * DAY + 60, "count": 3})
+        self.assertFalse(gems.search_due(self.store, now))
+        self.store.set_setting(gems.STATE, {"at": now - gems.SEARCH_DAYS * DAY, "count": 3})
+        self.assertTrue(gems.search_due(self.store, now))
+
     def test_no_search_before_any_catalogue_is_read(self):
         self.store.run("DELETE FROM catalog_state")
         self.assertFalse(gems.search_due(self.store))
