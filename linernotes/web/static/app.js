@@ -324,7 +324,8 @@ async function draw(quiet) {
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
-      main.replaceChildren(path.startsWith("/game/") ? gameSkeleton() : loading());
+      // The welcome's column stays empty while its next screen loads: no shelf of skeletons there.
+      main.replaceChildren(path.startsWith("/game/") ? gameSkeleton() : path.startsWith("/welcome") ? h("div", { class: "welcome-flow" }) : loading());
       try {
         const view = await fn(m.slice(1).map(decodeURIComponent), params);
         if (location.hash !== asked) return; // the reader moved on while this loaded
@@ -350,7 +351,16 @@ route(/^\/$/, async () => {
   const d = await api("/api/home");
   const wrap = h("div", { class: "discover" });
   if (d.counts) $("#counts").textContent = `${plural(d.counts.games || 0, "game")} · ${plural(d.counts.systems || 0, "system")}`;
-  if (!d.counts || !d.counts.games) {
+  // A new install has one line here until its owner has been through the welcome (#/welcome), in place of
+  // the empty-library panel and the contact banner.
+  if (!d.setup_done) {
+    wrap.append(h("div", { class: "panel row finish-setup" },
+      h("div", { class: "spacer" },
+        h("b", {}, "A few questions before Liner Notes reads from the web. "),
+        h("span", { class: "muted" }, "Who to name as the contact, where to start, and which pictures to fetch.")),
+      h("a", { class: "btn primary", href: "#/welcome" }, "Finish setting up")));
+    if (!d.counts || !d.counts.games) return wrap;
+  } else if (!d.counts || !d.counts.games) {
     wrap.append(h("div", { class: "panel welcome" },
       h("div", {},
         h("h1", { class: "page-title" }, "Welcome to Liner Notes"),
@@ -359,7 +369,7 @@ route(/^\/$/, async () => {
       h("div", { class: "muted" }, h("p", {}, "Library folders are set with LINER_NOTES_LIBRARY. See the README."))));
     return wrap;
   }
-  if (d.needs_contact) {
+  if (d.setup_done && d.needs_contact) {
     wrap.append(h("div", { class: "panel row", style: "margin:10px 0 28px" },
       h("div", { class: "spacer" },
         h("b", {}, "History is one step away. "),
@@ -1584,6 +1594,200 @@ function deviceForm(d, key, done) {
       d.id ? h("button", { class: "btn ghost", type: "button", onclick: async () => { await api("/api/devices/forget-host-key", { id: d.id }); toast("Host key forgotten"); } }, "Forget host key") : null));
   form.addEventListener("input", () => { form.dataset.dirty = "1"; });
   return form;
+}
+
+// -- welcome -----------------------------------------------------------------------------------------
+// The first run, one question a screen in a narrow reading column: welcome, the contact, which systems
+// first, which pictures, and why it is slow. Next saves a screen's answer at once; Skip leaves it as it
+// was; Back and the browser's Back return. The contact screen is left out when the server sets one
+// (LINER_NOTES_CONTACT). Only the last screen marks setup done; until then Discover offers to finish.
+route(/^\/welcome(?:\/(\d+))?$/, async ([n]) => {
+  const w = await api("/api/welcome");
+  document.title = "Setting up · Liner Notes";
+  const steps = [welcomeHello, welcomeContact, welcomeSystems, welcomePictures, welcomePace]
+    .filter((step) => step !== welcomeContact || !w.contact_from_server);
+  // The router hands over a missing step as "undefined".
+  const at = Math.min(Math.max(/^\d+$/.test(n) ? +n : 1, 1), steps.length) - 1;
+  return welcomeScreen(w, steps, at);
+});
+
+function welcomeScreen(w, steps, at) {
+  const step = steps[at](w);
+  const goTo = (i) => { location.hash = `#/welcome/${i + 1}`; };
+  const next = busyButton({ class: "btn primary", type: "button" }, step.next || "Next", async () => {
+    if (step.save && (await step.save()) === false) return;
+    if (step.done) step.done();
+    else goTo(at + 1);
+  });
+  const skip = step.skip === null ? null : busyButton({ class: "btn ghost", type: "button" }, step.skip || "Skip", async () => {
+    if (step.skipped) await step.skipped();
+    else goTo(at + 1);
+  });
+  // Enter in a text field means Next.
+  const form = h("form", { class: "copy", onsubmit: (e) => { e.preventDefault(); next.click(); } }, step.body);
+  const el = h("section", { class: "welcome-flow" },
+    h("div", { class: "step-head" }, h("span", {}, `${at + 1} of ${steps.length}`),
+      h("a", { href: "#/", title: "Discover will offer to finish setting up" }, "Leave for now")),
+    step.aside || null,
+    h("h1", {}, step.title),
+    form,
+    h("div", { class: "step-foot" },
+      at > 0 ? h("button", { class: "btn ghost", type: "button", onclick: () => goTo(at - 1) }, svg(ICON.back), "Back") : null,
+      h("span", { class: "spacer" }), skip, next));
+  if (step.mounted) step.mounted(el);
+  return el;
+}
+
+const para = (...kids) => h("p", {}, ...kids);
+
+function welcomeHello(w) {
+  const c = w.counts || { games: 0, systems: 0 };
+  const where = (w.libraries || []).map((l) => h("p", { class: "note" }, "Reading from ", h("code", {}, l.path)));
+  // While the library is being read the counts fill in: the screen draws itself again when the read ends.
+  const mounted = (el) => {
+    if (!w.reading_library) return;
+    const onJobs = (e) => {
+      if (!el.isConnected) { window.removeEventListener("linernotes:jobs", onJobs); return; }
+      if (e.detail.some((j) => j.lane === "library" && (j.state === "running" || j.state === "queued"))) return;
+      window.removeEventListener("linernotes:jobs", onJobs);
+      refreshInPlace();
+    };
+    window.addEventListener("linernotes:jobs", onJobs);
+  };
+  const sleeve = h("div", { class: "welcome-sleeve", "aria-hidden": "true" },
+    h("div", { class: "sleeve", style: "--h:30" }, h("b", {}, "Liner Notes"),
+      h("small", {}, c.games ? `${plural(c.games, "game")} · ${plural(c.systems, "system")}` : "Your shelf")));
+  if (!c.games) {
+    return {
+      title: "Welcome to Liner Notes", aside: sleeve, mounted, next: "Begin anyway", skip: null,
+      body: [
+        h("p", { class: "lede" }, "The history behind the games on your shelf."),
+        para(w.reading_library ? "Liner Notes is reading your library now. The count shows here when it is done."
+          : "Nothing is in the library yet. Point Liner Notes at a folder laid out the way EmulationStation front ends expect (one folder per system, with optional gamelist.xml and images), then read it."),
+        where,
+        w.reading_library ? null : h("p", {}, busyButton({ class: "btn", type: "button" }, [svg(ICON.scan), "Read the library"], async () => {
+          await api("/api/scan", {});
+          toast("Reading the library");
+          pollJobs(true);
+          await refreshInPlace();
+        })),
+        h("p", { class: "note" }, "Library folders are set with LINER_NOTES_LIBRARY. See the README."),
+      ],
+    };
+  }
+  return {
+    title: "Welcome to Liner Notes", aside: sleeve, mounted, next: "Begin", skip: null,
+    body: [
+      h("p", { class: "lede" }, "The history behind the games on your shelf."),
+      para(w.reading_library
+        ? `Liner Notes is still reading your library: ${plural(c.games, "game")} on ${plural(c.systems, "system")} so far.`
+        : `Liner Notes has read your library: ${plural(c.games, "game")} on ${plural(c.systems, "system")}.`,
+        " Next it can find each game's Wikipedia article and its credits, and pictures of its box and screens where your library has none."),
+      para("That takes a few questions now and a little patience after. You can change every answer later on Settings."),
+      h("p", { class: "note" }, "Liner Notes never changes your library. What it fetches is kept in its own data folder."),
+    ],
+  };
+}
+
+function welcomeContact(w) {
+  const input = h("input", { class: "text", type: "text", value: w.contact || "", placeholder: "you@example.org or https://example.org/about",
+    autocomplete: "email", spellcheck: "false", style: "width:100%" });
+  return {
+    title: "Who to say is asking",
+    body: [
+      h("p", { class: "lede" }, "Wikipedia and Wikidata are run by a nonprofit, on donations."),
+      para("They ask every program that reads them to say who runs it, so they can write to you rather than block you if something goes wrong. Liner Notes sends your contact with each request to Wikimedia, and nowhere else."),
+      h("label", { class: "field" }, "Your contact: an email address, a web page, or a wiki User: page", input),
+      h("p", { class: "note" }, "Without one, Liner Notes reads no history. Your library and its pictures work either way, and you can add it on Settings later."),
+    ],
+    skip: "Not now",
+    save: async () => {
+      if (!input.value.trim()) { toast("Type a contact, or choose Not now."); input.focus(); return false; }
+      await api("/api/settings", { contact: input.value });
+      return true;
+    },
+  };
+}
+
+function welcomeSystems(w) {
+  const picks = (w.systems || []).map((s) => ({ s, box: h("input", { type: "checkbox", checked: s.first }) }));
+  return {
+    title: "Where to start",
+    body: [
+      h("p", { class: "lede" }, "Which systems should Liner Notes read first? The rest follow after, at the same pace."),
+      picks.length ? h("div", { class: "picks" }, picks.map(({ s, box }) => h("label", { class: "pick" }, box,
+        h("i", { class: "swatch", style: `--h:${hueOf(s.id)}`, "aria-hidden": "true" }), h("span", {}, s.name),
+        h("small", {}, plural(s.games, "game")))))
+        : para("Once the library has been read, its systems show here."),
+      h("p", { class: "note" }, "The best-known systems are listed first. Tick none and Liner Notes takes them all together. Within each system the best-known games come first: the ones the most Wikipedias write about."),
+    ],
+    save: async () => {
+      await api("/api/settings", { first_systems: picks.filter((p) => p.box.checked).map((p) => p.s.id) });
+      return true;
+    },
+  };
+}
+
+const PICTURE_KINDS = [["box", "The box"], ["title", "The title screen"], ["snap", "A screen from the game"]];
+
+function welcomePictures(w) {
+  const on = w.picture_kinds || [];
+  const picks = PICTURE_KINDS.map(([k, label]) => ({ k, label, box: h("input", { type: "checkbox", checked: on.includes(k) }) }));
+  return {
+    title: "What gets fetched",
+    body: [
+      h("p", { class: "lede" }, "For each game, Liner Notes looks for two things."),
+      h("h2", { class: "sec" }, "History"),
+      para("From Wikidata and English Wikipedia: credits, release dates and the article. Always, once there is a contact."),
+      h("h2", { class: "sec" }, "Pictures"),
+      para("From libretro-thumbnails, the collection RetroArch uses, and only where your library has none of its own:"),
+      h("div", { class: "picks" }, picks.map(({ label, box }) => h("label", { class: "pick" }, box, h("span", {}, label)))),
+      h("p", { class: "note" }, "Pictures your scraper saved always come first, and Liner Notes never writes into your library. What it fetches is kept in its data folder."),
+    ],
+    save: async () => {
+      await api("/api/settings", { picture_kinds: picks.filter((p) => p.box.checked).map((p) => p.k) });
+      return true;
+    },
+  };
+}
+
+function welcomePace(w) {
+  const e = w.estimate || {};
+  const pace = w.interval === 1 ? "about one a second" : `one every ${w.interval} seconds`;
+  const reading = !!w.contact && e.requests > 0;
+  const kindNames = { title: "title screens", snap: "snaps" };
+  const finish = async (start) => {
+    await api("/api/settings", { setup_done: true });
+    if (start) {
+      try { await api("/api/sync", {}); toast("Reading has begun"); pollJobs(true); }
+      catch (err) { toast(err.message); }
+    }
+    location.hash = "#/";
+  };
+  const history_ = !w.contact
+    ? para("History waits for a contact. Add one on Settings when you're ready, and Liner Notes starts from there.")
+    : !e.requests
+      ? para("Every game's history has been read already. From now on Liner Notes asks only about games that are new and articles that changed.")
+      : para(`Liner Notes reads one page at a time, ${pace}, and remembers what it has read. For this library that is about ${e.requests.toLocaleString()} requests: ${e.says} the first time. After that it asks only about games that are new and articles that changed.`);
+  const pictures = [];
+  if (e.pictures) pictures.push(`Pictures come from GitHub one every two seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
+  if ((w.picture_kinds || []).includes("box")) pictures.push("A box comes when a page first shows the game.");
+  if (!(w.picture_kinds || []).length) pictures.push("No pictures are fetched. Your library's own still show.");
+  return {
+    title: "Slow on purpose",
+    body: [
+      history_,
+      pictures.length ? para(pictures.join(" ")) : null,
+      para("That pace is on purpose. Wikimedia and GitHub serve everyone, and a slow, steady reader is a good guest: one that never has to be asked to slow down."),
+      w.contact ? para("You can read and browse while it works. Opening a game asks for that game straight away.") : null,
+      h("p", { class: "note" }, "The pace is set on Settings, as seconds between requests. The times here are rough."),
+    ],
+    next: reading ? "Start reading" : "Finish",
+    skip: reading ? "Finish, read later" : null,
+    save: async () => { await finish(reading); return true; },
+    done: () => {},
+    skipped: () => finish(false),
+  };
 }
 
 // -- settings ----------------------------------------------------------------------------------------
