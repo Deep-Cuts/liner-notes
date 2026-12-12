@@ -192,11 +192,17 @@ class ReadingOrderTest(unittest.TestCase):
 
 
 class CatalogDaysTest(unittest.TestCase):
-    """Release days in the catalogue."""
+    """Release days in the catalogue, and the games released on a given day."""
 
     def setUp(self):
         self.store = Store(":memory:")
         self.addCleanup(self.store._memory.close)
+
+    def add(self, system, qid, released, links, kind="", label=None):
+        self.store.run("INSERT INTO catalog(system, qid, label, year, released, links, kind) "
+                       "VALUES(?,?,?,?,?,?,?)",
+                       (system, qid, label or qid, int(released[:4]) if released else None,
+                        released, links, kind))
 
     def test_refresh_catalog_stores_the_release_day(self):
         class Wiki:
@@ -210,6 +216,36 @@ class CatalogDaysTest(unittest.TestCase):
         history.refresh_catalog(self.store, Wiki(), "nes")
         rows = {r["qid"]: r["released"] for r in self.store.all("SELECT qid, released FROM catalog")}
         self.assertEqual(rows, {"Q1": "1986-02-21", "Q2": ""})
+
+    def test_on_day_ranks_by_fame_and_leaves_out_what_is_not_a_release(self):
+        self.add("nes", "Qsmb", "1985-09-13", links=80, label="Super Mario Bros.")
+        self.add("arcade", "Qsmb", "1985-09-13", links=80, label="Super Mario Bros.")
+        self.add("gb", "Qless", "1990-09-13", links=5)
+        self.add("snes", "Qmore", "1993-09-13", links=40)
+        self.add("nes", "Qtie_new", "1991-09-13", links=5)
+        self.add("nes", "Qhack", "1999-09-13", links=99, kind="hack")
+        self.add("nes", "Qhomebrew", "2015-09-13", links=99, kind="homebrew")
+        self.add("nes", "Qbootleg", "1992-09-13", links=99, kind="bootleg")
+        self.add("nes", "Qunreleased", "1994-09-13", links=99, kind="unreleased")
+        self.add("nes", "Qaccessory", "1988-09-13", links=99, kind="accessory")
+        self.add("nes", "Qother_day", "1985-09-14", links=99)
+        self.add("nes", "Qother_month", "1985-10-13", links=99)
+        self.add("nes", "Qno_day", "", links=99)
+        rows = history.catalog_on_day(self.store, 9, 13)
+        self.assertEqual([r["qid"] for r in rows], ["Qsmb", "Qmore", "Qless", "Qtie_new"])
+        self.assertEqual(rows[0]["systems"], ["arcade", "nes"])
+        self.assertEqual(rows[0]["released"], "1985-09-13")
+        self.assertEqual(rows[0]["year"], 1985)
+        self.assertEqual(rows[0]["label"], "Super Mario Bros.")
+        self.assertEqual([r["qid"] for r in history.catalog_on_day(self.store, 9, 13, limit=2)],
+                         ["Qsmb", "Qmore"])
+        self.assertEqual(history.catalog_on_day(self.store, 9, 13, limit=0), [])
+        self.assertEqual(history.catalog_on_day(self.store, 2, 29), [])
+
+    def test_on_day_rejects_a_day_that_is_not_one(self):
+        for month, day in ((0, 1), (13, 1), (1, 0), (1, 32)):
+            with self.assertRaises(ValueError):
+                history.catalog_on_day(self.store, month, day)
 
 
 class CatalogDaysMigrationTest(unittest.TestCase):

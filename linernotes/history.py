@@ -126,6 +126,38 @@ def load_catalog(store, system_id: str) -> list[dict]:
              "enwiki": r["enwiki"]} for r in rows]
 
 
+def catalog_on_day(store, month: int, day: int, limit: int | None = None) -> list[dict]:
+    """The catalogue's games first released on `month`/`day` of any year,
+    best known first: owned or not, across every system read so far.
+
+    A game counts when Wikidata knows its first release to the day
+    (``catalog.released``; see ``wikidata.release_day``): a date known only
+    to the year or month never counts, and neither does a later port's.
+    Homebrew, hacks, bootlegs, games that never came out and accessories
+    (any ``catalog.kind``) are left out.
+
+    One row per game, however many systems list it: ``{qid, label,
+    released, year, enwiki, links, systems}``, where ``systems`` holds every
+    system whose catalogue has it, sorted. Ranked by fame (``links``, how
+    many Wikipedias write about it), then the oldest first, then by name.
+    `limit` caps the rows; None returns them all. Reads the database only.
+    """
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        raise ValueError("not a day of the year")
+    rows = store.all("""
+        SELECT qid, MIN(label) AS label, MIN(released) AS released, MIN(year) AS year,
+               MAX(enwiki) AS enwiki, MAX(links) AS links,
+               GROUP_CONCAT(system, ' ') AS systems
+        FROM catalog
+        WHERE substr(released, 5) = ? AND COALESCE(kind, '') = ''
+        GROUP BY qid
+        ORDER BY links DESC, released, label, qid
+        LIMIT ?""", (f"-{month:02d}-{day:02d}", -1 if limit is None else max(0, limit)))
+    for r in rows:
+        r["systems"] = sorted(r["systems"].split(" "))
+    return rows
+
+
 # -- 2. match -----------------------------------------------------------------
 
 def match_system(store, system_id: str, only_new: bool = False) -> dict:
