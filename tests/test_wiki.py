@@ -536,13 +536,13 @@ class PaceTest(unittest.TestCase):
         c.json("https://example.org/sync")
         c.interactive().json("https://example.org/page")
         c.json("https://example.org/sync")
-        self.assertEqual(self.gaps(), [1.0, client.ACTIVE_PACE, client.MIN_INTERVAL_FLOOR,
-                                       client.ACTIVE_PACE])
+        self.assertEqual(self.gaps(), [1.0, 3.0, 0.5,
+                                       3.0])
         # Nobody has clicked since: still active until two minutes have passed.
-        self.fc.now = touched + client.ACTIVE_FOR - 2
+        self.fc.now = touched + 120 - 2
         for _ in range(3):
             c.json("https://example.org/sync")
-        self.assertEqual(self.gaps()[-2:], [client.ACTIVE_PACE, 1.0])
+        self.assertEqual(self.gaps()[-2:], [3.0, 1.0])
 
     def test_a_slower_setting_is_not_sped_up_by_activity(self):
         c = self.client(min_interval=5.0)
@@ -563,7 +563,7 @@ class PaceTest(unittest.TestCase):
             self.fc.sleep(s)
         c._sleep = sleep
         c.json("https://example.org/sync")
-        self.assertEqual(self.gaps(), [client.ACTIVE_PACE])
+        self.assertEqual(self.gaps(), [3.0])
 
     def test_never_more_than_two_a_second(self):
         c = self.client(min_interval=0.01)
@@ -595,6 +595,17 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(len(self.sent), 6)
         self.assertEqual(c.gate.spent, 1)
 
+    def test_the_daily_ceiling_is_ten_thousand(self):
+        gate = client.Gate(floor=0.0)
+        wall = self.fc.clock
+        gate.day, gate.spent = client._day(wall()), 9999
+        gate.acquire(False, self.fc.clock, self.fc.sleep, wall)
+        gate.release(self.fc.clock)
+        self.assertEqual(gate.spent, 10000)
+        with self.assertRaises(client.Spent):
+            gate.acquire(False, self.fc.clock, self.fc.sleep, wall)
+        gate.acquire(True, self.fc.clock, self.fc.sleep, wall)  # a person waiting still goes
+
     def test_retries_count_against_the_ceiling(self):
         c = self.client(min_interval=1.0)
         c.gate.ceiling = 2
@@ -614,13 +625,13 @@ class PaceTest(unittest.TestCase):
         c.json("https://example.org/sync")
         gaps = self.gaps()
         self.assertGreaterEqual(gaps[0], 30)
-        self.assertEqual(gaps[1:], [2.0, client.MIN_INTERVAL_FLOOR, 2.0])
+        self.assertEqual(gaps[1:], [2.0, 0.5, 2.0])
         # The hour starts once the 30 s are over.
-        self.fc.now = refused + 30 + client.SLOW_FOR - 10
+        self.fc.now = refused + 30 + 3600 - 10
         c.json("https://example.org/sync")
         c.json("https://example.org/sync")
         self.assertEqual(self.gaps()[-1], 2.0)
-        self.fc.now = refused + 30 + client.SLOW_FOR
+        self.fc.now = refused + 30 + 3600
         c.json("https://example.org/sync")
         c.json("https://example.org/sync")
         self.assertEqual(self.gaps()[-1], 1.0)
@@ -631,7 +642,7 @@ class PaceTest(unittest.TestCase):
         c.json("https://example.org/sync")
         c.gate.touch(self.fc.clock)
         c.json("https://example.org/sync")
-        self.assertEqual(self.gaps()[1], 2 * client.ACTIVE_PACE)
+        self.assertEqual(self.gaps()[1], 2 * 3.0)
 
     def test_other_errors_keep_the_pace(self):
         c = self.client(min_interval=1.0)
@@ -654,9 +665,9 @@ class PaceTest(unittest.TestCase):
         starts = [t for t, _ in self.sent]
         self.assertEqual(round(starts[1] - (starts[0] + 8.0), 3), 8.0)
         self.assertEqual(round(starts[2] - (starts[1] + 0.2), 3), 1.0)
-        self.assertEqual(round(starts[3] - (starts[2] + 2.0), 3), client.MIN_INTERVAL_FLOOR)
+        self.assertEqual(round(starts[3] - (starts[2] + 2.0), 3), 0.5)
         # Not the query's rest plus the pace, nor plus the slow Action API pause.
-        self.assertEqual(round(starts[4] - (starts[2] + 2.0), 3), client.QUERY_PAUSE)
+        self.assertEqual(round(starts[4] - (starts[2] + 2.0), 3), 5.0)
 
     def test_a_pause_is_told_in_words(self):
         c = self.client(min_interval=1.0, max_tries=1)
