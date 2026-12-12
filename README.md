@@ -184,11 +184,20 @@ donations. Liner Notes follows the
 
 A first sync of a large library (around 15,000 games) takes about 2 to 2.5
 hours at the default pace, or about twice that if you use the page the whole
-time. That's on purpose. The best-known games come
-first: catalogues and credits for every system in the first ten to fifteen
-minutes, then articles in order of how many Wikipedias write about
+time. That's on purpose. The catalogues come first, one query per system.
+Then the games that came out on this day and the next two, whether you have
+them or not: the 40 best known for each day, their credits and articles,
+then their box, title screen and snap, so Discover always has one ready.
+Then the rest, best known first: credits for every system in the first ten
+to fifteen minutes, then articles in order of how many Wikipedias write about
 each game, ranked within its own system. The systems keep pace with each
 other, so a big arcade or NES folder can't hold up the rest.
+
+Every day after, at the first check after midnight (server time, the same
+midnight as the daily limit), Liner Notes does the same for the day that just
+came into view: about 45 requests to Wikimedia and 120 to GitHub, at the
+usual pace and inside the usual limits. A game already read isn't asked for
+again.
 
 [The Cutting Room Floor](https://tcrf.net) gets a link on every game page and
 is never fetched: it asks automated clients to stay away.
@@ -305,8 +314,9 @@ automatic history, the systems to read first and which pictures to fetch
 again** to go through the first screens once more. **Refresh** lists
 everything, your library and each system with the day it was last
 refreshed. **Stop for now** pauses
-the history sync, a refresh and the picture fill until you resume or Liner Notes next
-starts (a stopped refresh waits for you to press it again); pages you open still read their history and show their pictures.
+the history sync, a refresh, the daily read of the games on this day and the
+picture fill until you resume or Liner Notes next starts (a stopped refresh
+waits for you to press it again); pages you open still read their history and show their pictures.
 Resuming never starts what setup still holds back.
 **Forget fetched pictures** deletes them, after asking, to give the room
 back.
@@ -425,13 +435,15 @@ version and this page in its User-Agent. The kinds of picture chosen during
 setup are for games in your library: a kind switched off is never asked for,
 the library's own pictures still show, and so do any of that kind fetched
 before. Pictures for games you don't have (Discover's covers, and the title
-screen and snap on their pages) are fetched either way, and only when a page
-shows them. A picture is fetched when a page
+screen and snap on their pages) are fetched either way, when a page shows
+them or when the game came out on this day. A picture is fetched when a page
 first shows it, at most two at a time; a page waits a couple of seconds for
 a turn and four in all, then shows the game's sleeve instead. In the
-background only title screens and snaps come, best-known games first, one
-picture every two seconds. Box art (a quarter to half a megabyte each) waits
-for a view. Each picture is fetched once and never again, and each
+background the games on this day and the next two come first, box art and
+all, since Discover shows them at once. Then title screens and snaps for the
+library, best-known games first. Either way it's one picture every two
+seconds. Other box art (a quarter to half a megabyte each) waits for a
+view. Each picture is fetched once and never again, and each
 system's list of names is read once. A picture libretro doesn't have is not
 asked for again until you refresh its game, its system or everything (which
 reads the list of names again too, and keeps the pictures already here); one that failed
