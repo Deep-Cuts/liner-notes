@@ -1488,8 +1488,11 @@ class Service:
         try:
             self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
             self.rerank()  # its crest and stamp, before any sync
-            if self.contact() and not self.paused and not self.jobs.busy("wiki"):
-                self.sync_history([sid])
+            if self.contact() and not self.jobs.busy("wiki"):
+                try:
+                    self.sync_history([sid])
+                except Paused:
+                    self._restart("history")  # stopped for now: its history comes on resume
             if key and r.get("device_id"):
                 self.send(key, r["device_id"])
         except KeyError:

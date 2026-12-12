@@ -440,6 +440,31 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"],
                          "cancelled")
 
+    def test_a_game_filed_while_stopped_still_goes_to_its_device(self):
+        self.svc.store.set_setting("contact", "ops@example.org")
+        device = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10"})["id"]
+        found = self.svc.find_releases("gb", "Lantern Moth")
+        rid = self.svc.request({"token": found[0]["token"], "title": "Lantern Moth", "qid": "Q300",
+                                "device": device})["id"]
+        sent = []
+        self.svc.send = lambda key, device_id: sent.append((key, device_id))
+        self.svc.stop_background()
+        job = self.dl / "Lantern Moth (Game Boy)"
+        job.mkdir()
+        (job / "lantern.gb").write_bytes(b"\0" * 32768)
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
+                                  "storage": "/sab/complete/Lantern Moth (Game Boy)"}
+        self.svc.poll_requests()
+        r = self.wait(rid, ("done", "failed"))
+        for _ in range(250):  # the follow-up runs after the request says done
+            if sent:
+                break
+            time.sleep(0.02)
+        self.assertEqual(r["state"], "done", r["detail"])
+        self.assertEqual(sent, [(r["game_key"], device)])  # stopped reading holds no send back
+        self.assertEqual(self.svc._held, {"history"})  # its history waits for Resume
+        self.assertFalse(any(j["name"] == "history" for j in self.svc.jobs.list()))
+
     def test_a_filed_game_stays_done_when_the_follow_up_fails(self):
         rid = self.ask()
         job = self.dl / "Lantern Moth (Game Boy)"
