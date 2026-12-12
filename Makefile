@@ -16,3 +16,4 @@ hero:
 check: test
 	$(PY) -m compileall -q linernotes
 	node --check linernotes/web/static/app.js
+	$(PY) scripts/check_js.py linernotes/web/static/app.js

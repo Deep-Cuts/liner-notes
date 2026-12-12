@@ -1411,7 +1411,7 @@ function timeLeft(j, c) {
 }
 
 // What a history sync is doing, since its steps run one after another and articles come last.
-function historyNote(progress) {
+function jobNote(progress) {
   const p = progress || "";
   if (p.startsWith("Wikidata catalogue")) return "Matching games first, then credits, then articles.";
   if (p.startsWith("Credits and dates")) return "Articles start after credits.";
@@ -1422,7 +1422,7 @@ function historyNote(progress) {
 function jobView(j) {
   const c = counted(j.progress);
   const pct = c ? 100 * c.n / Math.max(c.of, 1) : /^\d+%$/.test(j.progress) ? parseInt(j.progress, 10) : null;
-  const note = j.name === "history" ? historyNote(j.progress) : "";
+  const note = j.name === "history" ? jobNote(j.progress) : "";
   const left = c ? timeLeft(j, c) : "";
   const kids = [h("b", {}, h("span", { class: "dot" }), j.title),
     j.progress ? h("div", {}, j.progress) : null,
