@@ -561,9 +561,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   // Wikidata's name only when it says something the title doesn't.
   const known = g.match.label && !sameName(g.match.label, g.name)
     ? h("div", { class: "wd" }, `Known to Wikidata as ${g.match.label}.`) : null;
-  const onChips = g.on_devices.length > 2
-    ? [h("span", { class: "chip teal", title: g.on_devices.map((d) => d.name).join(", ") }, svg(ICON.check), `On ${g.on_devices.length} devices`)]
-    : g.on_devices.map((d) => h("span", { class: "chip teal" }, svg(ICON.check), `On ${d.name}`));
+  const onChips = deviceChips(g);
   const mini = shown && !wide ? h("img", { class: "mini", src: media(g.key), alt: "" }) : null;
   top.append(h("div", { class: "game-band" },
     h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
@@ -858,40 +856,71 @@ async function loadCartridge(g, el) {
   }
 }
 
+// The "On <device>" chips beside a game's Send button; past two devices, one chip counts them.
+function deviceChips(g) {
+  return g.on_devices.length > 2
+    ? [h("span", { class: "chip teal", title: g.on_devices.map((d) => d.name).join(", ") }, svg(ICON.check), `On ${g.on_devices.length} devices`)]
+    : g.on_devices.map((d) => h("span", { class: "chip teal" }, svg(ICON.check), `On ${d.name}`));
+}
+
 function sendMenu(g) {
   const wrap = h("div", { class: "menu-wrap" });
   const label = h("span", {}, "Send to device");
   const btn = h("button", { class: "btn primary", "aria-expanded": "false" }, svg(ICON.send), label);
-  // The button shows how a send is going (pollJobs announces each poll); when it lands,
-  // pollJobs refreshes the page, which brings the "On <device>" chip.
-  const show = (text, pct) => {
-    label.textContent = text;
-    btn.classList.toggle("sending", pct !== undefined);
-    if (pct === undefined) btn.style.removeProperty("--sent");
-    else btn.style.setProperty("--sent", `${pct}%`);
+  // The button shows how its sends are going (pollJobs announces each poll), one or several
+  // devices at once. When a send lands, the "On <device>" chip is added here and now, so it
+  // never waits on a page refresh that an open lightbox or a focused box would hold back.
+  const active = new Map(); // transfer id -> { device, state, pct }
+  const show = () => {
+    const all = [...active.values()];
+    btn.classList.toggle("sending", all.length > 0);
+    if (!all.length) {
+      label.textContent = "Send to device";
+      return btn.style.removeProperty("--sent");
+    }
+    const pct = Math.round(all.reduce((n, t) => n + t.pct, 0) / all.length);
+    const running = all.some((t) => t.state === "running");
+    label.textContent = all.length > 1
+      ? `Sending to ${all.length} devices… ${running ? pct + "%" : ""}`.trim()
+      : running ? (all[0].pct ? `Sending… ${all[0].pct}%` : "Sending…") : "Queued…";
+    btn.style.setProperty("--sent", `${pct}%`);
   };
-  const track = (tid, device) => {
-    show("Sending…", 0);
-    let shown = false; // a button that was on the page and has left it (the page changed) stops listening
-    const on = (e) => {
-      if (btn.isConnected) shown = true;
-      else if (shown) return window.removeEventListener("linernotes:jobs", on);
+  const landed = (deviceId, device) => {
+    if (!g.on_devices.some((d) => d.id === deviceId)) g.on_devices.push({ id: deviceId, name: device });
+    const actions = wrap.parentElement;
+    if (!actions) return;
+    for (const c of actions.querySelectorAll(":scope > .chip.teal")) c.remove();
+    actions.append(...deviceChips(g));
+  };
+  let shown = false; // a button that was on the page and has left it (the page changed) stops listening
+  const on = (e) => {
+    if (btn.isConnected) shown = true;
+    else if (shown) return window.removeEventListener("linernotes:jobs", on);
+    for (const [tid, t] of active) {
       const j = e.detail.find((x) => x.name === `transfer:${tid}`);
-      if (!j) return;
-      if (j.state === "queued") return show("Queued…", 0);
-      if (j.state === "running") return show(j.progress ? `Sending… ${j.progress}` : "Sending…", parseInt(j.progress, 10) || 0);
-      window.removeEventListener("linernotes:jobs", on);
-      show("Send to device");
-      if (!shown) return;
+      if (!j) continue;
+      if (j.state === "queued" || j.state === "running") {
+        t.state = j.state;
+        t.pct = j.state === "running" ? parseInt(j.progress, 10) || 0 : 0;
+        continue;
+      }
+      active.delete(tid);
+      if (!shown) continue;
       const r = j.result || {};
-      if (j.state === "failed") toast(`Could not send to ${device}: ${j.error}`);
+      if (j.state === "failed") toast(`Could not send to ${t.device}: ${j.error}`);
       else if (r.cancelled || j.state === "stopped") toast("Sending stopped");
-      else if (r.waiting) toast(`${device} is offline; ${g.name} goes when it is back`);
-      else toast(`${g.name} is on ${device}`);
-    };
-    window.addEventListener("linernotes:jobs", on);
+      else if (r.waiting) toast(`${t.device} is offline; ${g.name} goes when it is back`);
+      else { landed(t.deviceId, t.device); toast(`${g.name} is on ${t.device}`); }
+    }
+    show();
+    if (!active.size) window.removeEventListener("linernotes:jobs", on);
   };
-  for (const t of g.transfers || []) if (["queued", "sending"].includes(t.state)) { track(t.id, t.device); break; }
+  const track = (tid, deviceId, device) => {
+    if (!active.size) window.addEventListener("linernotes:jobs", on);
+    active.set(tid, { deviceId, device, state: "queued", pct: 0 });
+    show();
+  };
+  for (const t of g.transfers || []) if (["queued", "sending"].includes(t.state)) track(t.id, t.device_id, t.device);
   let open = null;
   const close = () => {
     if (!open) return;
@@ -907,7 +936,7 @@ function sendMenu(g) {
       g.devices.length ? h("div", { class: "h" }, "Send to") : null,
       g.devices.map((d) => h("button", { "data-name": d.name, onclick: async () => {
         close();
-        try { const r = await api("/api/send", { key: g.key, device: d.id }); track(r.id, d.name); pollJobs(true); }
+        try { const r = await api("/api/send", { key: g.key, device: d.id }); track(r.id, d.id, d.name); pollJobs(true); }
         catch (err) { toast(err.message); }
       } }, svg(on.has(d.id) ? ICON.check : ICON.send), d.name, on.has(d.id) ? h("span", { class: "faint" }, " (again)") : null)),
       g.on_devices.length ? h("div", { class: "h" }, "Remove from") : null,
