@@ -16,7 +16,8 @@ import urllib.request
 import zlib
 from pathlib import Path
 
-from . import art, boxart, cartridge, dat, devices, downloads, gems, history, library, ranking, systems, welcome
+from . import (art, boxart, cartridge, dat, devices, downloads, gems, history, library, ranking, spotlight,
+               systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -35,6 +36,9 @@ OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long s
 DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
 FORGET_WAITS = 30.0  # how long forgetting pictures waits for a stopped hidden gems round to end
 GEMS_EVERY = 600  # how often the schedule looks for hidden gems to search for or warm (gems.py)
+DAY_SHELF = 60  # cards on Discover's shelf of the games released on this day
+SPOT_CREDITS = 4  # credits under the spotlight's story
+WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
 # on this day, the picture fill and the hidden gems' search and warm-up. Reads a person waits on
 # (NOW_LANE, pins, searches, pictures fetched on view) never stop.
@@ -136,7 +140,7 @@ class Service:
                 wclient.user_agent(c)  # validates
             self.store.set_setting("contact", c)
             if c and not body.get("during_setup"):
-                welcome.finish(self.store)  # a contact saved on Settings: the owner has set up by hand
+                self._finish_setup()  # a contact saved on Settings: the owner has set up by hand
         if "interval" in body:
             self.store.set_setting("interval", max(wclient.MIN_INTERVAL_FLOOR, float(body["interval"])))
         if "discord" in body:
@@ -166,10 +170,26 @@ class Service:
         if "picture_kinds" in body:  # which pictures art.py may fetch: "box", "title", "snap"
             self.store.set_setting("picture_kinds", art.check_kinds(body["picture_kinds"]))
         if "setup_done" in body:
+            was = welcome.done(self.store)
             self.store.set_setting("setup_done", body["setup_done"])
+            if body["setup_done"] and not was:
+                self._setup_finished()
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
         return self.settings()
+
+    def _finish_setup(self) -> None:
+        """End setup (welcome.finish), and when that ended it just now, warm the spotlight."""
+        if not welcome.done(self.store):
+            welcome.finish(self.store)
+            self._setup_finished()
+
+    def _setup_finished(self) -> None:
+        """Setup has just ended: Discover's spotlight is read now (``warm_spotlight``)."""
+        try:
+            self.warm_spotlight()
+        except Exception as e:  # finishing setup must not fail on it
+            self.store.log("history", f"Could not start reading for the spotlight: {type(e).__name__}: {e}")
 
     def touch(self) -> None:
         """Someone is using the page: the history sync slows down for a while."""
@@ -244,7 +264,8 @@ class Service:
             with wclient.stop_on(job.stop):
                 report = history.sync(self.store, self.client(), systems_, stop=job.stop,
                                       progress=lambda m: setattr(job, "progress", m),
-                                      force_catalog=force, then=self._today_pictures)
+                                      force_catalog=force, then=self._today_pictures,
+                                      first=lambda: self._warm(job.stop))
             job.pause = None  # box art comes from GitHub: Wikimedia's pauses don't hold it
             a = report["articles"]
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
@@ -253,7 +274,7 @@ class Service:
             self.rerank()
             # A sync that ran to its end (Gather history now, the command line) ends setup too, so a
             # new install set up by hand never waits on the welcome's questions.
-            welcome.finish(self.store)
+            self._finish_setup()
             return report
         with self._background:
             if self._paused:
@@ -634,12 +655,11 @@ class Service:
                   LEFT JOIN boxart bx ON bx.system = g.system AND bx.qid = m.qid
                   WHERE g.hidden = 0"""
 
-    def home(self) -> dict:
-        """Discover's shelves, in the order the page shows them, and a tile per system."""
-        today = dt.date.today()
-        md = f"-{today.month:02d}-{today.day:02d}"
-        on_day = self.store.all(self.CARD_SQL + " AND g.released LIKE ? ORDER BY g.year LIMIT 40",
-                                (f"%{md}",))
+    def home(self, now: float | None = None) -> dict:
+        """Discover's shelves, in the order the page shows them, a tile per system, and the
+        spotlight (``spotlight``), which leads the shelf of the games released on this day."""
+        today = history.today_window(now)[0]
+        spot = self.spotlight(now)
         recent = self.store.all(self.CARD_SQL + " ORDER BY g.added_at DESC LIMIT 30")
         rich = self.store.all(self.CARD_SQL + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
         random_ = self.store.all(self.CARD_SQL + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
@@ -657,8 +677,7 @@ class Service:
              "link": "#/all?sort=added"},
             {"id": "devices", "title": f"On {holders[0]['name']}" if len(holders) == 1 else "On your devices",
              "games": self._shelf_cards(on_dev), "link": "#/on-devices"},
-            {"id": "today", "title": f"Released on this day, {today.strftime('%B')} {today.day}",
-             "games": self._shelf_cards(on_day)},
+            self._day_shelf(today, also=bool(spot and spot["kind"] == "today")),
             {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(rich),
              "link": "#/all?sort=notes"},
             {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(random_)},
@@ -668,7 +687,193 @@ class Service:
         return {"shelves": [s for s in shelves if s["games"]], "systems": tiles,
                 "missing": {"games": want["games"], "total": self.missing(limit=1)["total"]} if want["catalog"] else None,
                 "counts": counts, "needs_contact": not self.contact(), "on_devices": od,
-                "setup_done": welcome.done(self.store)}
+                "setup_done": welcome.done(self.store), "spotlight": spot}
+
+    # -- the spotlight (spotlight.py) ------------------------------------------------------
+
+    def _day_shelf(self, day: dt.date, also: bool = False) -> dict:
+        """The games first released on this day, owned or not, best known first (the catalogue's
+        dates, ``spotlight.day_games``): a card of yours for a game you have (``qid`` says which
+        item), a want card for the rest. Before any catalogue is read, the library's own dates."""
+        title = f"{'Also released' if also else 'Released'} on {day.strftime('%B')} {day.day}"
+        if not self.store.one("SELECT 1 AS x FROM catalog_state LIMIT 1"):
+            rows = self.store.all(self.CARD_SQL + " AND g.released LIKE ? ORDER BY g.year LIMIT 40",
+                                  (f"%-{day.month:02d}-{day.day:02d}",))
+            return {"id": "today", "title": title, "games": self._shelf_cards(rows)}
+        games = spotlight.day_games(self.store, day)[:DAY_SHELF]
+        qids = [g["qid"] for g in games]
+        q = ",".join("?" * len(qids))
+        mine: dict[str, dict] = {}
+        if qids:
+            for r in self.store.all(self.CARD_SQL + f" AND m.qid IN ({q}) ORDER BY g.sort_name, g.key", qids):
+                mine.setdefault(r["rank_qid"], r)
+        cards = {c["key"]: c for c in self._cards(list(mine.values()))}
+        boxes: dict[str, dict] = {}
+        ranks: dict[tuple[str, str], dict] = {}
+        if qids:
+            for r in self.store.all(f"SELECT system, qid, name FROM boxart WHERE qid IN ({q})", qids):
+                boxes.setdefault(r["qid"], {})[r["system"]] = r["name"]
+            ranks = {(r["system"], r["qid"]): r for r in self.store.all(
+                f"SELECT * FROM ranks WHERE qid IN ({q})", qids)}
+        order = history.system_order(self.store, sorted({s for g in games for s in g["systems"]}))
+        place = {s: n for n, s in enumerate(order)}
+        out, want = [], []
+        for g in games:
+            if g["qid"] in mine:
+                out.append({**cards[mine[g["qid"]]["key"]], "qid": g["qid"]})
+                continue
+            # Shown on the first of its systems libretro has a cover for, else on its first.
+            where = boxes.get(g["qid"], {})
+            listed = sorted(g["systems"], key=lambda s: (s not in where, place.get(s, 0)))
+            sid = listed[0]
+            card = self._want_card({**(ranks.get((sid, g["qid"])) or {}), "qid": g["qid"], "label": g["label"],
+                                    "year": g["year"], "enwiki": g["enwiki"], "links": g["links"],
+                                    "system": sid, "box": where.get(sid)})
+            out.append(card)
+            want.append(card)
+        self._add_request_state(want)
+        have = sum(1 for g in games if g["qid"] in mine)
+        return {"id": "today", "title": title, "games": out,
+                "sub": f"{have} on your shelf" if have else ""}
+
+    def spotlight(self, now: float | None = None) -> dict | None:
+        """One game's story for Discover (spotlight.py), and a few more for "Another": None when no
+        game is ready. ``{kind: "today"|"archive", day, games}``; each game names its Wikidata item
+        and system, its pictures (``key``, ``art`` and ``cover`` for one you have, which /media
+        serves; ``box`` and ``art`` for one you don't, which /media/box and /media/item serve;
+        ``shots``, what to ask for, gameplay first), the first sentences of its article's lead,
+        up to four credits and its request. The database and the disk only, never the network."""
+        day = history.today_window(now)[0]
+        try:
+            spot = spotlight.choose(self.store, self.config.data, self.config, day)
+        except Exception as e:  # Discover must load whatever the spotlight's trouble
+            self.store.log("history", f"The spotlight could not be chosen: {type(e).__name__}: {e}")
+            return None
+        if not spot:
+            return None
+        games = [self._spot_game(g) for g in spot["games"]]
+        self._add_request_state([g for g in games if not g["key"]])
+        return {"kind": spot["kind"], "day": spot["day"], "games": games}
+
+    def _spot_game(self, g: dict) -> dict:
+        pics = g["pictures"]
+        item = self.store.one("SELECT * FROM items WHERE qid=?", (g["qid"],))
+        system = pics["system"]
+        year = int(g["released"][:4]) if (g.get("released") or "")[:4].isdigit() else g.get("year")
+        out = {"qid": g["qid"], "name": (item or {}).get("label") or g["label"], "year": year,
+               "system": system, "system_name": systems.display(system), "short": systems.short(system),
+               "key": pics.get("key"), "shots": pics["shots"],
+               "lead": _first_sentences(_lead_text(g["article"]["lead"]), 3),
+               "credits": self._spot_credits(item, system, year, (item or {}).get("label") or g["label"]),
+               "article": {"title": g["article"]["title"], "url": wikipedia.page_url(g["article"]["title"]),
+                           "revision_url": wikipedia.revision_url(g["article"]["title"], g["article"]["revid"])}}
+        if pics.get("key"):
+            row = self.store.one("SELECT cover, screenshots FROM games WHERE key=?", (pics["key"],))
+            lacks = any(art.lacks(row, k) for k in art.KINDS)
+            out.update(cover=pics["cover"], art=_art(row["cover"], row["screenshots"],
+                                                     *art.files(self.store, pics["key"]),
+                                                     era=self._era if lacks else 0))
+        else:
+            out.update(cover=bool(pics["box"]), box=self._box_tag(pics["box"]),
+                       art=_art(*art.files(self.store, art.item_key(system, g["qid"])), era=self._era))
+        return out
+
+    # The credits the spotlight names, in this order, at most SPOT_CREDITS of them: (property, label).
+    SPOT_PROPS = (("P178", "Studio"), ("P86", "Music"), ("P941", "Inspired by"), ("P179", "Series"),
+                  ("P144", "Remake of"))
+
+    def _spot_credits(self, item: dict | None, system: str, year: int | None, name: str) -> list[dict]:
+        """``[{label, text, work, year}]``, the first value of each: a work (Inspired by, Remake of)
+        is a title, set in italics. A series named as the game is left out (After Burner's is
+        After Burner). "Remake of" is an earlier game the item is based on, under another name
+        (one of the same name is the same game, ported); a source that isn't an earlier game isn't
+        named."""
+        facts = {f["prop"]: f["values"] for f in self._credits(item, system)[0]}
+        out = []
+        for prop, label in self.SPOT_PROPS:
+            values = facts.get(prop) or []
+            when = None
+            if prop == "P144":
+                values, when = self._remade(values, year, name)
+            elif prop == "P179":
+                values = [v for v in values if not ranking._same_title(v["text"], name)]
+            if not values:
+                continue
+            out.append({"label": label, "text": values[0]["text"], "work": prop in ("P941", "P144"), "year": when})
+            if len(out) >= SPOT_CREDITS:
+                break
+        return out
+
+    def _remade(self, values: list[dict], year: int | None, name: str) -> tuple[list[dict], int | None]:
+        """Of "Based on" values, the first that is an earlier game (in a catalogue) under another
+        name than `name`, and its year."""
+        for v in values:
+            if not v.get("qid") or not year or ranking._same_title(v["text"], name):
+                continue
+            src = self.store.one("SELECT MIN(year) AS year FROM catalog WHERE qid=?", (v["qid"],))
+            if src and src["year"] and src["year"] < year:
+                return [v], src["year"]
+        return [], None
+
+    def warm_spotlight(self) -> None:
+        """Setup is finished: read the best known of today's games now, as a page someone opened would
+        be (its credits and article, then its pictures), so the first Discover already has a
+        spotlight. In the wiki lane, so it never reads a game while the history sync or the daily
+        read reads it too. Before any catalogue is read there is nothing to choose from: the next
+        sync does it once the catalogues are in (``_warm``, its ``first``)."""
+        self.store.set_setting("spotlight_warm", True)
+        if not self.contact():
+            return  # history waits for a contact, and the sync that comes with one warms it
+        games = spotlight.day_games(self.store, history.today_window()[0])
+        if not games:
+            return  # no catalogue read yet: the sync does it once they are
+        if spotlight.ready(self.store, self.config.data, self.config, games, want=1):
+            self.store.set_setting("spotlight_warm", False)
+            return  # one is ready already: nothing to read
+
+        def work(job):
+            with wclient.stop_on(job.stop):
+                return self._warm(job.stop, progress=lambda m: setattr(job, "progress", m))
+        self.jobs.submit("wiki", "spotlight", "Reading a game for Discover's spotlight", work)
+
+    def _warm(self, stop=None, progress=None) -> dict:
+        """The warm-up itself, when setup asked for one (the setting ``spotlight_warm``): up to
+        WARM_TRIES of today's games, best known first, until one is ready. Asked once: once there
+        are games to choose from, it is done, whatever it found."""
+        if not self.store.setting("spotlight_warm") or not self.contact():
+            return {}
+        day = history.today_window()[0]
+        games = spotlight.day_games(self.store, day)
+        if not games:
+            return {"waiting": "no catalogue read yet"}
+        self.store.set_setting("spotlight_warm", False)
+        data, cfg = self.config.data, self.config
+        if spotlight.ready(self.store, data, cfg, games, want=1):
+            return {"ready": True}
+        for g in [g for g in games if g.get("enwiki")][:WARM_TRIES]:
+            if stop is not None and stop.is_set():
+                return {"stopped": True}
+            if progress:
+                progress(f"Spotlight: {g['label']}")
+            try:
+                history.refresh_item(self.store, self.client().interactive(), g["qid"])
+            except (wclient.Stopped, wclient.Unavailable) as e:
+                self.store.log("history", f"The spotlight waits: {e}")
+                return {"waiting": str(e)}
+            except Exception as e:  # one game's trouble: the next one may do
+                self.store.log("history", f"Could not read {g['label']} for the spotlight: {e}")
+                continue
+            self.refresh_boxart([s for s in g["systems"] if s in boxart.REPOS])
+            report = art.fill_today(self.store, data / "art", data / "boxart", self.boxart_bytes, self.github,
+                                    stop=stop, pace=0, games=[g])
+            if report["fetched"]:
+                self._disk_changed()
+            if spotlight.ready(self.store, data, cfg, [g], want=1):
+                self.store.log("history", f"Discover's spotlight is ready: {g['label']}.")
+                return {"ready": g["qid"]}
+            if report["stopped"] in ("rate limited", "cannot save"):
+                break
+        return {"ready": False}
 
     def badges(self) -> dict:
         """The counts beside Requests and Devices in the sidebar."""
@@ -2520,6 +2725,12 @@ def _size(n: int) -> str:
             return f"{n:.0f} {unit}" if unit == "bytes" or n >= 10 else f"{n:.1f} {unit}"
         n /= 1024
     return ""
+
+
+def _lead_text(html_text: str) -> str:
+    """An article's lead as plain text: its paragraphs one after another, a space between them."""
+    import re
+    return re.sub(r"</(?:p|li|div|h\d)>|<br\s*/?>", " ", html_text or "")
 
 
 def _blurb(lead: str | None, description: str | None) -> str:
