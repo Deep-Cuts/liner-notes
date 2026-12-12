@@ -72,17 +72,31 @@ def _recover(svc: Service) -> None:
 
 def _wait(svc: Service, job) -> int:
     import time
-    last = ""
+    last = paused = ""
     while job.state in ("queued", "running"):
         if job.progress != last:
             last = job.progress
             print(last, file=sys.stderr, flush=True)
+        note = _pause_note(job.view())
+        if note != paused:
+            paused = note
+            if note:
+                print(note, file=sys.stderr, flush=True)
         time.sleep(0.5)
     if job.state != "done":
         print(f"{job.title}: {job.state}: {job.error}", file=sys.stderr)
         return 1
     print(json.dumps(job.result, indent=2, default=str))
     return 0
+
+
+def _pause_note(view: dict) -> str:
+    """A job's pause in words, with the time in this computer's time zone."""
+    import time
+    if not view.get("pause"):
+        return ""
+    until = view.get("pause_until")
+    return view["pause"] + (f", back at {time.strftime('%H:%M', time.localtime(until))}" if until else "")
 
 
 if __name__ == "__main__":

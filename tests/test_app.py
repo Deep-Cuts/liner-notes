@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import io
 import json
 import re
 import tempfile
@@ -597,6 +599,31 @@ class AppTest(unittest.TestCase):
             self.svc.update_settings({"first_systems": ["gb", "no-such-system"]})
         s = self.svc.update_settings({"first_systems": ["snes", "gb", "snes"]})
         self.assertEqual(s["first_systems"], ["snes", "gb"])
+
+
+class CommandLineTest(unittest.TestCase):
+    def test_a_sync_from_the_command_line_says_why_it_waits(self):
+        from linernotes import __main__ as cli
+        later = time.time() + 3600
+
+        class Job:
+            title, error, result, progress, state = "Gathering history", "", {}, "Reading", "running"
+            views = [("", None), ("Wikimedia asked for a pause", later), ("Wikimedia asked for a pause", later),
+                     ("", None), ("Today's 10,000 background requests to Wikimedia are used up", later)]
+
+            def view(self):
+                why, until = self.views.pop(0)
+                if not self.views:
+                    self.state = "done"
+                return {"pause": why, "pause_until": until}
+        err = io.StringIO()
+        with mock.patch("time.sleep"), contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli._wait(None, Job()), 0)
+        clock = time.strftime("%H:%M", time.localtime(later))
+        self.assertEqual(err.getvalue().splitlines(), [
+            "Reading", f"Wikimedia asked for a pause, back at {clock}",
+            f"Today's 10,000 background requests to Wikimedia are used up, back at {clock}"])
 
 
 class ServerTest(unittest.TestCase):
