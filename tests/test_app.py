@@ -293,6 +293,16 @@ class AppTest(unittest.TestCase):
         sending.set()
         wait_for(self.svc, "transfer:1")
 
+    def test_a_page_says_so_while_its_pin_is_read(self):
+        key, fake = self.reading_now()
+        history.sync(self.svc.store, FakeWiki(), ["gb"])  # nothing left to read
+        fake.go.clear()
+        self.svc.pin(key, "Q100")  # read again at once, as a pin always is
+        self.assertTrue(self.svc.game(key)["fetching"])  # so the page refreshes when it ends
+        fake.go.set()
+        wait_for(self.svc, f"pin:{key}")
+        self.assertFalse(self.svc.game(key)["fetching"])
+
     def test_a_pin_does_not_wait_behind_a_sync(self):
         key, fake = self.reading_now()
         sync_out = threading.Event()
