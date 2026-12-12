@@ -815,10 +815,13 @@ class Service:
 
     # -- a game you don't have -------------------------------------------------------------------
 
-    def item(self, system: str, qid: str) -> dict | None:
+    def item(self, system: str, qid: str, open_: bool = False) -> dict | None:
         """The page for a catalogue game you don't have on this system: its article, credits,
         pictures and request. None when the system's catalogue doesn't list it. When the library
-        has it on this system, only {"owned": its key}, for the page to go there instead."""
+        has it on this system, only {"owned": its key}, for the page to go there instead.
+
+        Only `open_` (the page itself, opened or refreshed) reads its history from Wikimedia; any
+        other look (a preview on a card) reads nothing, and only says whether a read is under way."""
         if not re.fullmatch(r"Q\d+", qid or "") or not systems.get(system):
             return None
         owned = self.store.one(
@@ -854,7 +857,8 @@ class Service:
                       "description": item["description"] if item else None,
                       "enwiki": enwiki},
             "history": self._history_state(m, item, article),
-            "fetching": self._read_on_open(m, item, article),
+            "fetching": self._read_on_open(m, item, article) if open_
+            else self.jobs.pending(read_key(qid), NOW_LANE) is not None,
             "elsewhere": self._elsewhere(qid),
             "facts": facts, "releases": releases, "article": notes, "links": links,
             "local_links": self._local_links(notes), "contact": bool(self.contact()),

@@ -1315,7 +1315,8 @@ async function picker(g) {
 // Wikipedia article and the credits, with Request in place of Send. Opening it reads its history now, as
 // opening a game does. A game the library has on this system opens its own page instead.
 route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
-  const g = await api(`/api/item?system=${encodeURIComponent(system)}&qid=${encodeURIComponent(qid)}`);
+  // open=1: this is the page, so its history is read now if it is missing or stale. A card's preview leaves it out.
+  const g = await api(`/api/item?system=${encodeURIComponent(system)}&qid=${encodeURIComponent(qid)}&open=1`);
   if (g.owned) {
     location.replace(gameHref(g.owned)); // in place, so Back doesn't land here and bounce again
     return gameSkeleton();

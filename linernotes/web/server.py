@@ -241,7 +241,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(g) if g else self._error(404, "No such game.")
         if path == "/api/item":
             # A game you don't have; {"owned": key} when the library has it on that system.
-            g = s.item(q.get("system", ""), q.get("qid", ""))
+            # Only the page itself says open=1, and only then is its history read from Wikimedia.
+            g = s.item(q.get("system", ""), q.get("qid", ""), open_=q.get("open") == "1")
             return self._json(g) if g else self._error(404, "No such game in that system's catalogue.")
         if path == "/api/cartridge":
             return self._json(s.cartridge(q.get("key", "")))

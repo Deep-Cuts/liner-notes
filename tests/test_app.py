@@ -359,7 +359,7 @@ class AppTest(unittest.TestCase):
     def test_a_game_you_dont_have_has_a_page(self):
         self.catalogue()
         st = self.svc.store
-        g = self.svc.item("gb", "Q200")
+        g = self.svc.item("gb", "Q200", open_=True)
         self.assertEqual((g["name"], g["year"], g["system_name"], g["qid"]), ("The Orbit", 1990, "Game Boy", "Q200"))
         self.assertEqual(g["history"], {"matched": True, "facts_fetched": False, "article_fetched": False,
                                         "article_failed": False})
@@ -406,14 +406,14 @@ class AppTest(unittest.TestCase):
     def test_opening_a_game_you_dont_have_reads_its_history_once(self):
         fake = self.reading_items()
         fake.go.clear()  # keep the read going while the page is opened again
-        self.assertTrue(self.svc.item("gb", "Q100")["fetching"])
-        self.assertTrue(self.svc.item("gb", "Q100")["fetching"])  # the pending check: no second read
+        self.assertTrue(self.svc.item("gb", "Q100", open_=True)["fetching"])
+        self.assertTrue(self.svc.item("gb", "Q100", open_=True)["fetching"])  # the pending check: no second read
         jobs = self.svc.jobs.list()
         self.assertEqual([(j["name"], j["lane"], j["key"]) for j in jobs],
                          [("open:qid:Q100", "wiki-now", "qid:Q100")])
         fake.go.set()
         self.assertEqual(wait_for(self.svc, "open:qid:Q100")["state"], "done")
-        g = self.svc.item("gb", "Q100")
+        g = self.svc.item("gb", "Q100", open_=True)
         self.assertFalse(g["fetching"])  # fresh now: nothing more to read
         self.assertEqual(g["article"]["title"], "Tennis for Two")
         self.assertEqual(g["name"], "Label Q100")
@@ -421,6 +421,23 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(self.svc.jobs.list()), 1)
         # It is not a library game: nothing is marked opened for the sync, which reads only the library.
         self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM opened"))
+
+    def test_a_look_that_is_not_the_page_reads_nothing(self):
+        fake = self.reading_items()
+        fake.go.clear()
+        with mock.patch.object(app, "OPEN_QUEUED", 1):
+            comet = "lib/gb/Comet Garden (World).gb"
+            history.pin(self.svc.store, comet, "Q300")
+            self.assertTrue(self.svc.game(comet)["fetching"])  # a page someone opened
+            for qid in ("Q100", "Q200"):  # previews on cards
+                self.assertFalse(self.svc.item("gb", qid)["fetching"])
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["open:qid:Q300"])  # not pushed out
+        # A preview still says when the page's own read is under way.
+        self.assertTrue(self.svc.item("gb", "Q100", open_=True)["fetching"])
+        self.assertTrue(self.svc.item("gb", "Q100")["fetching"])
+        fake.go.set()
+        wait_for(self.svc, "open:qid:Q100")
+        self.assertEqual(fake.asked_now, 2)
 
     def test_one_item_is_read_once_on_every_system_and_page(self):
         fake = self.reading_items()
@@ -430,7 +447,7 @@ class AppTest(unittest.TestCase):
                    "VALUES(?, 'Q100', 'Comet Garden', '[]', 'Tennis for Two')", (sid,))
         fake.go.clear()  # the first read is still going while the same item is opened elsewhere
         for sid in ("gb", "nes", "snes", "gba"):
-            self.assertTrue(self.svc.item(sid, "Q100")["fetching"])
+            self.assertTrue(self.svc.item(sid, "Q100", open_=True)["fetching"])
         history.pin(st, "lib/gb/Orbit, The (USA).gb", "Q100")  # and a game in the library is that item
         self.assertTrue(self.svc.game("lib/gb/Orbit, The (USA).gb")["fetching"])
         self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["open:qid:Q100"])
@@ -448,13 +465,13 @@ class AppTest(unittest.TestCase):
         st = self.svc.store
         st.run("INSERT INTO catalog(system, qid, label, aliases, links) VALUES('nes', 'Q200', 'The Orbit', '[]', 3)")
         fake.json = lambda *a, **k: (_ for _ in ()).throw(history.WikiError("HTTP 500"))
-        self.assertTrue(self.svc.item("gb", "Q200")["fetching"])
+        self.assertTrue(self.svc.item("gb", "Q200", open_=True)["fetching"])
         wait_for(self.svc, "open:qid:Q200")
-        self.assertFalse(self.svc.item("gb", "Q200")["fetching"])  # 15 minutes before it asks again
-        self.assertFalse(self.svc.item("nes", "Q200")["fetching"])  # on any system
+        self.assertFalse(self.svc.item("gb", "Q200", open_=True)["fetching"])  # 15 minutes before it asks again
+        self.assertFalse(self.svc.item("nes", "Q200", open_=True)["fetching"])  # on any system
         self.assertEqual(len(self.svc.jobs.list()), 1)
         fake.gate.close(60, "Wikimedia asked Liner Notes to wait 1 minutes.")
-        self.assertFalse(self.svc.item("gb", "Q100")["fetching"])  # the gate is closed: not now
+        self.assertFalse(self.svc.item("gb", "Q100", open_=True)["fetching"])  # the gate is closed: not now
         self.assertEqual(len(self.svc.jobs.list()), 1)
 
     def test_the_jobs_line_says_why_a_sync_waits(self):
@@ -1175,6 +1192,22 @@ class ServerTest(unittest.TestCase):
                "VALUES('lib/gb/Comet Garden (World).gb', 'Q301', 'pinned', 1, '[]', 0)")
         self.assertEqual(json.loads(self.get("/api/item?system=gb&qid=Q301")[1]),
                          {"owned": "lib/gb/Comet Garden (World).gb"})
+
+    def test_only_the_item_page_itself_reads_from_wikimedia(self):
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, enwiki) VALUES('gb', 'Q301', 'Lantern Moth', '[]', 'Lantern Moth')")
+        st.set_setting("contact", "ops@example.org")
+        fake = FakeNow()
+        fake.go.clear()
+        self.svc.client = lambda: fake
+        for _ in range(3):  # a card's preview, asked again and again
+            status, body, _h = self.get("/api/item?system=gb&qid=Q301")
+            self.assertEqual((status, json.loads(body)["fetching"]), (200, False))
+        self.assertEqual(self.svc.jobs.list(), [])
+        self.assertTrue(json.loads(self.get("/api/item?system=gb&qid=Q301&open=1")[1])["fetching"])
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["open:qid:Q301"])
+        fake.go.set()
+        wait_for(self.svc, "open:qid:Q301")
 
     def test_media(self):
         key = urllib.parse.quote("lib/gb/Comet Garden (World).gb")
