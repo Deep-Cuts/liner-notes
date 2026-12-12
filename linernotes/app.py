@@ -1628,7 +1628,7 @@ class Service:
             self._last["recover"] = now
             self._recover_imports()
         if now - self._last.get("art", now) > ART_EVERY and not self.jobs.busy("art") \
-                and not self.github.closed():
+                and not self.github.closed(boxart.RAW_HOST):
             self._last["art"] = now
             if art.order(self.store):
                 self.fill_pictures()

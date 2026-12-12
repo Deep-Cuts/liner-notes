@@ -589,6 +589,11 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(self.svc.jobs.list(), [])  # nothing to fill
         self.svc.store.run("UPDATE games SET screenshots = '[]' WHERE key = ?", (self.key("Lantern Moth (USA).gb"),))
         self.svc._last["art"] = time.time() - app.ART_EVERY - 1
+        self.svc.github.close(boxart.RAW_HOST, {"Retry-After": "600"})
+        self.svc._tick()
+        self.assertEqual(self.svc.jobs.list(), [])  # GitHub asked for a pause
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        self.svc.github.close("api.github.com", {"Retry-After": "600"})  # the lists' host, not the pictures'
         self.svc._tick()
         jobs = self.svc.jobs.list()
         self.assertEqual([j["lane"] for j in jobs], ["art"])
@@ -596,6 +601,51 @@ class ArtTest(unittest.TestCase):
 
 
 class GateTest(unittest.TestCase):
+    def test_a_restart_keeps_only_a_running_stop_and_never_longer_than_it_was(self):
+        wall = 1_700_000_000.0
+        gate = boxart.Gate(clock=lambda: 0.0, wall=lambda: wall)
+        gate.close(boxart.RAW_HOST, {"Retry-After": "60"})
+        state = gate.state()
+        later = boxart.Gate(clock=lambda: 0.0, wall=lambda: wall + 3 * 86400)
+        later.restore(state)
+        self.assertEqual(later.closed(), 0)  # long over
+        behind = boxart.Gate(clock=lambda: 0.0, wall=lambda: 0.0)  # a clock at 1970 before NTP
+        behind.restore(state)
+        self.assertTrue(0 < behind.closed(boxart.RAW_HOST) <= 60, behind.closed())
+        clock = Clock()
+        ran_out = boxart.Gate(clock=clock, wall=lambda: wall)
+        ran_out.close(boxart.RAW_HOST, {"Retry-After": "60"})
+        clock.now += 61
+        self.assertNotIn("until", ran_out.state()[boxart.RAW_HOST])  # a stop that is over isn't kept
+
+    def test_a_corrupt_saved_gate_is_ignored(self):
+        gate = boxart.Gate(clock=lambda: 0.0, wall=lambda: 0.0)
+        for state in ("x", {"h": "x"}, {7: {}}, {boxart.RAW_HOST: {"until": "soon", "wait": None}},
+                      {boxart.RAW_HOST: {"until": float("inf"), "wait": float("nan"), "backoff": float("nan")}},
+                      {boxart.RAW_HOST: {"until": 600.0, "backoff": 60.0}},  # saved before stops kept their length
+                      {boxart.RAW_HOST: {"until": 600.0, "wait": -5}}):
+            gate.restore(state)
+        self.assertEqual(gate.closed(), 0)
+        gate.close(boxart.RAW_HOST, {"Retry-After": "nan"})
+        self.assertGreaterEqual(gate.closed(boxart.RAW_HOST), boxart.BACKOFF[0])  # a 429 still stops it
+
+    def test_a_request_that_works_saves_the_reset_backoff(self):
+        clock = Clock()
+        saved = []
+        gate = boxart.Gate(clock=clock, sleep=clock.sleep, on_change=saved.append)
+        with self.assertRaises(boxart.RateLimited):
+            gate.get(too_many, raw(GB, "x.png"))
+        self.assertEqual(saved[-1][boxart.RAW_HOST]["backoff"], 2 * boxart.BACKOFF[0])
+        clock.now += 61
+        gate.get(lambda u: PNG, raw(GB, "x.png"))
+        self.assertEqual(saved[-1][boxart.RAW_HOST]["backoff"], boxart.BACKOFF[0])
+
+    def test_closed_with_no_host_means_no_stop(self):
+        gate = boxart.Gate()
+        gate.close("api.github.com", {"Retry-After": "600"})
+        self.assertEqual((gate.closed(""), gate.closed(boxart.RAW_HOST)), (0, 0))
+        self.assertGreater(gate.closed(), 0)
+
     def test_only_the_network_is_passing_trouble(self):
         def answer(code):
             return urllib.error.HTTPError("u", code, "x", {}, None)

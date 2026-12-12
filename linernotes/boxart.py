@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import posixpath
 import re
 import threading
@@ -42,6 +43,7 @@ SLOTS = 2  # GitHub asks for requests one after another; RetroArch makes one at 
 TIMEOUT = 30  # seconds for a request in the background
 VIEW_TIMEOUT = 10  # and while a page waits for it
 SLOT_WAIT = 2  # how long a page view waits for a free slot before showing the sleeve
+RAW_HOST = "raw.githubusercontent.com"  # where pictures come from; api.github.com has the lists
 BACKOFF = (60.0, 3600.0)  # a 429 without Retry-After closes the gate this long, doubling to the most
 
 # The libretro repositories for each system, in the order to prefer a cover.
@@ -157,6 +159,15 @@ def transient(e: BaseException) -> bool:
     return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
 
 
+def _number(value) -> float | None:
+    """A finite float, or None for anything else (a corrupt setting, a header of "nan")."""
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 class Gate:
     """Every request to GitHub: at most ``SLOTS`` at once, pacing for the
     background, and a stop after a 429.
@@ -182,6 +193,7 @@ class Gate:
         self._last = None  # when the last request began
         self._picture = None  # when the last picture's first request began
         self._until: dict[str, float] = {}  # host -> closed until, on the gate's clock
+        self._wait: dict[str, float] = {}  # host -> how long its stop was when it began
         self._backoff: dict[str, float] = {}
         self._down: set[str] = set()
         self.on_close = on_close
@@ -195,32 +207,43 @@ class Gate:
         self._sleep(seconds)
 
     def closed(self, host: str | None = None) -> float:
-        """Seconds until the host opens again (the longest of any host when None); 0 when open."""
+        """Seconds until the host opens again (the longest of any host when None); 0 when open.
+        A URL with no host ("") has no stop."""
         with self._lock:
-            hosts = [host] if host else list(self._until)
+            hosts = list(self._until) if host is None else [host]
             return max([0.0] + [self._until.get(h, 0.0) - self._clock() for h in hosts])
 
     def state(self) -> dict:
-        """What to keep across a restart: each host's stop (as wall-clock time) and backoff."""
+        """What to keep across a restart: each stop still running (its end as wall-clock time, and
+        how long it was), and each host's backoff."""
         with self._lock:
             now, wall = self._clock(), self._wall()
-            hosts = set(self._until) | set(self._backoff)
-            return {h: {"until": wall + max(0.0, self._until.get(h, 0.0) - now),
-                        "backoff": self._backoff.get(h, BACKOFF[0])} for h in sorted(hosts)}
+            out = {}
+            for h in sorted(set(self._until) | set(self._backoff)):
+                out[h] = {"backoff": self._backoff.get(h, BACKOFF[0])}
+                left = self._until.get(h, 0.0) - now
+                if left > 0:
+                    out[h].update(until=wall + left, wait=self._wait.get(h, left))
+            return out
 
     def restore(self, state) -> None:
+        """Take back what ``state`` kept. A stop never comes back longer than it first was, so a
+        clock that is wrong after a restart can't close GitHub for longer than GitHub asked."""
         if not isinstance(state, dict):
             return
         with self._lock:
             now, wall = self._clock(), self._wall()
             for host, v in state.items():
-                try:
-                    left, backoff = float(v["until"]) - wall, float(v["backoff"])
-                except (KeyError, TypeError, ValueError):
+                if not isinstance(host, str) or not isinstance(v, dict):
                     continue
-                if left > 0:
-                    self._until[host] = now + min(left, 24 * 3600)
-                self._backoff[host] = min(max(backoff, BACKOFF[0]), BACKOFF[1])
+                backoff = _number(v.get("backoff"))
+                if backoff is not None:
+                    self._backoff[host] = min(max(backoff, BACKOFF[0]), BACKOFF[1])
+                until, wait = _number(v.get("until")), _number(v.get("wait"))
+                if until is None or wait is None or wait <= 0 or until <= wall:
+                    continue
+                self._until[host] = now + min(until - wall, wait)
+                self._wait[host] = wait
 
     @contextmanager
     def turn(self, url: str, pace: float = 0.0, floor: float = 0.0, timeout: float | None = None):
@@ -289,24 +312,21 @@ class Gate:
 
     def close(self, host: str, headers=None) -> None:
         headers = headers or {}
-        wait = 0.0
-        try:
-            wait = float(headers.get("Retry-After") or 0)
-        except (TypeError, ValueError):
-            pass
-        try:
-            reset = float(headers.get("X-RateLimit-Reset") or 0)
-            wait = max(wait, reset - self._wall()) if reset else wait
-        except (TypeError, ValueError):
-            pass
+        wait = _number(headers.get("Retry-After") or 0) or 0.0
+        reset = _number(headers.get("X-RateLimit-Reset") or 0)
+        if reset:
+            wait = max(wait, reset - self._wall())
         with self._lock:
             now = self._clock()
             if self._until.get(host, 0.0) > now:
                 return  # another request in flight already closed it
             backoff = self._backoff.get(host, BACKOFF[0])
+            if not math.isfinite(backoff):
+                backoff = BACKOFF[0]
             wait = min(max(wait, backoff), 24 * 3600)
             self._backoff[host] = min(backoff * 2, BACKOFF[1])
             self._until[host] = now + wait
+            self._wait[host] = wait
         if self.on_close:
             self.on_close(host, wait)
         if self.on_change:
