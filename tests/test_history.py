@@ -1,6 +1,6 @@
 import unittest
 
-from linernotes import history
+from linernotes import history, systems
 from linernotes.store import Store
 
 NOW = 1_000_000_000.0
@@ -123,12 +123,22 @@ class ReadingOrderTest(unittest.TestCase):
         self.game("nes", "Q1", links=40, title="Galaga")  # the same item on another system
         self.assertEqual(self.order(), ["Galaga", "Bosconian"])
 
+    def test_arcade_sets_count_as_one_game_for_fame(self):
+        for i in range(30):
+            self.game("arcade", "Q1", links=50, title="Galaga")
+        others = [self.game("arcade", f"Q{i}", links=20 - i) for i in range(2, 12)]
+        # 11 games, not 40 files: two headliners.
+        self.assertEqual(self.headliners("arcade"), {"Galaga", others[0]})
+
     def test_without_sitelinks_nothing_is_a_headliner(self):
         # A catalogue read before sitelinks were stored has 0 for every game.
+        psx = self.system("psx", 20)
         a = self.game("nes", "Qa", links=0, title="A")
         b = self.game("gb", "Qb", links=0, title="B")
         pinned = self.game("nes", "Qp", links=0, title="Pinned", in_catalog=False)
-        self.assertEqual(self.order(), [a, b, pinned])
+        self.assertEqual(self.headliners("nes") | self.headliners("gb"), set())
+        self.assertEqual(self.order()[:5], psx[:3] + [a, b])
+        self.assertGreater(self.order().index(pinned), self.order().index(a))
 
     def test_a_game_the_catalogue_lacks_comes_last_in_its_system(self):
         nes = self.system("nes", 3)
@@ -141,6 +151,28 @@ class ReadingOrderTest(unittest.TestCase):
         self.assertEqual(history.system_order(self.store, ["nes", "gb", "psx"]), ["gb", "nes", "psx"])
         self.store.set_setting("first_systems", ["psx", "nes", "snes"])
         self.assertEqual(history.system_order(self.store, ["nes", "gb", "psx"]), ["psx", "nes", "gb"])
+
+    def test_sync_reads_catalogues_in_system_order(self):
+        self.system("nes", 5)
+        self.system("gb", 3)
+        self.assertEqual(self.catalogues_read(), ["nes", "gb"])
+        self.store.set_setting("first_systems", ["gb"])
+        self.store.run("UPDATE catalog_state SET fetched_at = 0")
+        self.assertEqual(self.catalogues_read(), ["gb", "nes"])
+
+    def catalogues_read(self):
+        asked = []
+
+        class Wiki:
+            def json(self, url, params=None, data=None, retry=None):
+                if "query" in params:
+                    asked.extend(sid for sid in ("nes", "gb") if all(
+                        f"wd:{q} " in params["query"] for q in systems.get(sid).platforms))
+                    return {"results": {"bindings": []}}
+                return {"entities": {}}
+
+        history.sync(self.store, Wiki())
+        return asked
 
 
 if __name__ == "__main__":
