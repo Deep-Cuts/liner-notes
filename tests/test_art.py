@@ -1265,6 +1265,18 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(seen, [["pictures"]])  # the pictures were already on their way
         self.wait(self.svc.jobs.get(self.svc.jobs.list()[0]["id"]))
 
+    def test_an_owned_game_on_this_day_wants_only_the_kinds_switched_on(self):
+        self.on_this_day()
+        self.svc.store.run("DELETE FROM catalog WHERE qid = 'Q9'")  # Lantern Moth alone, which you have
+        self.assertTrue(self.svc._today_wanted())  # its box, title screen and snap
+        self.svc.update_settings({"picture_kinds": []})
+        self.assertFalse(self.svc._today_wanted())
+        self.svc.update_settings({"picture_kinds": ["snap"]})
+        self.assertTrue(self.svc._today_wanted())
+        self.svc.store.run("UPDATE games SET screenshots = '[\"x.png\"]' WHERE key = ?",
+                           (self.key("Lantern Moth (USA).gb"),))
+        self.assertFalse(self.svc._today_wanted())  # it has its own
+
     def test_one_game_you_dont_have_fetches_its_three_pictures(self):
         self.on_this_day()
         st, data = self.svc.store, self.svc.config.data
