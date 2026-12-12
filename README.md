@@ -121,8 +121,8 @@ A first sync of a large library (around 15,000 games) takes about 2 to 2.5
 hours at the default pace. That's on purpose. The best-known games come
 first: catalogues and credits for every system in the first ten to fifteen
 minutes, then articles in order of how many Wikipedias write about
-each game, ranked within its own system, with the systems taking turns so a
-big arcade or NES folder can't hold up the rest.
+each game, ranked within its own system. The systems keep pace with each
+other, so a big arcade or NES folder can't hold up the rest.
 
 [The Cutting Room Floor](https://tcrf.net) gets a link on every game page and
 is never fetched: it asks automated clients to stay away.
