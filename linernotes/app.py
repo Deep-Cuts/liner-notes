@@ -2254,6 +2254,13 @@ class Service:
         if ready and day != self._last.get("day", day):
             self._last["day"] = day
             self._new_day()
+        # The games on this day asked for pictures, and no fill took them (one was just ending).
+        if ready and self._today_due.is_set() and not self.paused and not self.jobs.busy("art") \
+                and not self.github.closed(boxart.RAW_HOST):
+            try:
+                self.fill_pictures()
+            except Paused:
+                pass  # stopped just now: resume starts the fill
         if ready and now - self._last.get("art", now) > ART_EVERY and not self.paused \
                 and not self.jobs.busy("art") \
                 and not self.github.closed(boxart.RAW_HOST):

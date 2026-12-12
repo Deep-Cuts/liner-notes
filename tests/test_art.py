@@ -1230,6 +1230,23 @@ class ArtTest(unittest.TestCase):
         self.assertIn(("Named_Titles", "Tin"), asked[far + 3:])
         self.assertEqual(asked.count(("Named_Titles", "Hollow")), 1)
 
+    def test_a_wake_up_for_this_day_the_ending_fill_missed_is_taken_at_the_next_tick(self):
+        self.on_this_day()
+        self.svc._today_due.set()  # set as a fill ended, past its last look
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time()}
+        self.svc.stop_background()
+        self.svc._tick()
+        self.assertEqual(self.svc.jobs.list(), [])  # not while stopped
+        self.svc._paused = False
+        self.svc._tick()  # within a minute, not the hour
+        jobs = self.svc.jobs.list()
+        self.assertEqual([j["name"] for j in jobs], ["pictures"])
+        self.wait(self.svc.jobs.get(jobs[0]["id"]))
+        self.assertIn(("Named_Titles", "Far"), self.asked())
+        self.assertFalse(self.svc._today_due.is_set())
+        self.svc._tick()
+        self.assertEqual(len(self.svc.jobs.list()), 1)  # taken: nothing more
+
     def test_a_new_day_asks_for_pictures_before_the_reading_ends(self):
         self.on_this_day()
         self.svc.store.set_setting("contact", "ops@example.org")
