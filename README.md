@@ -188,7 +188,8 @@ reads and from where. They show what the library holds, ask for the contact
 Wikimedia wants (left out when `LINER_NOTES_CONTACT` is set), which systems to
 read first, and which pictures to fetch (the box, the title screen, a screen
 from the game), then say how long the first reading will take at the
-configured pace and why it is slow on purpose. Every screen can be skipped or
+configured pace (and over how many days, past the 10,000 background requests
+a day) and why it is slow on purpose. Every screen can be skipped or
 gone back from, and each answer can be changed later on Settings. **Start
 reading** begins the history sync. Until then Liner Notes reads the library
 but starts no history sync and fetches no pictures in the background.
