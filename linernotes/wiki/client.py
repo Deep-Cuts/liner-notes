@@ -13,15 +13,19 @@ guest" section, the Robot policy and API:Etiquette) to:
   database replicas are behind.
 
 Every ``Polite`` in a process shares one ``Gate``: one request at a time,
-at least ``min_interval`` seconds apart (never less than 0.5 s), whatever
-the settings page changes mid-sync. When Wikimedia asks for a long pause,
-refuses the client (403), or keeps failing, the gate closes for a while
-and requests raise ``Unavailable`` instead of being sent. It refuses to run
-without a contact, so nothing reaches Wikimedia anonymously.
+background work at least ``min_interval`` seconds apart (never less than
+0.5 s), whatever the settings page changes mid-sync. A request made while a
+person waits (a page opening, a pin, a search) is interactive: it goes
+ahead of queued background requests, needs only the 0.5 s floor and sends
+no ``maxlag``. When Wikimedia asks for a long pause, refuses the client
+(403), or keeps failing, the gate closes for a while and every request,
+interactive or not, raises ``Unavailable`` instead of being sent. It
+refuses to run without a contact, so nothing reaches Wikimedia anonymously.
 """
 
 from __future__ import annotations
 
+import collections
 import email.utils
 import json
 import math
@@ -42,6 +46,7 @@ MAX_PAUSE = 600.0  # a Retry-After longer than this closes the gate instead
 MAX_BYTES = 32 * 1024 * 1024  # no article or query result comes near this
 SLOW_REQUEST = 1.0  # an Action API request slower than this ...
 SLOW_PAUSE = 5.0  # ... is followed by this long a pause (Robot policy)
+BACKOFF = 5.0  # the least anyone waits after a 429 or 503 (Wikimedia rate limits)
 MAX_CLOSED = 6 * 3600.0  # never stay quiet longer than this on one answer
 REFUSED = "Wikimedia refused"
 GIVE_UPS = 3  # requests in a row that fail after every retry close the gate
@@ -64,18 +69,104 @@ class Unavailable(RuntimeError):
 
 
 class Gate:
-    """Pacing shared by every client in a process."""
+    """Turns at Wikimedia, shared by every client in a process.
 
-    def __init__(self):
-        self.lock = threading.RLock()
+    One request is in flight at a time. A caller takes a place in line,
+    waits until it is first and its time has come, sends one request, and
+    gives the turn back saying how long the next ones must wait. Interactive
+    callers (a person is waiting) are served before background ones; within
+    each kind, first come first served. The lock is held only to look at the
+    line and claim the turn: every wait (pacing, back-off) is slept outside
+    it, so a background caller sleeping out its interval or a back-off holds
+    nothing an interactive caller needs, and finds it has lost its place
+    when it wakes.
+
+    Two holds: ``next_at`` binds everyone (the floor between requests,
+    Retry-After, the pause after a slow Action API call, the least wait
+    after a 429 or 503); ``background_at`` binds only background work (the
+    configured interval, maxlag, a full back-off). A closed gate refuses
+    everyone. Background-only pacing (a slower pace while someone is using
+    the app, a daily ceiling) belongs in ``_ready``.
+    """
+
+    def __init__(self, floor: float = MIN_INTERVAL_FLOOR):
+        self.cond = threading.Condition()
+        self.floor = floor
         self.next_at = 0.0  # monotonic clock
+        self.background_at = 0.0  # monotonic clock
         self.closed_until = 0.0  # wall clock
         self.reason = ""
         self.give_ups = 0
+        self.busy = False  # a request is in flight
+        self._now: collections.deque = collections.deque()  # interactive callers in line
+        self._later: collections.deque = collections.deque()  # background callers in line
 
     def close(self, seconds: float, reason: str, wall=time.time):
-        self.closed_until = max(self.closed_until, wall() + seconds)
-        self.reason = reason
+        with self.cond:
+            self.closed_until = max(self.closed_until, wall() + seconds)
+            self.reason = reason
+            self.cond.notify_all()  # callers in line give up at once
+
+    def check_open(self, wall=time.time):
+        if self.closed_until - wall() > 0:
+            until = time.strftime("%H:%M", time.localtime(self.closed_until))
+            raise Unavailable(f"{self.reason} Liner Notes will not ask again until {until}.")
+
+    def waiting(self) -> tuple[int, int]:
+        """How many (interactive, background) callers are in line."""
+        with self.cond:
+            return len(self._now), len(self._later)
+
+    def _first(self):
+        return self._now[0] if self._now else self._later[0] if self._later else None
+
+    def _ready(self, interactive: bool, not_before: float) -> float:
+        at = max(self.next_at, not_before)
+        return at if interactive else max(at, self.background_at)
+
+    def acquire(self, interactive: bool, clock=time.monotonic, sleep=time.sleep,
+                wall=time.time, not_before: float = 0.0) -> None:
+        """Wait for the turn to send one request; `release` gives it back.
+
+        `not_before` is this caller's own back-off before a retry."""
+        place = object()
+        line = self._now if interactive else self._later
+        with self.cond:
+            line.append(place)
+            try:
+                while True:
+                    self.check_open(wall)
+                    if self.busy or self._first() is not place:
+                        self.cond.wait()
+                        continue
+                    delay = self._ready(interactive, not_before) - clock()
+                    if delay <= 1e-6:
+                        self.busy = True
+                        return
+                    # Sleep with the lock released: an interactive caller
+                    # arriving meanwhile goes ahead of a background one.
+                    self.cond.release()
+                    try:
+                        sleep(delay)
+                    finally:
+                        self.cond.acquire()
+            finally:
+                line.remove(place)
+                self.cond.notify_all()
+
+    def hold(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0) -> None:
+        """Keep the next requests back: all of them, or only background ones."""
+        with self.cond:
+            now = clock()
+            self.next_at = max(self.next_at, now + everyone)
+            self.background_at = max(self.background_at, now + background)
+            self.cond.notify_all()
+
+    def release(self, clock=time.monotonic, everyone: float = 0.0, background: float = 0.0) -> None:
+        """Give the turn back after a request (sent or not)."""
+        with self.cond:
+            self.busy = False
+            self.hold(clock, max(self.floor, everyone), background)
 
 
 GATE = Gate()
@@ -133,21 +224,14 @@ class Polite:
         self.agent = agent
         self.min_interval = max(float(min_interval), MIN_INTERVAL_FLOOR)
 
+    def interactive(self) -> "Interactive":
+        """This client for a request a person is waiting on."""
+        return Interactive(self)
+
     # -- core -------------------------------------------------------------
 
-    def _wait_turn(self):
-        now = self._clock()
-        if now < self.gate.next_at:
-            self._sleep(self.gate.next_at - now)
-
-    def _hold(self, seconds: float):
-        self.gate.next_at = max(self.gate.next_at, self._clock() + seconds)
-
     def _check_open(self):
-        left = self.gate.closed_until - self._wall()
-        if left > 0:
-            until = time.strftime("%H:%M", time.localtime(self.gate.closed_until))
-            raise Unavailable(f"{self.gate.reason} Liner Notes will not ask again until {until}.")
+        self.gate.check_open(self._wall)
 
     def _close(self, seconds: float, reason: str):
         self.gate.close(seconds, reason, self._wall)
@@ -155,7 +239,7 @@ class Polite:
 
     def get(self, url: str, params: dict | None = None,
             accept: str = "application/json", data: bytes | None = None,
-            retry: frozenset = RETRY_STATUSES) -> tuple[bytes, dict]:
+            retry: frozenset = RETRY_STATUSES, interactive: bool = False) -> tuple[bytes, dict]:
         """Fetch `url`, returning (body, headers). Retries politely."""
         if params:
             url = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
@@ -164,12 +248,15 @@ class Polite:
         if data is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         action_api = "/w/api.php" in url
-        wait = 5.0
+        wait = BACKOFF
         last: Exception | None = None
-        with self.gate.lock:
-            self._check_open()
-            for attempt in range(self.max_tries):
-                self._wait_turn()
+        mine = 0.0  # this caller's own back-off before its next try
+        for attempt in range(self.max_tries):
+            # Each try takes its own turn, so a back-off is never slept
+            # while holding the turn other callers need.
+            self.gate.acquire(interactive, self._clock, self._sleep, self._wall, not_before=mine)
+            everyone, background = 0.0, self.min_interval
+            try:
                 req = urllib.request.Request(url, data=data, headers=headers)
                 self.requests += 1
                 started = self._clock()
@@ -177,8 +264,8 @@ class Polite:
                     with self._open(req, timeout=self.timeout) as resp:
                         body = resp.read(MAX_BYTES + 1)
                         hdrs = {k.lower(): v for k, v in resp.headers.items()}
-                    took = self._clock() - started
-                    self._hold(SLOW_PAUSE if action_api and took > SLOW_REQUEST else self.min_interval)
+                    if action_api and self._clock() - started > SLOW_REQUEST:
+                        everyone = SLOW_PAUSE
                     self.gate.give_ups = 0
                     try:
                         return _decoded(body, hdrs), hdrs
@@ -192,31 +279,45 @@ class Polite:
                                     f"{REFUSED} Liner Notes (HTTP 403). Check that the contact "
                                     "on the Settings page is right.")
                     if e.code not in retry:
-                        self._hold(self.min_interval)
                         raise WikiError(f"HTTP {e.code} for {url}") from e
-                    pause = _retry_after(e.headers.get("Retry-After") if e.headers else None,
-                                         wait, self._wall)
+                    asked = e.headers.get("Retry-After") if e.headers else None
+                    pause = _retry_after(asked, wait, self._wall)
                     if pause > MAX_PAUSE:
                         pause = min(pause, MAX_CLOSED)
                         self._close(pause, f"Wikimedia asked Liner Notes to wait {int(pause // 60)} minutes.")
+                    if asked:
+                        everyone = pause  # Wikimedia's own answer binds every caller
                 except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
                     last = e
                     pause = wait
-                self._hold(pause + random.uniform(0, 1.0))
+                pause += random.uniform(0, 1.0)
+                # Everyone waits the documented least; background work and
+                # this caller's own retry wait out the whole back-off.
+                everyone = max(everyone, min(pause, BACKOFF))
+                background = max(background, pause)
+                mine = self._clock() + pause
                 wait = min(wait * 2, 300.0)
+            finally:
+                self.gate.release(self._clock, everyone, background)
+        with self.gate.cond:
             self.gate.give_ups += 1
-            if self.gate.give_ups >= GIVE_UPS:
+            closing = self.gate.give_ups >= GIVE_UPS
+            if closing:
                 self.gate.give_ups = 0
-                self._close(CLOSED_AFTER_FAILURES,
-                            f"Wikimedia failed {GIVE_UPS} requests in a row ({last}).")
-            raise WikiError(f"gave up after {self.max_tries} tries: {url}: {last}")
+        if closing:
+            self._close(CLOSED_AFTER_FAILURES,
+                        f"Wikimedia failed {GIVE_UPS} requests in a row ({last}).")
+        raise WikiError(f"gave up after {self.max_tries} tries: {url}: {last}")
 
     def json(self, url: str, params: dict | None = None, data: dict | None = None,
-             retry: frozenset = RETRY_STATUSES) -> dict:
+             retry: frozenset = RETRY_STATUSES, interactive: bool = False) -> dict:
         body = urllib.parse.urlencode(data).encode() if data else None
         params = dict(params or {})
+        if interactive:
+            # Manual:Maxlag: a request a person is waiting for may leave it out.
+            params.pop("maxlag", None)
         for attempt in range(self.max_tries):
-            raw, _ = self.get(url, params, data=body, retry=retry)
+            raw, _ = self.get(url, params, data=body, retry=retry, interactive=interactive)
             try:
                 doc = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as e:
@@ -224,8 +325,7 @@ class Polite:
             err = doc.get("error") if isinstance(doc, dict) else None
             if err and err.get("code") == "maxlag":
                 # The servers are behind; the API asks bulk clients to wait.
-                with self.gate.lock:
-                    self._hold(min(max(5.0, float(err.get("lag", 5))), 60.0))
+                self.gate.hold(self._clock, background=min(max(5.0, float(err.get("lag", 5))), 60.0))
                 if err.get("type") == "wikibase-queryservice":
                     # Wikidata also reports the query service's lag, which
                     # exists to slow bots that edit. A read adds nothing to
@@ -236,6 +336,20 @@ class Polite:
                 raise WikiError(f"{err.get('code')}: {err.get('info')}")
             return doc
         raise WikiError("replication lag stayed high; try again later")
+
+
+class Interactive:
+    """A ``Polite`` for requests a person is waiting on: they go ahead of
+    background work and send no maxlag, through the same gate."""
+
+    def __init__(self, polite: Polite):
+        self.polite = polite
+
+    def get(self, url: str, params: dict | None = None, **kw) -> tuple[bytes, dict]:
+        return self.polite.get(url, params, interactive=True, **kw)
+
+    def json(self, url: str, params: dict | None = None, **kw) -> dict:
+        return self.polite.json(url, params, interactive=True, **kw)
 
 
 def _decoded(body: bytes, headers: dict) -> bytes:

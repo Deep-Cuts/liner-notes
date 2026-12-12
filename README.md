@@ -106,8 +106,12 @@ donations. Liner Notes follows the
   `Retry-After` or an exponential delay. A Retry-After over ten minutes, a
   403, or three requests in a row that fail after every retry stop the sync
   and keep Liner Notes quiet until the wait is over (an hour after failures,
-  six after a 403). Wikidata calls send `maxlag=5` and wait when the servers
-  are behind. A query service timeout is not retried on the spot.
+  six after a 403). Everyone waits at least five seconds after a 429 or 503;
+  the sync waits out the whole back-off. Background Wikidata calls send
+  `maxlag=5` and wait when the servers are behind; reads a person is waiting
+  for leave it out, as the
+  [maxlag manual](https://www.mediawiki.org/wiki/Manual:Maxlag_parameter)
+  allows. A query service timeout is not retried on the spot.
 - **It asks for a system at a time, in bulk.** One SPARQL query lists every
   game on a platform; credits come 50 items per call; article freshness is
   checked 50 titles per call.

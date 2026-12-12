@@ -1,6 +1,8 @@
 import io
 import json
 import re
+import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -243,6 +245,172 @@ class ClientTest(unittest.TestCase):
         c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock)
         c.json("https://en.wikipedia.org/w/api.php", {"action": "query", "maxlag": "5"})
         self.assertIn("maxlag=5", urls[1])
+
+
+def until(check, timeout=5.0):
+    """Wait for another thread to get somewhere; fail rather than hang."""
+    deadline = time.monotonic() + timeout
+    while not check():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out waiting")
+        time.sleep(0.002)
+
+
+class GateTest(unittest.TestCase):
+    """Interactive requests go first, and the gate still sends one at a time."""
+
+    def client(self, opener, **kw):
+        c = client.Polite("ops@example.org", opener=opener, gate=client.Gate(floor=0.0), **kw)
+        c.min_interval = 0.0  # real clocks here: keep the test fast
+        return c
+
+    def run_in_thread(self, fn, *a, **kw):
+        t = threading.Thread(target=fn, args=a, kwargs=kw, daemon=True)
+        t.start()
+        return t
+
+    def test_an_interactive_request_goes_before_queued_background_ones(self):
+        sent = []
+        first_out = threading.Event()
+
+        def opener(req, timeout):
+            sent.append(req.full_url.rsplit("/", 1)[-1])
+            if sent == ["first"]:
+                first_out.wait(5)  # hold the turn while the others line up
+            return Resp(b"{}")
+        c = self.client(opener)
+        gate = c.gate
+        threads = [self.run_in_thread(c.json, "https://example.org/first")]
+        until(lambda: gate.busy)
+        threads.append(self.run_in_thread(c.json, "https://example.org/sync1"))
+        until(lambda: gate.waiting() == (0, 1))
+        threads.append(self.run_in_thread(c.json, "https://example.org/sync2"))
+        until(lambda: gate.waiting() == (0, 2))
+        threads.append(self.run_in_thread(c.interactive().json, "https://example.org/page"))
+        until(lambda: gate.waiting() == (1, 2))
+        first_out.set()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(sent, ["first", "page", "sync1", "sync2"])
+
+    def test_a_sleeping_background_request_does_not_block_an_interactive_one(self):
+        sent = []
+        wake = threading.Event()
+        c = self.client(lambda req, timeout: sent.append(req.full_url.rsplit("/", 1)[-1]) or Resp(b"{}"),
+                        sleep=lambda s: wake.wait(s))
+        c.min_interval = 60.0  # the sync's next request is a minute away
+        c.json("https://example.org/sync1")
+        waiting = self.run_in_thread(c.json, "https://example.org/sync2")
+        until(lambda: c.gate.waiting() == (0, 1))  # in line, asleep
+        started = time.monotonic()
+        c.interactive().json("https://example.org/page")
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertEqual(sent, ["sync1", "page"])
+        self.assertTrue(waiting.is_alive())
+        c.gate.background_at = 0.0
+        wake.set()
+        waiting.join(5)
+        self.assertEqual(sent, ["sync1", "page", "sync2"])
+
+    def test_requests_never_overlap(self):
+        spans = []
+        lock = threading.Lock()
+        flying = [0, 0]  # now, most at once
+
+        def opener(req, timeout):
+            with lock:
+                flying[0] += 1
+                flying[1] = max(flying)
+            start = time.monotonic()
+            time.sleep(0.002)
+            end = time.monotonic()
+            with lock:
+                flying[0] -= 1
+                spans.append((start, end))
+            return Resp(b"{}")
+        c = self.client(opener)
+
+        def work(n):
+            for i in range(5):
+                if (n + i) % 2:
+                    c.interactive().json(f"https://example.org/{n}/{i}")
+                else:
+                    c.json(f"https://example.org/{n}/{i}")
+        threads = [self.run_in_thread(work, n) for n in range(8)]
+        for t in threads:
+            t.join(10)
+        self.assertEqual(len(spans), 40)
+        self.assertEqual(flying[1], 1)
+        spans.sort()
+        self.assertTrue(all(b[0] >= a[1] for a, b in zip(spans, spans[1:])))
+
+    def test_interactive_needs_only_the_floor(self):
+        fc = FakeClock()
+        sent = []
+
+        def opener(req, timeout):
+            sent.append(fc.now)
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", min_interval=2.0, opener=opener,
+                          sleep=fc.sleep, clock=fc.clock)
+        c.json("https://example.org/sync")
+        c.interactive().json("https://example.org/page")
+        c.json("https://example.org/sync")
+        self.assertEqual(sent[1] - sent[0], client.MIN_INTERVAL_FLOOR)
+        self.assertEqual(sent[2] - sent[1], 2.0)  # the sync keeps its own pace after it
+
+    def test_interactive_requests_send_no_maxlag(self):
+        fc = FakeClock()
+        urls = []
+        c = client.Polite("ops@example.org", sleep=fc.sleep, clock=fc.clock,
+                          opener=lambda req, timeout: urls.append(req.full_url) or Resp(b"{}"))
+        c.interactive().json("https://www.wikidata.org/w/api.php", {"action": "wbgetentities", "maxlag": "5"})
+        c.json("https://www.wikidata.org/w/api.php", {"action": "wbgetentities", "maxlag": "5"})
+        self.assertNotIn("maxlag", urls[0])
+        self.assertIn("maxlag=5", urls[1])
+
+    def test_retry_after_and_a_closed_gate_bind_interactive_requests_too(self):
+        fc = FakeClock()
+        sent = []
+
+        def opener(req, timeout):
+            sent.append(fc.now)
+            if len(sent) == 1:
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many", {"Retry-After": "30"}, None)
+            if len(sent) == 3:
+                raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock,
+                          wall=lambda: fc.now, max_tries=1)
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/sync")
+        c.interactive().json("https://example.org/page")
+        self.assertGreaterEqual(sent[1] - sent[0], 30)
+        with self.assertRaises(client.Unavailable):
+            c.json("https://example.org/sync")
+        with self.assertRaises(client.Unavailable):
+            c.interactive().json("https://example.org/page")
+        self.assertEqual(len(sent), 3)
+
+    def test_a_background_back_off_holds_back_only_background_work(self):
+        fc = FakeClock()
+        sent = []
+
+        def opener(req, timeout):
+            sent.append(fc.now)
+            if len(sent) <= 2:
+                raise urllib.error.HTTPError(req.full_url, 503, "Unavailable", {}, None)
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock, max_tries=2)
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/sync")  # backs off 5 s, then 10 s
+        c.interactive().json("https://example.org/page")
+        c.json("https://example.org/sync")
+        _, failed, page, sync = sent
+        # A person waits only the documented least; the sync waits out its whole back-off.
+        self.assertGreaterEqual(page - failed, client.BACKOFF)
+        self.assertLess(page - failed, 10.0)
+        self.assertGreaterEqual(sync - failed, 10.0)
 
 
 class WikipediaTest(unittest.TestCase):
