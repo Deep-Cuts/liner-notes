@@ -211,15 +211,42 @@ def today_window(now: float | None = None) -> list[datetime.date]:
 
 def on_this_day(store, now: float | None = None, per_day: int = TODAY_GAMES) -> list[dict]:
     """The games to have ready for "on this day": for today and each day of ``today_window``, the
-    `per_day` best known games first released on it (``catalog_on_day``, owned or not, across every
-    system), today's first. Each row as ``catalog_on_day``'s, with ``day``, the date it is for. A game
-    counts once. Reads the database only."""
+    `per_day` best known games first released on it (``catalog_on_day``, across every system),
+    today's first. Each row as ``catalog_on_day``'s, with ``day``, the date it is for. A game counts
+    once. Reads the database only.
+
+    A game in the library always counts. One you don't have counts only where Discover would show
+    it, so the places go to games the spotlight can use: not passed on (``not_interested``), and
+    only on the systems suggestions are switched on for (``quiet_systems``), less those where its
+    box art names say Japan-only while ``show_japan`` is off. Its ``systems`` keep only those."""
+    quiet = {s for s in (store.setting("quiet_systems", []) or []) if isinstance(s, str)}
+    japan_ok = bool(store.setting("show_japan", False))
     out, seen = [], set()
     for d in today_window(now):
-        for r in catalog_on_day(store, d.month, d.day, limit=per_day, year=d.year):
-            if r["qid"] not in seen:
-                seen.add(r["qid"])
-                out.append({**r, "day": d.isoformat()})
+        rows = [r for r in catalog_on_day(store, d.month, d.day, year=d.year) if r["qid"] not in seen]
+        if not rows:
+            continue
+        qids = [r["qid"] for r in rows]
+        q = ",".join("?" * len(qids))
+        owned = {r["qid"] for r in store.all(
+            f"""SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key
+                WHERE g.hidden = 0 AND m.qid IN ({q})""", qids)}
+        passed = {r["qid"] for r in store.all(f"SELECT qid FROM not_interested WHERE qid IN ({q})", qids)}
+        japan = set() if japan_ok else {(r["system"], r["qid"]) for r in store.all(
+            f"SELECT system, qid FROM boxart WHERE japan = 1 AND qid IN ({q})", qids)}
+        kept = 0
+        for r in rows:
+            if kept >= per_day:
+                break
+            if r["qid"] not in owned:
+                if r["qid"] in passed:
+                    continue
+                r["systems"] = [s for s in r["systems"] if s not in quiet and (s, r["qid"]) not in japan]
+                if not r["systems"]:
+                    continue
+            seen.add(r["qid"])
+            out.append({**r, "day": d.isoformat()})
+            kept += 1
     return out
 
 

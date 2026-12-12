@@ -402,6 +402,33 @@ class OnThisDayTest(unittest.TestCase):
         # A game you don't have keeps what was read, as an opened page does.
         self.assertTrue(self.store.one("SELECT 1 AS x FROM articles WHERE title = 'Tomorrow'"))
 
+    def test_the_places_go_to_games_discover_can_show(self):
+        today = local("2026-06-10")
+        for i in range(history.TODAY_GAMES + 5):
+            self.add(f"Q{1000 + i}", "1990-06-10", links=1000 - i, system="arcade")
+        self.add("Q1", "1990-06-10", links=5)
+        self.add("Q2", "1990-06-10", links=900)
+        self.add("Q3", "1990-06-10", links=800)
+        self.add("Q3", "1990-06-10", links=800, system="snes")  # Japan-only on the NES alone
+        self.add("Q4", "1990-06-10", links=700)
+        s = self.store
+        s.set_setting("quiet_systems", ["arcade"])
+        s.run("INSERT INTO not_interested(qid, at) VALUES('Q2', 0)")
+        s.many("INSERT INTO boxart(system, qid, repo, name, japan) VALUES(?, ?, 'r', 'n.png', ?)",
+               [("nes", "Q3", 1), ("snes", "Q3", 0), ("nes", "Q4", 1)])
+        self.library("Q1003")  # a game you have counts, whatever its system's switch says
+        rows = {r["qid"]: r for r in history.on_this_day(s, today)}
+        self.assertEqual(sorted(rows), ["Q1", "Q1003", "Q3"])
+        self.assertEqual(rows["Q3"]["systems"], ["snes"])  # its pictures come from where it shows
+        self.assertEqual(rows["Q1003"]["systems"], ["arcade"])
+        s.set_setting("show_japan", True)
+        self.assertIn("Q4", [r["qid"] for r in history.on_this_day(s, today)])
+        # The cap counts only games that pass: switch the arcade back on and it fills the day.
+        s.set_setting("quiet_systems", [])
+        rows = history.on_this_day(s, today)
+        self.assertEqual(len(rows), history.TODAY_GAMES)
+        self.assertNotIn("Q2", [r["qid"] for r in rows])
+
     def test_what_is_fresh_is_not_read_again(self):
         today = f"1992-{days_from_today(0):%m-%d}"
         wiki = DayWiki([("Q2", "Today", today, 50), ("Q4", "Faint", today, 10)])
