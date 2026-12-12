@@ -209,6 +209,20 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(card["art"], app._art("gb/images/Lantern Moth (USA)-boxart.png"))
         self.assertFalse(card["fill"])
 
+    def test_a_fetched_box_keeps_the_games_crest_and_stamp(self):
+        key = self.key("Lantern Moth (USA).gb")
+        self.svc.store.run("INSERT INTO ranks(system, qid, score, rank, stamp) VALUES('gb', 'Q1', 0.9, 4, 'cult')")
+        before = {c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]
+        self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.picture(key, "box"))
+        card = {c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]
+        page = self.svc.game(key)
+        for g in (before, card, page):
+            self.assertEqual((g["rank"], g["stamp"]), (4, "cult"))
+        self.assertTrue(card["fill"])
+        self.assertEqual(page["fetched"], ["box"])
+        self.assertNotEqual(card["art"], before["art"])
+
     # -- misses -------------------------------------------------------------------------------------
 
     def test_a_miss_is_remembered_for_30_days(self):
