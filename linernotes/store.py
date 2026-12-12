@@ -88,6 +88,25 @@ CREATE TABLE IF NOT EXISTS not_interested (
     qid TEXT PRIMARY KEY,
     at REAL NOT NULL
 );
+-- Each game's rank crest (1-5) and stamp on its system (ranking.py), rebuilt by rerank().
+CREATE TABLE IF NOT EXISTS ranks (
+    system TEXT NOT NULL,
+    qid TEXT NOT NULL,
+    score REAL NOT NULL,
+    rank INTEGER NOT NULL,
+    stamp TEXT,                      -- infamous, remake, port, import, cult, or NULL
+    rank_reason TEXT DEFAULT '',
+    stamp_reason TEXT DEFAULT '',
+    PRIMARY KEY (system, qid)
+);
+-- Stamps chosen by hand: '' takes a game's stamp away.
+CREATE TABLE IF NOT EXISTS stamp_overrides (
+    system TEXT NOT NULL,
+    qid TEXT NOT NULL,
+    stamp TEXT NOT NULL,
+    at REAL NOT NULL,
+    PRIMARY KEY (system, qid)
+);
 CREATE TABLE IF NOT EXISTS catalog_state (
     system TEXT PRIMARY KEY,
     fetched_at REAL NOT NULL,
