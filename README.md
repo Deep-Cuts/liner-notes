@@ -275,9 +275,11 @@ the games with credits and with a Wikipedia article, the pictures fetched
 so far with the room they take, and the day's background requests to
 Wikimedia against the daily limit. It holds the contact, request pace,
 automatic history, the systems to read first and which pictures to fetch
-(the box, the title screen, a screen from the game). **Stop for now** pauses
+(the box, the title screen, a screen from the game), with **Run setup
+again** to go through the first screens once more. **Stop for now** pauses
 the history sync and the picture fill until you resume or Liner Notes next
 starts; pages you open still read their history and show their pictures.
+Resuming never starts what setup still holds back.
 **Forget fetched pictures** deletes them, after asking, to give the room
 back.
 
