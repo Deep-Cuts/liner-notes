@@ -209,9 +209,9 @@ class CatalogDaysTest(unittest.TestCase):
             def json(self, url, params=None, data=None, retry=None):
                 return {"results": {"bindings": [
                     {"item": {"value": "http://www.wikidata.org/entity/Q1"}, "label": {"value": "Day"},
-                     "year": {"value": "1986"}, "released": {"value": "1986-02-21T00:00:00Z"}},
+                     "year": {"value": "1986"}, "dates": {"value": "1986-02-21/11"}},
                     {"item": {"value": "http://www.wikidata.org/entity/Q2"}, "label": {"value": "Year"},
-                     "year": {"value": "1987"}},
+                     "year": {"value": "1987"}, "dates": {"value": "1987-01-01/9"}},
                 ]}}
         history.refresh_catalog(self.store, Wiki(), "nes")
         rows = {r["qid"]: r["released"] for r in self.store.all("SELECT qid, released FROM catalog")}

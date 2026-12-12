@@ -18,6 +18,7 @@ label instead of an English one, so both are read.
 
 from __future__ import annotations
 
+import calendar
 import datetime
 import urllib.parse
 
@@ -69,11 +70,12 @@ IDENTIFIERS = {
 
 
 def catalog_query(platforms: list[str]) -> str:
-    # ?released is the earliest release known to the day. Wikidata stores a
-    # date known only to the year or month as 1 January or the 1st, so only
-    # precision 11 (day) counts, and deprecated statements don't. The
-    # subquery gives one row per game, so the dates don't multiply the
-    # names; it repeats the platforms so it only reads this system's games.
+    # ?dates lists the best-rank release statements, the ones wdt:P577 (and
+    # so ?year) reads, as "YYYY-MM-DD/p", p being Wikidata's precision (9
+    # year, 10 month, 11 day); release_day picks the day from them. The
+    # subquery repeats the platforms so it reads only this system's games,
+    # and gives one row per game. On arcade it took 13 s where the same
+    # statements read inline took 34 s (2026-12-12; the old query took 6 to 12 s).
     values = " ".join(f"wd:{q}" for q in platforms if q.startswith("Q") and q[1:].isdigit())
     langs = ", ".join(f'"{l}"' for l in LANGS)
     odd = " ".join(f"wd:{q}" for q in NOT_A_RELEASE)
@@ -81,7 +83,7 @@ def catalog_query(platforms: list[str]) -> str:
 SELECT ?item
   (GROUP_CONCAT(DISTINCT ?name; separator="{SEP}") AS ?names)
   (MIN(YEAR(?date)) AS ?year)
-  (MIN(?day) AS ?released)
+  (SAMPLE(?d) AS ?dates)
   (SAMPLE(?art) AS ?article)
   (SAMPLE(COALESCE(?en, ?mul)) AS ?label)
   (MAX(?links) AS ?sitelinks)
@@ -96,15 +98,14 @@ WHERE {{
   OPTIONAL {{ ?item rdfs:label ?en FILTER(LANG(?en) = "en") }}
   OPTIONAL {{ ?item rdfs:label ?mul FILTER(LANG(?mul) = "mul") }}
   OPTIONAL {{ ?item wikibase:sitelinks ?links }}
-  OPTIONAL {{ VALUES ?odd {{ {odd} }} ?item wdt:P31 ?odd }}
   OPTIONAL {{
-    SELECT ?item (MIN(?t) AS ?day) WHERE {{
+    SELECT ?item (GROUP_CONCAT(DISTINCT CONCAT(SUBSTR(STR(?t), 1, 10), "/", STR(?precision)); separator=" ") AS ?d) WHERE {{
       VALUES ?platform {{ {values} }}
       ?item wdt:P400 ?platform ; p:P577 ?st .
-      ?st psv:P577 [ wikibase:timeValue ?t ; wikibase:timePrecision 11 ] .
-      FILTER NOT EXISTS {{ ?st wikibase:rank wikibase:DeprecatedRank }}
+      ?st a wikibase:BestRank ; psv:P577 [ wikibase:timeValue ?t ; wikibase:timePrecision ?precision ] .
     }} GROUP BY ?item
   }}
+  OPTIONAL {{ VALUES ?odd {{ {odd} }} ?item wdt:P31 ?odd }}
 }}
 GROUP BY ?item
 """
@@ -119,23 +120,52 @@ def article_title(url: str | None) -> str | None:
     return urllib.parse.unquote(url[len(prefix):]).replace("_", " ")
 
 
-def release_day(value: str | None, year: int | None) -> str:
-    """``YYYY-MM-DD`` from the query's ?released, or '' when it is not the
-    game's first release.
+DAY, MONTH = 11, 10  # Wikidata's time precisions
 
-    The query only returns dates known to the day. A day in a later year
-    than the game's first release is a port or a later region (Space
-    Invaders, 1978, has 17 April 1985 as its earliest day), so it is left
-    out: "released on this day" should mean the game's first release.
+
+def release_day(dates: str | None, year: int | None) -> str:
+    """The game's first release day as ``YYYY-MM-DD``, from the query's
+    ?dates ("1990-05-22/11 1990-03-01/10 ..."), or '' when Wikidata doesn't
+    know it to the day.
+
+    - Only a date with day precision is a day: Wikidata stores a date known
+      only to the year or month as 1 January or the 1st.
+    - Some imports write a year-only date as 1 January or 31 December, and a
+      month-only date as the month's last day, with day precision (MS-DOS
+      has Loom on 1990-01-01, Rick Dangerous on 1989-12-31). 1 January is
+      taken as a year, and a month's last day as that month. A real release
+      on one of those days is lost (Doom II, 1994-09-30): better than
+      celebrating Loom on New Year's Day.
+    - The earliest day left must fall in the game's first release year
+      (`year`): a later one is a port or a later region (Space Invaders,
+      1978, has 17 April 1985).
+    - A date known only to the month, earlier than that day's month, means
+      the day is not the first release either.
     """
-    if not value or year is None:
+    if year is None:
         return ""
-    day = value[:10]
-    try:
-        parsed = datetime.date.fromisoformat(day)
-    except ValueError:
+    days: list[datetime.date] = []
+    months: list[tuple[int, int]] = []
+    for token in (dates or "").split():
+        value, _, precision = token.partition("/")
+        try:
+            date = datetime.date.fromisoformat(value)
+            precision = int(precision)
+        except ValueError:
+            continue
+        if precision == MONTH:
+            months.append((date.year, date.month))
+        elif precision >= DAY:
+            if date.day == calendar.monthrange(date.year, date.month)[1]:
+                months.append((date.year, date.month))
+            elif (date.month, date.day) != (1, 1):
+                days.append(date)
+    if not days:
         return ""
-    return day if parsed.year == year and value[10:11] in ("", "T") else ""
+    first = min(days)
+    if first.year != year or any(m < (first.year, first.month) for m in months):
+        return ""
+    return first.isoformat()
 
 
 def catalog(client, platforms: list[str]) -> list[dict]:
@@ -162,7 +192,7 @@ def catalog(client, platforms: list[str]) -> list[dict]:
             "qid": qid,
             "names": names,
             "year": year,
-            "released": release_day(b.get("released", {}).get("value"), year),
+            "released": release_day(b.get("dates", {}).get("value"), year),
             "enwiki": article_title(b.get("article", {}).get("value")),
             "links": int(links) if links.isdigit() else 0,
             "kind": NOT_A_RELEASE.get(kind, ""),

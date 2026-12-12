@@ -902,50 +902,92 @@ class WikidataTest(unittest.TestCase):
         self.assertEqual(len(spacewar["names"]), len(set(spacewar["names"])))
 
     def test_catalog_release_day_against_year_precision(self):
-        def game(qid, year=None, released=None):
+        def game(qid, year=None, dates=None):
             b = {"item": {"value": f"http://www.wikidata.org/entity/{qid}"},
                  "label": {"value": qid}}
             if year is not None:
                 b["year"] = {"value": str(year)}
-            if released is not None:
-                b["released"] = {"value": released}
+            if dates is not None:
+                b["dates"] = {"value": dates}
             return b
 
         class C:
             def json(self, url, params, retry=None):
                 self.query = params["query"]
                 return {"results": {"bindings": [
-                    game("Qday", 1980, "1980-05-22T00:00:00Z"),
-                    # Known only to the year (stored as 1 January) or the month
-                    # (the 1st): the query leaves ?released unbound.
-                    game("Qyear", 1981),
-                    game("Qmonth", 1982),
-                    # The earliest day is a port seven years on.
-                    game("Qport", 1978, "1985-04-17T00:00:00Z"),
-                    game("Qnoyear", None, "1990-01-02T00:00:00Z"),
-                    game("Qbad", 1990, "1990-02-30T00:00:00Z"),
+                    game("Qday", 1980, "1980-05-22/11 1980-01-01/9"),
+                    # Known only to the year or the month, stored as 1 January
+                    # or the 1st: not a day.
+                    game("Qyear", 1981, "1981-01-01/9"),
+                    game("Qmonth", 1982, "1982-06-01/10"),
+                    game("Qdecade", 1990, "1990-01-01/8"),
+                    game("Qnodate", None, None),
                 ]}}
         c = C()
         cat = {x["qid"]: x for x in wikidata.catalog(c, ["Q172742"])}
         self.assertEqual(cat["Qday"]["released"], "1980-05-22")
         self.assertEqual(cat["Qday"]["year"], 1980)
-        for qid in ("Qyear", "Qmonth", "Qport", "Qnoyear", "Qbad"):
+        for qid in ("Qyear", "Qmonth", "Qdecade", "Qnodate"):
             self.assertEqual(cat[qid]["released"], "", qid)
-        self.assertEqual(cat["Qyear"]["year"], 1981)
-        # Day precision is asked of the query service, from the full value.
-        self.assertIn("wikibase:timePrecision 11", c.query)
-        self.assertIn("psv:P577", c.query)
-        self.assertIn("(MIN(?day) AS ?released)", c.query)
+        self.assertEqual(cat["Qmonth"]["year"], 1982)
+        self.assertIn("?dates", c.query)
 
-    def test_release_day(self):
-        self.assertEqual(wikidata.release_day("1958-10-18T00:00:00Z", 1958), "1958-10-18")
-        self.assertEqual(wikidata.release_day("1958-10-18", 1958), "1958-10-18")
-        self.assertEqual(wikidata.release_day("1959-10-18T00:00:00Z", 1958), "")
-        self.assertEqual(wikidata.release_day("1958-10-18T00:00:00Z", None), "")
-        self.assertEqual(wikidata.release_day("", 1958), "")
-        self.assertEqual(wikidata.release_day(None, 1958), "")
-        self.assertEqual(wikidata.release_day("1958-10", 1958), "")
-        self.assertEqual(wikidata.release_day("-0500-01-02T00:00:00Z", -500), "")
+    def test_release_day_needs_day_precision(self):
+        day = wikidata.release_day
+        self.assertEqual(day("1958-10-18/11", 1958), "1958-10-18")
+        self.assertEqual(day("1958-10-18/12", 1958), "1958-10-18")  # to the hour is a day too
+        self.assertEqual(day("1958-10-18/10", 1958), "")
+        self.assertEqual(day("1958-10-01/10", 1958), "")
+        self.assertEqual(day("1958-01-01/9", 1958), "")
+        self.assertEqual(day("1958-10-18/", 1958), "")
+        self.assertEqual(day("1958-10-18", 1958), "")
+
+    def test_release_day_is_the_earliest_in_the_first_year(self):
+        day = wikidata.release_day
+        self.assertEqual(day("1958-11-02/11 1958-10-18/11 1959-03-01/11", 1958), "1958-10-18")
+        # Space Invaders: 1978, but its earliest day is a port's in 1985.
+        self.assertEqual(day("1978-06-01/10 1985-04-17/11", 1978), "")
+        # A day from the year before the first year can't be the first release either.
+        self.assertEqual(day("1957-10-18/11", 1958), "")
+        self.assertEqual(day("1958-10-18/11", None), "")
+        self.assertEqual(day("", 1958), "")
+        self.assertEqual(day(None, 1958), "")
+        self.assertEqual(day("1958-02-30/11 -0500-01-02/11 junk 1958-10-18/x", 1958), "")
+
+    def test_release_day_leaves_out_placeholder_days(self):
+        day = wikidata.release_day
+        self.assertEqual(day("1990-01-01/11", 1990), "")   # Loom
+        self.assertEqual(day("1989-12-31/11", 1989), "")   # Rick Dangerous
+        self.assertEqual(day("1996-02-29/11", 1996), "")   # Descent II
+        self.assertEqual(day("1994-09-30/11", 1994), "")   # Doom II, really out that day
+        self.assertEqual(day("1997-02-28/11", 1997), "")
+        self.assertEqual(day("1996-02-28/11", 1996), "1996-02-28")  # not the last day in a leap year
+        self.assertEqual(day("1994-10-31/11", 1994), "")
+        self.assertEqual(day("1994-10-30/11", 1994), "1994-10-30")
+        self.assertEqual(day("1994-12-31/11", 1994), "")
+        self.assertEqual(day("1994-01-31/11", 1994), "")
+        self.assertEqual(day("1994-05-31/11", 1994), "")
+        self.assertEqual(day("1994-01-02/11", 1994), "1994-01-02")
+        self.assertEqual(day("1994-03-01/11", 1994), "1994-03-01")
+        # A placeholder doesn't hide a real day later in the year.
+        self.assertEqual(day("1990-01-01/11 1990-06-14/11", 1990), "1990-06-14")
+        self.assertEqual(day("1990-12-31/11 1990-06-14/11", 1990), "1990-06-14")
+
+    def test_release_day_after_an_earlier_month_is_not_the_first(self):
+        day = wikidata.release_day
+        self.assertEqual(day("1990-03-01/10 1990-06-14/11", 1990), "")
+        self.assertEqual(day("1990-06-01/10 1990-06-14/11", 1990), "1990-06-14")
+        self.assertEqual(day("1990-09-01/10 1990-06-14/11", 1990), "1990-06-14")
+        # A month's last day stands for the month.
+        self.assertEqual(day("1990-03-31/11 1990-06-14/11", 1990), "")
+        self.assertEqual(day("1990-06-30/11 1990-06-14/11", 1990), "1990-06-14")
+        # A year-only date says nothing about the month.
+        self.assertEqual(day("1990-01-01/9 1990-06-14/11", 1990), "1990-06-14")
+
+    def test_catalog_query_reads_best_rank_statements(self):
+        q = wikidata.catalog_query(["Q172742"])
+        self.assertIn("?st a wikibase:BestRank", q)
+        self.assertNotIn("DeprecatedRank", q)
 
     def test_catalog_query_rejects_odd_ids(self):
         q = wikidata.catalog_query(["Q1", "Q2 } DELETE {", "P31"])
