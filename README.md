@@ -45,11 +45,18 @@ is on your Knulli handheld.
   Links in the article that point to another game in your library open that
   game's page instead.
 - **Discover.** Shelves of covers in the manner of Seerr: what you added
-  recently, your latest requests, what's on your handhelds, "Released on this
-  day", a tile per system, and the games with the longest notes. Each cover
-  carries its system and a corner badge (green on your server, teal on a
-  handheld). Hover one for the year, developer and opening lines, and a button
-  that sends it to your handheld.
+  recently, your latest requests, what's on your handhelds, the games
+  released on this day, a tile per system, and the games with the longest
+  notes. Each cover carries its system and a corner badge (green on your
+  server, teal on a handheld). Hover one for the year, developer and opening
+  lines, and a button that sends it to your handheld.
+- **On this day.** Under "Recently added", one game that came out on today's
+  date, yours or not: the first lines of its article, a few credits, its cover
+  and a screen. The better known a game, the likelier it comes up, and it stays
+  the same all day; **Another** picks again. Only a game whose article and
+  pictures are already here is picked, so on a day with none ready it shows
+  one from the archive, and with nothing at all it isn't there. Below it,
+  "Also released on" lists every game from that day, yours marked.
 - **Hidden gems.** Further down Discover, one cult classic at a time, yours
   or not: its cover, a screen, two lines of story and the sentence in its
   Wikipedia article that says it has a cult following. **Another** draws
@@ -197,6 +204,8 @@ time. That's on purpose. The catalogues come first, one query per system.
 Then the games that came out on this day and the next two, whether you have
 them or not: the 40 best known for each day, their credits and articles,
 then their box, title screen and snap, so Discover always has one ready.
+When setup finishes, the best known of today's games is read first (right
+after the catalogues), so the spotlight is there from the first day.
 Then the rest, best known first: credits for every system in the first ten
 to fifteen minutes, then articles in order of how many Wikipedias write about
 each game, ranked within its own system. The systems keep pace with each
