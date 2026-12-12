@@ -866,8 +866,23 @@ class Service:
             **self._rank_fields({**(self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?",
                                                   (system, qid)) or {}), "qid": qid}),
         }
-        self._add_request_state([out])
+        out["request"] = self._item_request(system, qid)
         return out
+
+    def _item_request(self, system: str, qid: str) -> dict | None:
+        """The last request for this game on this system that wasn't cancelled: its state, progress
+        and what SABnzbd last said."""
+        r = self.store.one("SELECT state, progress, detail FROM requests WHERE system=? AND qid=? "
+                           "AND state != 'cancelled' ORDER BY id DESC LIMIT 1", (system, qid))
+        return {"state": r["state"], "progress": r["progress"] or 0, "detail": r["detail"] or ""} if r else None
+
+    def item_request(self, system: str, qid: str) -> dict:
+        """How the request on an item page is going, for the page to watch while it downloads. Asks
+        SABnzbd in the background, as the Requests page does."""
+        if not re.fullmatch(r"Q\d+", qid or ""):
+            raise KeyError(qid)
+        self._poll_soon()
+        return {"request": self._item_request(system, qid)}
 
     def _item_pictures(self, system: str, qid: str) -> dict:
         """An item page's art tag and the fetched pictures to ask /media/item for: a title screen and a
@@ -1444,10 +1459,7 @@ class Service:
                        "WHERE id=?", (state, detail[:500], time.time(), *more.values(), rid))
 
     def requests(self) -> list[dict]:
-        # The page asks often while something is on its way; SABnzbd is asked
-        # in the background, so a slow or absent SABnzbd never holds the page.
-        if self.requests_on() and time.time() - self._polled > 4 and not self._poll_lock.locked():
-            threading.Thread(target=self._poll_quietly, daemon=True, name="requests-poll").start()
+        self._poll_soon()
         rows = self.store.all(
             """SELECT r.*, d.name AS device, g.name AS game, g.cover AS game_cover, b.name AS box FROM requests r
                LEFT JOIN devices d ON d.id=r.device_id LEFT JOIN games g ON g.key=r.game_key
@@ -1460,6 +1472,12 @@ class Service:
             r["art"] = _art(own, era=0 if own else self._era)
             r["box"] = self._box_tag(r["box"])
         return rows
+
+    def _poll_soon(self) -> None:
+        """The page asks often while something is on its way; SABnzbd is asked
+        in the background, so a slow or absent SABnzbd never holds the page."""
+        if self.requests_on() and time.time() - self._polled > 4 and not self._poll_lock.locked():
+            threading.Thread(target=self._poll_quietly, daemon=True, name="requests-poll").start()
 
     def _poll_quietly(self) -> None:
         try:

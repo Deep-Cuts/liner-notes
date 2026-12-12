@@ -266,6 +266,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.transfers())
         if path == "/api/requests":
             return self._json(s.requests())
+        if path == "/api/requests/item":
+            return self._json(s.item_request(q.get("system", ""), q.get("qid", "")))
         if path == "/api/requests/systems":
             return self._json(s.requestable_systems())
         if path == "/api/missing":

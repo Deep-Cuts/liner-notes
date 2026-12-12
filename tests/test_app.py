@@ -379,14 +379,30 @@ class AppTest(unittest.TestCase):
         self.assertEqual(g["facts"][0]["label"], "Designed by")
         self.assertEqual([l["label"] for l in g["links"]][:2], ["Wikipedia", "Wikidata"])
         self.assertTrue(g["history"]["article_fetched"])
-        # A request for it shows on its page as on its cover.
-        st.run("INSERT INTO requests(system, title, qid, state, progress, created_at, updated_at) "
-               "VALUES('gb', 'Comet Garden', 'Q100', 'downloading', 40, 0, 0)")
-        self.assertEqual(self.svc.item("gb", "Q100")["request"], {"state": "downloading", "progress": 40})
         # Not on this system's list, not a Wikidata id, not a system: no page.
         self.assertIsNone(self.svc.item("gb", "Q300"))
         self.assertIsNone(self.svc.item("gb", "Q1; DROP"))
         self.assertIsNone(self.svc.item("nope", "Q100"))
+
+    def test_a_game_you_dont_have_shows_its_own_systems_request(self):
+        self.catalogue()
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('nes', 'Q100', 'Comet Garden', '[]')")
+        ask = "INSERT INTO requests(system, title, qid, state, progress, detail, created_at, updated_at) " \
+              "VALUES(?, 'Comet Garden', 'Q100', ?, ?, ?, 0, 0)"
+        st.run(ask, ("nes", "downloading", 40, "Downloading"))
+        st.run(ask, ("gb", "choose", 100, "2 games came in that download: pick one."))
+        st.run(ask, ("gb", "cancelled", 0, "Cancelled"))  # the last one, but cancelled: it doesn't count
+        self.assertEqual(self.svc.item("nes", "Q100")["request"],
+                         {"state": "downloading", "progress": 40, "detail": "Downloading"})
+        self.assertEqual(self.svc.item("gb", "Q100")["request"]["state"], "choose")
+        self.assertEqual(self.svc.item_request("gb", "Q100")["request"]["state"], "choose")
+        self.assertIsNone(self.svc.item_request("snes", "Q100")["request"])
+        # Past the hundred the Requests page lists, it is still found.
+        st.many(ask, [("snes", "done", 100, "") for _ in range(120)])
+        self.assertEqual(self.svc.item_request("nes", "Q100")["request"]["progress"], 40)
+        with self.assertRaises(KeyError):
+            self.svc.item_request("gb", "100")
 
     def test_a_game_you_have_sends_its_page_to_the_games(self):
         self.catalogue()
@@ -1038,6 +1054,39 @@ console.log(JSON.stringify(seen));
         self.assertIn('h("a", { href: itemHref(g.system, g.qid) }', want)
         self.assertIn("findRelease(", want)
 
+    def test_a_requests_watch_ends_with_its_page_and_waits_for_the_reader(self):
+        out = self.node("""
+const timers = [];
+globalThis.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+globalThis.clearTimeout = () => {};
+let requestsTimer = null, requestsOn = true, editingNow = false, refreshed = 0;
+const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
+const svg = (x) => x, $ = () => ({ hidden: true }), editing = () => editingNow;
+const refreshInPlace = async () => { refreshed++; }, notInterested = () => "ni", findRelease = () => {};
+const h = (tag, attrs, ...kids) => ({ tag, attrs, kids, isConnected: true, replaceChildren(...k) { this.kids = k; } });
+const answers = [], asked = [];
+const unasked = async (fn) => fn();
+const api = async (path) => { asked.push(path); return { request: answers.shift() }; };
+""" + self.piece("function watchRequests(") + self.piece("function requestState(") + self.piece("function itemActions(") + """
+const tick = async () => { timers.shift()(); await new Promise((r) => setImmediate(r)); };
+const label = (box) => box.kids[0].kids[1];
+const log = [];
+const note = (box) => log.push([label(box), timers.length, asked.length, refreshed]);
+(async () => {
+  const box = itemActions({ system: "gb", qid: "Q1", name: "X", request: { state: "downloading", progress: 10 } });
+  note(box);
+  answers.push({ state: "downloading", progress: 50 }); await tick(); note(box);
+  editingNow = true; answers.push({ state: "done" }); await tick(); note(box);   // busy reader: wait
+  editingNow = false; answers.push({ state: "done" }); await tick(); note(box);  // then give way
+  const gone = itemActions({ system: "gb", qid: "Q1", name: "X", request: { state: "importing" } });
+  gone.isConnected = false; await tick(); note(gone);                            // the page left
+  console.log(JSON.stringify({ log, asked: asked[0] }));
+})();
+""")
+        self.assertEqual(out["asked"], "/api/requests/item?system=gb&qid=Q1")
+        self.assertEqual(out["log"], [["Downloading · 10%", 1, 0, 0], ["Downloading · 50%", 1, 1, 0],
+                                      ["Downloading · 50%", 1, 2, 0], ["Downloading · 50%", 0, 3, 1],
+                                      ["Filing into the library", 0, 3, 1]])
 
 
 class ServerTest(unittest.TestCase):
@@ -1208,6 +1257,13 @@ class ServerTest(unittest.TestCase):
         self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["open:qid:Q301"])
         fake.go.set()
         wait_for(self.svc, "open:qid:Q301")
+        # How its request is going, looked up by system and item.
+        st.run("INSERT INTO requests(system, title, qid, state, progress, created_at, updated_at) "
+               "VALUES('gb', 'Lantern Moth', 'Q301', 'downloading', 30, 0, 0)")
+        status, body, _h = self.get("/api/requests/item?system=gb&qid=Q301")
+        self.assertEqual((status, json.loads(body)["request"]["progress"]), (200, 30))
+        self.assertIsNone(json.loads(self.get("/api/requests/item?system=nes&qid=Q301")[1])["request"])
+        self.assertEqual(self.get("/api/requests/item?system=gb&qid=x")[0], 404)
 
     def test_media(self):
         key = urllib.parse.quote("lib/gb/Comet Garden (World).gb")

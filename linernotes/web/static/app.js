@@ -1411,15 +1411,18 @@ function itemActions(g) {
     }
     box.replaceChildren(h(rs.cls === "need" ? "a" : "span", { class: `spill ${rs.cls}`, href: rs.cls === "need" ? "#/requests" : null, title: r.detail || null },
       svg(rs.icon || ICON.down), rs.label));
-    if (r.state === "downloading" || r.state === "importing") {
-      watchRequests(async () => {
-        const rows = await api("/api/requests");
-        const now = rows.find((x) => x.qid === g.qid && x.state !== "cancelled") || null;
-        if (now && now.state === "done") return refreshInPlace();
-        paint(now);
-      }, () => box.isConnected);
-    }
+    if (r.state === "downloading" || r.state === "importing") watch();
   };
+  // Asked every few seconds while the page shows it, and no longer once the page has gone.
+  const watch = () => watchRequests(async () => {
+    const now = (await api(`/api/requests/item?system=${encodeURIComponent(g.system)}&qid=${encodeURIComponent(g.qid)}`)).request;
+    if (now && now.state === "done") {
+      // Filed: the page gives way to the game's own, unless the reader is busy in it; then wait.
+      if (editing()) return watch();
+      return refreshInPlace();
+    }
+    paint(now);
+  }, () => box.isConnected);
   paint(g.request);
   return box;
 }
