@@ -57,13 +57,19 @@ FAILURE = ("gems", "search")  # its wiki_failures row
 WHY_MIN, WHY_MAX = 25, 360  # a "why" sentence shorter or longer than this is no pull quote
 DAY = 86400
 
-# Words before the phrase that make it a hope, a doubt or a denial, not a fact (case matters for "may":
-# "In May 1996 ..."), and words anywhere that make it another game's following.
+# Words in the clause before the phrase that make it a hope, a doubt or a denial, not a fact (case
+# matters for "may": "In May 1996 ..."), and words anywhere that make it another game's following.
+# The clause starts after the last comma, semicolon, "but", "although" or "though": "It did not sell
+# well, but it has since gained a cult following" counts.
 _HEDGED = re.compile(r"\b(?:[Nn]ot|[Nn]ever|could|may|might|destined to|hoping|hopes|hoped)\b|n't\b")
+_WHOLE = re.compile(r"[.!?][\"'”’)]?$")
+_CLAUSE = re.compile(r"[,;]|\b(?:[Bb]ut|[Aa]lthough|[Tt]hough)\b")
 _ANOTHER = re.compile(r"\b(?:sequel to|follow-up to|predecessors?|prequel to)\b", re.I)
 _TITLE_NEXT = re.compile(r"\s+[\"'“‘]?[A-Z0-9]")  # "the cult hit Kowloon's Gate"
 _SENTENCE_END = re.compile(r"(?:(?<=[.!?])|(?<=[.!?][\"'”’)]))\s+(?=[\"'“‘(]?[A-Z0-9])")
 _BLOCK = re.compile(r"</?(?:p|li|ul|ol|br|dd|dt|dl|blockquote|h\d)\b[^>]*>", re.I)
+# A full stop that ends an abbreviation or an initial ("Treasure Inc.", "Vol. 2", "the U.S."), not a sentence.
+_ABBREVIATION = re.compile(r"(?:\b(?:Inc|Co|Corp|Ltd|Vol|No|Jr|Sr|vs|St|Dr|Mr|Mrs|Ms)|\b[A-Z])\.[\"'”’)]?$")
 
 
 # -- the search -------------------------------------------------------------------------------
@@ -150,14 +156,27 @@ def clean_snippet(snippet: str) -> str:
 
 
 def _plain(html_text: str) -> str:
-    """Stored article HTML as plain text: blocks become spaces, inline tags go."""
-    s = _BLOCK.sub(" ", html_text or "")
+    """Stored article HTML as plain text: each block (a paragraph, a list item) on a line of its
+    own, so no sentence runs from one into the next; inline tags go."""
+    s = _BLOCK.sub("\n", html_text or "")
     s = re.sub(r"<[^>]+>", "", s)
-    return " ".join(html.unescape(s).split())
+    lines = (" ".join(line.split()) for line in html.unescape(s).split("\n"))
+    return "\n".join(line for line in lines if line)
 
 
 def sentences(text: str) -> list[str]:
-    return [p.strip() for p in _SENTENCE_END.split(text or "") if p.strip()]
+    """`text` cut into sentences: at each line's end, and after a full stop, question or exclamation
+    mark followed by a capital, unless the full stop ends an abbreviation or an initial."""
+    out: list[str] = []
+    for line in (text or "").split("\n"):
+        pieces: list[str] = []
+        for p in _SENTENCE_END.split(line):
+            if pieces and _ABBREVIATION.search(pieces[-1]):
+                pieces[-1] += " " + p
+            else:
+                pieces.append(p)
+        out += [p.strip() for p in pieces if p.strip()]
+    return out
 
 
 def counts(sentence: str) -> bool:
@@ -166,14 +185,16 @@ def counts(sentence: str) -> bool:
     if not WHY_MIN <= len(sentence) <= WHY_MAX or _ANOTHER.search(sentence):
         return False
     for m in ranking.CULT_RE.finditer(sentence):
-        if _HEDGED.search(sentence[:m.start()]) or _TITLE_NEXT.match(sentence, m.end()):
+        clause = _CLAUSE.split(sentence[:m.start()])[-1]
+        if _HEDGED.search(clause) or _TITLE_NEXT.match(sentence, m.end()):
             continue
         return True
     return False
 
 
 def article_sentence(lead: str, sections: list[dict] | str | None) -> str:
-    """The first sentence of the article, lead before sections, that ``counts``; '' when none."""
+    """The first whole sentence of the article, lead before sections, that ``counts``; '' when none.
+    A list item without a full stop is a fragment, not a sentence."""
     if isinstance(sections, str):
         try:
             sections = json.loads(sections or "[]")
@@ -181,17 +202,18 @@ def article_sentence(lead: str, sections: list[dict] | str | None) -> str:
             sections = []
     for part in [lead] + [s.get("html", "") for s in sections or [] if isinstance(s, dict)]:
         for s in sentences(_plain(part)):
-            if counts(s):
+            if _WHOLE.search(s) and counts(s):
                 return s
     return ""
 
 
 def snippet_sentence(snippet: str) -> str:
     """A whole sentence from the snippet that ``counts``, or ''. A snippet is cut on both sides, so
-    its first piece never counts as whole, and its last only when it ends a sentence."""
+    its first piece never counts as whole, and its last only when it ends a sentence (not merely
+    an abbreviation: "... and Nintendo Co." may go on)."""
     parts = sentences(clean_snippet(snippet))
     whole = parts[1:]
-    if whole and not re.search(r"[.!?][\"'”’)]?$", whole[-1]):
+    if whole and (not _WHOLE.search(whole[-1]) or _ABBREVIATION.search(whole[-1])):
         whole = whole[:-1]
     return next((s for s in whole if counts(s)), "")
 

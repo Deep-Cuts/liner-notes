@@ -252,6 +252,43 @@ class WhyTest(unittest.TestCase):
             self.assertEqual(gems.article_sentence(f"<p>{s}</p>", []), "", s)
         self.assertTrue(gems.counts("In May 1996 the game gained a cult following among players."))
 
+    def test_only_the_clause_before_the_phrase_can_hedge_it(self):
+        for s in ("It did not sell well, but it has since gained a cult following.",
+                  "The game never sold well; it has since become a cult classic.",
+                  "Although it is not well known, it has a cult following.",
+                  "The game didn't sell well but went on to gain cult status."):
+            self.assertTrue(gems.counts(s), s)
+        for s in ("The game is not a cult classic, despite its fans.",
+                  "Years later, it could become a cult classic among collectors."):
+            self.assertFalse(gems.counts(s), s)
+
+    def test_abbreviations_and_initials_end_no_sentence(self):
+        self.assertEqual(gems.sentences("It was released by Sega Corp. in 1993. Vol. 2 came out later."),
+                         ["It was released by Sega Corp. in 1993.", "Vol. 2 came out later."])
+        self.assertEqual(gems.sentences("Treasure Inc. made it. It has a cult following among U.S. players."),
+                         ["Treasure Inc. made it.", "It has a cult following among U.S. players."])
+        self.assertTrue(gems.counts("Developed by Treasure Inc. and released in the U.S. in 1994, "
+                                    "the game has a cult following."))
+
+    def test_list_items_are_sentences_of_their_own_and_fragments_no_quote(self):
+        lead = ("<p>Wild Guns is a game.</p><ul><li>Rereleased in 2016</li>"
+                "<li>It is a cult classic among shooter fans</li></ul><p>It sold poorly.</p>")
+        self.assertEqual(gems.article_sentence(lead, []), "")
+        lead = "<ul><li>Rereleased in 2016</li><li>It is a cult classic among shooter fans.</li></ul>"
+        self.assertEqual(gems.article_sentence(lead, []), "It is a cult classic among shooter fans.")
+
+    def test_a_snippet_ending_in_an_abbreviation_or_a_long_fragment_gives_nothing(self):
+        self.assertEqual(gems.snippet_sentence("foo. It became a cult classic, and Nintendo Co."), "")
+        self.assertEqual(gems.snippet_sentence(
+            "in Japan. It has a <span class=\"searchmatch\">cult classic</span> status among fans of Hudson "
+            "Soft Co. Ltd. It"), "")
+        self.assertEqual(gems.snippet_sentence(
+            "sold poorly. It has gained a <span class=\"searchmatch\">cult following</span> among collectors "
+            "of Super Famicom games who prize its music and its"), "")
+        self.assertEqual(gems.snippet_sentence(
+            "made by Sega. It has a <span class=\"searchmatch\">cult following</span> in the U.S. and Europe. Later"),
+            "It has a cult following in the U.S. and Europe.")
+
     def test_the_snippet_counts_only_when_it_holds_a_whole_sentence(self):
         hits = {h["title"]: h["snippet"] for h in SEARCH["query"]["search"]}
         self.assertEqual(gems.snippet_sentence(hits["The Lost Golem"]),
