@@ -219,6 +219,25 @@ class AppTest(unittest.TestCase):
         self.assertEqual(fake.asked_now, 1)
         self.assertEqual(len(self.svc.jobs.list()), 1)
 
+    def test_pages_loaded_at_once_share_one_read(self):
+        key, fake = self.reading_now()
+        fake.go.clear()
+        start = threading.Barrier(8)
+        seen = []
+
+        def load():
+            start.wait(5)
+            seen.append(self.svc.game(key)["fetching"])
+        threads = [threading.Thread(target=load) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(seen, [True] * 8)
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], [f"open:{key}"])
+        fake.go.set()
+        wait_for(self.svc, f"open:{key}")
+
     def test_a_read_that_found_nothing_is_not_asked_again_at_once(self):
         key, fake = self.reading_now()
         fake.json = lambda *a, **k: (_ for _ in ()).throw(history.WikiError("HTTP 500"))

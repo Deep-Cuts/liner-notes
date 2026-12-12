@@ -558,17 +558,19 @@ class Service:
                 return False  # Wikimedia asked for quiet; the page says history comes later
         except (wclient.ContactMissing, ValueError):
             return False
+        # Under the lock, so of two loads at once one queues the read and the
+        # other sees it queued.
         with self._lock:
             # A read that came back with nothing (Wikidata down, no such item)
             # must not turn every refresh of the page into another request.
             if now - self._opened.get(key, 0) < OPEN_AGAIN:
-                return False
+                return self.jobs.pending(key, NOW_LANE) is not None
             if len(self._opened) > 1000:
                 self._opened = {k: t for k, t in self._opened.items() if now - t < OPEN_AGAIN}
             self._opened[key] = now
-        self.jobs.submit(NOW_LANE, f"open:{key}", "Reading this game's history",
-                         lambda job: history.refresh_game(self.store, self.client().interactive(), key),
-                         key=key)
+            self.jobs.submit(NOW_LANE, f"open:{key}", "Reading this game's history",
+                             lambda job: history.refresh_game(self.store, self.client().interactive(), key),
+                             key=key)
         return True
 
     def _history_state(self, m: dict | None, item: dict | None, article: dict | None) -> dict:
