@@ -170,14 +170,25 @@ pre.key { white-space: pre-wrap; word-break: break-all; background: var(--bg2); 
 .card > a { display: flex; flex-direction: column; gap: 8px; text-decoration: none; min-width: 0; }
 /* Covers stand on the shelf like sleeves: no tile around them, each at its own shape, all on one baseline. */
 .card .art { position: relative; aspect-ratio: 3/4; margin-bottom: 10px; display: flex; align-items: flex-end; justify-content: center; }
-.card .art img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: var(--sleeve);
+.card .art img { position: relative; display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: var(--sleeve);
                  box-shadow: 0 10px 22px -10px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.05);
-                 transition: box-shadow .18s ease; }
+                 transition: box-shadow .18s ease, opacity .3s ease; }
 .card:hover .art img, .card:focus-within .art img {
                  box-shadow: 0 16px 30px -12px rgba(0,0,0,.85), 0 0 0 1px rgba(255,255,255,.14); }
-.card .noart { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-               padding: 14px; text-align: center; font: 600 15px/1.25 var(--serif); color: var(--dim);
-               background: var(--panel); border: 1px solid var(--line); border-radius: var(--sleeve); }
+/* A game without a picture is a plain record sleeve in its system's colour (--h), its title in the serif.
+   A picture that arrives fades in over it while the sleeve fades out. */
+.sleeve { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+          padding: 14px 14px 30px; text-align: center; border-radius: var(--sleeve); overflow: hidden;
+          background: linear-gradient(160deg, hsl(var(--h, 30) 30% 21%), hsl(var(--h, 30) 36% 10%));
+          box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); transition: opacity .3s ease; }
+.sleeve b { font: 600 15px/1.25 var(--serif); color: #e8e0d0; overflow-wrap: anywhere;
+            display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.sleeve small { position: absolute; left: 10px; right: 10px; bottom: 11px; font: 600 10px/1 var(--sans);
+                letter-spacing: .09em; text-transform: uppercase; color: rgba(255,255,255,.5);
+                white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sleeve.gone { opacity: 0; }
+img.fade { opacity: 0; transition: opacity .3s ease; }
+img.fade.in { opacity: 1; }
 .wide-art .card .art { aspect-ratio: 4/3; }
 /* The layer over the cover has the art box's shape; its .box takes the picture's own shape (--r, its
    width over height, set when it loads), standing on the same baseline, so the corner badges sit on the
@@ -286,8 +297,10 @@ a.local:hover { text-decoration: underline; }
 .spread { display: grid; grid-template-columns: minmax(0, 29fr) minmax(0, 71fr); gap: 18px; align-items: start; }
 .spread.solo { grid-template-columns: minmax(0, 800px); }
 .spread.box-only { grid-template-columns: minmax(0, 330px); }
-.game-box { aspect-ratio: 3/4; display: flex; align-items: flex-start; justify-content: center; }
-.game-box img { max-width: 100%; max-height: 100%; border-radius: 3px; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
+.game-box { position: relative; aspect-ratio: 3/4; display: flex; align-items: flex-start; justify-content: center; }
+.game-box .sleeve b { font-size: 26px; }
+.game-box .sleeve small { font-size: 12px; bottom: 16px; }
+.game-box img { position: relative; max-width: 100%; max-height: 100%; border-radius: 3px; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
 .gallery { min-width: 0; }
 .stage { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 16/9; padding: 0;
          border: 0; border-radius: 3px; background: rgba(0,0,0,.35); cursor: zoom-in; overflow: hidden; }
@@ -535,7 +548,8 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .card .hov .acts .btn.primary { flex: 1; min-width: 0; }
 .card .hov .acts .btn.icon { flex: none; width: 32px; padding: 6px 0; color: #d6cfc1; border-color: rgba(255,255,255,.22); }
 .card .hov .acts .btn.icon:hover { color: #fff; border-color: rgba(255,255,255,.5); }
-.card.want .noart { background: repeating-linear-gradient(135deg, #1d1914 0 10px, #19160f 10px 20px); }
+.card.want .sleeve { background: repeating-linear-gradient(135deg, rgba(0,0,0,.16) 0 10px, transparent 10px 20px),
+                                  linear-gradient(160deg, hsl(var(--h, 30) 22% 18%), hsl(var(--h, 30) 26% 9%)); }
 .chip svg { width: 14px; height: 14px; }
 .dropdown { max-height: min(70vh, 480px); overflow-y: auto; }
 .dropdown input.text { width: calc(100% - 12px); margin: 6px; }

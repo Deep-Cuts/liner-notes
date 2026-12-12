@@ -59,7 +59,8 @@ async function api(path, body) {
   return data;
 }
 
-// The art tag changes when the scraper changes a game's pictures, so cached images never go stale.
+// The art tag changes when the scraper changes a game's pictures, or a fetched one arrives, so cached
+// images never go stale. i is "cover", a screenshot's number, or a fetched "box", "title" or "snap".
 const media = (g, i = "cover") => `/media?key=${encodeURIComponent(g.key)}&i=${i}${g.art ? `&v=${g.art}` : ""}`;
 
 const gameHref = (key) => `#/game/${encodeURIComponent(key)}`;
@@ -120,7 +121,8 @@ const rankLine = (g) => (g.rank ? h("span", { class: "hrank" }, [g.rank_label, g
 // what can be done with it here.
 function card(g) {
   const el = h("div", { class: "card" });
-  const art = cover(el, g.cover ? media(g) : "", g.name);
+  // Without a cover of its own, "cover" is the box fetched from libretro-thumbnails, if it has one.
+  const art = cover(el, g.cover || g.fill ? media(g) : "", g);
   const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
   el.append(h("a", { href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
@@ -140,24 +142,37 @@ function card(g) {
   return el;
 }
 
+// A game without a picture is a plain record sleeve: its system's colour, the title in the serif, the
+// year and system at the foot. Never a hole or a broken-image icon, and no spinners.
+function sleeve(g) {
+  return h("div", { class: "sleeve", style: `--h:${hueOf(g.system || "")}`, "aria-hidden": "true" },
+    h("b", {}, g.name), h("small", {}, [g.year, g.short || g.system_name].filter(Boolean).join(" · ")));
+}
+
+// A picture laid over its sleeve: it fades in once it loads and the sleeve fades out; if it never
+// comes, it is removed and the sleeve is what stays.
+function overSleeve(src, sl, { lazy = true, onload = null, onerror = null } = {}) {
+  const img = h("img", { src, alt: "", class: "fade", loading: lazy ? "lazy" : null, decoding: "async" });
+  img.addEventListener("load", () => { img.classList.add("in"); sl.classList.add("gone"); if (onload) onload(img); });
+  img.addEventListener("error", () => { img.remove(); sl.classList.remove("gone"); if (onerror) onerror(); });
+  return img;
+}
+
 // The picture on a card, which tells the card its shape once it loads so the badges sit on its corners.
-function cover(el, src, name) {
-  const art = h("div", { class: "art" });
-  if (src) {
-    const img = h("img", { src, alt: "", loading: "lazy", decoding: "async" });
-    img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, name)); el.style.removeProperty("--r"); });
+function cover(el, src, g) {
+  const sl = sleeve(g);
+  const art = h("div", { class: "art" }, sl);
+  if (src) art.append(overSleeve(src, sl, {
+    onerror: () => el.style.removeProperty("--r"),
     // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
     // so the screens don't stand under an empty band.
-    img.addEventListener("load", () => {
+    onload: (img) => {
       if (img.naturalHeight) el.style.setProperty("--r", (img.naturalWidth / img.naturalHeight).toFixed(4));
       art.classList.toggle("wide", img.naturalWidth > img.naturalHeight);
       const grid = art.closest(".grid, .shelf-row");
       if (grid) grid.classList.toggle("wide-art", $$(".art.wide", grid).length * 2 > $$(".art", grid).length);
-    });
-    art.append(img);
-  } else {
-    art.append(h("div", { class: "noart" }, name));
-  }
+    },
+  }));
   return art;
 }
 
@@ -166,7 +181,7 @@ function cover(el, src, name) {
 // Not interested, as Seerr offers Request and its blocklist.
 function wantCard(g) {
   const el = h("div", { class: "card want" });
-  const art = cover(el, g.box ? boxSrc(g) : "", g.name);
+  const art = cover(el, g.box ? boxSrc(g) : "", g);
   const r = g.request;
   let st = null;
   if (r && r.state !== "failed") {
@@ -621,7 +636,11 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   if (g.fetching) pollJobs(true);
   const cover = g.cover ? await loadImage(media(g), 4000) : null;
   document.title = `${g.name} · Liner Notes`;
-  const shown = !!g.cover;
+  // Pictures fetched from libretro-thumbnails fill only what the library lacks; they arrive while the page
+  // is open, each over its sleeve, and are never waited for.
+  const fill = g.fill || [];
+  const fetchedBox = !g.cover && fill.includes("box");
+  const shown = !!g.cover || fetchedBox;
   // A landscape "cover" (a Spectrum loading screen, a scan of a wide box) is a screen, not a poster.
   const wide = !!(cover && cover.naturalWidth > cover.naturalHeight);
   const frames = [];
@@ -629,12 +648,16 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   // Shot 0 is usually the title screen, so with two or more the stage opens on the second.
   const lead = g.shots >= 2 ? 1 : 0;
   for (let i = 0; i < g.shots; i++) frames.push({ src: media(g, i), label: `Screenshot ${i + 1}` });
+  if (!g.shots) for (const [kind, label] of [["title", "Title screen"], ["snap", "In the game"]]) {
+    if (fill.includes(kind)) frames.push({ src: media(g, kind), label, fetched: true });
+  }
   // A lone shot is often a menu (Joe Blade IV asks for a joystick); a loading screen says more.
-  const start = g.shots >= 2 ? lead + (wide ? 1 : 0) : 0;
+  // Fetched ones open on the snap.
+  const start = g.shots >= 2 ? lead + (wide ? 1 : 0) : frames.length && frames[0].fetched ? frames.length - 1 : 0;
 
   const top = h("section", { class: "game-top" });
-  const hue = cover ? tint(cover) : null;
-  if (hue) top.style.setProperty("--tint", hue);
+  const setTint = (img) => { const hue = img ? tint(img) : null; if (hue) top.style.setProperty("--tint", hue); };
+  setTint(cover);
 
   const devs = [g.developer, g.publisher && g.publisher !== g.developer ? g.publisher : null].filter(Boolean).join(" / ");
   const meta = h("div", { class: "game-meta" }, h("div", {},
@@ -648,11 +671,12 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     ? h("div", { class: "wd" }, `Known to Wikidata as ${g.match.label}.`) : null;
   const onChips = deviceChips(g);
   const mini = shown && !wide ? h("img", { class: "mini", src: media(g), alt: "" }) : null;
-  top.append(h("div", { class: "game-band" },
-    h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-      h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), standing(g)),
-      h("div", { class: "actions" }, sendMenu(g), ...onChips)),
-    spread(g, shown && !wide, frames, start),
+  const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
+    h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), standing(g)),
+    h("div", { class: "actions" }, sendMenu(g), ...onChips));
+  if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
+  top.append(h("div", { class: "game-band" }, titleBand,
+    spread(g, g.cover && !wide ? "library" : fetchedBox ? "fetched" : null, frames, start, setTint),
     frames.length ? carousel(g, [frames[start], ...frames.filter((f, i) => i !== start)]) : null));
 
   const people = g.facts.filter((f) => f.group === "people");
@@ -772,38 +796,77 @@ function fitPixels(img, bw, bh) {
   img.style.height = k >= 2 ? `${nh * k}px` : "";
 }
 
-function spread(g, poster, frames, start) {
+// poster: "library" for the library's cover, "fetched" for a box from libretro-thumbnails, which comes
+// over its sleeve and tints the header (onBox) when it lands. Fetched frames that libretro turns out not
+// to have leave quietly; with none left the gallery goes too.
+function spread(g, poster, frames, start, onBox) {
   if (!poster && !frames.length) return null;
-  const box = poster ? h("div", { class: "game-box" }, h("img", { src: media(g), alt: `${g.name} box art` })) : null;
+  let box = null;
+  if (poster === "fetched") {
+    const sl = sleeve(g);
+    box = h("div", { class: "game-box fetched" }, sl);
+    box.append(overSleeve(media(g), sl, { lazy: false, onload: (img) => { img.alt = `${g.name} box art`; onBox(img); } }));
+  } else if (poster) {
+    box = h("div", { class: "game-box" }, h("img", { src: media(g), alt: `${g.name} box art` }));
+  }
   if (!frames.length) return h("div", { class: "spread box-only" }, box);
   let at = start;
-  const img = h("img", { alt: "" });
+  const img = h("img", { alt: "", class: "fade" });
   const stage = h("button", { class: "stage", "aria-label": "Show larger", onclick: () => lightbox(g.name, frames, at) }, img);
   const fit = () => fitPixels(img, stage.clientWidth, stage.clientHeight);
-  img.addEventListener("load", fit);
+  img.addEventListener("load", () => { img.classList.add("in"); fit(); });
+  img.addEventListener("error", () => { if (frames[at] && frames[at].fetched) drop(frames[at]); });
   if (window.ResizeObserver) new ResizeObserver(fit).observe(stage);
-  const thumbs = frames.length > 1 ? h("div", { class: "thumbs" }, frames.map((f, i) =>
-    h("button", { "aria-label": f.label, onclick: () => show(i) }, h("img", { src: f.src, alt: "", loading: "lazy" })))) : null;
+  const thumbs = frames.length > 1 ? h("div", { class: "thumbs" }, frames.map((f) => {
+    const t = h("img", { src: f.src, alt: "", loading: "lazy" });
+    if (f.fetched) t.addEventListener("error", () => drop(f));
+    return h("button", { "aria-label": f.label, onclick: () => show(frames.indexOf(f)) }, t);
+  })) : null;
+  const gallery = h("div", { class: "gallery" }, stage, thumbs);
+  const el = h("div", { class: "spread" + (box ? "" : " solo") }, box, gallery);
   function show(i) {
+    if (i < 0) return;
     at = i;
-    img.src = frames[i].src;
+    if (img.getAttribute("src") !== frames[i].src) img.src = frames[i].src;
     img.alt = frames[i].label;
     if (thumbs) [...thumbs.children].forEach((b, j) => { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", String(j === i)); });
   }
+  function drop(f) {
+    const i = frames.indexOf(f);
+    if (i < 0) return;
+    frames.splice(i, 1);
+    if (thumbs) { thumbs.children[i].remove(); thumbs.hidden = frames.length < 2; }
+    if (!frames.length) {
+      gallery.remove();
+      if (box) el.className = "spread box-only"; else el.remove();
+      return;
+    }
+    show(i < at ? at - 1 : Math.min(at, frames.length - 1));
+  }
   show(start);
-  return h("div", { class: "spread" + (box ? "" : " solo") }, box, h("div", { class: "gallery" }, stage, thumbs));
+  return el;
 }
 
 // Below 820px the screens are one full-width row to swipe through, the stage's picture first.
 function carousel(g, frames) {
   const count = h("span", { class: "count", "aria-hidden": "true" }, `1 / ${frames.length}`);
-  const track = h("div", { class: "track" }, frames.map((f, i) =>
-    h("button", { "aria-label": `${f.label}, show larger`, onclick: () => lightbox(g.name, frames, i) },
-      h("img", { src: f.src, alt: "", loading: "lazy" }))));
+  const track = h("div", { class: "track" }, frames.map((f) => {
+    const img = h("img", { src: f.src, alt: "", loading: "lazy" });
+    const b = h("button", { "aria-label": `${f.label}, show larger`, onclick: () => lightbox(g.name, frames, frames.indexOf(f)) }, img);
+    if (f.fetched) img.addEventListener("error", () => {
+      frames.splice(frames.indexOf(f), 1);
+      b.remove();
+      if (!frames.length) el.remove();
+      count.hidden = frames.length < 2;
+      count.textContent = `1 / ${frames.length}`;
+    });
+    return b;
+  }));
   track.addEventListener("scroll", () => {
     count.textContent = `${Math.round(track.scrollLeft / Math.max(1, track.clientWidth)) + 1} / ${frames.length}`;
   }, { passive: true });
-  return h("div", { class: "carousel" }, track, frames.length > 1 ? count : null);
+  const el = h("div", { class: "carousel" }, track, frames.length > 1 ? count : null);
+  return el;
 }
 
 // Names compared the way matching does, loosely: case, punctuation and a leading "Disney's" don't count.
@@ -951,8 +1014,13 @@ function gameFoot(g, why) {
     ? h("p", { class: "provenance" }, `Matched to Wikidata as ${g.match.label || g.match.qid}`,
         g.match.method === "pinned" ? " (chosen by hand)" : "", ". ", find)
     : h("p", { class: "provenance" }, "Not matched to Wikidata. ", find);
-  return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line, file);
+  return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line,
+    g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
 }
+
+// Shown wherever pictures from libretro-thumbnails may be on the page, as its own README credits them.
+const credit = () => [h("a", { href: "https://github.com/libretro-thumbnails/libretro-thumbnails", target: "_blank", rel: "noopener noreferrer" }, "Pictures from libretro-thumbnails"),
+  " (volunteers, MobyGames, Fandom). Game art belongs to its publishers."];
 
 const wikiUrl = (t) => "https://en.wikipedia.org/wiki/" + encodeURIComponent(t.replace(/ /g, "_"));
 
@@ -1534,6 +1602,8 @@ route(/^\/settings$/, async () => {
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
         h("p", { class: "muted" }, s.requests.on ? "Liner Notes writes here only to file a requested game, always into the first library below, and never replaces a file." : "Read-only. Liner Notes never changes files in the library."),
+        h("p", { class: "note" }, "A game with no box, title screen or snap of its own gets one from libretro-thumbnails on GitHub: when a page shows it, and title screens and snaps slowly in the background. They are kept in the data folder and never written into the library, whose own pictures always win."),
+        h("p", { class: "note" }, credit()),
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path))),
         s.dats ? h("p", { class: "note" }, "No-Intro DATs: ", h("code", {}, s.dats)) : null,
         h("div", { class: "row", style: "margin-top:12px" },
