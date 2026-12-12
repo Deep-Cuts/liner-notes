@@ -1610,7 +1610,9 @@ async function pollJobs(soon) {
     window.dispatchEvent(new CustomEvent("linernotes:jobs", { detail: jobs }));
     if (live.length) next = 2500;
     const key = gameOnScreen();
-    if (key && ended.some((j) => j.key === key && j.state === "done")) refreshInPlace();
+    // Any end, not only "done": a read that failed (the gate closed mid-read) must not leave
+    // the page saying it is reading.
+    if (key && ended.some((j) => j.key === key)) refreshInPlace();
     else if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refresh();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
