@@ -38,6 +38,7 @@ from . import __version__, match, systems
 TREE = "https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master:Named_Boxarts"
 RAW = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{path}"
 MAX_BYTES = 8 * 1024 * 1024
+NAMES_RETRY_DAYS = (1, 7, 30)  # a system's list of names refused once, twice, more: asked again after
 AGENT = f"LinerNotes/{__version__} (+https://github.com/NathanielInman/liner-notes)"
 SLOTS = 2  # GitHub asks for requests one after another; RetroArch makes one at a time
 TIMEOUT = 30  # seconds for a request in the background
@@ -420,7 +421,9 @@ def assign(catalog: list[dict], listing: list[tuple[str, str]]) -> dict[str, dic
 def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
             gate: Gate | None = None, since: float | None = None) -> int | None:
     """Read the system's picture names: never read, read before its catalogue was, or (a
-    refresh, `since`) read before the refresh began. `force` reads them whatever."""
+    refresh, `since`) read before the refresh began. `force` reads them whatever. A list that
+    failed is not asked for again until its wait is over (``_names_failure``), unless a refresh
+    asks."""
     repos = REPOS.get(system_id)
     if not repos:
         return None
@@ -428,16 +431,25 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
     cat_state = store.one("SELECT fetched_at FROM catalog_state WHERE system=?", (system_id,))
     if not cat_state:
         return None  # nothing to match against yet
-    if not force and not _names_due(state, cat_state, since):
-        return state["count"]
+    # A list that failed lately waits its turn; a refresh (`since`) asks again: someone asked for it.
+    if not force and (not _names_due(state, cat_state, since)
+                      or (since is None and _names_failed(store, system_id))):
+        return state["count"] if state else None
     listing = []
-    for repo in repos:
-        try:
-            listing += [(repo, n) for n in names(repo, fetch, gate)]
-        except urllib.error.HTTPError as e:
-            if e.code != 404 or repo == repos[0]:
-                raise
-            # A second repository with no box art yet (Atari_-_Jaguar_CD): the first one still counts.
+    try:
+        for repo in repos:
+            try:
+                listing += [(repo, n) for n in names(repo, fetch, gate)]
+            except urllib.error.HTTPError as e:
+                if e.code != 404 or repo == repos[0]:
+                    raise
+                # A second repository with no box art yet (Atari_-_Jaguar_CD): the first one still counts.
+    except NotNow:
+        raise  # a 429's stop is the gate's to keep, per host
+    except Exception as e:
+        _names_failure(store, system_id, e)
+        raise
+    store.run("DELETE FROM wiki_failures WHERE kind = ? AND key = ?", (NAMES_FAILED, system_id))
     catalog = [{"qid": r["qid"], "names": json.loads(r["aliases"]), "year": r["year"], "enwiki": r["enwiki"]}
                for r in store.all("SELECT qid, aliases, year, enwiki FROM catalog WHERE system=?", (system_id,))]
     picked = assign(catalog, listing)
@@ -450,6 +462,28 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
     return len(picked)
 
 
+NAMES_FAILED = "boxart names"  # the wiki_failures kind for a system's list of names that failed
+
+
+def _names_failed(store, system_id: str) -> bool:
+    row = store.one("SELECT retry_at FROM wiki_failures WHERE kind = ? AND key = ?", (NAMES_FAILED, system_id))
+    return bool(row) and row["retry_at"] > time.time()
+
+
+def _names_failure(store, system_id: str, e: Exception) -> None:
+    """Remember a list of names that failed, as a picture's failure is remembered (art._failed):
+    trouble that passes waits ten minutes, doubling with each failure in a row up to a day; a
+    refusal waits a day, then a week, then a month."""
+    row = store.one("SELECT tries FROM wiki_failures WHERE kind = ? AND key = ?", (NAMES_FAILED, system_id))
+    tries = (row["tries"] if row else 0) + 1
+    if transient(e):
+        wait = min(RETRY_SOON * 2 ** (tries - 1), 86400)
+    else:
+        wait = NAMES_RETRY_DAYS[min(tries, len(NAMES_RETRY_DAYS)) - 1] * 86400
+    store.run("INSERT OR REPLACE INTO wiki_failures(kind, key, tries, retry_at, error) VALUES(?,?,?,?,?)",
+              (NAMES_FAILED, system_id, tries, time.time() + wait, str(e)[:300] or type(e).__name__))
+
+
 def _names_due(state: dict | None, cat_state: dict, since: float | None = None) -> bool:
     return not state or state["fetched_at"] < cat_state["fetched_at"] \
         or (since is not None and state["fetched_at"] < since)
@@ -457,11 +491,12 @@ def _names_due(state: dict | None, cat_state: dict, since: float | None = None) 
 
 def names_due(store, system_id: str) -> bool:
     """Whether ``refresh`` would ask GitHub for the system's picture names: it has a catalogue to
-    match them against, and they were never read or were read before it."""
+    match them against, they were never read or were read before it, and no failure is
+    remembered."""
     if not REPOS.get(system_id):
         return False
     cat_state = store.one("SELECT fetched_at FROM catalog_state WHERE system=?", (system_id,))
-    if not cat_state:
+    if not cat_state or _names_failed(store, system_id):
         return False
     return _names_due(store.one("SELECT * FROM boxart_state WHERE system=?", (system_id,)), cat_state)
 

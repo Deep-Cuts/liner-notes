@@ -1230,6 +1230,45 @@ class ArtTest(unittest.TestCase):
         self.assertIn(("Named_Titles", "Tin"), asked[far + 3:])
         self.assertEqual(asked.count(("Named_Titles", "Hollow")), 1)
 
+    def test_a_list_of_names_that_keeps_failing_is_not_asked_for_every_hour_for_this_day(self):
+        self.on_this_day()
+        st = self.svc.store
+        st.run("DELETE FROM boxart_state")  # the names are due
+        st.run("DELETE FROM boxart")
+        asked = []
+
+        def down(url):
+            asked.append(url)
+            raise urllib.error.HTTPError(url, 500, "Server Error", {}, None)
+        self.svc.boxart_fetch = down
+        st.run("UPDATE games SET screenshots = '[\"x.png\"]'")
+        st.run("DELETE FROM catalog WHERE qid = 'Q1'")
+        self.assertTrue(self.svc._today_wanted())
+        self.wait(self.svc.fill_pictures())
+        self.assertEqual(len(asked), 1)
+        self.assertFalse(self.svc._today_wanted())  # remembered: the schedule starts nothing for it
+        self.assertFalse(boxart.names_due(st, "gb"))
+        self.wait(self.svc.fill_pictures())
+        self.assertEqual(len(asked), 1)
+        row = st.one("SELECT * FROM wiki_failures WHERE kind = ?", (boxart.NAMES_FAILED,))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), boxart.RETRY_SOON, delta=60)
+        # Failing again doubles the wait; a refusal waits days; a list that comes clears it.
+        st.run("UPDATE wiki_failures SET retry_at = 0")
+        self.wait(self.svc.fill_pictures())
+        row = st.one("SELECT * FROM wiki_failures WHERE kind = ?", (boxart.NAMES_FAILED,))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), 2 * boxart.RETRY_SOON, delta=60)
+        st.run("UPDATE wiki_failures SET retry_at = 0, tries = 0")
+        self.svc.boxart_fetch = lambda url: (asked.append(url), missing(url))[1]
+        self.wait(self.svc.fill_pictures())
+        row = st.one("SELECT * FROM wiki_failures WHERE kind = ?", (boxart.NAMES_FAILED,))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), 86400, delta=60)
+        st.run("UPDATE wiki_failures SET retry_at = 0")
+        self.svc.boxart_fetch = lambda url: {"tree": [{"path": "Far Shore (USA).png", "type": "blob"}]}
+        self.wait(self.svc.fill_pictures())
+        self.assertIsNone(st.one("SELECT 1 AS x FROM wiki_failures WHERE kind = ?", (boxart.NAMES_FAILED,)))
+        self.assertTrue(st.one("SELECT 1 AS x FROM boxart_state WHERE system = 'gb'"))
+        self.assertFalse(boxart.names_due(st, "gb"))
+
     def test_stop_for_now_holds_the_pictures_for_the_games_on_this_day(self):
         self.on_this_day()
         self.svc.stop_background()
