@@ -39,9 +39,11 @@ class Service:
         self.dats = dat.Index(config.dats) if config.dats else None
         self._client = None
         self._client_key = None
-        # How box art reaches GitHub; tests swap these for fakes.
+        # How box art reaches GitHub; tests swap these for fakes. Every request to GitHub, covers for
+        # Discover and pictures for the library alike, takes a turn at one gate.
         self.boxart_fetch = boxart.fetch_json
         self.boxart_bytes = boxart.fetch_bytes
+        self.github = boxart.Gate(on_close=self._github_paused)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
@@ -1338,6 +1340,11 @@ class Service:
             except downloads.DownloadError as e:
                 self.store.log("requests", f"Could not tell SABnzbd to drop {r['title']}: {e}")
 
+    def _github_paused(self, seconds: float) -> None:
+        until = dt.datetime.now() + dt.timedelta(seconds=seconds)
+        self.store.log("pictures", "GitHub asked Liner Notes to slow down: no pictures until "
+                       f"{until.strftime('%H:%M')}.")
+
     def refresh_boxart(self, system_ids: list[str], force: bool = False, job=None) -> dict:
         """Read libretro-thumbnails' cover names for the systems, a month apart (boxart.py)."""
         out = {}
@@ -1349,7 +1356,9 @@ class Service:
             if job is not None:
                 job.progress = f"Box art names: {systems.display(sid)}"
             try:
-                out[sid] = boxart.refresh(self.store, sid, self.boxart_fetch, force=force)
+                out[sid] = boxart.refresh(self.store, sid, self.boxart_fetch, force=force, gate=self.github)
+            except boxart.RateLimited:
+                break  # the rest wait for the next sync
             except Exception as e:  # GitHub down or rate limited: the next sync tries again
                 self.store.log("history", f"Box art names for {systems.display(sid)} failed: {e}")
         return out
@@ -1358,7 +1367,10 @@ class Service:
         if not re.fullmatch(r"Q\d+", qid or ""):
             return None
         try:
-            return boxart.image(self.store, self.config.data / "boxart", sid, qid, self.boxart_bytes)
+            return boxart.image(self.store, self.config.data / "boxart", sid, qid, self.boxart_bytes,
+                                self.github)
+        except boxart.RateLimited:
+            return None
         except Exception as e:
             self.store.log("history", f"Could not fetch the cover for {qid}: {e}")
             return None

@@ -10,6 +10,9 @@ A picture is fetched only when a page shows it, then kept in the data folder.
 The names also say where a game came out: a game whose every name carries
 (Japan) and no Western region is marked Japan-only, which Discover hides
 unless you ask for it.
+
+Every request to GitHub, here and in art.py, goes through one ``Gate``: at
+most two at once, and none at all for a while after GitHub answers 429.
 """
 
 from __future__ import annotations
@@ -23,16 +26,19 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
-from . import match, systems
+from . import __version__, match, systems
 
 TREE = "https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master:Named_Boxarts"
 RAW = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{path}"
 DAYS = 30
 MAX_BYTES = 8 * 1024 * 1024
 MISS_DAYS = 30  # a picture GitHub doesn't have is asked for again after this long
-AGENT = "LinerNotes (https://github.com/NathanielInman/liner-notes)"
+AGENT = f"LinerNotes/{__version__} (+https://github.com/NathanielInman/liner-notes)"
+SLOTS = 2  # GitHub asks for requests one after another; RetroArch makes one at a time
+BACKOFF = (60.0, 3600.0)  # a 429 without Retry-After closes the gate this long, doubling to the most
 
 # The libretro repositories for each system, in the order to prefer a cover.
 REPOS: dict[str, tuple[str, ...]] = {
@@ -119,6 +125,94 @@ def rank(p: dict) -> tuple:
     return (best, len(p["tags"]))
 
 
+class RateLimited(Exception):
+    """GitHub asked us to slow down, or did lately: no requests until the gate opens."""
+
+
+class Gate:
+    """Every request to GitHub: at most ``SLOTS`` at once, an optional pause
+    between a caller's requests, and a stop after a 429.
+
+    A 429 (or a 403 that says the hourly API allowance is spent) closes the
+    gate for its Retry-After or rate-limit reset, at least a minute, doubling
+    with each 429 in a row up to an hour. While closed, every caller gets
+    ``RateLimited`` at once and nothing reaches GitHub.
+    """
+
+    def __init__(self, slots: int = SLOTS, clock=time.monotonic, sleep=time.sleep, on_close=None):
+        self._slots = threading.BoundedSemaphore(slots)
+        self._lock = threading.Lock()
+        self._clock = clock
+        self._sleep = sleep
+        self._last = None
+        self._backoff = BACKOFF[0]
+        self.closed_until = 0.0  # on the gate's clock
+        self.on_close = on_close  # called with the seconds it stays closed
+
+    def closed(self) -> float:
+        """Seconds until the gate opens again; 0 when open."""
+        return max(0.0, self.closed_until - self._clock())
+
+    @contextmanager
+    def turn(self, pace: float = 0.0):
+        """One request. ``pace`` waits until that long after the last request began."""
+        if self.closed():
+            raise RateLimited()
+        if pace:
+            with self._lock:
+                wait = 0.0 if self._last is None else self._last + pace - self._clock()
+            if wait > 0:
+                self._sleep(wait)
+        with self._slots:
+            if self.closed():
+                raise RateLimited()
+            with self._lock:
+                self._last = self._clock()
+            yield
+
+    def get(self, fetch, url: str, pace: float = 0.0):
+        with self.turn(pace):
+            try:
+                data = fetch(url)
+            except urllib.error.HTTPError as e:
+                if limited(e):
+                    self.close(e.headers)
+                    raise RateLimited() from e
+                raise
+        with self._lock:
+            self._backoff = BACKOFF[0]
+        return data
+
+    def close(self, headers=None) -> None:
+        headers = headers or {}
+        wait = 0.0
+        try:
+            wait = float(headers.get("Retry-After") or 0)
+        except (TypeError, ValueError):
+            pass
+        try:
+            reset = float(headers.get("X-RateLimit-Reset") or 0)
+            wait = max(wait, reset - time.time()) if reset else wait
+        except (TypeError, ValueError):
+            pass
+        with self._lock:
+            wait = min(max(wait, self._backoff), 24 * 3600)
+            self._backoff = min(self._backoff * 2, BACKOFF[1])
+            self.closed_until = self._clock() + wait
+        if self.on_close:
+            self.on_close(wait)
+
+
+def limited(e: urllib.error.HTTPError) -> bool:
+    """GitHub's answer for too many requests: 429, or 403 once the API allowance is spent."""
+    if e.code == 429:
+        return True
+    return e.code == 403 and str((e.headers or {}).get("X-RateLimit-Remaining", "")) == "0"
+
+
+GATE = Gate()  # for callers that don't bring their own; the service keeps one of its own
+
+
 def fetch_json(url: str):
     req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=30) as r:
@@ -134,8 +228,8 @@ def fetch_bytes(url: str) -> bytes:
     return data
 
 
-def names(repo: str, fetch=fetch_json) -> list[str]:
-    doc = fetch(TREE.format(repo=repo))
+def names(repo: str, fetch=fetch_json, gate: Gate | None = None) -> list[str]:
+    doc = (gate or GATE).get(fetch, TREE.format(repo=repo))
     return [t["path"] for t in doc.get("tree", []) if t.get("type") == "blob" and t["path"].endswith(".png")]
 
 
@@ -162,7 +256,8 @@ def assign(catalog: list[dict], listing: list[tuple[str, str]]) -> dict[str, dic
     return out
 
 
-def refresh(store, system_id: str, fetch=fetch_json, force: bool = False) -> int | None:
+def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
+            gate: Gate | None = None) -> int | None:
     """Read the system's picture names again when they are a month old."""
     repos = REPOS.get(system_id)
     if not repos:
@@ -177,7 +272,7 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False) -> int
     listing = []
     for repo in repos:
         try:
-            listing += [(repo, n) for n in names(repo, fetch)]
+            listing += [(repo, n) for n in names(repo, fetch, gate)]
         except urllib.error.HTTPError as e:
             if e.code != 404 or repo == repos[0]:
                 raise
@@ -200,11 +295,20 @@ def version(name: str | None) -> str:
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
-_slots = threading.BoundedSemaphore(4)
 
 
-def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes) -> Path | None:
-    """The cover for a catalogue game, fetched once and kept in `cache_dir`."""
+def lock(name: str) -> threading.Lock:
+    """One lock per picture, so two views of it make one request."""
+    with _locks_guard:
+        return _locks.setdefault(name, threading.Lock())
+
+
+def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
+          gate: Gate | None = None) -> Path | None:
+    """The cover for a catalogue game, fetched once and kept in `cache_dir`.
+
+    Raises ``RateLimited`` while GitHub has asked for a pause; that is not
+    remembered as a miss."""
     row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
     if not row or systems.get(system_id) is None:
         return None
@@ -214,13 +318,10 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes) -
         return path
     if miss.is_file() and time.time() - miss.stat().st_mtime < MISS_DAYS * 86400:
         return None
-    with _locks_guard:
-        lock = _locks.setdefault(str(path), threading.Lock())
-    with lock:
+    with lock(str(path)):
         if path.is_file():
             return path
-        with _slots:
-            data = _follow(row["repo"], "Named_Boxarts/" + row["name"], fetch)
+        data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate)
         path.parent.mkdir(parents=True, exist_ok=True)
         if not data or not data.startswith(b"\x89PNG"):
             miss.touch()  # remembered, so every view doesn't ask GitHub again
@@ -232,7 +333,7 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes) -
     return path
 
 
-def _follow(repo: str, rel: str, fetch) -> bytes | None:
+def follow(repo: str, rel: str, fetch, gate: Gate | None = None, pace: float = 0.0) -> bytes | None:
     """A file from the repository, through up to three git symlinks.
 
     raw.githubusercontent.com serves a symlink as a short text file holding the
@@ -241,7 +342,7 @@ def _follow(repo: str, rel: str, fetch) -> bytes | None:
     """
     for _ in range(4):
         try:
-            data = fetch(RAW.format(repo=repo, path=urllib.parse.quote(rel)))
+            data = (gate or GATE).get(fetch, RAW.format(repo=repo, path=urllib.parse.quote(rel)), pace)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
