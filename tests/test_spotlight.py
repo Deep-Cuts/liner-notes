@@ -34,6 +34,10 @@ class SpotlightTest(unittest.TestCase):
         library.save(self.st, "lib", root / "lib")
         self.st.set_setting("setup_done", True)
 
+    def tearDown(self):
+        # Service.spotlight keeps Discover up whatever goes wrong; none of these may need it to.
+        self.assertEqual(self.st.all("SELECT message FROM events WHERE message LIKE 'The spotlight could not%'"), [])
+
     def game(self, qid, label, released="1992-12-12", links=10, system="gb", lead=True, box=True,
              shots=(), item=True):
         """A catalogue game you don't have: its credits and article read (`item`, `lead`), and its
@@ -78,6 +82,8 @@ class SpotlightTest(unittest.TestCase):
         self.game("Q5", "Box Only", links=1)
         self.game("Q6", "Another Day", released="1992-12-13", links=99)
         self.game("Q7", "Month Only", released="1992-12", links=99)
+        self.game("Q8", "Snap Gone", box=False, shots=("snap",), links=99)
+        (self.cfg.data / "art" / "gb" / "snap" / "Q8.png").unlink()  # fetched once, gone from disk since
         self.assertEqual(sorted(self.qids()), ["Q4", "Q5"])
         s = self.spot()
         self.assertEqual(s["kind"], "today")
@@ -135,6 +141,17 @@ class SpotlightTest(unittest.TestCase):
         self.game("Q1", "Today Unready", links=50)
         self.assertEqual((self.spot()["kind"], self.qids()), ("today", ["Q1"]))
 
+    def test_the_archive_keeps_to_discovers_filters(self):
+        self.game("Q1", "Passed On", released="1985-06-01", links=50)
+        self.game("Q2", "Quiet System", released="1985-06-01", system="nes", links=40)
+        self.game("Q3", "Japan Only", released="1985-06-01", links=30)
+        self.st.run("INSERT INTO not_interested(qid, at) VALUES('Q1', 0)")
+        self.st.set_setting("quiet_systems", ["nes"])
+        self.st.run("UPDATE boxart SET japan = 1 WHERE qid = 'Q3'")
+        self.assertIsNone(self.spot())
+        self.game("Q4", "Shown", released="1985-06-01", links=1)
+        self.assertEqual((self.spot()["kind"], self.qids()), ("archive", ["Q4"]))
+
     def test_discovers_filters_hold_for_games_you_dont_have(self):
         self.game("Q1", "Passed On", links=50)
         self.game("Q2", "Quiet System", system="nes", links=40)
@@ -159,9 +176,12 @@ class SpotlightTest(unittest.TestCase):
         g = self.spot()["games"][0]
         self.assertEqual((g["key"], g["cover"], g["shots"]), (COMET, True, ["1", "0"]))
         self.assertTrue(g["art"])
-        # A screenshot that isn't on disk is left out.
+        # A screenshot that isn't on disk is left out, and so is a cover.
         (Path(self.tmp.name) / "lib" / "gb" / "images" / "Comet Garden (World)-image.png").unlink()
         self.assertEqual(self.spot()["games"][0]["shots"], ["1"])
+        cover = self.st.one("SELECT cover FROM games WHERE key = ?", (COMET,))["cover"]
+        (Path(self.tmp.name) / "lib" / cover).unlink()
+        self.assertEqual((self.spot()["games"][0]["cover"], self.spot()["games"][0]["shots"]), (False, ["1"]))
 
     def test_29_february_shows_on_28_february_in_other_years(self):
         self.game("Q1", "Leap Game", released="1992-02-29")
@@ -293,6 +313,9 @@ class WarmUpTest(unittest.TestCase):
         self.interactive = []  # each read a person waits on, which Stop for now doesn't end
         self.wiki.interactive = lambda patience=None: self.interactive.append(1) or self.wiki
 
+    def tearDown(self):
+        self.assertEqual(self.st.all("SELECT message FROM events WHERE message LIKE 'The spotlight could not%'"), [])
+
     def catalogue(self):
         self.st.many("INSERT INTO catalog(system, qid, label, aliases, year, released, links, enwiki) "
                      "VALUES('gb', ?, ?, ?, ?, ?, ?, ?)",
@@ -366,6 +389,22 @@ class WarmUpTest(unittest.TestCase):
         self.assertEqual(self.wiki.asked, [])
         self.assertEqual(self.pictures()[0], ["Named_Boxarts", "Day Star (USA).png"])
         self.assertEqual(self.svc.spotlight()["games"][0]["qid"], "Q900")
+
+    def test_a_game_ready_by_the_time_it_runs_reads_nothing(self):
+        # Asked for, but by the time the sync's turn comes, a game is ready: nothing more is read.
+        self.catalogue()
+        self.st.set_setting("spotlight_warm", True)
+        self.st.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q901', 'Day Game', "
+                    "'Day Game', '{}', 1)")
+        self.st.run("INSERT INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) "
+                    "VALUES('Day Game', 1, '<p>A day.</p>', '[]', 3, 1, 1)")
+        self.st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('gb', 'Q901', ?, 'Day Game (USA).png')", (GB,))
+        path = boxart.cover_path(self.st, self.cfg.data / "boxart", "gb", "Q901")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(PNG)
+        self.assertEqual(self.svc._warm(self.wiki), {"ready": True})
+        self.assertEqual((self.wiki.asked, self.github.urls), ([], []))
+        self.assertFalse(self.st.setting("spotlight_warm"))
 
     def test_stopped_for_now_it_waits_for_resume(self):
         self.catalogue()
