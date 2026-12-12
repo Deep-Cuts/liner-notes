@@ -646,9 +646,10 @@ class ServerTest(unittest.TestCase):
         st = self.svc.store
         st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('gb', 'Q301', 'Lantern Moth', '[]')")
         st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('gb', 'Q301', 'R', 'Lantern Moth (USA).png')")
-        self.svc.boxart_bytes = lambda url: b"\x89PNG fake"
+        png = b"\x89PNG\r\n\x1a\n fake \0\0\0\0IEND\xaeB`\x82"
+        self.svc.boxart_bytes = lambda url: png
         status, body, headers = self.get("/media/box?system=gb&qid=Q301&v=1")
-        self.assertEqual((status, body), (200, b"\x89PNG fake"))
+        self.assertEqual((status, body), (200, png))
         self.assertIn("immutable", headers["Cache-Control"])
         self.assertEqual(self.get("/media/box?system=gb&qid=Q302")[0], 404)
         self.assertEqual(self.get("/media/box?system=gb&qid=Q301", {"Sec-Fetch-Site": "cross-site"})[0], 403)

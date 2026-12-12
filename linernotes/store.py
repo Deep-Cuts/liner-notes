@@ -79,6 +79,9 @@ CREATE TABLE IF NOT EXISTS art (
     file TEXT,                       -- under data/art; NULL: libretro had none under any name tried
     via TEXT DEFAULT '',             -- the Wikidata item's picture name ("repo/name") when tried
     tried_at REAL NOT NULL,
+    retry_at REAL NOT NULL DEFAULT 0,  -- without a file: not asked for again before this
+    tries INTEGER DEFAULT 0,         -- failures in a row that won't pass, for the backoff
+    error TEXT DEFAULT '',           -- why the last try failed; '' for a plain miss
     PRIMARY KEY (key, kind)
 );
 CREATE TABLE IF NOT EXISTS boxart_state (

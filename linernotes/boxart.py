@@ -17,6 +17,7 @@ most two at once, and none at all for a while after GitHub answers 429.
 
 from __future__ import annotations
 
+import http.client
 import json
 import posixpath
 import re
@@ -38,6 +39,9 @@ MAX_BYTES = 8 * 1024 * 1024
 MISS_DAYS = 30  # a picture GitHub doesn't have is asked for again after this long
 AGENT = f"LinerNotes/{__version__} (+https://github.com/NathanielInman/liner-notes)"
 SLOTS = 2  # GitHub asks for requests one after another; RetroArch makes one at a time
+TIMEOUT = 30  # seconds for a request in the background
+VIEW_TIMEOUT = 10  # and while a page waits for it
+SLOT_WAIT = 2  # how long a page view waits for a free slot before showing the sleeve
 BACKOFF = (60.0, 3600.0)  # a 429 without Retry-After closes the gate this long, doubling to the most
 
 # The libretro repositories for each system, in the order to prefer a cover.
@@ -125,65 +129,160 @@ def rank(p: dict) -> tuple:
     return (best, len(p["tags"]))
 
 
-class RateLimited(Exception):
-    """GitHub asked us to slow down, or did lately: no requests until the gate opens."""
+class NotNow(Exception):
+    """No request was made: try again later. Never remembered as a missing picture."""
+
+
+class RateLimited(NotNow):
+    """GitHub asked us to slow down, or did lately: no requests to that host until it opens."""
+
+
+class Busy(NotNow):
+    """Both slots stayed taken for longer than a page view may wait."""
+
+
+class Incomplete(OSError):
+    """The connection closed before the whole file came."""
+
+
+def transient(e: BaseException) -> bool:
+    """A failure that says nothing about the picture: the network, a timeout, GitHub having a bad minute."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code >= 500 or e.code == 408
+    return isinstance(e, (OSError, http.client.HTTPException))
 
 
 class Gate:
-    """Every request to GitHub: at most ``SLOTS`` at once, an optional pause
-    between a caller's requests, and a stop after a 429.
+    """Every request to GitHub: at most ``SLOTS`` at once, pacing for the
+    background, and a stop after a 429.
 
     A 429 (or a 403 that says the hourly API allowance is spent) closes the
-    gate for its Retry-After or rate-limit reset, at least a minute, doubling
-    with each 429 in a row up to an hour. While closed, every caller gets
-    ``RateLimited`` at once and nothing reaches GitHub.
+    host that said it (api.github.com and raw.githubusercontent.com count
+    apart) for its Retry-After or rate-limit reset, at least a minute,
+    doubling with each 429 in a row up to an hour. While a host is closed,
+    every caller gets ``RateLimited`` at once and nothing reaches it.
+
+    ``on_close(host, seconds)`` hears of each stop once; ``on_trouble(host,
+    error)`` of the first network failure since the last request that worked;
+    ``on_change(state)`` of anything worth keeping across a restart.
     """
 
-    def __init__(self, slots: int = SLOTS, clock=time.monotonic, sleep=time.sleep, on_close=None):
+    def __init__(self, slots: int = SLOTS, clock=time.monotonic, sleep=time.sleep, wall=time.time,
+                 on_close=None, on_trouble=None, on_change=None):
         self._slots = threading.BoundedSemaphore(slots)
         self._lock = threading.Lock()
         self._clock = clock
         self._sleep = sleep
-        self._last = None
-        self._backoff = BACKOFF[0]
-        self.closed_until = 0.0  # on the gate's clock
-        self.on_close = on_close  # called with the seconds it stays closed
+        self._wall = wall
+        self._last = None  # when the last request began
+        self._picture = None  # when the last picture's first request began
+        self._until: dict[str, float] = {}  # host -> closed until, on the gate's clock
+        self._backoff: dict[str, float] = {}
+        self._down: set[str] = set()
+        self.on_close = on_close
+        self.on_trouble = on_trouble
+        self.on_change = on_change
 
-    def closed(self) -> float:
-        """Seconds until the gate opens again; 0 when open."""
-        return max(0.0, self.closed_until - self._clock())
+    def now(self) -> float:
+        return self._clock()
+
+    def sleep(self, seconds: float) -> None:
+        self._sleep(seconds)
+
+    def closed(self, host: str | None = None) -> float:
+        """Seconds until the host opens again (the longest of any host when None); 0 when open."""
+        with self._lock:
+            hosts = [host] if host else list(self._until)
+            return max([0.0] + [self._until.get(h, 0.0) - self._clock() for h in hosts])
+
+    def state(self) -> dict:
+        """What to keep across a restart: each host's stop (as wall-clock time) and backoff."""
+        with self._lock:
+            now, wall = self._clock(), self._wall()
+            hosts = set(self._until) | set(self._backoff)
+            return {h: {"until": wall + max(0.0, self._until.get(h, 0.0) - now),
+                        "backoff": self._backoff.get(h, BACKOFF[0])} for h in sorted(hosts)}
+
+    def restore(self, state) -> None:
+        if not isinstance(state, dict):
+            return
+        with self._lock:
+            now, wall = self._clock(), self._wall()
+            for host, v in state.items():
+                try:
+                    left, backoff = float(v["until"]) - wall, float(v["backoff"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if left > 0:
+                    self._until[host] = now + min(left, 24 * 3600)
+                self._backoff[host] = min(max(backoff, BACKOFF[0]), BACKOFF[1])
 
     @contextmanager
-    def turn(self, pace: float = 0.0):
-        """One request. ``pace`` waits until that long after the last request began."""
-        if self.closed():
+    def turn(self, url: str, pace: float = 0.0, floor: float = 0.0, timeout: float | None = None):
+        """One request to `url`.
+
+        ``pace``: this request starts a picture; wait until that long after
+        the last picture began. ``floor``: wait until that long after the
+        last request began. ``timeout``: give up on a slot after this long
+        (``Busy``)."""
+        host = urllib.parse.urlsplit(url).hostname or ""
+        if self.closed(host):
             raise RateLimited()
-        if pace:
-            with self._lock:
-                wait = 0.0 if self._last is None else self._last + pace - self._clock()
-            if wait > 0:
-                self._sleep(wait)
-        with self._slots:
-            if self.closed():
+        with self._lock:
+            now = self._clock()
+            wait = 0.0
+            if pace and self._picture is not None:
+                wait = max(wait, self._picture + pace - now)
+            if floor and self._last is not None:
+                wait = max(wait, self._last + floor - now)
+        if wait > 0:
+            self._sleep(wait)
+        if not self._slots.acquire(timeout=timeout):
+            raise Busy()
+        try:
+            if self.closed(host):
                 raise RateLimited()
             with self._lock:
                 self._last = self._clock()
-            yield
+                if pace:
+                    self._picture = self._last
+            yield host
+        finally:
+            self._slots.release()
 
-    def get(self, fetch, url: str, pace: float = 0.0):
-        with self.turn(pace):
+    def get(self, fetch, url: str, pace: float = 0.0, floor: float = 0.0, timeout: float | None = None):
+        with self.turn(url, pace, floor, timeout) as host:
             try:
                 data = fetch(url)
             except urllib.error.HTTPError as e:
                 if limited(e):
-                    self.close(e.headers)
+                    self.close(host, e.headers)
                     raise RateLimited() from e
+                self._trouble(host, e)
+                raise
+            except Exception as e:
+                self._trouble(host, e)
                 raise
         with self._lock:
-            self._backoff = BACKOFF[0]
+            self._down.discard(host)
+            reset = self._backoff.pop(host, BACKOFF[0]) != BACKOFF[0]
+        if reset and self.on_change:
+            self.on_change(self.state())
         return data
 
-    def close(self, headers=None) -> None:
+    def _trouble(self, host: str, e: Exception) -> None:
+        if not transient(e):
+            if isinstance(e, urllib.error.HTTPError):
+                with self._lock:
+                    self._down.discard(host)  # a 404 is an answer: GitHub is back
+            return
+        with self._lock:
+            first = host not in self._down
+            self._down.add(host)
+        if first and self.on_trouble:
+            self.on_trouble(host, e)
+
+    def close(self, host: str, headers=None) -> None:
         headers = headers or {}
         wait = 0.0
         try:
@@ -192,15 +291,21 @@ class Gate:
             pass
         try:
             reset = float(headers.get("X-RateLimit-Reset") or 0)
-            wait = max(wait, reset - time.time()) if reset else wait
+            wait = max(wait, reset - self._wall()) if reset else wait
         except (TypeError, ValueError):
             pass
         with self._lock:
-            wait = min(max(wait, self._backoff), 24 * 3600)
-            self._backoff = min(self._backoff * 2, BACKOFF[1])
-            self.closed_until = self._clock() + wait
+            now = self._clock()
+            if self._until.get(host, 0.0) > now:
+                return  # another request in flight already closed it
+            backoff = self._backoff.get(host, BACKOFF[0])
+            wait = min(max(wait, backoff), 24 * 3600)
+            self._backoff[host] = min(backoff * 2, BACKOFF[1])
+            self._until[host] = now + wait
         if self.on_close:
-            self.on_close(wait)
+            self.on_close(host, wait)
+        if self.on_change:
+            self.on_change(self.state())
 
 
 def limited(e: urllib.error.HTTPError) -> bool:
@@ -213,19 +318,30 @@ def limited(e: urllib.error.HTTPError) -> bool:
 GATE = Gate()  # for callers that don't bring their own; the service keeps one of its own
 
 
-def fetch_json(url: str):
+def fetch_json(url: str, timeout: float = TIMEOUT):
     req = urllib.request.Request(url, headers={"User-Agent": AGENT, "Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.load(r)
 
 
-def fetch_bytes(url: str) -> bytes:
+def fetch_bytes(url: str, timeout: float = TIMEOUT) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": AGENT})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         data = r.read(MAX_BYTES + 1)
+        length = r.headers.get("Content-Length")
     if len(data) > MAX_BYTES:
         raise ValueError("picture too large")
+    if length and length.isdigit() and len(data) < int(length):
+        raise Incomplete(f"got {len(data)} of {length} bytes")
     return data
+
+
+IEND = b"IEND\xaeB`\x82"
+
+
+def is_png(data: bytes | None) -> bool:
+    """A whole PNG: the signature at the start and the IEND chunk at the end."""
+    return bool(data) and data.startswith(b"\x89PNG\r\n\x1a\n") and IEND in data[-64:]
 
 
 def names(repo: str, fetch=fetch_json, gate: Gate | None = None) -> list[str]:
@@ -293,56 +409,98 @@ def version(name: str | None) -> str:
     return format(zlib.crc32((name or "").encode()), "08x") if name else ""
 
 
-_locks: dict[str, threading.Lock] = {}
+RETRY_SOON = 600  # a picture that failed for a reason that passes is asked for again after this long
+_locks: dict[str, list] = {}  # name -> [lock, holders]; an entry goes once nobody holds or waits for it
 _locks_guard = threading.Lock()
 
 
-def lock(name: str) -> threading.Lock:
-    """One lock per picture, so two views of it make one request."""
+@contextmanager
+def lock(name: str):
+    """One lock per name (a picture's file), so two views of it make one request."""
     with _locks_guard:
-        return _locks.setdefault(name, threading.Lock())
+        entry = _locks.setdefault(name, [threading.Lock(), 0])
+        entry[1] += 1
+    try:
+        with entry[0]:
+            yield
+    finally:
+        with _locks_guard:
+            entry[1] -= 1
+            if not entry[1]:
+                _locks.pop(name, None)
+
+
+def save(path: Path, data: bytes) -> None:
+    """Write a picture whole or not at all."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(f".{threading.get_ident()}.part")
+    try:
+        tmp.write_bytes(data)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _fresh(marker: Path, seconds: float) -> bool:
+    try:
+        return time.time() - marker.stat().st_mtime < seconds
+    except OSError:
+        return False
 
 
 def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
-          gate: Gate | None = None) -> Path | None:
+          gate: Gate | None = None, timeout: float | None = None) -> Path | None:
     """The cover for a catalogue game, fetched once and kept in `cache_dir`.
 
-    Raises ``RateLimited`` while GitHub has asked for a pause; that is not
-    remembered as a miss."""
+    A cover GitHub lacks or refuses is remembered for 30 days (a ``.miss``
+    file), one that failed for a passing reason (the network, a timeout, a 5xx, a file
+    cut short) for ten minutes (``.err``). Raises ``NotNow`` (a 429 pause,
+    no free slot within `timeout`), which is not remembered."""
     row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
     if not row or systems.get(system_id) is None:
         return None
     path = cache_dir / system_id / f"{qid}-{version(row['name'])}.png"
-    miss = path.with_suffix(".miss")
+    miss, err = path.with_suffix(".miss"), path.with_suffix(".err")
     if path.is_file():
         return path
-    if miss.is_file() and time.time() - miss.stat().st_mtime < MISS_DAYS * 86400:
+    if _fresh(miss, MISS_DAYS * 86400) or _fresh(err, RETRY_SOON):
         return None
     with lock(str(path)):
         if path.is_file():
             return path
-        data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate)
+        try:
+            data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate, timeout=timeout)
+        except NotNow:
+            raise
+        except Exception as e:
+            # Passing trouble is tried again soon; a cover over 8 MB or a refusal is as good as none.
+            path.parent.mkdir(parents=True, exist_ok=True)
+            (err if transient(e) else miss).touch()
+            raise
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not data or not data.startswith(b"\x89PNG"):
-            miss.touch()  # remembered, so every view doesn't ask GitHub again
+        if not is_png(data):
+            miss.touch()  # none, or not a whole picture: remembered, so every view doesn't ask again
             return None
-        tmp = path.with_suffix(".part")
-        tmp.write_bytes(data)
-        tmp.replace(path)
+        save(path, data)
         miss.unlink(missing_ok=True)
+        err.unlink(missing_ok=True)
     return path
 
 
-def follow(repo: str, rel: str, fetch, gate: Gate | None = None, pace: float = 0.0) -> bytes | None:
+def follow(repo: str, rel: str, fetch, gate: Gate | None = None, pace: float = 0.0,
+           floor: float = 0.0, timeout: float | None = None) -> bytes | None:
     """A file from the repository, through up to three git symlinks.
 
     raw.githubusercontent.com serves a symlink as a short text file holding the
     target's path, relative to the link's folder: "Final Fantasy VII (USA) (Disc 1).png"
     holds "Final Fantasy VII (USA).png". None when GitHub has no such file.
+    ``pace`` goes to the first request only (it starts a picture), ``floor``
+    and ``timeout`` to each (see ``Gate.turn``).
     """
-    for _ in range(4):
+    for hop in range(4):
         try:
-            data = (gate or GATE).get(fetch, RAW.format(repo=repo, path=urllib.parse.quote(rel)), pace)
+            data = (gate or GATE).get(fetch, RAW.format(repo=repo, path=urllib.parse.quote(rel)),
+                                      pace if hop == 0 else 0.0, floor, timeout)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None

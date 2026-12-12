@@ -18,15 +18,25 @@ becomes ``_``.
 
 When to fetch:
 
-- on view (a card, the game page): always, at most two requests at once;
+- on view (a card, the game page): always, at most two requests at once.
+  A view waits at most two seconds for a free slot and ten for GitHub, then
+  shows the sleeve;
 - in the background: title screens and snaps for games without
-  screenshots, best known first (``history.reading_order``), one request
-  every two seconds. Box art is 0.25 to 0.5 MB a picture, so it waits for a
-  view.
+  screenshots, best known first (``history.reading_order``), one picture
+  every two seconds (the requests within one, half a second apart). Box art
+  is 0.25 to 0.5 MB a picture, so it waits for a view.
 
-A picture libretro doesn't have is remembered for 30 days, or until the
-item's name changes (a new match, a new list), and a 429 from GitHub stops
-every fetch until the gate opens again (boxart.Gate).
+What a try found is remembered in the ``art`` table:
+
+- a picture libretro doesn't have: 30 days, or until the item's name
+  changes (a new match, a new list);
+- a failure that passes (no network, a timeout, a 5xx, a file cut short):
+  ten minutes;
+- a failure that won't (over 8 MB, a damaged file, a refusal): a day, then a
+  week, then a month.
+
+A 429 from GitHub stops every fetch to that host until the gate opens again
+(boxart.Gate); that is not remembered as anything.
 """
 
 from __future__ import annotations
@@ -42,10 +52,12 @@ from . import boxart, history
 KINDS = {"box": "Named_Boxarts", "title": "Named_Titles", "snap": "Named_Snaps"}
 BACKGROUND = ("title", "snap")  # what the background fill fetches; box waits for a view
 MISS_DAYS = 30
-PACE = 2.0  # seconds between background requests
+RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures that won't pass
+PACE = 2.0  # seconds between the background's pictures
+FLOOR = 0.5  # and between the requests within one picture (other names, symlinks)
 DAY = 86400
 _UNSAFE = re.compile(r'[&*/:`<>?\\|"]')
-FAILURES = 3  # the background stops after this many errors in a row (GitHub down, no network)
+FAILURES = 3  # the background stops after this many passing failures in a row (GitHub down, no network)
 
 
 def libretro_name(text: str) -> str:
@@ -84,13 +96,14 @@ def names(game: dict, via: str) -> list[tuple[str, str]]:
 
 
 def settled(row: dict | None, via: str, now: float | None = None) -> bool:
-    """Nothing to fetch: the picture is here, or a recent try found none under every name known now."""
+    """Nothing to fetch: the picture is here, or a recent try is still remembered and no new
+    name has come up since."""
     if not row:
         return False
     if row["file"]:
         return True
     now = time.time() if now is None else now
-    if now - row["tried_at"] > MISS_DAYS * DAY:
+    if now >= row["retry_at"]:
         return False
     return not via or via == row["via"]
 
@@ -127,18 +140,25 @@ def _file(kind: str, system: str, repo: str, name: str) -> str:
     return f"{system}/{kind}/{digest}.png"
 
 
+class Damaged(ValueError):
+    """A PNG without its end: cut short upstream, or not a picture after all."""
+
+
 def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate=None,
-          pace: float = 0.0) -> Path | None:
+          pace: float = 0.0, floor: float = 0.0, timeout: float | None = None) -> Path | None:
     """The fetched picture of this kind for a library game, fetching it if need be.
 
-    None when the library has its own, libretro has none, or it's a known
-    miss. Raises ``boxart.RateLimited`` while GitHub has asked for a pause.
+    None when the library has its own, libretro has none, or a try is
+    still remembered. A failure is remembered, then raised. Raises
+    ``boxart.NotNow`` (a 429 pause, no free slot within `timeout`), which is
+    not remembered. `pace` spaces pictures, `floor` the requests within one.
     """
     if kind not in KINDS or not lacks(game, kind) or game["system"] not in boxart.REPOS:
         return None
     root = Path(root)
-    with boxart.lock(f"art:{game['key']}:{kind}"):
-        row = store.one("SELECT * FROM art WHERE key=? AND kind=?", (game["key"], kind))
+    key = game["key"]
+    with boxart.lock(f"art:{key}:{kind}"):
+        row = store.one("SELECT * FROM art WHERE key=? AND kind=?", (key, kind))
         if row and row["file"] and (root / row["file"]).is_file():
             return root / row["file"]
         via = via_name(store, game)
@@ -146,29 +166,55 @@ def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, ga
         if row and not row["file"] and settled(row, via, now):
             return None
         todo = names(game, via)
-        if row and not row["file"] and now - row["tried_at"] <= MISS_DAYS * DAY:
+        if row and not row["file"] and not row["error"] and now < row["retry_at"]:
             # A recent miss under the old names: only the item's new name is worth a request.
             todo = todo[len(names(game, "")):]
+        refused = None
         for repo, name in todo:
             rel = _file(kind, game["system"], repo, name)
             path = root / rel
-            if not path.is_file():
-                data = boxart.follow(repo, f"{KINDS[kind]}/{name}", fetch, gate, pace)
-                if not data or not data.startswith(b"\x89PNG"):
-                    continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(f".{threading.get_ident()}.part")  # two games may share it
-                tmp.write_bytes(data)
-                tmp.replace(path)
-            _remember(store, game["key"], kind, rel, via)
+            with boxart.lock(rel):  # games that share the file share the request
+                if not path.is_file():
+                    try:
+                        data = boxart.follow(repo, f"{KINDS[kind]}/{name}", fetch, gate, pace, floor, timeout)
+                    except boxart.NotNow:
+                        raise
+                    except Exception as e:
+                        if boxart.transient(e):
+                            _failed(store, key, kind, via, e, row, soon=True)
+                            raise
+                        refused = e  # this name won't do; another may
+                        continue
+                    finally:
+                        pace = 0.0  # the picture has begun; the rest of its requests only keep the floor
+                    if data and data.startswith(b"\x89PNG") and not boxart.is_png(data):
+                        refused = Damaged(f"{name} is cut short or damaged")
+                        continue
+                    if not boxart.is_png(data):
+                        continue
+                    boxart.save(path, data)
+            _remember(store, key, kind, rel, via)
             return path
-        _remember(store, game["key"], kind, None, via)
+        if refused is not None:
+            _failed(store, key, kind, via, refused, row, soon=False)
+            raise refused
+        _remember(store, key, kind, None, via)
     return None
 
 
 def _remember(store, key: str, kind: str, rel: str | None, via: str) -> None:
-    store.run("INSERT OR REPLACE INTO art(key, kind, file, via, tried_at) VALUES(?,?,?,?,?)",
-              (key, kind, rel, via, time.time()))
+    """A picture found (rel), or none under any name tried: asked again after MISS_DAYS."""
+    now = time.time()
+    store.run("INSERT OR REPLACE INTO art(key, kind, file, via, tried_at, retry_at, tries, error) "
+              "VALUES(?,?,?,?,?,?,0,'')", (key, kind, rel, via, now, 0 if rel else now + MISS_DAYS * DAY))
+
+
+def _failed(store, key: str, kind: str, via: str, e: Exception, row: dict | None, soon: bool) -> None:
+    now = time.time()
+    tries = (row["tries"] if row and row["error"] else 0) + (0 if soon else 1)
+    wait = boxart.RETRY_SOON if soon else RETRY_DAYS[min(tries, len(RETRY_DAYS)) - 1] * DAY
+    store.run("INSERT OR REPLACE INTO art(key, kind, file, via, tried_at, retry_at, tries, error) "
+              "VALUES(?,?,NULL,?,?,?,?,?)", (key, kind, via, now, now + wait, tries, str(e)[:300] or type(e).__name__))
 
 
 def order(store, kinds=BACKGROUND) -> list[dict]:
@@ -185,7 +231,7 @@ def order(store, kinds=BACKGROUND) -> list[dict]:
     if not games:
         return []
     have: dict[tuple[str, str], dict] = {(r["key"], r["kind"]): r for r in store.all(
-        "SELECT key, kind, file, via, tried_at FROM art")}
+        "SELECT key, kind, file, via, retry_at FROM art")}
     vias = {(r["system"], r["qid"]): f"{r['repo']}/{r['name']}" for r in store.all(
         "SELECT system, qid, repo, name FROM boxart")}
     now = time.time()
@@ -204,11 +250,14 @@ def order(store, kinds=BACKGROUND) -> list[dict]:
 
 def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, progress=None,
          pace: float = PACE, kinds=BACKGROUND) -> dict:
-    """Fetch title screens and snaps for games without screenshots, one request every `pace` s.
+    """Fetch title screens and snaps for games without screenshots, one picture every `pace` s.
 
-    Stops at once when GitHub answers 429 (the gate stays closed for a while)."""
+    Stops at once when GitHub answers 429 (the gate stays closed for a
+    while), and after FAILURES passing failures in a row (the gate logs the
+    first). A failure that won't pass is logged and remembered, and the
+    fill goes on."""
     todo = order(store, kinds)
-    report = {"games": len(todo), "fetched": 0, "missing": 0, "stopped": ""}
+    report = {"games": len(todo), "fetched": 0, "missing": 0, "failed": 0, "stopped": ""}
     failures = 0
     for n, g in enumerate(todo, 1):
         if stop is not None and stop.is_set():
@@ -218,14 +267,17 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
             progress(f"Pictures: {n} of {len(todo)}")
         for kind in kinds:
             try:
-                got = image(store, root, g, kind, fetch, gate, pace)
-            except boxart.RateLimited:
+                got = image(store, root, g, kind, fetch, gate, pace, FLOOR)
+            except boxart.NotNow:
                 report["stopped"] = "rate limited"
                 return report
-            except Exception as e:  # one bad picture must not stop the rest; a dead network does
-                store.log("pictures", f"Could not fetch a {kind} picture for {g['key']}: {e}")
+            except Exception as e:
+                report["failed"] += 1
+                if not boxart.transient(e):  # one bad picture must not stop the rest
+                    store.log("pictures", f"Could not fetch a {kind} picture for {g['key']}: {e}")
+                    continue
                 failures += 1
-                if failures >= FAILURES:
+                if failures >= FAILURES:  # a dead network does
                     report["stopped"] = "failing"
                     return report
                 continue
@@ -235,9 +287,9 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
 
 
 def card_box(r: dict) -> bool:
-    """Whether a card should ask for a fetched box. The row carries art_file, art_tried, art_via
+    """Whether a card should ask for a fetched box. The row carries art_file, art_retry, art_via
     and art_now_via (see Service.CARD_SQL)."""
     row = None
-    if r.get("art_tried") is not None:
-        row = {"file": r.get("art_file"), "tried_at": r["art_tried"], "via": r.get("art_via") or ""}
+    if r.get("art_retry") is not None:
+        row = {"file": r.get("art_file"), "retry_at": r["art_retry"], "via": r.get("art_via") or ""}
     return fetchable({"system": r["system"], "cover": r.get("cover")}, "box", row, r.get("art_now_via") or "")

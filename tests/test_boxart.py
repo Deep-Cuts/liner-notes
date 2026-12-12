@@ -10,7 +10,7 @@ from linernotes.wiki import wikidata
 from test_app import FakeWiki
 from test_library import make_library
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32 + b"\0\0\0\0IEND\xaeB`\x82"
 
 
 class ParseTest(unittest.TestCase):

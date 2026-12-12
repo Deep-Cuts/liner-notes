@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import random
 import re
@@ -21,6 +22,8 @@ from .wiki import client as wclient
 from .wiki import wikidata, wikipedia
 
 FACT_ORDER = list(wikidata.FACTS)
+ART_EVERY = 3600  # how often the schedule looks for pictures to fill in the background
+ART_FIRST = 600  # and how long after a start it first looks
 PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
 NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
@@ -43,7 +46,9 @@ class Service:
         # Discover and pictures for the library alike, takes a turn at one gate.
         self.boxart_fetch = boxart.fetch_json
         self.boxart_bytes = boxart.fetch_bytes
-        self.github = boxart.Gate(on_close=self._github_paused)
+        self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
+                                  on_change=lambda state: self.store.set_setting("github_gate", state))
+        self.github.restore(self.store.setting("github_gate", {}))  # a 429's pause outlives a restart
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
@@ -254,7 +259,7 @@ class Service:
     CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
                   a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
                   rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
-                  ab.file AS art_file, ab.tried_at AS art_tried, ab.via AS art_via,
+                  ab.file AS art_file, ab.retry_at AS art_retry, ab.via AS art_via,
                   bx.repo || '/' || bx.name AS art_now_via,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
@@ -1360,18 +1365,28 @@ class Service:
     # -- pictures (art.py) -------------------------------------------------------------------------
 
     def picture(self, key: str, kind: str) -> Path | None:
-        """A fetched picture for a library game without one of its own, fetched now if need be."""
+        """A fetched picture for a library game without one of its own, fetched now if need be.
+
+        This runs while a page waits: it takes a slot only if one frees within two seconds and
+        gives GitHub ten, and otherwise answers None at once, so the page shows the sleeve."""
         g = self.store.one("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid FROM games g
                               LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""", (key,))
         if not g:
             return None
         try:
-            return art.image(self.store, self.config.data / "art", g, kind, self.boxart_bytes, self.github)
-        except boxart.RateLimited:
-            return None  # said once, when the gate closed
+            return art.image(self.store, self.config.data / "art", g, kind, self._view_fetch(), self.github,
+                             timeout=boxart.SLOT_WAIT)
+        except boxart.NotNow:
+            return None  # a 429 is logged once, when the gate closes; a busy slot is not news
         except Exception as e:
-            self.store.log("pictures", f"Could not fetch the {kind} picture for {key}: {e}")
+            if not boxart.transient(e):  # passing trouble is logged once per outage, by the gate
+                self.store.log("pictures", f"Could not fetch the {kind} picture for {key}: {e}")
             return None
+
+    def _view_fetch(self):
+        """The picture fetcher for a page view: the real one waits ten seconds, not thirty."""
+        f = self.boxart_bytes
+        return functools.partial(f, timeout=boxart.VIEW_TIMEOUT) if f is boxart.fetch_bytes else f
 
     def fill_pictures(self):
         """Title screens and snaps for games without screenshots, in the background (art.fill)."""
@@ -1380,15 +1395,19 @@ class Service:
                               stop=job.stop, progress=lambda m: setattr(job, "progress", m))
             if report["fetched"] or report["stopped"]:
                 self.store.log("pictures", f"Pictures from libretro-thumbnails: {report['fetched']} fetched, "
-                               f"{report['missing']} not there" +
+                               f"{report['missing']} not there, {report['failed']} failed" +
                                (f", stopped ({report['stopped']})" if report["stopped"] else ""))
             return report
         return self.jobs.submit("art", "pictures", "Fetching title screens and snaps", work)
 
-    def _github_paused(self, seconds: float) -> None:
+    def _github_paused(self, host: str, seconds: float) -> None:
         until = dt.datetime.now() + dt.timedelta(seconds=seconds)
-        self.store.log("pictures", "GitHub asked Liner Notes to slow down: no pictures until "
-                       f"{until.strftime('%H:%M')}.")
+        self.store.log("pictures", f"GitHub ({host}) asked Liner Notes to slow down: nothing more from it "
+                       f"until {until.strftime('%H:%M')}.")
+
+    def _github_trouble(self, host: str, error: Exception) -> None:
+        self.store.log("pictures", f"Could not reach GitHub ({host}) for pictures: {error}. "
+                       "Said once until it answers again.")
 
     def refresh_boxart(self, system_ids: list[str], force: bool = False, job=None) -> dict:
         """Read libretro-thumbnails' cover names for the systems, a month apart (boxart.py)."""
@@ -1412,12 +1431,13 @@ class Service:
         if not re.fullmatch(r"Q\d+", qid or ""):
             return None
         try:
-            return boxart.image(self.store, self.config.data / "boxart", sid, qid, self.boxart_bytes,
-                                self.github)
-        except boxart.RateLimited:
+            return boxart.image(self.store, self.config.data / "boxart", sid, qid, self._view_fetch(),
+                                self.github, timeout=boxart.SLOT_WAIT)
+        except boxart.NotNow:
             return None
         except Exception as e:
-            self.store.log("history", f"Could not fetch the cover for {qid}: {e}")
+            if not boxart.transient(e):
+                self.store.log("history", f"Could not fetch the cover for {qid}: {e}")
             return None
 
     def suggest_systems(self) -> list[dict]:
@@ -1559,7 +1579,9 @@ class Service:
         if not self.store.one("SELECT 1 AS x FROM games LIMIT 1"):
             self.scan_library()
             last_scan = time.time()
-        self._last = {"scan": last_scan, "retry": last_retry}
+        self._last = {"scan": last_scan, "retry": last_retry,
+                      # Pictures wait ten minutes after a start, so a restart doesn't mean a burst.
+                      "art": time.time() - ART_EVERY + ART_FIRST}
         self.rerank_if_stale()  # a new version may rank by new rules
         while not self._stop.wait(60):
             try:
@@ -1585,7 +1607,7 @@ class Service:
         if self.requests_on() and now - self._last.get("recover", 0) > 60:
             self._last["recover"] = now
             self._recover_imports()
-        if now - self._last.get("art", 0) > 3600 and not self.jobs.busy("art") \
+        if now - self._last.get("art", now) > ART_EVERY and not self.jobs.busy("art") \
                 and not self.github.closed():
             self._last["art"] = now
             if art.order(self.store):

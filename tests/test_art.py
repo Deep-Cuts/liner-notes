@@ -5,12 +5,14 @@ import unittest
 import urllib.error
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
-from linernotes import art, boxart, library
+from linernotes import app, art, boxart, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32 + b"\0\0\0\0IEND\xaeB`\x82"
+API = "https://api.github.com/repos/libretro-thumbnails/x/git/trees/master:Named_Boxarts"
 RAW = "https://raw.githubusercontent.com/libretro-thumbnails/"
 
 
@@ -22,21 +24,53 @@ def missing(url):
     raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
 
 
+def too_many(url, headers=None):
+    raise urllib.error.HTTPError(url, 429, "Too Many Requests", headers or {}, None)
+
+
+def unreachable(url):
+    raise urllib.error.URLError("no route to host")
+
+
 class FakeGitHub:
-    """raw.githubusercontent.com with only the files given; everything else is a 404."""
+    """raw.githubusercontent.com with only the files given; everything else is a 404.
+    A value that is a function is called instead (to raise, say)."""
 
     def __init__(self, files=(), limited=False):
         self.files = {raw(repo, rel): data for repo, rel, data in files}
         self.limited = limited
+        self.fail = None  # a function to call for every URL instead
         self.urls = []
 
     def __call__(self, url):
         self.urls.append(url)
         if self.limited:
-            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {"Retry-After": "120"}, None)
-        if url in self.files:
-            return self.files[url]
+            return too_many(url, {"Retry-After": "120"})
+        if self.fail:
+            return self.fail(url)
+        got = self.files.get(url)
+        if callable(got):
+            return got(url)
+        if got is not None:
+            return got
         return missing(url)
+
+
+class Response:
+    """What urlopen hands back: a body, maybe cut short of its Content-Length."""
+
+    def __init__(self, body: bytes, length: int | None = None):
+        self.body = body
+        self.headers = {"Content-Length": str(len(body) if length is None else length)}
+
+    def read(self, n=-1):
+        return self.body if n < 0 else self.body[:n]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
 
 
 class Clock:
@@ -165,6 +199,16 @@ class ArtTest(unittest.TestCase):
         self.assertNotEqual(card_after["art"], card["art"])
         self.assertTrue(card_after["fill"])
 
+    def test_a_cover_the_library_gains_later_wins_over_the_fetched_box(self):
+        key = self.key("Lantern Moth (USA).gb")
+        self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.picture(key, "box"))
+        self.svc.store.run("UPDATE games SET cover = 'gb/images/Lantern Moth (USA)-boxart.png' WHERE key = ?", (key,))
+        self.assertEqual(self.svc.game(key)["fetched"], [])
+        card = {c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]
+        self.assertEqual(card["art"], app._art("gb/images/Lantern Moth (USA)-boxart.png"))
+        self.assertFalse(card["fill"])
+
     # -- misses -------------------------------------------------------------------------------------
 
     def test_a_miss_is_remembered_for_30_days(self):
@@ -172,13 +216,15 @@ class ArtTest(unittest.TestCase):
         self.assertIsNone(self.svc.picture(key, "snap"))
         self.assertIsNone(self.svc.picture(key, "snap"))
         self.assertEqual(len(self.github.urls), 1)
+        row = self.svc.store.one("SELECT * FROM art WHERE key=? AND kind='snap'", (key,))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), 30 * 86400, delta=60)
         self.assertEqual(self.svc.game(key)["fill"], ["box", "title"])
         card = {c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]
         self.assertTrue(card["fill"])  # the box hasn't been tried
         self.assertIsNone(self.svc.picture(key, "box"))
         card = {c["key"]: c for c in self.svc.games(system="gb")["games"]}[key]
         self.assertFalse(card["fill"])
-        self.svc.store.run("UPDATE art SET tried_at = tried_at - 31 * 86400")
+        self.svc.store.run("UPDATE art SET retry_at = 0")
         self.assertIsNone(self.svc.picture(key, "snap"))
         self.assertEqual(len(self.github.urls), 3)
 
@@ -193,40 +239,219 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(self.github.urls, [raw(GB, "Named_Snaps/Lantern Moth (USA).png"),
                                             raw(GB, "Named_Snaps/Lantern Moth (World).png")])
 
+    def test_what_is_not_a_picture_is_not_kept(self):
+        key = self.key("Lantern Moth (USA).gb")
+        self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = b"<html>" + b" " * 600
+        self.assertIsNone(self.svc.picture(key, "snap"))
+        self.assertFalse(list((self.svc.config.data / "art").rglob("*.png")))
+        row = self.svc.store.one("SELECT * FROM art WHERE key=?", (key,))
+        self.assertEqual((row["file"], row["error"]), (None, ""))
+
+    def test_a_link_out_of_the_repository_is_not_followed(self):
+        key = self.key("Lantern Moth (USA).gb")
+        self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = b"../../../etc/passwd"
+        self.assertIsNone(self.svc.picture(key, "snap"))
+        self.assertEqual(self.github.urls, [raw(GB, "Named_Snaps/Lantern Moth (USA).png")])
+
+    # -- broken downloads -----------------------------------------------------------------------------
+
+    def test_a_download_cut_short_is_not_kept(self):
+        whole = PNG + b"\0" * 400
+        with mock.patch("urllib.request.urlopen", return_value=Response(whole[:20], len(whole))):
+            with self.assertRaises(boxart.Incomplete):
+                boxart.fetch_bytes(raw(GB, "Named_Snaps/x.png"))
+        with mock.patch("urllib.request.urlopen", return_value=Response(whole)):
+            self.assertEqual(boxart.fetch_bytes(raw(GB, "Named_Snaps/x.png")), whole)
+
+    def test_a_cut_short_picture_is_tried_again_soon_and_views_wait_ten_seconds(self):
+        key = self.key("Lantern Moth (USA).gb")
+        self.svc.boxart_bytes = boxart.fetch_bytes
+        timeouts = []
+
+        def urlopen(req, timeout):
+            timeouts.append(timeout)
+            return Response(PNG[:12], len(PNG))
+        with mock.patch("urllib.request.urlopen", urlopen):
+            self.assertIsNone(self.svc.picture(key, "snap"))
+            self.assertIsNone(self.svc.boxart_image("gb", "Q2"))
+        self.assertEqual(timeouts, [boxart.VIEW_TIMEOUT] * 2)
+        self.assertFalse(list(self.svc.config.data.rglob("*.png")))
+        self.assertFalse(list(self.svc.config.data.rglob("*.part")))
+        row = self.svc.store.one("SELECT * FROM art WHERE key=?", (key,))
+        self.assertIsNone(row["file"])
+        self.assertAlmostEqual(row["retry_at"] - time.time(), boxart.RETRY_SOON, delta=60)
+        self.assertTrue(list((self.svc.config.data / "boxart").rglob("*.err")))
+        self.assertFalse(list((self.svc.config.data / "boxart").rglob("*.miss")))
+
+    def test_a_damaged_picture_is_a_failure_that_backs_off(self):
+        key = self.key("Lantern Moth (USA).gb")
+        damaged = b"\x89PNG\r\n\x1a\n" + b"\0" * 700  # whole as sent, but no IEND
+        self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = damaged
+        self.assertIsNone(self.svc.picture(key, "snap"))
+        self.assertFalse(list((self.svc.config.data / "art").rglob("*.png")))
+        row = self.svc.store.one("SELECT * FROM art WHERE key=?", (key,))
+        self.assertEqual(row["tries"], 1)
+        self.assertAlmostEqual(row["retry_at"] - time.time(), 86400, delta=60)
+        self.svc.store.run("UPDATE art SET retry_at = 0")
+        self.svc.picture(key, "snap")
+        row = self.svc.store.one("SELECT * FROM art WHERE key=?", (key,))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), 7 * 86400, delta=60)
+
+    def test_a_failure_that_passes_is_tried_again_in_minutes_not_a_month(self):
+        key = self.key("Lantern Moth (USA).gb")
+        self.github.fail = unreachable
+        self.assertIsNone(self.svc.picture(key, "snap"))
+        self.assertIsNone(self.svc.picture(key, "snap"))
+        self.assertEqual(len(self.github.urls), 1)  # remembered for a while
+        row = self.svc.store.one("SELECT * FROM art WHERE key=?", (key,))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), boxart.RETRY_SOON, delta=60)
+        self.svc.store.run("UPDATE art SET retry_at = ?", (time.time() - 1,))
+        self.github.fail = None
+        self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.picture(key, "snap"))
+
+    def test_an_outage_is_logged_once(self):
+        said = lambda: sum("Could not reach GitHub" in e["message"] for e in self.svc.store.events(50))
+        self.github.fail = unreachable
+        for rom in ("Lantern Moth (USA).gb", "Hollow Family (Japan).gb", "Tin Knight: Return? (USA).gb"):
+            self.assertIsNone(self.svc.picture(self.key(rom), "snap"))
+        self.assertEqual((len(self.github.urls), said()), (3, 1))
+        self.github.fail = None
+        self.svc.picture(self.key("Comet Garden (World).gb"), "snap")  # GitHub answers (404)
+        self.github.fail = unreachable
+        self.svc.picture(self.key("Comet Garden (World).gb"), "title")
+        self.assertEqual(said(), 2)
+
+    def test_files_and_locks_are_left_tidy(self):
+        self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = PNG
+        self.svc.picture(self.key("Lantern Moth (USA).gb"), "snap")
+        self.svc.picture(self.key("Hollow Family (Japan).gb"), "snap")
+        self.assertEqual(boxart._locks, {})
+        target = Path(self.tmp.name) / "taken.png"
+        (target / "inside").mkdir(parents=True)  # a folder where the picture should go
+        with self.assertRaises(OSError):
+            boxart.save(target, PNG)
+        self.assertEqual([p.name for p in target.parent.iterdir() if p.name.endswith(".part")], [])
+
+    # -- the gate -----------------------------------------------------------------------------------------
+
     def test_a_429_stops_everything_and_is_not_a_miss(self):
         key = self.key("Lantern Moth (USA).gb")
         self.github.limited = True
         self.assertIsNone(self.svc.picture(key, "snap"))
-        self.assertGreaterEqual(self.svc.github.closed(), 119)
+        self.assertGreaterEqual(self.svc.github.closed("raw.githubusercontent.com"), 119)
         self.assertIsNone(self.svc.boxart_image("gb", "Q2"))
         self.assertIsNone(self.svc.picture(key, "title"))
         self.assertEqual(len(self.github.urls), 1)  # nothing else went out
         self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM art"))
         self.assertIn("slow down", self.svc.store.events(1)[0]["message"])
-        self.svc.github.closed_until = 0
+        # It outlives a restart.
+        again = Service(self.svc.config)
+        self.assertGreaterEqual(again.github.closed("raw.githubusercontent.com"), 100)
+        self.svc.github = boxart.Gate()
         self.github.limited = False
         self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = PNG
         self.assertIsNotNone(self.svc.picture(key, "snap"))
 
+    def test_each_host_stops_on_its_own(self):
+        wall = 1_000_000.0
+        gate = boxart.Gate(wall=lambda: wall)
+        spent = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(wall + 900)}
+        with self.assertRaises(boxart.RateLimited):
+            gate.get(lambda url: (_ for _ in ()).throw(
+                urllib.error.HTTPError(url, 403, "Forbidden", spent, None)), API)
+        self.assertGreater(gate.closed("api.github.com"), 890)  # until the allowance resets
+        self.assertEqual(gate.closed("raw.githubusercontent.com"), 0)
+        self.assertEqual(gate.get(lambda url: PNG, raw(GB, "Named_Snaps/x.png")), PNG)
+        # A plain 403 is a refusal, not a stop.
+        gate = boxart.Gate()
+        with self.assertRaises(urllib.error.HTTPError):
+            gate.get(lambda url: (_ for _ in ()).throw(
+                urllib.error.HTTPError(url, 403, "Forbidden", {"X-RateLimit-Remaining": "12"}, None)), API)
+        self.assertEqual(gate.closed(), 0)
+
+    def test_the_stop_doubles_and_two_at_once_count_once(self):
+        clock = Clock()
+        closes = []
+        gate = boxart.Gate(clock=clock, sleep=clock.sleep, on_close=lambda host, s: closes.append(s))
+        url = raw(GB, "Named_Snaps/x.png")
+        with self.assertRaises(boxart.RateLimited):
+            gate.get(too_many, url)
+        gate.close("raw.githubusercontent.com", {})  # a second 429 that was already in flight
+        self.assertEqual(closes, [60.0])
+        clock.now += 61
+        with self.assertRaises(boxart.RateLimited):
+            gate.get(too_many, url)
+        self.assertEqual(closes, [60.0, 120.0])
+        clock.now += 121
+        gate.get(lambda u: PNG, url)  # a request that works starts the count again
+        with self.assertRaises(boxart.RateLimited):
+            gate.get(too_many, url)
+        self.assertEqual(closes[-1], 60.0)
+
+    def test_on_view_at_most_two_at_once(self):
+        gate = boxart.Gate()
+        inside, go = threading.Semaphore(0), threading.Event()
+
+        def slow(url):
+            inside.release()
+            go.wait()
+            return PNG
+        threads = [threading.Thread(target=gate.get, args=(slow, f"https://raw.githubusercontent.com/{i}"))
+                   for i in range(2)]
+        for t in threads:
+            t.start()
+        try:
+            self.assertTrue(inside.acquire(timeout=5) and inside.acquire(timeout=5))
+            third = []
+
+            def try_third():  # both slots taken: a third waits no longer than asked
+                try:
+                    gate.get(slow, "https://raw.githubusercontent.com/2", timeout=0)
+                except boxart.Busy:
+                    third.append("busy")
+            t = threading.Thread(target=try_third)
+            t.start()
+            t.join(5)
+            self.assertEqual(third, ["busy"])
+            self.svc.github = gate
+            with mock.patch.object(boxart, "SLOT_WAIT", 0.01):
+                self.assertIsNone(self.svc.picture(self.key("Lantern Moth (USA).gb"), "snap"))
+            self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM art"))  # not a miss either
+        finally:
+            go.set()
+        for t in threads:
+            t.join()
+        self.assertEqual(gate.get(lambda u: PNG, "https://raw.githubusercontent.com/3", timeout=0), PNG)
+
     # -- background fill and pacing ---------------------------------------------------------------------
 
     def test_background_fills_titles_and_snaps_best_known_first(self):
+        self.svc.store.run("UPDATE games SET hidden = 1 WHERE key = ?", (self.key("Comet Garden (World).gb"),))
         order = [g["key"] for g in art.order(self.svc.store)]
         self.assertEqual(order, [self.key("Hollow Family (Japan).gb"), self.key("Lantern Moth (USA).gb"),
-                                 self.key("Tin Knight: Return? (USA).gb"), self.key("Comet Garden (World).gb")])
+                                 self.key("Tin Knight: Return? (USA).gb")])
 
-    def test_background_paces_requests_and_never_fetches_box_art(self):
+    def test_background_paces_pictures_and_never_fetches_box_art(self):
         clock = Clock()
         gate = boxart.Gate(clock=clock, sleep=clock.sleep)
-        times = []
+        seen = []  # (time, folder, game)
         fetch = FakeGitHub([(GB, "Named_Titles/Hollow Family (Japan).png", PNG)])
-        report = art.fill(self.svc.store, self.svc.config.data / "art",
-                          lambda url: times.append(clock()) or fetch(url), gate)
+
+        def timed(url):
+            folder, name = urllib.parse.unquote(url).rsplit("/", 2)[-2:]
+            seen.append((clock(), folder, name.split()[0]))
+            return fetch(url)
+        report = art.fill(self.svc.store, self.svc.config.data / "art", timed, gate)
         self.assertEqual(report["fetched"], 1)
-        self.assertFalse(any("Named_Boxarts" in u for u in fetch.urls))
-        self.assertEqual(len(times), len(fetch.urls))
-        self.assertGreater(len(times), 4)
-        self.assertTrue(all(b - a >= art.PACE for a, b in zip(times, times[1:])), times)
+        self.assertFalse(any(folder == "Named_Boxarts" for _, folder, _ in seen))
+        starts, within = [], []
+        for (t0, *a), (t1, *b) in zip(seen, seen[1:]):
+            (within if a == b else starts).append(t1 - t0)
+        self.assertTrue(within, "Tin Knight's second name is part of its picture")
+        self.assertTrue(all(art.FLOOR <= d < art.PACE for d in within), within)
+        picture_starts = [t for n, (t, *k) in enumerate(seen) if n == 0 or seen[n - 1][1:] != tuple(k)]
+        self.assertTrue(all(b - a >= art.PACE for a, b in zip(picture_starts, picture_starts[1:])), seen)
         before = len(fetch.urls)
         art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
         self.assertEqual(len(fetch.urls), before)  # every miss remembered: a second pass asks nothing
@@ -237,40 +462,64 @@ class ArtTest(unittest.TestCase):
         fetch = FakeGitHub(limited=True)
         report = art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
         self.assertEqual((report["stopped"], len(fetch.urls)), ("rate limited", 1))
-        report = art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
+        art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
         self.assertEqual(len(fetch.urls), 1)  # still closed
+
+    def test_background_stops_when_github_cannot_be_reached(self):
+        clock = Clock()
+        gate = boxart.Gate(clock=clock, sleep=clock.sleep)
+        fetch = FakeGitHub()
+        fetch.fail = unreachable
+        report = art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
+        self.assertEqual((report["stopped"], len(fetch.urls)), ("failing", art.FAILURES))
+
+    def test_background_skips_a_picture_that_keeps_failing(self):
+        clock = Clock()
+        gate = boxart.Gate(clock=clock, sleep=clock.sleep)
+
+        def too_big(url):
+            raise ValueError("picture too large")
+        fetch = FakeGitHub([(GB, "Named_Titles/Hollow Family (Japan).png", too_big)])
+        report = art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
+        self.assertEqual(report["failed"], 1)
+        self.assertGreater(report["missing"], 0)  # the rest went on
+        asked = [u for u in fetch.urls if "Hollow" in u and "Titles" in u]
+        art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
+        self.assertEqual([u for u in fetch.urls if "Hollow" in u and "Titles" in u], asked)
 
     def test_background_job_runs_in_its_own_lane(self):
         self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = PNG
         self.svc.github = boxart.Gate(sleep=lambda s: None)
         job = self.svc.fill_pictures()
-        deadline = time.time() + 10
-        while job.state in ("queued", "running") and time.time() < deadline:
-            time.sleep(0.02)
+        self.wait(job)
         self.assertEqual((job.lane, job.state), ("art", "done"))
         self.assertEqual(job.result["fetched"], 1)
         self.assertIn("snap", self.svc.game(self.key("Lantern Moth (USA).gb"))["fetched"])
 
-    def test_on_view_at_most_two_at_once(self):
-        gate = boxart.Gate()
-        busy, most, lock, go = [0], [0], threading.Lock(), threading.Event()
+    def wait(self, job):
+        deadline = time.time() + 3
+        while job.state in ("queued", "running") and time.time() < deadline:
+            time.sleep(0.01)
 
-        def slow(url):
-            with lock:
-                busy[0] += 1
-                most[0] = max(most[0], busy[0])
-            go.wait(2)
-            with lock:
-                busy[0] -= 1
-            return PNG
-        threads = [threading.Thread(target=gate.get, args=(slow, f"u{i}")) for i in range(5)]
-        for t in threads:
-            t.start()
-        time.sleep(0.2)
-        go.set()
-        for t in threads:
-            t.join()
-        self.assertEqual(most[0], 2)
+    # -- the schedule ---------------------------------------------------------------------------------
+
+    def test_the_schedule_fills_only_when_there_is_work_and_not_at_once(self):
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        self.svc._stop.set()
+        self.svc._schedule()  # sets the clocks, then stops at once
+        self.svc._last.update(scan=time.time(), retry=time.time())
+        self.svc._tick()
+        self.assertEqual(self.svc.jobs.list(), [])  # ten minutes after a start, not one
+        self.svc._last["art"] = time.time() - app.ART_EVERY - 1
+        self.svc.store.run("UPDATE games SET screenshots = '[\"x.png\"]'")
+        self.svc._tick()
+        self.assertEqual(self.svc.jobs.list(), [])  # nothing to fill
+        self.svc.store.run("UPDATE games SET screenshots = '[]' WHERE key = ?", (self.key("Lantern Moth (USA).gb"),))
+        self.svc._last["art"] = time.time() - app.ART_EVERY - 1
+        self.svc._tick()
+        jobs = self.svc.jobs.list()
+        self.assertEqual([j["lane"] for j in jobs], ["art"])
+        self.wait(self.svc.jobs.get(jobs[0]["id"]))
 
 
 if __name__ == "__main__":
