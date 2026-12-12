@@ -182,9 +182,20 @@ cd liner-notes
 LINER_NOTES_LIBRARY=/path/to/roms LINER_NOTES_CONTACT=you@example.org python3 -m linernotes
 ```
 
-Open <http://localhost:8460>. The first scan starts on its own; press
-**Gather history** on the Settings page (or wait for the schedule) to start
-reading Wikimedia.
+Open <http://localhost:8460>. The first scan starts on its own, and Discover
+offers to **Finish setting up**: five short screens that say what Liner Notes
+reads and from where. They show what the library holds, ask for the contact
+Wikimedia wants (left out when `LINER_NOTES_CONTACT` is set), which systems to
+read first, and which pictures to fetch (the box, the title screen, a screen
+from the game), then say how long the first reading will take at the
+configured pace and why it is slow on purpose. Every screen can be skipped or
+gone back from, and each answer can be changed later on Settings. **Start
+reading** begins the history sync. Until then Liner Notes reads the library
+but starts no history sync and fetches no pictures in the background.
+
+An install that was in use before this existed (a contact saved on Settings,
+or anything already matched or read from Wikidata) is marked as set up when
+it upgrades and never sees these screens.
 
 The library is a folder of system folders, the layout Knulli, Batocera and
 RetroPie use:
@@ -255,7 +266,8 @@ Or put them in `data/config.json`, where the environment still wins:
 ```
 
 The page's Settings hold the rest: request pace, rescan schedule, automatic
-history, and the Discord webhook.
+history, which systems to read first, which kinds of picture to fetch, and
+the Discord webhook.
 
 Liner Notes has no user accounts, and whoever can open the page can send
 games to and delete games from your handhelds. So it refuses to listen
@@ -362,7 +374,9 @@ kept in the data folder (`data/art` and `data/boxart`), never written into
 the library, and the library's own pictures always win.
 
 Liner Notes is polite to GitHub too. Every request names Liner Notes, its
-version and this page in its User-Agent. A picture is fetched when a page
+version and this page in its User-Agent. A kind of picture switched off
+during setup or on Settings is never asked for; the library's own pictures
+still show, and so do any of that kind fetched before. A picture is fetched when a page
 first shows it, at most two at a time; a page waits a couple of seconds for
 a turn and four in all, then shows the game's sleeve instead. In the
 background only title screens and snaps come, best-known games first, one
