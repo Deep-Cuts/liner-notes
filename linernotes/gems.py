@@ -17,9 +17,10 @@ The design and its numbers are in docs/research/hidden-gems.md. In short:
   picture (its cover or a screen) are stored, so the band never waits on the
   network and is simply left out while none are ready. ``warm`` keeps about
   READY_AHEAD gems ready that Discover hasn't shown yet: it reads a gem's
-  article with ``history.refresh_item`` (the read an item page makes) and
-  has the service fetch its pictures the way an item page does. Each gem
-  Discover shows makes room for one more, at most WARM_DAILY a day.
+  credits and article once, as the history sync reads a game (never again
+  here: a refresh reads them again), and has the service fetch its pictures
+  the way an item page does. Each gem Discover shows makes room for one
+  more, at most WARM_DAILY a day.
 - **Why it counts.** The first sentence of the article (lead, then
   sections) that says the game itself has a cult following; else a whole
   such sentence from the search snippet; else no quote at all.
@@ -50,7 +51,6 @@ LIMIT = 500  # hits a request for a client without bot rights
 OFFSET_CAP = 10_000  # CirrusSearch stops at offset + limit = 10,000
 READY_AHEAD = 3  # gems ready that Discover hasn't shown yet
 WARM_DAILY = 20  # gems warmed a day at most, however often "Another" is pressed
-WARM_AGAIN_DAYS = 30  # a gem warmed without becoming ready is tried again after this long
 DRAW = 12  # gems the band is handed at once; "Another" goes through them
 STATE = "gems_read"  # setting: {"at": when the search last ran, "count": hits}
 FAILURE = ("gems", "search")  # its wiki_failures row
@@ -378,11 +378,47 @@ def shown(store, title: str, now: float | None = None) -> None:
 
 # -- warming ahead ---------------------------------------------------------------------------------
 
+def wanted(store, data: Path, r: dict, now: float | None = None) -> list[str]:
+    """The pictures still to fetch for a gem: your copy's (``picture_kinds`` holds) or, for a game
+    you don't have, ``art.item_wanted``'s. What is here, or remembered as missing or failing lately,
+    is left out. Asks nothing of GitHub."""
+    now = time.time() if now is None else now
+    if not r.get("key"):
+        return art.item_wanted(store, Path(data) / "boxart", r["system"], r["qid"], now)
+    game = store.one("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid FROM games g
+                        LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""", (r["key"],))
+    if not game:
+        return []
+    via, have, on = art.via_name(store, game), art.rows(store, game["key"]), art.kinds_on(store)
+    return [k for k in ("box", "snap", "title")
+            if k in on and art.lacks(game, k) and not art.settled(have.get(k), via, now)]
+
+
+def _title(store, r: dict) -> tuple[bool, str]:
+    """Whether the gem's credits were read, and the title its article is read under: the item's
+    own English title once they are, else the gem's."""
+    item = store.one("SELECT enwiki FROM items WHERE qid=?", (r["qid"],))
+    return item is not None, (item["enwiki"] if item and item["enwiki"] else r["title"])
+
+
+def _todo(store, data: Path, r: dict, now: float) -> bool:
+    """Whether warming this gem would do anything: credits never read, an article never read (and
+    not failed lately), or, with a lead, a picture still to fetch. What was read is never asked for
+    again here. Reads the database only."""
+    read, title = _title(store, r)
+    if not read:
+        return True
+    a = _articles(store, [r]).get(r["qid"])
+    if not a:
+        return not history.failed_recently(store, "article", title, now)
+    return bool(_plain(a["lead"])) and bool(wanted(store, data, r, now))
+
+
 def to_warm(store, data: Path, now: float | None = None, rows: list[dict] | None = None,
             ready_rows: list[dict] | None = None) -> list[dict]:
     """The gems to warm now, to keep READY_AHEAD ready that haven't been shown, within WARM_DAILY
-    a day. Only gems with somewhere to get a picture from (your copy, or a libretro name) and not
-    tried in the last WARM_AGAIN_DAYS; drawn a system first, like the band."""
+    a day. Only gems with somewhere to get a picture from (your copy, or a libretro name) and still
+    something to read or fetch (``_todo``); drawn a system first, like the band."""
     now = time.time() if now is None else now
     rows = candidates(store) if rows is None else rows
     ready_rows = ready(store, data, rows) if ready_rows is None else ready_rows
@@ -394,11 +430,10 @@ def to_warm(store, data: Path, now: float | None = None, rows: list[dict] | None
     if need <= 0:
         return []
     done = {r["title"] for r in ready_rows}
-    pool = [r for r in rows if r["title"] not in done and (r["key"] or r["box"])
-            and not (r["warmed"] and r["warmed"] > now - WARM_AGAIN_DAYS * DAY)]
+    pool = [r for r in rows if r["title"] not in done and (r["key"] or r["box"])]
     picked, titles = [], set()
     for r in draw(pool, len(pool)):
-        if r["title"] not in titles:
+        if r["title"] not in titles and _todo(store, data, r, now):
             titles.add(r["title"])
             picked.append(r)
         if len(picked) >= need:
@@ -412,9 +447,10 @@ def due(store, data: Path, ready_rows: list[dict] | None = None) -> bool:
 
 
 def warm(store, client, fetch_pictures, data: Path, stop=None, progress=None) -> dict:
-    """Warm the gems ``to_warm`` picks: read each one's credits and article now (``client`` is a
-    background one), then, when the article has a lead and no picture is here yet, call
-    ``fetch_pictures(system, qid, key)``, `key` being your copy's on that system or None. Raises
+    """Warm the gems ``to_warm`` picks: read each one's credits and article when they were never
+    read (``client`` is a background one), then, when the article has a lead and no picture is here
+    yet, call ``fetch_pictures(system, qid, key)``, `key` being your copy's on that system or None.
+    What was read before is not checked for edits: that waits for a refresh. Raises
     what stops the round (a stop, Wikimedia unavailable, the day's requests spent, GitHub's pause);
     the gem it was on is tried again next round."""
     todo = to_warm(store, data)
@@ -424,7 +460,12 @@ def warm(store, client, fetch_pictures, data: Path, stop=None, progress=None) ->
             raise Stopped()
         if progress:
             progress(f"Hidden gems: {n} of {len(todo)} ({r['label']}, {systems.display(r['system'])})")
-        history.refresh_item(store, client, r["qid"])
+        read, _ = _title(store, r)
+        if not read:
+            history.refresh_facts(store, client, [r["qid"]], stop=stop)
+        _, title = _title(store, r)
+        if not _articles(store, [r]).get(r["qid"]):
+            history.refresh_articles(store, client, [title], stop=stop)  # only one never read
         a = _articles(store, [r]).get(r["qid"])
         if a and _plain(a["lead"]):
             pics = pictures(store, data, r)

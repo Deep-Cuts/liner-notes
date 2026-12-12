@@ -515,14 +515,31 @@ class WarmTest(unittest.TestCase):
         gems.shown(self.store, shown)
         self.assertEqual(gems.warm(self.store, fake, self.pictures, self.w.data), {"warmed": 1, "ready": 1})
 
-    def test_a_gem_that_could_not_be_readied_waits_a_month(self):
+    def test_a_gem_is_read_once_and_never_checked_again_here(self):
         self.w.game("snes", "Q1", "Wild Guns")
         self.w.gem("Wild Guns")
         fake = FakeWiki({"Wild Guns": "Wild Guns is a game."}, {"Q1": "Wild Guns"})
         self.assertEqual(gems.warm(self.store, fake, lambda s, q, k: None, self.w.data), {"warmed": 1, "ready": 0})
+        self.assertEqual(fake.asked, [("facts", "Q1"), ("article", "Wild Guns")])
+        # Its pictures are still to come, so it is warmed again; what was read is not asked for,
+        # however old it is.
+        self.store.run("UPDATE items SET fetched_at = 0")
+        self.store.run("UPDATE articles SET checked_at = 0")
+        self.assertEqual(gems.warm(self.store, fake, self.pictures, self.w.data), {"warmed": 1, "ready": 1})
+        self.assertEqual(fake.asked, [("facts", "Q1"), ("article", "Wild Guns")])
         self.assertEqual(gems.to_warm(self.store, self.w.data), [])
-        self.store.run("UPDATE gems SET warmed = ?", (time.time() - 31 * DAY,))
-        self.assertEqual(len(gems.to_warm(self.store, self.w.data)), 1)
+
+    def test_a_gem_with_nothing_left_to_read_or_fetch_is_not_warmed(self):
+        self.w.game("snes", "Q1", "Wild Guns")
+        self.w.gem("Wild Guns")
+        self.w.game("snes", "Q2", "Metal Warriors")
+        self.w.gem("Metal Warriors")
+        fake = FakeWiki({"Wild Guns": ""}, {"Q1": "Wild Guns", "Q2": "Metal Warriors"})  # no lead; no article
+        self.assertEqual(gems.warm(self.store, fake, self.pictures, self.w.data), {"warmed": 2, "ready": 0})
+        self.assertEqual(self.fetched, [])  # no pictures for a gem that can't show
+        # Metal Warriors' article failed: it waits as the history sync's would.
+        self.assertTrue(history.failed_recently(self.store, "article", "Metal Warriors"))
+        self.assertEqual(gems.to_warm(self.store, self.w.data), [])
 
     def test_no_more_than_the_days_share(self):
         for i in range(30):
