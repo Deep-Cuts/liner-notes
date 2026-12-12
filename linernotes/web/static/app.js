@@ -212,11 +212,12 @@ route(/^\/$/, async () => {
   const onWay = h("div", {});
   wrap.append(chips, onWay);
   const od = d.on_devices || { games: 0, devices: [] };
-  const statusChips = (going) => chips.replaceChildren(
+  // replaceChildren prints a null as the text "null", so leave the absent chips out.
+  const statusChips = (going) => chips.replaceChildren(...[
     h("span", { class: "chip" }, "Everything on this page is on your server"),
     od.games ? h("a", { class: "chip teal", href: "#/on-devices" }, svg(ICON.handheld),
       od.devices.length === 1 ? `${od.games.toLocaleString()} on ${od.devices[0].name}` : `${od.games.toLocaleString()} on your devices`) : null,
-    going ? h("a", { class: "chip accent", href: "#/requests" }, `${going} on the way`) : null);
+    going ? h("a", { class: "chip accent", href: "#/requests" }, `${going} on the way`) : null].filter(Boolean));
   statusChips(0);
   if (requestsOn) {
     const showWay = async (rows) => {
