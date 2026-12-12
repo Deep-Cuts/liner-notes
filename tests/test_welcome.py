@@ -12,6 +12,7 @@ from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
 from linernotes.web import server
+from linernotes.wiki import client as wclient
 from test_library import make_library
 
 
@@ -142,6 +143,26 @@ class WelcomeTest(unittest.TestCase):
         self.svc.update_settings({"interval": 3})
         self.assertEqual(self.svc.welcome()["estimate"]["says"], "about seven hours")
 
+    def test_past_the_daily_ceiling_the_reading_spreads_over_days(self):
+        st = self.svc.store
+        st.run("DELETE FROM games")
+        st.many("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                "VALUES(?, 'lib', 'nes', 'nes', ?, ?, ?, 0, 0)",
+                [(f"lib/nes/{n}.nes", f"{n}.nes", f"Game {n}", f"game {n}") for n in range(15000)])
+        e = self.svc.welcome()["estimate"]
+        self.assertEqual((e["days"], e["ceiling"]), (1, wclient.DAILY_CEILING))  # 5,700 fit in a day
+        e = welcome.estimate(st, 1.0, ceiling=2000)
+        self.assertEqual((e["requests"], e["days"], e["days_say"]), (5700, 3, "three"))
+        self.assertEqual(e["says"], "about two hours")  # the reading itself; the days say when it ends
+
+    def test_the_estimate_is_at_the_idle_pace(self):
+        w = self.svc.welcome()
+        self.assertEqual((w["interval"], w["active_pace"]), (1.0, wclient.ACTIVE_PACE))
+        self.svc._client = wclient.Polite("ops@example.org", gate=wclient.Gate(),
+                                          opener=lambda req, timeout: None)
+        self.svc._client.gate.touch()  # someone is using the page right now
+        self.assertEqual(self.svc.welcome()["estimate"], welcome.estimate(self.svc.store, 1.0))
+
     def test_a_library_partly_read_counts_only_what_is_left(self):
         st = self.svc.store
         st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', 0, 2)")
@@ -191,6 +212,17 @@ class WelcomeServerTest(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
         self.tmp.cleanup()
+
+    def test_opening_the_welcome_counts_as_someone_using_the_page(self):
+        gate = wclient.Gate()
+        self.svc._client = wclient.Polite("ops@example.org", gate=gate, opener=lambda req, timeout: None)
+        idle = gate.active_at
+        with urllib.request.urlopen(urllib.request.Request(self.base + "/api/welcome", headers={"X-Poll": "1"})):
+            pass
+        self.assertEqual(gate.active_at, idle)  # its redraw after a library read is the page's own
+        with urllib.request.urlopen(self.base + "/api/welcome"):
+            pass
+        self.assertGreater(gate.active_at, time.monotonic() - 5)
 
     def test_the_page_reads_the_welcome_and_finishes_it_through_settings(self):
         with urllib.request.urlopen(self.base + "/api/welcome") as r:

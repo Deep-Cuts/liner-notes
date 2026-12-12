@@ -152,8 +152,14 @@ class Service:
             "systems": welcome.library_systems(self.store),
             "picture_kinds": art.kinds_on(self.store),
             "interval": interval,
-            "estimate": welcome.estimate(self.store, interval),
+            "active_pace": wclient.ACTIVE_PACE,  # while someone uses the page; the estimate leaves it out
+            "estimate": welcome.estimate(self.store, interval, self._ceiling()),
         }
+
+    def _ceiling(self) -> int:
+        """The background requests a day the Wikimedia gate allows."""
+        client = self._client
+        return (client.gate if client is not None else wclient.GATE).ceiling
 
     def client(self) -> wclient.Polite:
         # One client for the life of the process; a settings change updates

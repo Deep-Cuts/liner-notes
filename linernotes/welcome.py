@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 
 from . import art, history, systems
+from .wiki import client as wclient
 
 # A first sync, measured: about 5,700 requests for a library of 15,000 games (catalogues, credits 50
 # at a time, then one request per article), which took 2 to 2.5 hours at one request a second.
@@ -96,15 +97,22 @@ def history_requests(store) -> int:
     return n + math.ceil(credits / 50)
 
 
-def estimate(store, interval: float) -> dict:
-    """How long the first reading takes at this pace (`interval`, seconds between requests), and the
-    background's pictures at theirs: numbers, and the words the page shows."""
+def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> dict:
+    """How long the first reading takes at this pace, and the background's pictures at theirs: numbers,
+    and the words the page shows.
+
+    `interval` is the idle pace (the setting): a first sync mostly runs while
+    nobody is using the page, so the 3 s it slows to meanwhile is left out.
+    Past `ceiling` background requests a day the rest wait for the next, so
+    ``days`` says over how many days the reading spreads (1 when it fits)."""
     requests = history_requests(store)
     seconds = requests * max(float(interval), 0.0) * SLOW
+    days = max(1, math.ceil(requests / ceiling)) if ceiling > 0 else 1
     kinds = art.background(store)
     pictures = len(art.order(store, kinds)) * len(kinds) if kinds else 0
     picture_seconds = pictures * art.PACE
     return {"requests": requests, "seconds": round(seconds), "says": rough(seconds),
+            "days": days, "days_say": _count(days), "ceiling": ceiling,
             "pictures": pictures, "picture_kinds": kinds, "picture_seconds": round(picture_seconds),
             "pictures_say": rough(picture_seconds)}
 
