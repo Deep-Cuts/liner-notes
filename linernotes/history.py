@@ -25,6 +25,8 @@ single, paced stream of requests however many games there are.
 
 from __future__ import annotations
 
+import calendar
+import datetime
 import json
 import threading
 import time
@@ -130,7 +132,8 @@ def load_catalog(store, system_id: str) -> list[dict]:
              "enwiki": r["enwiki"]} for r in rows]
 
 
-def catalog_on_day(store, month: int, day: int, limit: int | None = None) -> list[dict]:
+def catalog_on_day(store, month: int, day: int, limit: int | None = None,
+                   year: int | None = None) -> list[dict]:
     """The catalogue's games first released on `month`/`day` of any year,
     best known first: owned or not, across every system read so far.
 
@@ -140,23 +143,34 @@ def catalog_on_day(store, month: int, day: int, limit: int | None = None) -> lis
     Homebrew, hacks, bootlegs, games that never came out and accessories
     (any ``catalog.kind``) are left out.
 
+    The date is the game's, not a system's: it is the first release on any
+    platform. Arcade Sonic the Hedgehog has the Mega Drive's date, so don't
+    say it came out on the systems listed.
+
     One row per game, however many systems list it: ``{qid, label,
     released, year, enwiki, links, systems}``, where ``systems`` holds every
     system whose catalogue has it, sorted. Ranked by fame (``links``, how
     many Wikipedias write about it), then the oldest first, then by name.
     `limit` caps the rows; None returns them all. Reads the database only.
+
+    29 February: asked for directly, it lists the games released on it.
+    With `year` given and not a leap year, 28 February lists them too, so
+    they still have a day that year. A day no year has (31 April) raises
+    ValueError.
     """
-    if not (1 <= month <= 12 and 1 <= day <= 31):
-        raise ValueError("not a day of the year")
-    rows = store.all("""
+    datetime.date(2000, month, day)  # 2000 has a 29 February
+    days = [f"-{month:02d}-{day:02d}"]
+    if (month, day) == (2, 28) and year is not None and not calendar.isleap(year):
+        days.append("-02-29")
+    rows = store.all(f"""
         SELECT qid, MIN(label) AS label, MIN(released) AS released, MIN(year) AS year,
                MAX(enwiki) AS enwiki, MAX(links) AS links,
                GROUP_CONCAT(system, ' ') AS systems
         FROM catalog
-        WHERE substr(released, 5) = ? AND COALESCE(kind, '') = ''
+        WHERE substr(released, 5) IN ({",".join("?" * len(days))}) AND COALESCE(kind, '') = ''
         GROUP BY qid
         ORDER BY links DESC, released, label, qid
-        LIMIT ?""", (f"-{month:02d}-{day:02d}", -1 if limit is None else max(0, limit)))
+        LIMIT ?""", (*days, -1 if limit is None else max(0, limit)))
     for r in rows:
         r["systems"] = sorted(r["systems"].split(" "))
     return rows
