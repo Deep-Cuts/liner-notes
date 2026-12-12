@@ -301,6 +301,7 @@ class AppTest(unittest.TestCase):
         self.assertTrue(self.svc.jobs.busy("wiki"))  # the sync is still going
         self.assertEqual(fake.asked_now, 1)
         sync_out.set()
+        wait_for(self.svc, "history")  # its last write must land before the folder goes
 
     def test_searches_are_interactive(self):
         key, fake = self.reading_now()
