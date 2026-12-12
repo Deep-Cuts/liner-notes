@@ -866,8 +866,8 @@ class Service:
         """The warm-up itself, when setup asked for one (the setting ``spotlight_warm``): up to
         WARM_TRIES of today's games, best known first, until one is ready, read through `client`
         (the background's inside a sync, so Stop for now interrupts it). Asked once: once there
-        are games to choose from, it is done, whatever it found, unless Stop for now ended it,
-        when it runs again after Resume."""
+        are games to choose from, it is done, whatever it found or whatever went wrong, unless
+        Stop for now ended it, when it runs again after Resume."""
         if not self.store.setting("spotlight_warm") or not self.contact():
             return {}
         try:
@@ -878,6 +878,9 @@ class Service:
             report = self._warm_round(client, games, stop, progress)
         except wclient.Stopped:
             report = {"stopped": True}
+        except Exception:
+            self.store.set_setting("spotlight_warm", False)  # never a failure read again and again
+            raise
         if report.get("stopped"):
             self.store.set_setting("spotlight_warm", True)
         return report

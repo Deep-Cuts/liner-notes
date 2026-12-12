@@ -613,7 +613,12 @@ def _sync(store, client, system_ids, stop, progress, since, then=None, first=Non
     # and the article order below needs the fame they bring.
     _catalogues(store, client, system_ids or library_systems(store), stop, progress, since, report)
     if first is not None:
-        first()
+        try:
+            first()
+        except (Stopped, Unavailable):
+            raise  # as any step's: the sync stops or waits here
+        except Exception as e:  # its trouble must not stop the reading
+            store.log("history", f"Could not read ahead before the games on this day: {type(e).__name__}: {e}")
     # The games released on these days come next, owned or not, ahead of the fame order.
     report["on_this_day"] = read_on_this_day(store, client, stop=stop, progress=progress)
     if then is not None:

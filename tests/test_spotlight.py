@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from unittest import mock
 from pathlib import Path
 
 from linernotes import art, boxart, history, library, spotlight
@@ -388,6 +389,29 @@ class WarmUpTest(unittest.TestCase):
         wait_for(self.svc, "spotlight")
         self.assertFalse(self.st.setting("spotlight_warm"))
         self.assertEqual(self.svc.spotlight()["games"][0]["qid"], "Q900")
+
+    def test_trouble_before_the_days_games_never_stops_the_sync(self):
+        # The sync's read-ahead fails: logged, the sync reads on, and it is not tried again and again.
+        self.st.set_setting("setup_done", True)
+        self.st.set_setting("spotlight_warm", True)
+        with mock.patch.object(spotlight, "day_games", side_effect=RuntimeError("boom")) as days:
+            self.svc.sync_history(["gb"])
+            self.assertEqual(wait_for(self.svc, "history", timeout=10)["state"], "done")
+            self.assertEqual(days.call_count, 1)
+            self.assertIn(("article", "Day Star"), self.wiki.asked)  # the day's games were read all the same
+            self.assertFalse(self.st.setting("spotlight_warm"))
+            self.assertTrue(self.st.one("SELECT 1 AS x FROM events WHERE message LIKE "
+                                        "'Could not read ahead before the games on this day: RuntimeError: boom'"))
+            self.svc.sync_history(["gb"])
+            wait_for(self.svc, "history", timeout=10)
+            self.assertEqual(days.call_count, 1)
+        # So does trouble in the round itself.
+        self.st.set_setting("spotlight_warm", True)
+        self.svc._warm_round = mock.Mock(side_effect=RuntimeError("bang"))
+        self.svc.sync_history(["gb"])
+        self.assertEqual(wait_for(self.svc, "history", timeout=10)["state"], "done")
+        self.assertFalse(self.st.setting("spotlight_warm"))
+        self.assertTrue(self.st.one("SELECT 1 AS x FROM events WHERE message LIKE '%RuntimeError: bang'"))
 
     def test_a_contact_saved_on_settings_ends_setup_and_warms_it(self):
         self.catalogue()
