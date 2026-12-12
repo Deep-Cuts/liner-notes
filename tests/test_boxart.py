@@ -113,12 +113,27 @@ class MissingTest(unittest.TestCase):
         self.assertIsNone(self.svc.boxart_image("gb", "Q302"))  # no cover known
         self.assertIsNone(self.svc.boxart_image("gb", "x/../../etc"))
 
-    def test_cover_through_a_symlink(self):
+    def test_cover_through_symlinks(self):
         self.svc.refresh_boxart(["gb"])
-        self.svc.boxart_bytes = lambda url: self.fetched.append(url) or (
-            b"Lantern Moth (Europe).png" if "USA" in url else PNG)
+        links = {"USA": b"Lantern Moth (Europe).png\n", "Europe": b"../Named_Boxarts/Lantern Moth (World).png"}
+        self.svc.boxart_bytes = lambda url: self.fetched.append(url) or next(
+            (v for k, v in links.items() if f"%28{k}%29" in url), PNG)
         self.assertEqual(self.svc.boxart_image("gb", "Q301").read_bytes(), PNG)
-        self.assertTrue(self.fetched[-1].endswith("/Lantern%20Moth%20%28Europe%29.png"))
+        self.assertTrue(self.fetched[-1].endswith("/master/Named_Boxarts/Lantern%20Moth%20%28World%29.png"))
+
+    def test_a_missing_cover_is_remembered(self):
+        import urllib.error
+        self.svc.refresh_boxart(["gb"])
+
+        def gone(url):
+            self.fetched.append(url)
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+        self.svc.boxart_bytes = gone
+        self.assertIsNone(self.svc.boxart_image("gb", "Q301"))
+        self.assertIsNone(self.svc.boxart_image("gb", "Q301"))
+        self.assertEqual(len(self.fetched), 2)  # the list, then one try
+        self.svc.boxart_bytes = lambda url: self.fetched.append(url) or b"../../../etc/passwd"
+        self.assertIsNone(self.svc.boxart_image("gb", "Q304"))  # a link out of the repository
 
     def test_requests_show_on_the_card(self):
         st = self.svc.store

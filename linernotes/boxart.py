@@ -15,9 +15,11 @@ unless you ask for it.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
@@ -26,9 +28,10 @@ from pathlib import Path
 from . import match, systems
 
 TREE = "https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master:Named_Boxarts"
-RAW = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/Named_Boxarts/{name}"
+RAW = "https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/{path}"
 DAYS = 30
 MAX_BYTES = 8 * 1024 * 1024
+MISS_DAYS = 30  # a picture GitHub doesn't have is asked for again after this long
 AGENT = "LinerNotes (https://github.com/NathanielInman/liner-notes)"
 
 # The libretro repositories for each system, in the order to prefer a cover.
@@ -199,23 +202,47 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes) -
     if not row or systems.get(system_id) is None:
         return None
     path = cache_dir / system_id / f"{qid}-{version(row['name'])}.png"
+    miss = path.with_suffix(".miss")
     if path.is_file():
         return path
+    if miss.is_file() and time.time() - miss.stat().st_mtime < MISS_DAYS * 86400:
+        return None
     with _locks_guard:
         lock = _locks.setdefault(str(path), threading.Lock())
     with lock:
         if path.is_file():
             return path
-        url = RAW.format(repo=row["repo"], name=urllib.parse.quote(row["name"]))
         with _slots:
-            data = fetch(url)
-            # Some names are git symlinks: the file holds the name of the picture to use.
-            if len(data) < 300 and data.endswith(b".png") and b"/" not in data:
-                data = fetch(RAW.format(repo=row["repo"], name=urllib.parse.quote(data.decode("utf-8", "replace"))))
-        if not data.startswith(b"\x89PNG"):
-            return None
+            data = _follow(row["repo"], "Named_Boxarts/" + row["name"], fetch)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if not data or not data.startswith(b"\x89PNG"):
+            miss.touch()  # remembered, so every view doesn't ask GitHub again
+            return None
         tmp = path.with_suffix(".part")
         tmp.write_bytes(data)
         tmp.replace(path)
+        miss.unlink(missing_ok=True)
     return path
+
+
+def _follow(repo: str, rel: str, fetch) -> bytes | None:
+    """A file from the repository, through up to three git symlinks.
+
+    raw.githubusercontent.com serves a symlink as a short text file holding the
+    target's path, relative to the link's folder: "Final Fantasy VII (USA) (Disc 1).png"
+    holds "Final Fantasy VII (USA).png". None when GitHub has no such file.
+    """
+    for _ in range(4):
+        try:
+            data = fetch(RAW.format(repo=repo, path=urllib.parse.quote(rel)))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        if data.startswith(b"\x89PNG") or len(data) > 512:
+            return data
+        target = data.decode("utf-8", "replace").strip()
+        rel = posixpath.normpath(posixpath.join(posixpath.dirname(rel), target))
+        if not target or rel.startswith(("../", "/")) or rel == "..":
+            return None  # not a link inside the repository
+    return None
