@@ -168,8 +168,9 @@ donations. Liner Notes follows the
   game on a platform, with its first release year and, when Wikidata knows
   it to the day, the day it came out; credits come 50 items per call;
   article freshness is checked 50 titles per call. Hidden gems cost one
-  Wikipedia search a month, plus an article for each gem read ahead, at
-  most 20 a day. When an update stores
+  Wikipedia search a month, plus about three requests for each gem read
+  ahead (its credits, the names they mention and its article), at most 20
+  gems a day. When an update stores
   something new from that query, each system's catalogue is read once more
   at the next sync, one query per system at the usual pace.
 - **It reads once.** Each catalogue, game's credits and article is read
