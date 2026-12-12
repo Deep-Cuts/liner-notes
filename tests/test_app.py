@@ -217,6 +217,8 @@ class AppTest(unittest.TestCase):
         g = self.svc.game(key)
         self.assertFalse(g["fetching"])
         self.assertEqual(g["article"]["title"], "Tennis for Two")
+        # The open is remembered, so the next sync reads this game early.
+        self.assertTrue(self.svc.store.one("SELECT 1 AS x FROM opened WHERE key=?", (key,)))
         self.assertEqual(fake.asked_now, 1)
         self.assertEqual(len(self.svc.jobs.list()), 1)
 

@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS boxart_state (
     fetched_at REAL NOT NULL,
     count INTEGER NOT NULL
 );
+-- When each game's page was last opened: a game someone looks at has its
+-- article read early (history.reading_order).
+CREATE TABLE IF NOT EXISTS opened (
+    key TEXT PRIMARY KEY,            -- games.key
+    at REAL NOT NULL
+);
 -- Games you told Discover you don't want ("Not interested").
 CREATE TABLE IF NOT EXISTS not_interested (
     qid TEXT PRIMARY KEY,

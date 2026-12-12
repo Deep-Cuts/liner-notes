@@ -16,7 +16,7 @@ class ReadingOrderTest(unittest.TestCase):
         self.n = 0
 
     def game(self, system, qid, links, title=None, added=OLD, on_device=False,
-             in_catalog=True):
+             in_catalog=True, opened=None):
         """One library file matched to `qid`, whose article is `title`."""
         self.n += 1
         key = f"lib/{system}/{self.n}"
@@ -30,6 +30,8 @@ class ReadingOrderTest(unittest.TestCase):
                   (system, qid, title, title, links))
         s.run("INSERT OR REPLACE INTO items(qid, label, enwiki, fetched_at) VALUES(?,?,?,?)",
               (qid, title, title, NOW))
+        if opened is not None:
+            s.run("INSERT INTO opened(key, at) VALUES(?,?)", (key, opened))
         if on_device:
             s.run("INSERT INTO device_files(device_id, system, path, game_key) VALUES(1,?,?,?)",
                   (system, str(self.n), key))
@@ -88,6 +90,14 @@ class ReadingOrderTest(unittest.TestCase):
         new = self.game("nes", "Qnew", links=1, added=NOW - history.DAY)
         # 22 games now, so the top 15% by fame is four of them.
         self.assertEqual(self.headliners("nes"), set(nes[:4] + [carried, new]))
+
+    def test_a_game_opened_this_month_is_a_headliner(self):
+        nes = self.system("nes", 20)
+        looked_at = self.game("nes", "Qlooked", links=1, opened=NOW - 29 * history.DAY)
+        self.game("nes", "Qlong_ago", links=1, opened=NOW - 31 * history.DAY)
+        # 22 games now, so the top 15% by fame is four of them.
+        self.assertEqual(self.headliners("nes"), set(nes[:4] + [looked_at]))
+        self.assertLess(self.order().index(looked_at), self.order().index(nes[4]))
 
     def test_a_library_copied_in_this_week_still_reads_famous_games_first(self):
         # The first read dates games by their files, and a fresh copy's

@@ -38,6 +38,7 @@ DAY = 86400
 RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures
 HEADLINERS_PER_100 = 15  # the best-known part of each system, read before the rest
 NEW_DAYS = 7  # games added this recently are read early too
+OPENED_DAYS = 30  # and games whose page was opened this recently
 
 
 class Stopped(Exception):
@@ -226,13 +227,12 @@ def reading_order(store, now: float | None = None) -> list[dict]:
     ranked within its own system: a global ranking would leave the ZX
     Spectrum, with few famous games but thousands of files, for last.
     Headliners come first: the best-known 15% of each system, games on a
-    handheld and games added since the system was first read. Then
-    everything else. Systems in ``first_systems`` go before all others.
+    handheld, games added since the system was first read and games whose
+    page was opened in the last 30 days (``opened``). Then everything else. Systems in ``first_systems`` go before all others.
 
     Within each band the systems keep pace by share of their own list, not
     by turns: when a handheld holds a whole small system, its obscure games
-    still wait behind a big system's famous ones. Games opened in the last
-    30 days should count as headliners too, once page opens are recorded.
+    still wait behind a big system's famous ones.
 
     A game counts once per Wikidata item and system, so a hundred arcade
     sets of one game weigh as one game. Each row is ``{title, system, band,
@@ -242,12 +242,13 @@ def reading_order(store, now: float | None = None) -> list[dict]:
     rows = store.all("""
         WITH owned AS (
             SELECT g.system, m.qid, MAX(g.added_at) AS added,
-                   MAX(EXISTS(SELECT 1 FROM device_files d WHERE d.game_key = g.key)) AS on_device
+                   MAX(EXISTS(SELECT 1 FROM device_files d WHERE d.game_key = g.key)) AS on_device,
+                   MAX(EXISTS(SELECT 1 FROM opened p WHERE p.key = g.key AND p.at > ?)) AS opened
             FROM matches m JOIN games g ON g.key = m.key
             WHERE m.qid IS NOT NULL
             GROUP BY g.system, m.qid),
         first_read AS (SELECT system, MIN(added_at) AS at FROM games GROUP BY system)
-        SELECT o.system, i.enwiki AS title, o.added, o.on_device, f.at AS first_read,
+        SELECT o.system, i.enwiki AS title, o.added, o.on_device, o.opened, f.at AS first_read,
                COALESCE(c.links, -1) AS links,
                ROW_NUMBER() OVER (PARTITION BY o.system
                                   ORDER BY COALESCE(c.links, -1) DESC, i.enwiki) AS rn,
@@ -255,7 +256,7 @@ def reading_order(store, now: float | None = None) -> list[dict]:
         FROM owned o JOIN items i ON i.qid = o.qid
         JOIN first_read f ON f.system = o.system
         LEFT JOIN catalog c ON c.system = o.system AND c.qid = o.qid
-        WHERE i.enwiki IS NOT NULL""")
+        WHERE i.enwiki IS NOT NULL""", (now - OPENED_DAYS * DAY,))
     chosen = set(first_systems(store))
     place = {s: n for n, s in enumerate(system_order(store, list({r["system"] for r in rows})))}
     out = []
@@ -266,7 +267,8 @@ def reading_order(store, now: float | None = None) -> list[dict]:
         new = r["added"] > now - NEW_DAYS * DAY and r["added"] > r["first_read"] + DAY
         # Fame needs links > 0: before the sitelinks are read every game has
         # 0 and all would tie for the top.
-        band = (0 if famous or r["on_device"] or new else 1) + (0 if r["system"] in chosen else 2)
+        band = (0 if famous or r["on_device"] or new or r["opened"] else 1) \
+            + (0 if r["system"] in chosen else 2)
         out.append({"title": r["title"], "system": r["system"], "band": band,
                     "share": (r["rn"] - 1) / r["n"], "rn": r["rn"]})
     out.sort(key=lambda r: (r["band"], r["share"], place[r["system"]], r["rn"]))

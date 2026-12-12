@@ -407,6 +407,8 @@ class Service:
         g = self.store.one("SELECT * FROM games WHERE key=?", (key,))
         if not g:
             return None
+        # A game someone looks at has its article read early by the next sync.
+        self.store.run("INSERT OR REPLACE INTO opened(key, at) VALUES(?,?)", (key, time.time()))
         m = self.store.one("SELECT * FROM matches WHERE key=?", (key,))
         item = article = None
         facts: list[dict] = []
