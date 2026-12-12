@@ -101,6 +101,17 @@ CREATE TABLE IF NOT EXISTS not_interested (
     qid TEXT PRIMARY KEY,
     at REAL NOT NULL
 );
+-- Hidden gems (gems.py): English Wikipedia's video game articles that speak of a cult following,
+-- from one search a month. Discover's band draws from those that map to catalogue games.
+CREATE TABLE IF NOT EXISTS gems (
+    title TEXT PRIMARY KEY,          -- the article's title, as the search gave it
+    snippet TEXT DEFAULT '',         -- the search's snippet, as it came (searchmatch spans and all)
+    fetched REAL NOT NULL,           -- when the search last found it
+    why TEXT,                        -- the sentence that says why it counts; '' none; NULL not looked for
+    why_rev INTEGER,                 -- the article revision `why` was taken from
+    warmed REAL,                     -- when its article and pictures were last fetched ahead
+    shown REAL                       -- when Discover last showed it
+);
 -- Each game's rank crest (1-5) and stamp on its system (ranking.py), rebuilt by rerank().
 CREATE TABLE IF NOT EXISTS ranks (
     system TEXT NOT NULL,
