@@ -107,10 +107,10 @@ class Runner:
         with self._lock:
             return next((j for j in self._jobs if j.id == job_id), None)
 
-    def pending(self, key: str) -> Job | None:
-        """A queued or running job about this game, if there is one."""
+    def pending(self, key: str, lane: str) -> Job | None:
+        """A queued or running job in `lane` about this game, if there is one."""
         with self._lock:
-            return next((j for j in self._jobs if key and j.key == key
+            return next((j for j in self._jobs if key and j.key == key and j.lane == lane
                          and j.state in ("queued", "running") and not j.stop.is_set()), None)
 
     def cancel(self, job_id: int) -> bool:

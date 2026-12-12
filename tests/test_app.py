@@ -242,6 +242,15 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.svc.jobs.list(), [])
         self.assertEqual(fake.asked_now, 0)
 
+    def test_a_send_to_a_handheld_is_not_a_read(self):
+        key, fake = self.reading_now()
+        history.sync(self.svc.store, FakeWiki(), ["gb"])  # nothing left to read
+        sending = threading.Event()
+        self.svc.jobs.submit("device", "transfer:1", "Sending", lambda job: sending.wait(5), key=key)
+        self.assertFalse(self.svc.game(key)["fetching"])
+        sending.set()
+        wait_for(self.svc, "transfer:1")
+
     def test_a_pin_does_not_wait_behind_a_sync(self):
         key, fake = self.reading_now()
         sync_out = threading.Event()

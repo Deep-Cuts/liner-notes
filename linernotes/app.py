@@ -541,7 +541,8 @@ class Service:
         """Opening a matched game whose credits or article are missing or stale
         reads them now, ahead of any sync. Returns whether a read for this game
         is queued or running, so the page can say so and refresh when it ends."""
-        if self.jobs.pending(key):
+        # Only a read counts: a send to a handheld carries the game's key too.
+        if self.jobs.pending(key, NOW_LANE):
             return True
         if not (m and m["qid"]) or not self.contact():
             return False
