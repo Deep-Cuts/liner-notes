@@ -241,7 +241,7 @@ def choose(store, data: Path, config, day: datetime.date, n: int = CANDIDATES,
 
     The whole pool is drawn first, then looked at in the drawn order until `n` are ready, so the
     cost follows the ready games found, not the pool's size. The day's remembered pick, while
-    still ready, comes first. Reads the database and the disk; remembers the day's pick."""
+    still ready, comes first, unless it has no screenshot and another candidate has one. Reads the database and the disk; remembers the day's pick."""
     kept = store.setting("spotlight", {})
     kept = kept if isinstance(kept, dict) else {}
     place = places(store)
@@ -253,8 +253,15 @@ def choose(store, data: Path, config, day: datetime.date, n: int = CANDIDATES,
             first = ready(store, data, config, [g for g in games if g["qid"] == kept.get("qid")], 1, place)
         rest = ready(store, data, config, [g for g in games if not first or g["qid"] != first[0]["qid"]],
                      n - len(first), place)
-        if first or rest:
-            if not first:
-                store.set_setting("spotlight", {"day": day.isoformat(), "kind": kind, "qid": rest[0]["qid"]})
-            return {"kind": kind, "day": day.isoformat(), "games": first + rest}
+        out = first + rest
+        if out:
+            # The screen sells a game more than its box: a game with a screenshot leads while one
+            # is among the candidates, so a cover-only pick gives way once (and is remembered).
+            if not out[0]["pictures"]["shots"]:
+                shot = next((g for g in out if g["pictures"]["shots"]), None)
+                if shot is not None:
+                    out = [shot] + [g for g in out if g is not shot]
+            if not first or out[0] is not first[0]:
+                store.set_setting("spotlight", {"day": day.isoformat(), "kind": kind, "qid": out[0]["qid"]})
+            return {"kind": kind, "day": day.isoformat(), "games": out}
     return None

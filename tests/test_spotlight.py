@@ -121,6 +121,24 @@ class SpotlightTest(unittest.TestCase):
         orders = {tuple(g["qid"] for g in spotlight.draw(games, f"today:2026-12-{d}")) for d in range(10, 20)}
         self.assertEqual(len(orders), 10)
 
+    def test_a_game_with_a_screenshot_leads(self):
+        self.game("Q1", "Box Star", links=100000)  # drawn first, but only a cover to show
+        self.game("Q2", "Screen", links=1, shots=("snap",))
+        self.game("Q3", "Box Too", links=1)
+        self.assertEqual(self.qids()[0], "Q2")
+        self.assertEqual(sorted(self.qids()), ["Q1", "Q2", "Q3"])  # the cover-only games stay for "Another"
+        # Once a game with a screen is the day's pick, it keeps the day.
+        self.game("Q4", "Later Screen", links=100000, shots=("title",))
+        self.assertEqual(self.qids(TODAY + 3600)[0], "Q2")
+
+    def test_a_cover_only_pick_gives_way_once_a_screen_is_here(self):
+        self.game("Q1", "Box Star", links=10)
+        self.assertEqual(self.qids()[0], "Q1")
+        self.game("Q2", "Screen", links=10, shots=("snap",))
+        self.assertEqual(self.qids(TODAY + 3600)[0], "Q2")
+        self.assertEqual(self.st.setting("spotlight", {})["qid"], "Q2")
+        self.assertEqual(self.qids(TODAY + 7200)[0], "Q2")
+
     def test_the_pick_favours_the_famous(self):
         games = [{"qid": "Q1", "links": 100}] + [{"qid": f"Q{i}", "links": 1} for i in range(2, 12)]
         wins = sum(spotlight.draw(games, f"today:{d}")[0]["qid"] == "Q1" for d in range(300))
