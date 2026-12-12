@@ -400,6 +400,18 @@ class ArtTest(unittest.TestCase):
             boxart.save(target, PNG)
         self.assertEqual(list(target.parent.iterdir()), [])
 
+    def test_a_whole_png_may_carry_bytes_after_its_end(self):
+        self.assertTrue(boxart.is_png(PNG + b"\0" * 100 + b"a comment"))
+        self.assertFalse(boxart.is_png(PNG[:-1]))
+        self.assertFalse(boxart.is_png(b"GIF89a" + PNG))
+
+    def test_a_discover_cover_cut_short_is_tried_again_soon(self):
+        self.github.files[raw(GB, "Named_Boxarts/Tin Knight Returns (USA).png")] = PNG[:30]  # no length to check
+        self.assertIsNone(self.svc.boxart_image("gb", "Q2"))
+        covers = self.svc.config.data / "boxart"
+        self.assertTrue(list(covers.rglob("*.err")))
+        self.assertFalse(list(covers.rglob("*.miss")))
+
     # -- how long a view waits ---------------------------------------------------------------------
 
     def test_a_view_waits_briefly_behind_another_fetch_of_its_picture(self):

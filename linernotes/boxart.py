@@ -380,12 +380,13 @@ def fetch_bytes(url: str, timeout: float = TIMEOUT) -> bytes:
     return data
 
 
-IEND = b"IEND\xaeB`\x82"
+IEND = b"\0\0\0\0IEND\xaeB`\x82"  # the closing chunk, whole: no data, so its length and CRC never change
 
 
 def is_png(data: bytes | None) -> bool:
-    """A whole PNG: the signature at the start and the IEND chunk at the end."""
-    return bool(data) and data.startswith(b"\x89PNG\r\n\x1a\n") and IEND in data[-64:]
+    """A whole PNG: the signature at the start and the closing IEND chunk after it. Bytes after
+    IEND (some tools append a comment or a second file) don't matter."""
+    return bool(data) and data.startswith(b"\x89PNG\r\n\x1a\n") and data.find(IEND, 8) != -1
 
 
 def names(repo: str, fetch=fetch_json, gate: Gate | None = None) -> list[str]:
@@ -541,8 +542,11 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
             # Passing trouble is tried again soon; a cover over 8 MB or a refusal is as good as none.
             _mark(err if transient(e) else miss)
             raise
+        if data and data.startswith(b"\x89PNG") and not is_png(data):
+            _mark(err)  # cut short with nothing to say how long it was: likely the connection, not the file
+            return None
         if not is_png(data):
-            _mark(miss)  # none, or not a whole picture: remembered, so every view doesn't ask again
+            _mark(miss)  # none, or not a picture: remembered, so every view doesn't ask again
             return None
         try:
             save(path, data)
