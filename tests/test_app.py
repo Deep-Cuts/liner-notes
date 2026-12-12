@@ -550,6 +550,19 @@ class AppTest(unittest.TestCase):
         self.svc.resume_background()
         self.assertEqual(len(self.svc.store.events(100)), events)
 
+    def test_resume_starts_nothing_setup_still_holds(self):
+        self.svc.store.set_setting("setup_done", False)  # a new install, its welcome not finished
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.svc.client = lambda: FakeNow()
+        self.svc.stop_background()
+        self.svc._last = {"scan": 0.0, "retry": time.time(), "art": 0.0}
+        self.svc._tick()
+        self.assertEqual(wait_for(self.svc, "scan")["state"], "done")
+        self.assertEqual(self.svc._held, set())  # setup holds these, not the stop
+        self.svc.resume_background()
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["scan"])
+        self.assertFalse(self.svc.paused)
+
     def test_the_schedule_holds_off_while_stopped_and_a_restart_clears_it(self):
         self.svc.store.set_setting("setup_done", True)  # setup's own hold is another test's
         self.svc.store.set_setting("contact", "ops@example.org")
