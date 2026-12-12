@@ -1,4 +1,5 @@
 import http.client
+import os
 import shutil
 import tempfile
 import threading
@@ -257,6 +258,23 @@ class ArtTest(unittest.TestCase):
         self.assertIsNotNone(self.svc.picture(lantern, "box"))
         self.assertIsNone(self.svc.picture(hollow, "title"))
         self.assertEqual(len(self.github.urls), asked + 1)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root deletes from a read-only folder")
+    def test_a_picture_that_wont_go_still_gets_a_new_tag(self):
+        lantern = self.key("Lantern Moth (USA).gb")
+        self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG
+        seen = {self.cards()[lantern]["art"]}
+        path = self.svc.picture(lantern, "box")
+        seen.add(self.cards()[lantern]["art"])
+        path.parent.chmod(0o555)  # the folder won't give it up
+        try:
+            out = self.svc.forget_pictures()
+        finally:
+            path.parent.chmod(0o755)
+        self.assertEqual((out["done"], out["pictures"], out["failed"]), (True, 0, 1))
+        self.assertTrue(path.is_file())
+        self.assertNotIn(self.cards()[lantern]["art"], seen)  # so no browser shows its cached copy
+        self.assertIn("1 picture could not be deleted", self.svc.store.events(5)[1]["message"])
 
     def test_forgetting_waits_for_a_running_fill_to_stop(self):
         self.svc.github = boxart.Gate(sleep=lambda s: None)

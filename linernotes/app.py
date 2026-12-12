@@ -1617,15 +1617,19 @@ class Service:
         covers (data/boxart). The library's own art is never touched. What libretro doesn't have,
         and failures still waiting to be tried again, stay remembered, so forgetting pictures sends
         GitHub no requests for pictures it never had."""
-        rows = self.store.run("DELETE FROM art WHERE file IS NOT NULL")
-        pictures, size = _delete_pngs(self.config.data / "art")
-        covers, more = _delete_pngs(self.config.data / "boxart")
+        # The tag moves first: should a picture refuse to go, no card keeps the tag a browser
+        # cached it under, and the next view asks for it again.
         self._era += 1
         self.store.set_setting("pictures_era", self._era)
+        rows = self.store.run("DELETE FROM art WHERE file IS NOT NULL")
+        pictures, size, kept, why = _delete_pngs(self.config.data / "art")
+        covers, more, kept_covers, why_covers = _delete_pngs(self.config.data / "boxart")
+        failed = kept + kept_covers
         self.store.log("pictures", f"Forgot {_count(pictures, 'fetched picture')} and "
                        f"{_count(covers, 'cover')} for games you don't have ({_size(size + more)}). "
-                       "They come back as pages show them.")
-        return {"rows": rows, "pictures": pictures, "covers": covers, "bytes": size + more}
+                       "They come back as pages show them." +
+                       (f" {_count(failed, 'picture')} could not be deleted: {why or why_covers}." if failed else ""))
+        return {"rows": rows, "pictures": pictures, "covers": covers, "bytes": size + more, "failed": failed}
 
     def _github_paused(self, host: str, seconds: float) -> None:
         until = dt.datetime.now() + dt.timedelta(seconds=seconds)
@@ -1893,18 +1897,24 @@ def _pngs(folder: Path):
                     continue  # gone meanwhile
 
 
-def _delete_pngs(folder: Path) -> tuple[int, int]:
-    """Delete the pictures under `folder`; (how many, bytes). Folders and other files stay: a
-    picture being saved right now finishes, and .miss and .err notes keep what they remember."""
-    count = size = 0
+def _delete_pngs(folder: Path) -> tuple[int, int, int, str]:
+    """Delete the pictures under `folder`: (how many, bytes, how many would not go, the first
+    reason). Folders and other files stay: a picture being saved right now finishes, and .miss
+    and .err notes keep what they remember. One picture that won't go doesn't stop the rest."""
+    count = size = failed = 0
+    why = ""
     for p, n in list(_pngs(folder)):
         try:
             p.unlink()
         except FileNotFoundError:
             continue
+        except OSError as e:
+            failed += 1
+            why = why or f"{p.parent}: {e.strerror or e}"
+            continue
         count += 1
         size += n
-    return count, size
+    return count, size, failed, why
 
 
 def _count(n: int, word: str) -> str:
