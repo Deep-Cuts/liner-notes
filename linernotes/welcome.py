@@ -84,6 +84,13 @@ def library_systems(store) -> list[dict]:
     return out
 
 
+def readable_games(store) -> int:
+    """Games in the library on a system Wikidata can be asked about."""
+    return sum(r["games"] for r in store.all(
+        "SELECT system, COUNT(*) AS games FROM games WHERE hidden = 0 GROUP BY system")
+        if (s := systems.get(r["system"])) and s.platforms)
+
+
 def history_requests(store) -> int:
     """About how many requests to Wikimedia the library still needs before every game is read.
 
@@ -115,38 +122,36 @@ def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> di
     `interval` is the idle pace (the setting): a first sync mostly runs while
     nobody is using the page, so the 3 s it slows to meanwhile is left out.
     Past `ceiling` background requests a day the rest wait for the next, so
-    ``days`` says over how many days the reading spreads (1 when it fits)."""
+    ``days`` says over how many days the reading spreads: the more of the
+    days its length takes and the days the ceiling allows (1 when it fits);
+    ``ceiling_days`` is the second, so the page can say why."""
     requests = history_requests(store)
     seconds = requests * max(float(interval), 0.0) * SLOW
-    days = max(1, math.ceil(requests / ceiling)) if ceiling > 0 else 1
+    ceiling_days = max(1, math.ceil(requests / ceiling)) if ceiling > 0 else 1
+    days = max(ceiling_days, math.ceil(seconds / 86400))
     kinds = art.background(store)
     pictures = len(art.order(store, kinds)) * len(kinds) if kinds else 0
     picture_seconds = pictures * art.PACE
     return {"requests": requests, "seconds": round(seconds), "says": rough(seconds),
-            "days": days, "days_say": _count(days), "ceiling": ceiling,
+            "days": days, "ceiling_days": ceiling_days, "ceiling": ceiling,
+            "readable": readable_games(store),
             "pictures": pictures, "picture_kinds": kinds, "picture_seconds": round(picture_seconds),
             "pictures_say": rough(picture_seconds)}
 
 
-WORDS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-         "eleven", "twelve")
-
-
-def _count(n: int) -> str:
-    return WORDS[n] if 0 <= n < len(WORDS) else str(n)
-
-
 def rough(seconds: float) -> str:
-    """A length of time as a person would say it, never more exact than it can be."""
-    minutes = seconds / 60
-    if minutes < 2:
+    """A length of time as a person would say it, never more exact than it can be. Numbers are
+    digits, as everywhere else on the page."""
+    if seconds <= 0:
+        return "no time"
+    if seconds < 120:
         return "a minute or two"
-    if minutes < 50:
-        return f"about {max(5, 5 * round(minutes / 5))} minutes"
-    hours = seconds / 3600
-    if hours < 1.5:
+    minutes = max(5, 5 * round(seconds / 300))
+    if minutes < 60:
+        return f"about {minutes} minutes"
+    hours = round(seconds / 3600)
+    if hours <= 1:
         return "about an hour"
     if hours < 36:
-        return f"about {_count(round(hours))} hours"
-    days = round(hours / 24)
-    return f"about {_count(days)} days"
+        return f"about {hours} hours"
+    return f"about {max(2, round(seconds / 86400))} days"

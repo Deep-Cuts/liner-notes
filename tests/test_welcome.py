@@ -236,6 +236,28 @@ class WelcomeTest(unittest.TestCase):
         self.svc.store.run("UPDATE games SET system = 'nosuchthing' WHERE system = 'psx'")
         self.assertNotIn("nosuchthing", [s["id"] for s in self.svc.welcome()["systems"]])
 
+    def test_a_known_system_with_no_wikidata_platform_is_left_out_and_costs_nothing(self):
+        known = systems.get
+
+        def without_platforms(sid):
+            s = known(sid)
+            return dataclasses.replace(s, platforms=()) if s and s.id == "psx" else s
+        before = welcome.history_requests(self.svc.store)
+        with mock.patch.object(systems, "get", without_platforms):
+            self.assertEqual([s["id"] for s in self.svc.welcome()["systems"]], ["gb", "segacd"])
+            self.assertEqual(welcome.history_requests(self.svc.store), before - 1)  # psx's one game
+            self.assertEqual(welcome.readable_games(self.svc.store), 3)
+
+    def test_an_empty_or_unreadable_library_has_nothing_to_read(self):
+        st = self.svc.store
+        self.assertEqual(self.svc.welcome()["estimate"]["readable"], 4)
+        st.run("UPDATE games SET system = 'nosuchthing'")
+        e = self.svc.welcome()["estimate"]
+        self.assertEqual((e["requests"], e["readable"]), (0, 0))
+        st.run("DELETE FROM games")
+        w = self.svc.welcome()
+        self.assertEqual((w["counts"]["games"], w["estimate"]["requests"], w["estimate"]["says"]), (0, 0, "no time"))
+
     def test_the_estimate_follows_the_configured_pace(self):
         st = self.svc.store
         st.run("DELETE FROM games")
@@ -245,9 +267,9 @@ class WelcomeTest(unittest.TestCase):
         w = self.svc.welcome()
         self.assertEqual(w["interval"], 1.0)
         self.assertEqual(w["estimate"]["requests"], 5700)
-        self.assertEqual(w["estimate"]["says"], "about two hours")  # 2 to 2.5 h, measured
+        self.assertEqual(w["estimate"]["says"], "about 2 hours")  # 2 to 2.5 h, measured
         self.svc.update_settings({"interval": 3})
-        self.assertEqual(self.svc.welcome()["estimate"]["says"], "about seven hours")
+        self.assertEqual(self.svc.welcome()["estimate"]["says"], "about 7 hours")
 
     def test_past_the_daily_ceiling_the_reading_spreads_over_days(self):
         st = self.svc.store
@@ -258,8 +280,13 @@ class WelcomeTest(unittest.TestCase):
         e = self.svc.welcome()["estimate"]
         self.assertEqual((e["days"], e["ceiling"]), (1, wclient.DAILY_CEILING))  # 5,700 fit in a day
         e = welcome.estimate(st, 1.0, ceiling=2000)
-        self.assertEqual((e["requests"], e["days"], e["days_say"]), (5700, 3, "three"))
-        self.assertEqual(e["says"], "about two hours")  # the reading itself; the days say when it ends
+        self.assertEqual((e["requests"], e["days"], e["ceiling_days"]), (5700, 3, 3))
+        self.assertEqual(e["says"], "about 2 hours")  # the reading itself; the days say when it ends
+        # A slow pace can take longer than the ceiling allows for: then the length decides the days.
+        e = welcome.estimate(st, 30.0)  # 5,700 x 30 s x 1.4 = 2.8 days
+        self.assertEqual((e["days"], e["ceiling_days"], e["says"]), (3, 1, "about 3 days"))
+        e = welcome.estimate(st, 30.0, ceiling=1000)
+        self.assertEqual((e["days"], e["ceiling_days"]), (6, 6))
 
     def test_the_estimate_is_at_the_idle_pace(self):
         w = self.svc.welcome()
@@ -295,9 +322,11 @@ class WelcomeTest(unittest.TestCase):
         self.assertEqual((e["pictures"], e["picture_kinds"]), (0, []))
 
     def test_times_are_said_roughly(self):
-        for seconds, says in ((30, "a minute or two"), (7 * 60, "about 5 minutes"), (23 * 60, "about 25 minutes"),
-                              (70 * 60, "about an hour"), (2.2 * 3600, "about two hours"),
-                              (20 * 3600, "about 20 hours"), (60 * 3600, "about two days")):
+        for seconds, says in ((0, "no time"), (30, "a minute or two"), (7 * 60, "about 5 minutes"),
+                              (23 * 60, "about 25 minutes"), (2950, "about 50 minutes"), (70 * 60, "about an hour"),
+                              (5399, "about an hour"), (5400, "about 2 hours"), (2.2 * 3600, "about 2 hours"),
+                              (20 * 3600, "about 20 hours"), (129599, "about 2 days"), (60 * 3600, "about 2 days"),
+                              (15 * 86400, "about 15 days")):
             self.assertEqual(welcome.rough(seconds), says)
 
 
