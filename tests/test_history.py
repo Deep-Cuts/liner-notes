@@ -1,8 +1,11 @@
+import sqlite3
+import tempfile
 import time
 import unittest
+from pathlib import Path
 
 from linernotes import history, systems
-from linernotes.store import Store
+from linernotes.store import SCHEMA, Store
 from linernotes.wiki import client
 
 NOW = 1_000_000_000.0
@@ -186,6 +189,86 @@ class ReadingOrderTest(unittest.TestCase):
         history.sync(self.store, Wiki())
         return asked
 
+
+
+class CatalogDaysTest(unittest.TestCase):
+    """Release days in the catalogue."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+
+    def test_refresh_catalog_stores_the_release_day(self):
+        class Wiki:
+            def json(self, url, params=None, data=None, retry=None):
+                return {"results": {"bindings": [
+                    {"item": {"value": "http://www.wikidata.org/entity/Q1"}, "label": {"value": "Day"},
+                     "year": {"value": "1986"}, "released": {"value": "1986-02-21T00:00:00Z"}},
+                    {"item": {"value": "http://www.wikidata.org/entity/Q2"}, "label": {"value": "Year"},
+                     "year": {"value": "1987"}},
+                ]}}
+        history.refresh_catalog(self.store, Wiki(), "nes")
+        rows = {r["qid"]: r["released"] for r in self.store.all("SELECT qid, released FROM catalog")}
+        self.assertEqual(rows, {"Q1": "1986-02-21", "Q2": ""})
+
+
+class CatalogDaysMigrationTest(unittest.TestCase):
+    """An install from before release days reads each catalogue again, once."""
+
+    OLD_ROWS = """
+        INSERT INTO catalog(system, qid, label, year, links) VALUES('nes', 'Q1', 'Old', 1985, 7);
+        INSERT INTO catalog_state VALUES('nes', strftime('%s', 'now'), 1), ('gb', strftime('%s', 'now'), 0);
+        INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at)
+            VALUES('lib/nes/a', 'lib', 'nes', 'nes', 'a', 'A', 'A', 1, 1),
+                  ('lib/gb/b', 'lib', 'gb', 'gb', 'b', 'B', 'B', 1, 1);
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "liner-notes.db"
+        # The schema as it was before release days.
+        catalog = SCHEMA.index("CREATE TABLE IF NOT EXISTS catalog (")
+        line = SCHEMA.index("    released TEXT", catalog)
+        old = SCHEMA[:line] + SCHEMA[SCHEMA.index("\n", line) + 1:]
+        db = sqlite3.connect(self.path)
+        db.executescript(old + self.OLD_ROWS)
+        self.assertNotIn("released", {r[1] for r in db.execute("PRAGMA table_info(catalog)")})
+        db.close()
+
+    def catalogues_read(self, store):
+        asked = []
+
+        class Wiki:
+            def json(self, url, params=None, data=None, retry=None):
+                if "query" in params:
+                    asked.extend(sid for sid in ("nes", "gb") if all(
+                        f"wd:{q} " in params["query"] for q in systems.get(sid).platforms))
+                    return {"results": {"bindings": []}}
+                return {"entities": {}}
+        history.sync(store, Wiki())
+        return sorted(asked)
+
+    def test_the_column_is_added_and_the_old_rows_kept(self):
+        store = Store(self.path)
+        row = store.one("SELECT label, year, links, released FROM catalog WHERE qid='Q1'")
+        self.assertEqual(row, {"label": "Old", "year": 1985, "links": 7, "released": ""})
+
+    def test_every_catalogue_is_stale_once(self):
+        store = Store(self.path)
+        self.assertEqual({r["fetched_at"] for r in store.all("SELECT fetched_at FROM catalog_state")}, {0})
+        self.assertEqual(self.catalogues_read(store), ["gb", "nes"])
+        # Opening the database again marks nothing, and the next sync reads nothing.
+        store = Store(self.path)
+        self.assertNotIn(0, {r["fetched_at"] for r in store.all("SELECT fetched_at FROM catalog_state")})
+        self.assertEqual(self.catalogues_read(store), [])
+
+    def test_a_new_database_has_nothing_to_read_again(self):
+        path = self.path.with_name("new.db")
+        store = Store(path)
+        store.run("INSERT INTO catalog_state VALUES('nes', ?, 0)", (time.time(),))
+        Store(path)
+        self.assertNotEqual(store.one("SELECT fetched_at FROM catalog_state")["fetched_at"], 0)
 
 
 class FakeStop:

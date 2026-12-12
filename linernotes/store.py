@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS catalog (
     enwiki TEXT,
     links INTEGER DEFAULT 0,         -- how many Wikipedias write about it
     kind TEXT DEFAULT '',            -- homebrew, hack, bootleg, unreleased, accessory, or ''
+    released TEXT DEFAULT '',        -- YYYY-MM-DD of the first release, when known to the day; or ''
     PRIMARY KEY (system, qid)
 );
 -- A cover from libretro-thumbnails for a catalogue game (boxart.py).
@@ -260,6 +261,13 @@ class Store:
                 db.execute("ALTER TABLE catalog ADD COLUMN kind TEXT DEFAULT ''")
                 # Read every catalogue again at the next history sync, for the new columns.
                 db.execute("UPDATE catalog_state SET fetched_at = 0")
+            if "released" not in cols:
+                # Read every catalogue again at the next history sync, once, for
+                # the release days: the sync asks for them one system at a time,
+                # at its usual pace. The UPDATE opens the transaction, so the
+                # new column and the stale catalogues are committed together.
+                db.execute("UPDATE catalog_state SET fetched_at = 0")
+                db.execute("ALTER TABLE catalog ADD COLUMN released TEXT DEFAULT ''")
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")

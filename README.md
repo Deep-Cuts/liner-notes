@@ -148,8 +148,11 @@ donations. Liner Notes follows the
   resets neither. Reads a person is waiting for aren't counted, and
   neither the daily limit nor the slower paces hold them back.
 - **It asks for a system at a time, in bulk.** One SPARQL query lists every
-  game on a platform; credits come 50 items per call; article freshness is
-  checked 50 titles per call.
+  game on a platform, with its first release year and, when Wikidata knows
+  it to the day, the day it came out; credits come 50 items per call;
+  article freshness is checked 50 titles per call. When an update stores
+  something new from that query, each system's catalogue is read once more
+  at the next sync, one query per system at the usual pace.
 - **It remembers.** Articles are stored with their revision id and only
   fetched again when Wikipedia has a newer revision, checked at most every 30
   days. Names of developers, genres and countries are kept for 90 days. A
