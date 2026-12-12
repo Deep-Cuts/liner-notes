@@ -343,7 +343,7 @@ the library, and the library's own pictures always win.
 Liner Notes is polite to GitHub too. Every request names Liner Notes, its
 version and this page in its User-Agent. A picture is fetched when a page
 first shows it, at most two at a time; a page waits a couple of seconds for
-a turn and ten for GitHub, then shows the game's sleeve instead. In the
+a turn and four in all, then shows the game's sleeve instead. In the
 background only title screens and snaps come, best-known games first, one
 picture every two seconds. Box art (a quarter to half a megabyte each) waits
 for a view. Each system's list of names is read once a month. A picture
@@ -351,8 +351,11 @@ libretro doesn't have is not asked for again for 30 days; one that failed
 because GitHub couldn't be reached, for ten minutes; one that is damaged or
 too large, for a day, then a week, then a month. A 429 from GitHub stops
 every fetch to that host for as long as it asks, at least a minute and
-longer if it happens again, and the stop holds across a restart. A picture
-is only kept once all of it has arrived.
+longer if it happens again, and the stop holds across a restart (never
+longer than it first was, even when the clock is wrong). A picture is only
+kept once all of it has arrived. If the data folder won't take a picture (a
+full disk, no permission), the event log says so once, and Liner Notes asks
+again in ten minutes rather than on every view.
 
 Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom). Game art
 belongs to its publishers.
