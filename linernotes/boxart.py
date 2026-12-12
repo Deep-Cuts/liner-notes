@@ -428,8 +428,7 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
     cat_state = store.one("SELECT fetched_at FROM catalog_state WHERE system=?", (system_id,))
     if not cat_state:
         return None  # nothing to match against yet
-    if state and not force and state["fetched_at"] >= cat_state["fetched_at"] \
-            and (since is None or state["fetched_at"] >= since):
+    if not force and not _names_due(state, cat_state, since):
         return state["count"]
     listing = []
     for repo in repos:
@@ -449,6 +448,22 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
         db.execute("INSERT OR REPLACE INTO boxart_state(system, fetched_at, count) VALUES(?,?,?)",
                    (system_id, time.time(), len(picked)))
     return len(picked)
+
+
+def _names_due(state: dict | None, cat_state: dict, since: float | None = None) -> bool:
+    return not state or state["fetched_at"] < cat_state["fetched_at"] \
+        or (since is not None and state["fetched_at"] < since)
+
+
+def names_due(store, system_id: str) -> bool:
+    """Whether ``refresh`` would ask GitHub for the system's picture names: it has a catalogue to
+    match them against, and they were never read or were read before it."""
+    if not REPOS.get(system_id):
+        return False
+    cat_state = store.one("SELECT fetched_at FROM catalog_state WHERE system=?", (system_id,))
+    if not cat_state:
+        return False
+    return _names_due(store.one("SELECT * FROM boxart_state WHERE system=?", (system_id,)), cat_state)
 
 
 def version(name: str | None) -> str:
@@ -512,20 +527,39 @@ def _mark(marker: Path) -> None:
         pass  # a folder that takes nothing; save() says so
 
 
+def _cover(store, cache_dir: Path, system_id: str, qid: str) -> tuple[Path | None, dict | None]:
+    """Where the cover for a catalogue game is kept, and its name's row; (None, None) when
+    libretro has no name for it."""
+    row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
+    if not row or systems.get(system_id) is None:
+        return None, None
+    return cache_dir / system_id / f"{qid}-{version(row['name'])}.png", row
+
+
+def cover_settled(store, cache_dir: Path, system_id: str, qid: str) -> bool:
+    """Nothing to fetch for this cover: it is here, libretro has no name for it, GitHub lacked or
+    refused it (until a refresh forgets that), or a passing failure is recent. Asks nothing of
+    GitHub."""
+    path, _row = _cover(store, cache_dir, system_id, qid)
+    return path is None or path.is_file() or path.with_suffix(".miss").is_file() \
+        or _fresh(path.with_suffix(".err"), RETRY_SOON)
+
+
 def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
-          gate: Gate | None = None, timeout: float | None = None, deadline: float | None = None) -> Path | None:
+          gate: Gate | None = None, timeout: float | None = None, deadline: float | None = None,
+          pace: float = 0.0, floor: float = 0.0) -> Path | None:
     """The cover for a catalogue game, fetched once and kept in `cache_dir`.
 
     A cover GitHub lacks or refuses is remembered until a refresh forgets it
     (a ``.miss`` file; ``forget_misses``), one that failed for a passing reason (the network, a timeout, a 5xx, a file
     cut short, a folder that wouldn't take it) for ten minutes (``.err``). Raises
     ``NotNow`` (a 429 pause, no free slot or lock within `timeout`, past `deadline`),
-    which is not remembered, and ``Unwritable``."""
-    row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
-    if not row or systems.get(system_id) is None:
+    which is not remembered, and ``Unwritable``. `pace` and `floor` space a background
+    fetch as ``follow`` does; a cover already here waits for neither."""
+    path, row = _cover(store, cache_dir, system_id, qid)
+    if path is None:
         return None
     gate = gate or GATE
-    path = cache_dir / system_id / f"{qid}-{version(row['name'])}.png"
     miss, err = path.with_suffix(".miss"), path.with_suffix(".err")
     if path.is_file():
         return path
@@ -535,7 +569,7 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
         if path.is_file():
             return path
         try:
-            data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate, timeout=timeout,
+            data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate, pace, floor, timeout=timeout,
                           deadline=deadline)
         except NotNow:
             raise

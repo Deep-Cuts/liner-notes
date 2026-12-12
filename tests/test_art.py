@@ -1,3 +1,4 @@
+import datetime
 import http.client
 import os
 import shutil
@@ -10,7 +11,7 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-from linernotes import app, art, boxart, library
+from linernotes import app, art, boxart, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 
@@ -1119,6 +1120,164 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(again["name"], "pictures")
         self.wait(self.svc.jobs.get(again["id"]))
         self.assertEqual(self.svc.jobs.get(again["id"]).state, "done")
+
+
+    # -- on this day ----------------------------------------------------------------------------------
+
+    def released(self, qid: str, days_from_today: int = 0, system: str = "gb") -> None:
+        day = datetime.date.fromisoformat(time.strftime("%Y-%m-%d")) + datetime.timedelta(days=days_from_today)
+        self.svc.store.run("UPDATE catalog SET released = ? WHERE system = ? AND qid = ?",
+                           (f"1992-{day:%m-%d}", system, qid))
+
+    def on_this_day(self):
+        """Far Shore (Q9, which you don't have) and Lantern Moth (Q1, which you do) came out today;
+        Gale Runner (Q8, which you don't have) in a week. The Game Boy's cover names are fresh."""
+        self.far_shore()
+        st = self.svc.store
+        st.set_setting("setup_done", True)
+        st.run("INSERT INTO catalog(system, qid, label, aliases, links) VALUES('gb', 'Q8', 'Gale Runner', '[]', 99)")
+        st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('gb', 'Q8', ?, 'Gale Runner (USA).png')", (GB,))
+        self.released("Q9")
+        self.released("Q1")
+        self.released("Q8", 7)
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 5)", (time.time() - 60,))
+        st.run("INSERT INTO boxart_state(system, fetched_at, count) VALUES('gb', ?, 3)", (time.time(),))
+        self.svc.boxart_fetch = lambda url: self.fail(f"asked for the names again: {url}")
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        self.github.files.update({
+            raw(GB, "Named_Boxarts/Far Shore (USA).png"): PNG, raw(GB, "Named_Titles/Far Shore (USA).png"): PNG,
+            raw(GB, "Named_Snaps/Far Shore (USA).png"): PNG,
+            raw(GB, "Named_Boxarts/Lantern Moth (USA).png"): PNG})
+
+    def asked(self):
+        """The pictures asked for, as (folder, first word of the name)."""
+        out = []
+        for u in self.github.urls:
+            folder, name = urllib.parse.unquote(u).rsplit("/", 2)[-2:]
+            out.append((folder, name.split()[0]))
+        return out
+
+    def test_the_games_on_this_day_get_their_pictures_before_the_rest(self):
+        self.on_this_day()
+        job = self.svc.fill_pictures()
+        self.wait(job)
+        self.assertEqual(job.state, "done")
+        asked = self.asked()
+        # Lantern Moth first (better known): the box it lacks too, by its ROM's name, then the rest.
+        self.assertEqual(asked[:6], [("Named_Boxarts", "Lantern"), ("Named_Titles", "Lantern"),
+                                     ("Named_Snaps", "Lantern"), ("Named_Boxarts", "Far"),
+                                     ("Named_Titles", "Far"), ("Named_Snaps", "Far")])
+        rest = asked[6:]
+        self.assertTrue(rest and all(folder != "Named_Boxarts" for folder, _ in rest), rest)  # box waits for a view
+        self.assertNotIn("Gale", [name for _, name in asked])  # next week's game waits for its day
+        self.assertEqual((job.result["today"], job.result["fetched"]), (4, 0))  # libretro lacks the rest
+        # The game you don't have keeps them where its page looks: the cover with Discover's, the rest
+        # with the item's pictures.
+        self.assertEqual(self.svc.item("gb", "Q9")["fill"], ["title", "snap"])
+        self.assertEqual(sorted(r["kind"] for r in self.svc.store.all(
+            "SELECT kind FROM art WHERE key = ? AND file IS NOT NULL", (art.item_key("gb", "Q9"),))), ["snap", "title"])
+        self.assertTrue(boxart.cover_settled(self.svc.store, self.svc.config.data / "boxart", "gb", "Q9"))
+        self.assertIsNotNone(self.svc.boxart_image("gb", "Q9"))
+        self.assertIn("box", self.svc.game(self.key("Lantern Moth (USA).gb"))["fetched"])
+        self.assertTrue(any("games on this day: 4 fetched" in e["message"] for e in self.svc.store.events(20)))
+        # Read once: nothing is asked again, and the schedule has nothing to start for them.
+        self.assertFalse(self.svc._today_wanted())
+        before = len(self.github.urls)
+        self.wait(self.svc.fill_pictures())
+        self.assertEqual(len(self.github.urls), before)
+
+    def test_pictures_for_the_games_on_this_day_keep_to_the_owners_kinds_for_the_library(self):
+        self.on_this_day()
+        self.svc.update_settings({"picture_kinds": ["title"]})
+        report = art.fill_today(self.svc.store, self.svc.config.data / "art", self.svc.config.data / "boxart",
+                                self.github, self.svc.github)
+        asked = self.asked()
+        self.assertIn(("Named_Titles", "Lantern"), asked)
+        self.assertNotIn(("Named_Boxarts", "Lantern"), asked)
+        self.assertNotIn(("Named_Snaps", "Lantern"), asked)
+        # A game you don't have gets all three, as on its page.
+        self.assertEqual([k for k, n in asked if n == "Far"], ["Named_Boxarts", "Named_Titles", "Named_Snaps"])
+        self.assertEqual(report["fetched"], 3)  # libretro has no title for Lantern Moth
+
+    def test_a_running_fill_makes_way_for_the_games_on_this_day(self):
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        started, go = threading.Event(), threading.Event()
+        files = self.github.files
+
+        def held(url):
+            started.set()
+            go.wait(5)
+            return PNG
+        files[raw(GB, "Named_Titles/Hollow Family (Japan).png")] = held  # the fill's first picture
+        job = self.svc.fill_pictures()
+        self.assertTrue(started.wait(5))
+        # Meanwhile the history sync reads the games on this day, and asks for their pictures.
+        self.on_this_day()
+        files[raw(GB, "Named_Titles/Hollow Family (Japan).png")] = held
+        self.svc._today_pictures()
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["pictures"])  # the same fill
+        go.set()
+        self.wait(job)
+        self.assertEqual(job.state, "done")
+        asked = self.asked()
+        far = asked.index(("Named_Boxarts", "Far"))
+        # Hollow Family's picture finishes, then the day's games, then the rest of the fill.
+        self.assertEqual(asked[:2], [("Named_Titles", "Hollow"), ("Named_Snaps", "Hollow")])
+        self.assertEqual(asked[2:far], [("Named_Boxarts", "Lantern"), ("Named_Titles", "Lantern"),
+                                        ("Named_Snaps", "Lantern")])
+        self.assertEqual(asked[far:far + 3], [("Named_Boxarts", "Far"), ("Named_Titles", "Far"),
+                                              ("Named_Snaps", "Far")])
+        self.assertIn(("Named_Titles", "Tin"), asked[far + 3:])
+        self.assertEqual(asked.count(("Named_Titles", "Hollow")), 1)
+
+    def test_stop_for_now_holds_the_pictures_for_the_games_on_this_day(self):
+        self.on_this_day()
+        self.svc.stop_background()
+        self.svc._today_pictures()
+        self.assertEqual(self.svc.jobs.list(), [])
+        self.assertEqual(self.svc._held, {"pictures"})
+        self.assertEqual(self.github.urls, [])
+        # The first tick of a new day holds them too, without looking.
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "day": "2000-01-01"}
+        with mock.patch.object(history, "on_this_day", wraps=history.on_this_day) as looked:
+            self.svc._tick()
+        looked.assert_not_called()
+        self.assertEqual(self.svc._held, {"pictures", "today"})
+        self.svc.resume_background()
+        job = self.svc.jobs.list()
+        self.assertEqual(sorted(j["name"] for j in job), ["pictures"])  # no contact: no reading, only pictures
+        self.wait(self.svc.jobs.get(job[0]["id"]))
+        self.assertIn(("Named_Titles", "Far"), self.asked())
+
+    def test_setup_holds_the_pictures_for_the_games_on_this_day(self):
+        self.on_this_day()
+        self.svc.store.set_setting("setup_done", False)
+        self.svc._today_pictures()
+        self.assertEqual((self.svc.jobs.list(), self.svc._held), ([], set()))
+
+    def test_the_schedule_fills_in_the_games_on_this_day(self):
+        self.on_this_day()
+        self.svc.store.run("UPDATE games SET screenshots = '[\"x.png\"]'")  # the library wants nothing
+        self.assertEqual(art.order(self.svc.store), [])
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time() - app.ART_EVERY - 1}
+        self.svc._tick()
+        jobs = self.svc.jobs.list()
+        self.assertEqual([j["name"] for j in jobs], ["pictures"])
+        self.wait(self.svc.jobs.get(jobs[0]["id"]))
+        self.assertEqual({n for _, n in self.asked()}, {"Lantern", "Far"})
+        self.assertEqual(len(self.asked()), 4)  # Lantern Moth has screenshots: its box only
+
+    def test_forgetting_covers_the_games_on_this_day(self):
+        self.on_this_day()
+        self.wait(self.svc.fill_pictures())
+        data = self.svc.config.data
+        self.assertEqual(len(list(data.rglob("*.png"))), 4)  # Lantern Moth's box, and Far Shore's three
+        out = self.svc.forget_pictures()
+        self.assertEqual((out["pictures"], out["covers"]), (3, 1))
+        self.assertEqual(list(data.rglob("*.png")), [])
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM art WHERE key = ? AND file IS NOT NULL",
+                                             (art.item_key("gb", "Q9"),)))
+        self.assertTrue(self.svc._today_wanted())  # they come back with the next fill
 
     def wait(self, job):
         deadline = time.time() + 3

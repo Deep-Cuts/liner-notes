@@ -21,10 +21,12 @@ When to fetch:
 - on view (a card, the game page): always, at most two requests at once.
   A view waits at most two seconds for a free slot (or for another fetch of
   the same picture), and four in all, then shows the sleeve;
-- in the background: title screens and snaps for games without
-  screenshots, best known first (``history.reading_order``), one picture
-  every two seconds (the requests within one, half a second apart). Box art
-  is 0.25 to 0.5 MB a picture, so it waits for a view.
+- in the background: first the games on this day (``today``), then title
+  screens and snaps for games without screenshots, best known first
+  (``history.reading_order``), one picture every two seconds (the requests
+  within one, half a second apart). Box art is 0.25 to 0.5 MB a picture, so
+  it waits for a view, except for the games on this day, which Discover
+  shows at once.
 
 Each picture is asked for once. A picture here is never fetched again, and
 one libretro lacks is not asked for again until someone refreshes.
@@ -51,13 +53,15 @@ still show until they are forgotten.
 A game you don't have (an item page, ``#/item/<system>/<qid>``) gets a title
 screen and a snap the same way, under the name boxart.py picked for the item
 (it has no ROM to name them after), kept in the same table under
-``item_key`` and in the same folder. They come only on view, never in the
-background, and ``picture_kinds`` doesn't hold them back: like Discover's
-covers, they are for games outside the library. Its box is boxart.py's.
+``item_key`` and in the same folder. They come on view, and in the
+background only for the games on this day; ``picture_kinds`` doesn't hold
+them back: like Discover's covers, they are for games outside the library.
+Its box is boxart.py's.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import re
 import threading
@@ -196,7 +200,8 @@ def item_view(store, system: str, qid: str) -> dict:
 
 
 def item_get(store, root: Path, system: str, qid: str, kind: str, fetch=boxart.fetch_bytes, gate=None,
-             timeout: float | None = None, deadline: float | None = None) -> tuple[Path | None, bool]:
+             timeout: float | None = None, deadline: float | None = None, pace: float = 0.0,
+             floor: float = 0.0) -> tuple[Path | None, bool]:
     """A title screen or snap for a game you don't have, fetching it if need be: as ``get``, under
     the item's own picture name only, whatever ``picture_kinds`` says."""
     if kind not in ITEM_KINDS:
@@ -204,7 +209,8 @@ def item_get(store, root: Path, system: str, qid: str, kind: str, fetch=boxart.f
     game = item_game(system, qid)
     if not via_name(store, game):
         return None, False  # libretro has no name for it: nothing to ask, nothing to remember
-    return get(store, root, game, kind, fetch, gate, timeout=timeout, deadline=deadline, switched=False)
+    return get(store, root, game, kind, fetch, gate, pace, floor, timeout=timeout, deadline=deadline,
+               switched=False)
 
 
 def _file(kind: str, system: str, repo: str, name: str) -> str:
@@ -400,18 +406,95 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
     the first). A failure that won't pass is logged and remembered, and the
     fill goes on. "fetched" counts pictures downloaded, not those already here."""
     kinds = background(store, kinds)
-    todo = order(store, kinds)
+    todo = [(g["key"], [(kind, functools.partial(get, store, root, g, kind, fetch, gate, pace, FLOOR))
+                        for kind in kinds]) for g in order(store, kinds)]
+    return _fill(store, todo, stop, progress, "Pictures")
+
+
+def today(store, box_root: Path, games: list[dict] | None = None) -> list[dict]:
+    """The games on this day (``history.on_this_day``, or `games`) with pictures still to fetch, in
+    that order: ``{qid, game, kinds, cover}``.
+
+    A game in the library (on any system) is that game: the box, title screen and snap it lacks,
+    of the kinds ``picture_kinds`` switches on, box included. A game you don't have is an item
+    (``item_game``) on the first of its systems that libretro has a name for, in
+    ``history.system_order``: its title screen and snap whatever ``picture_kinds`` says, and its
+    cover (boxart.py's, kept in `box_root`) when ``cover`` names that system. What is here, or
+    remembered as missing or failing lately, is left out. Asks nothing of GitHub."""
+    games = history.on_this_day(store) if games is None else games
+    if not games:
+        return []
+    qids = [g["qid"] for g in games]
+    q = ",".join("?" * len(qids))
+    owned: dict[str, dict] = {}
+    for r in store.all(f"""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid
+                           FROM matches m JOIN games g ON g.key = m.key
+                           WHERE g.hidden = 0 AND m.qid IN ({q}) ORDER BY g.sort_name, g.key""", qids):
+        if r["system"] in boxart.REPOS:
+            owned.setdefault(r["qid"], r)
+    named: dict[str, list[str]] = {}
+    for r in store.all(f"SELECT system, qid FROM boxart WHERE qid IN ({q})", qids):
+        named.setdefault(r["qid"], []).append(r["system"])
+    on = kinds_on(store)
+    now = time.time()
+    out = []
+    for g in games:
+        if g["qid"] in owned:
+            game = owned[g["qid"]]
+            via = via_name(store, game)
+            have = rows(store, game["key"])
+            kinds = [k for k in KINDS if k in on and lacks(game, k) and not settled(have.get(k), via, now)]
+            if kinds:
+                out.append({"qid": g["qid"], "game": game, "kinds": kinds, "cover": ""})
+            continue
+        listed = history.system_order(store, named.get(g["qid"], []))
+        if not listed:
+            continue  # libretro has no name for it on any of its systems: nothing to ask
+        sid = listed[0]
+        game = item_game(sid, g["qid"])
+        via = via_name(store, game)
+        have = rows(store, game["key"])
+        kinds = [k for k in ITEM_KINDS if not settled(have.get(k), via, now)]
+        cover = "" if boxart.cover_settled(store, box_root, sid, g["qid"]) else sid
+        if kinds or cover:
+            out.append({"qid": g["qid"], "game": game, "kinds": kinds, "cover": cover})
+    return out
+
+
+def fill_today(store, root: Path, box_root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None,
+               progress=None, pace: float = PACE, games: list[dict] | None = None) -> dict:
+    """Fetch the pictures ``today`` lists, the cover first, one picture every `pace` s; stops and
+    counts as ``fill`` does."""
+    def cover(sid: str, qid: str) -> tuple[Path | None, bool]:
+        path = boxart.image(store, box_root, sid, qid, fetch, gate, pace=pace, floor=FLOOR)
+        return path, path is not None  # it wasn't here a moment ago (``today``)
+    todo = []
+    for t in today(store, box_root, games):
+        g = t["game"]
+        steps = [("box", functools.partial(cover, t["cover"], t["qid"]))] if t["cover"] else []
+        if g["key"].startswith("item:"):
+            steps += [(k, functools.partial(item_get, store, root, g["system"], t["qid"], k, fetch, gate,
+                                            pace=pace, floor=FLOOR)) for k in t["kinds"]]
+        else:
+            steps += [(k, functools.partial(get, store, root, g, k, fetch, gate, pace, FLOOR)) for k in t["kinds"]]
+        todo.append((g["key"], steps))
+    return _fill(store, todo, stop, progress, "Pictures for on this day")
+
+
+def _fill(store, todo: list[tuple[str, list]], stop, progress, say: str) -> dict:
+    """Each game's fetches in turn: `todo` holds (the game's key, [(kind, a call that fetches it and
+    returns (path, downloaded just now))])."""
     report = {"games": len(todo), "fetched": 0, "missing": 0, "failed": 0, "stopped": "", "error": ""}
     failures = 0
-    for n, g in enumerate(todo, 1):
+    for n, (key, steps) in enumerate(todo, 1):
         if stop is not None and stop.is_set():
             report["stopped"] = "stopped"
             break
         if progress:
-            progress(f"Pictures: {n} of {len(todo)}")
-        for kind in kinds:
+            progress(f"{say}: {n} of {len(todo)}")
+        for kind, call in steps:
             try:
-                got, new = get(store, root, g, kind, fetch, gate, pace, FLOOR)
+                got, new = call()
             except boxart.NotNow:
                 report["stopped"] = "rate limited"
                 return report
@@ -421,7 +504,7 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
             except Exception as e:
                 report["failed"] += 1
                 if not boxart.transient(e):  # one bad picture must not stop the rest
-                    store.log("pictures", f"Could not fetch a {kind} picture for {g['key']}: {e}")
+                    store.log("pictures", f"Could not fetch a {kind} picture for {key}: {e}")
                     continue
                 failures += 1
                 if failures >= FAILURES:  # a dead network does

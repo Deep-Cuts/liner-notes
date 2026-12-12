@@ -31,9 +31,10 @@ OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retr
 CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
 DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
-# The background work "Stop for now" holds, by lane: the history sync and the picture fill. Reads a
-# person waits on (NOW_LANE, pins, searches, pictures fetched on view) never stop.
-BACKGROUND = {"wiki": "history", "art": "pictures"}
+# The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
+# on this day and the picture fill. Reads a person waits on (NOW_LANE, pins, searches, pictures
+# fetched on view) never stop.
+BACKGROUND = {"wiki": ("history", "today"), "art": ("pictures",)}
 
 
 class Paused(ValueError):
@@ -84,6 +85,9 @@ class Service:
         self._background = threading.RLock()
         self._paused = False
         self._held: set[str] = set()  # background jobs a stop put off (BACKGROUND names), for resume
+        # Set when the games on this day have been read and want their pictures: a running picture
+        # fill makes way for them at its next game, then goes on (``fill_pictures``).
+        self._today_due = threading.Event()
         # Goes up each time fetched pictures are forgotten. It is part of the art tag of every
         # picture that may be a fetched one, so a browser never shows a forgotten picture again.
         era = self.store.setting("pictures_era", 0)
@@ -236,7 +240,7 @@ class Service:
             with wclient.stop_on(job.stop):
                 report = history.sync(self.store, self.client(), systems_, stop=job.stop,
                                       progress=lambda m: setattr(job, "progress", m),
-                                      force_catalog=force)
+                                      force_catalog=force, then=self._today_pictures)
             job.pause = None  # box art comes from GitHub: Wikimedia's pauses don't hold it
             a = report["articles"]
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
@@ -251,6 +255,47 @@ class Service:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("wiki", "history", "Gathering history from Wikipedia", work)
+
+    def read_today(self):
+        """The games first released today and the next two days, owned or not (history.on_this_day):
+        their credits and articles from Wikimedia, then their pictures. The schedule starts it after
+        midnight; the history sync does the same before its fame order. What was read costs nothing."""
+        if not self.contact():
+            raise wclient.ContactMissing(
+                "Add a contact under Settings first: Wikimedia asks every client for one.")
+
+        def work(job):
+            job.pause = self.client().gate.pause
+            try:
+                with wclient.stop_on(job.stop):
+                    report = history.read_on_this_day(self.store, self.client(), stop=job.stop,
+                                                      progress=lambda m: setattr(job, "progress", m))
+            except wclient.Unavailable as e:  # the day's ceiling, or Wikimedia asking for quiet
+                self.store.log("history", f"The games on this day wait: {e}")
+                report = {"waiting": str(e)}
+            finally:
+                job.pause = None
+            self._today_pictures()  # from GitHub: whatever Wikimedia said
+            return report
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("wiki", "today", "Reading the games released on these days", work)
+
+    def _today_pictures(self) -> None:
+        """The games on this day want their pictures now: a picture fill under way makes way for
+        them, else one starts (or is held while stopped). Nothing when they have them all, or
+        before setup is finished: a new install fetches nothing on its own until then."""
+        if welcome.done(self.store) and self._today_wanted():
+            self._today_due.set()
+            self._restart("pictures")
+
+    def _today_wanted(self) -> bool:
+        """Whether the games on this day still want a picture, or their systems' cover names (which
+        say what libretro has for the games you don't have) are due. Asks nothing of GitHub."""
+        games = history.on_this_day(self.store)
+        return bool(games) and (bool(art.today(self.store, self.config.data / "boxart", games)) or any(
+            boxart.names_due(self.store, s) for s in {s for g in games for s in g["systems"]}))
 
     # -- refreshing by hand --------------------------------------------------------------------
     # Nothing read is read again on a schedule (history.py). A person refreshes one game (its page),
@@ -392,7 +437,7 @@ class Service:
             for j in self.jobs.list():
                 if j["state"] not in ("queued", "running"):
                     continue
-                if BACKGROUND.get(j["lane"]) == j["name"] and self.jobs.cancel(j["id"]):
+                if j["name"] in BACKGROUND.get(j["lane"], ()) and self.jobs.cancel(j["id"]):
                     self._held.add(j["name"])
                 elif j["lane"] == "wiki" and j["name"].startswith("refresh:"):
                     self.jobs.cancel(j["id"])  # remembered as unfinished: Refresh carries it on
@@ -460,8 +505,8 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history" or "pictures") now, or hold it for resume
-        while stopped; one step under the lock, so it is never lost between the two."""
+        """Start the background job `name` ("history", "today" or "pictures") now, or hold it for
+        resume while stopped; one step under the lock, so it is never lost between the two."""
         with self._background:
             if self._paused:
                 self._held.add(name)
@@ -470,6 +515,11 @@ class Service:
                 if name == "history":
                     if self.contact():
                         self.sync_history()
+                elif name == "today":
+                    if self.contact() and self.store.setting("auto_history", True):
+                        self.read_today()
+                    else:
+                        self._today_pictures()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -1864,10 +1914,27 @@ class Service:
                            "Said once until one saves.")
 
     def fill_pictures(self):
-        """Title screens and snaps for games without screenshots, in the background (art.fill)."""
+        """Pictures in the background: first the box, title screen and snap of the games on this day
+        (art.fill_today), then title screens and snaps for games without screenshots (art.fill).
+        When the games on this day are read while the second part runs, it makes way for them at
+        its next game, and then goes on."""
         def work(job):
-            report = art.fill(self.store, self.config.data / "art", self.boxart_bytes, self.github,
-                              stop=job.stop, progress=lambda m: setattr(job, "progress", m))
+            progress = lambda m: setattr(job, "progress", m)  # noqa: E731
+            either = _Either(job.stop, self._today_due)
+            fetched = 0
+            while True:
+                self._today_due.clear()
+                today = self._fill_today(job, progress)
+                fetched += today["fetched"]
+                report = today
+                if today["stopped"] == "" and not job.stop.is_set():
+                    report = art.fill(self.store, self.config.data / "art", self.boxart_bytes, self.github,
+                                      stop=either, progress=progress)
+                # Made way for the games on this day (or they came as it ended): them, then the rest.
+                if not (self._today_due.is_set() and report["stopped"] in ("", "stopped")
+                        and not job.stop.is_set()):
+                    break
+            report = {**report, "today": fetched}
             if report["stopped"] == "cannot save":
                 self._cannot_save(report["error"])
             elif report["fetched"]:
@@ -1883,6 +1950,22 @@ class Service:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("art", "pictures", "Fetching title screens and snaps", work)
+
+    def _fill_today(self, job, progress) -> dict:
+        """The pictures of the games on this day: their systems' cover names first (read once, so
+        mostly none asked), then each picture, paced as the fill is. Logs what it fetched."""
+        games = history.on_this_day(self.store)
+        self.refresh_boxart(sorted({s for g in games for s in g["systems"]}), job=job)
+        report = art.fill_today(self.store, self.config.data / "art", self.config.data / "boxart",
+                                self.boxart_bytes, self.github, stop=job.stop, progress=progress, games=games)
+        if report["fetched"]:
+            self._save_failing = False
+            self._disk_changed()
+            self.store.log("pictures", f"Pictures for the games on this day: {report['fetched']} fetched, "
+                           f"{report['missing']} not there, {report['failed']} failed")
+        elif report["stopped"] == "cannot save":
+            self._cannot_save(report["error"])
+        return report
 
     def forget_pictures(self, wait: float = 30.0) -> dict:
         """Forget fetched pictures: delete them, for the room they take. A running picture fill stops
@@ -1907,8 +1990,8 @@ class Service:
         return {"done": False}
 
     def _forget(self, job) -> dict:
-        """Delete the pictures for library games (data/art and their rows in ``art``) and Discover's
-        covers (data/boxart). The library's own art is never touched. What libretro doesn't have,
+        """Delete the pictures for library games and item pages, the games on this day's among them
+        (data/art and their rows in ``art``), and Discover's covers (data/boxart). The library's own art is never touched. What libretro doesn't have,
         and failures still waiting to be tried again, stay remembered, so forgetting pictures sends
         GitHub no requests for pictures it never had."""
         art_dir, boxart_dir = self._picture_folders()
@@ -2137,7 +2220,8 @@ class Service:
             last_scan = time.time()
         self._last = {"scan": last_scan, "retry": last_retry,
                       # Pictures wait ten minutes after a start, so a restart doesn't mean a burst.
-                      "art": time.time() - ART_EVERY + ART_FIRST}
+                      "art": time.time() - ART_EVERY + ART_FIRST,
+                      "day": ""}  # the games on this day are looked at on the first tick, then daily
         self.rerank_if_stale()  # a new version may rank by new rules
         while not self._stop.wait(60):
             try:
@@ -2167,11 +2251,15 @@ class Service:
         if self.requests_on() and now - self._last.get("recover", 0) > 60:
             self._last["recover"] = now
             self._recover_imports()
+        day = wclient._day(now)  # the day the Wikimedia gate counts its ceiling by
+        if ready and day != self._last.get("day", day):
+            self._last["day"] = day
+            self._new_day()
         if ready and now - self._last.get("art", now) > ART_EVERY and not self.paused \
                 and not self.jobs.busy("art") \
                 and not self.github.closed(boxart.RAW_HOST):
             self._last["art"] = now
-            if art.order(self.store):
+            if self._today_wanted() or art.order(self.store):
                 try:
                     self.fill_pictures()
                 except Paused:
@@ -2181,6 +2269,18 @@ class Service:
             if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):
                 self.retry_waiting()
 
+    def _new_day(self) -> None:
+        """The first tick of a day: the games released today and the next two, read and pictured
+        ahead of the rest. Only what is still missing; held like the rest while stopped."""
+        with self._background:
+            if self._paused:
+                self._held.add("today")  # resume looks again: nothing, if it has all been read meanwhile
+                return
+        if self.contact() and self.store.setting("auto_history", True) and history.on_this_day_due(self.store):
+            self._restart("today")  # its pictures follow it
+        else:
+            self._today_pictures()
+
     def stop(self):
         self._stop.set()
 
@@ -2188,6 +2288,16 @@ class Service:
 def _scope_id(scope: str, system: str | None = None) -> str:
     """A refresh's name in the setting "refreshed" and the jobs list: "all", "library", "system:nes"."""
     return f"system:{system}" if scope == "system" else scope
+
+
+class _Either:
+    """Set when any of its events is: a stop for a fill that also makes way for other work."""
+
+    def __init__(self, *events: threading.Event):
+        self.events = events
+
+    def is_set(self) -> bool:
+        return any(e.is_set() for e in self.events)
 
 
 def read_key(qid: str) -> str:

@@ -21,6 +21,8 @@ from linernotes.config import Config, Library
 from linernotes.web import server
 from linernotes.wiki import client as wclient
 from test_library import make_library
+from test_art import GB, PNG, FakeGitHub, raw
+from test_history import DayWiki
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -71,6 +73,24 @@ class FakeNow(FakeWiki):
     def interactive(self, patience=None):
         self.asked_now += 1
         self.patience = patience
+        return self
+
+    def json(self, url, params=None, data=None, retry=None):
+        self.go.wait(5)
+        return super().json(url, params, data, retry)
+
+
+class DayNow(DayWiki):
+    """DayWiki behind a gate, as the service's client: can hold a request open."""
+
+    def __init__(self, games):
+        super().__init__(games)
+        self.gate = wclient.Gate()
+        self.requests = 0  # the sync's log line counts them
+        self.go = threading.Event()
+        self.go.set()
+
+    def interactive(self, patience=None):
         return self
 
     def json(self, url, params=None, data=None, retry=None):
@@ -1013,6 +1033,136 @@ class AppTest(unittest.TestCase):
         job = next(j for j in self.svc.jobs.list() if j["name"] == f"transfer:{tid}")
         self.assertEqual(job["key"], key)
         wait_for(self.svc, f"transfer:{tid}")  # or tearDown races its last write
+
+    # -- on this day ---------------------------------------------------------------------------------
+
+    def on_this_day(self, n=3):
+        """A contact, setup done, and `n` Game Boy games you don't have that came out on this day,
+        all equally well known, with Wikimedia (DayNow) behind the gate. GitHub has nothing."""
+        st = self.svc.store
+        st.set_setting("contact", "ops@example.org")
+        st.set_setting("setup_done", True)
+        today = f"1992-{time.strftime('%m-%d')}"
+        games = [(f"Q{900 + i}", f"Day Game {i}", today, 20) for i in range(n)]
+        st.many("INSERT INTO catalog(system, qid, label, aliases, year, released, links, enwiki) "
+                "VALUES('gb', ?, ?, '[]', 1992, ?, ?, ?)", [(q, l, r, k, l) for q, l, r, k in games])
+        wiki = DayNow(games)
+        self.svc.client = lambda: wiki
+        self.svc.boxart_fetch = lambda url: {"tree": []}
+        self.svc.boxart_bytes = lambda url: (_ for _ in ()).throw(
+            urllib.error.HTTPError(url, 404, "Not Found", {}, None))
+        return wiki
+
+    def ticks(self, day):
+        """The schedule's clocks as of a tick on `day`, with nothing else due."""
+        now = time.time()
+        self.svc._last = {"scan": now, "retry": now, "art": now, "day": day}
+
+    def test_the_first_sync_reads_and_pictures_the_games_on_this_day_first(self):
+        self.on_this_day(n=0)
+        today = f"1992-{time.strftime('%m-%d')}"
+        elsewhen = "1990-01-01" if time.strftime("%m-%d") != "01-01" else "1990-06-01"
+        wiki = DayNow([("Q100", "Comet Garden", elsewhen, 50), ("Q901", "Day Game", today, 10)])
+        self.svc.client = lambda: wiki
+        names = []
+        self.svc.boxart_fetch = lambda url: names.append(url) or {"tree": [
+            {"path": "Day Game (USA).png", "type": "blob"}, {"path": "Comet Garden (World).png", "type": "blob"}]}
+        github = FakeGitHub([(GB, f"Named_{k}/Day Game (USA).png", PNG) for k in ("Boxarts", "Titles", "Snaps")])
+        self.svc.boxart_bytes = github
+        self.svc.github = app.boxart.Gate(sleep=lambda s: None)
+        self.svc.store.run("UPDATE games SET screenshots = '[]'")  # the library wants pictures too
+        self.svc.sync_history(["gb"])
+        self.assertEqual(wait_for(self.svc, "history")["state"], "done")
+        self.assertEqual(wait_for(self.svc, "pictures")["state"], "done")
+        # Wikimedia: the catalogue, then the day's game, then the library.
+        self.assertEqual(wiki.asked, [("catalogue",), ("credits", ["Q901"]), ("article", "Day Game"),
+                                      ("credits", ["Q100"]), ("article", "Comet Garden")])
+        # GitHub: the cover names, then the day's game's three pictures, then the library's.
+        self.assertTrue(names)
+        pictures = [urllib.parse.unquote(u).rsplit("/", 2)[-2:] for u in github.urls]
+        self.assertEqual(pictures[:3], [["Named_Boxarts", "Day Game (USA).png"],
+                                        ["Named_Titles", "Day Game (USA).png"],
+                                        ["Named_Snaps", "Day Game (USA).png"]])
+        self.assertTrue(any("Comet Garden" in name for _, name in pictures[3:]), pictures)
+        self.assertEqual(self.svc.item("gb", "Q901")["fill"], ["title", "snap"])
+
+    def test_the_daily_job_comes_at_the_first_tick_after_midnight(self):
+        wiki = self.on_this_day()
+        self.ticks(wclient._day(time.time()))
+        self.svc._tick()
+        self.assertEqual(self.svc.jobs.list(), [])  # the same day: nothing
+        self.ticks("2000-01-01")  # the last tick was yesterday
+        self.svc._tick()
+        job = wait_for(self.svc, "today")
+        self.assertEqual((job["lane"], job["state"]), ("wiki", "done"))
+        self.assertEqual(wiki.asked, [("credits", ["Q900", "Q901", "Q902"]), ("article", "Day Game 0"),
+                                      ("article", "Day Game 1"), ("article", "Day Game 2")])
+        self.assertEqual(self.svc._last["day"], wclient._day(time.time()))
+        self.svc._tick()
+        self.assertEqual(len(self.svc.jobs.list()), 1)  # once a day
+        # The next day starts nothing when all of it was read.
+        self.ticks("2000-01-02")
+        self.svc._tick()
+        self.assertEqual(len(self.svc.jobs.list()), 1)
+        self.assertEqual(len(wiki.asked), 4)
+        # Nor before setup is finished.
+        self.svc.store.run("DELETE FROM items")
+        self.svc.store.set_setting("setup_done", False)
+        self.ticks("2000-01-03")
+        self.svc._tick()
+        self.assertEqual(len(self.svc.jobs.list()), 1)
+
+    def test_the_daily_job_runs_after_a_start(self):
+        self.on_this_day()
+        self.svc._stop.set()
+        self.svc._schedule()  # sets the clocks, then stops at once
+        self.svc._last.update(scan=time.time(), retry=time.time())
+        self.svc._tick()
+        self.assertEqual(wait_for(self.svc, "today")["state"], "done")
+
+    def test_stop_for_now_holds_the_daily_job(self):
+        wiki = self.on_this_day()
+        self.svc.stop_background()
+        self.ticks("2000-01-01")
+        self.svc._tick()
+        self.assertEqual(self.svc.jobs.list(), [])
+        self.assertEqual((self.svc._held, wiki.asked), ({"today"}, []))
+        with self.assertRaises(app.Paused):
+            self.svc.read_today()
+        self.svc.resume_background()  # it comes now
+        self.assertEqual(wait_for(self.svc, "today")["state"], "done")
+        self.assertEqual(len(wiki.asked), 4)
+        # One under way stops at its next step, and comes back with the next resume.
+        self.svc.store.run("DELETE FROM items")
+        wiki.go.clear()
+        job = self.svc.read_today()
+        deadline = time.monotonic() + 5
+        while job.state != "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        self.svc.stop_background()
+        wiki.go.set()
+        self.assertEqual(wait_for(self.svc, "today")["state"], "stopped")
+        self.assertEqual(self.svc._held, {"today"})
+        self.svc.resume_background()
+        self.assertEqual(wait_for(self.svc, "today")["state"], "done")
+        self.assertTrue(self.svc.store.one("SELECT 1 AS x FROM items WHERE qid = 'Q902'"))
+
+    def test_reading_the_games_on_this_day_moves_no_rank(self):
+        st = self.svc.store
+        st.many("INSERT INTO catalog(system, qid, label, aliases, year, links) VALUES('gb', ?, ?, '[]', 1990, ?)",
+                [(f"Q{i}", f"Game {i}", i) for i in range(1, 41)])
+        history.pin(st, "lib/gb/Comet Garden (World).gb", "Q40")
+        self.on_this_day(n=12)
+        self.svc.rerank()
+        ranks = "SELECT system, qid, rank, score, stamp, rank_reason, stamp_reason FROM ranks ORDER BY system, qid"
+        before = st.all(ranks)
+        self.assertTrue([r for r in before if r["qid"] == "Q905"])  # the day's games are ranked too
+        self.svc.read_today()
+        self.assertEqual(wait_for(self.svc, "today")["state"], "done")
+        self.assertEqual(st.one("SELECT COUNT(*) AS n FROM articles WHERE title LIKE 'Day Game %'")["n"], 12)
+        self.svc.rerank()
+        self.assertEqual(st.all(ranks), before)
 
     def test_settings_validate(self):
         with self.assertRaises(ValueError):
