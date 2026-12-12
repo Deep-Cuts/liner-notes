@@ -58,6 +58,14 @@ is on your Knulli handheld.
   Japan-only releases are left out, and **Not interested** hides a game for
   good. With requests on, the cover's Request button starts one and its
   corner shows how it is going.
+- **Pages for games you don't have.** A cover on Missing from your shelf
+  opens the game's own page, laid out like one in your library: its box, a
+  title screen and a snap from libretro-thumbnails, the Wikipedia article,
+  the credits and releases from Wikidata, and **Request** (with requests
+  on), which then says how the request is going. Opening it reads its
+  history right away, as a library game's page does; the history sync
+  itself reads only your library. A game you have on that system opens its
+  own page instead.
 - **Rank crests and wax stamps.** A matched game carries a crest from I
   (Footnote) to V (Canon) in its cover's bottom right corner. The rank is
   its place among the other games on the same system, by how many Wikipedias
@@ -123,8 +131,8 @@ donations. Liner Notes follows the
   sync slows to one request every three seconds, so what you open is read
   quickly.
 - **A person waiting goes first.** Opening a game whose credits or article
-  are missing or stale reads that one game now, and a pin or a search does
-  the same. These requests go ahead of the sync's next one and need only the
+  are missing or stale reads that one game now (a game you don't have
+  too), and a pin or a search does the same. These requests go ahead of the sync's next one and need only the
   half-second floor, but they still take their turn at the same gate: never
   two at once, and a Retry-After or a closed gate stops them too. A page
   read that comes back empty isn't asked again for 15 minutes.
@@ -384,9 +392,11 @@ stay in your library and are never copied. Where the library has none, Liner
 Notes fills the gap from
 [libretro-thumbnails](https://github.com/libretro-thumbnails) on GitHub: a
 box for a game with no cover, a title screen and a snap for a game with no
-screenshots, and covers for games you don't have. It looks for each under the
-ROM file's name first (libraries and libretro both use No-Intro names), then
-under the name it found for the game's Wikidata item. Fetched pictures are
+screenshots, and for games you don't have, a cover and, on their pages, a
+title screen and a snap. It looks for each under the ROM file's name first
+(libraries and libretro both use No-Intro names), then under the name it
+found for the game's Wikidata item; a game you don't have has no ROM, so
+only the second. Fetched pictures are
 kept in the data folder (`data/art` and `data/boxart`), never written into
 the library, and the library's own pictures always win. **Forget fetched
 pictures** on the Settings page deletes both folders' pictures and never
@@ -397,7 +407,9 @@ Liner Notes is polite to GitHub too. Every request names Liner Notes, its
 version and this page in its User-Agent. The kinds of picture chosen during
 setup are for games in your library: a kind switched off is never asked for,
 the library's own pictures still show, and so do any of that kind fetched
-before. Covers for games you don't have, on Discover, are fetched either way. A picture is fetched when a page
+before. Pictures for games you don't have (Discover's covers, and the title
+screen and snap on their pages) are fetched either way, and only when a page
+shows them. A picture is fetched when a page
 first shows it, at most two at a time; a page waits a couple of seconds for
 a turn and four in all, then shows the game's sleeve instead. In the
 background only title screens and snaps come, best-known games first, one
