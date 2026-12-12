@@ -24,7 +24,7 @@
   --line2: #3a342b;
   --text: #ece7dc;
   --dim: #aaa294;
-  --faint: #8f877a;
+  --faint: #9b9385;
   --label: #b9b2a4;
   --accent: #f2a65a;
   --accent-ink: #1b1206;
@@ -276,9 +276,9 @@ a.local:hover { text-decoration: underline; }
 .article h3 { font: 600 25px/1.25 var(--serif); color: var(--text); margin: 1.6em 0 .55em; }
 .article h4 { font: 600 20px/1.3 var(--serif); color: var(--text); margin: 1.3em 0 .5em; }
 .article h5 { font: 600 17px/1.3 var(--serif); color: var(--dim); margin: 1.1em 0 .4em; }
-.article a { color: inherit; text-decoration: underline; text-decoration-color: rgba(242,166,90,.45);
+.article a { color: inherit; text-decoration: underline; text-decoration-color: var(--line2);
              text-underline-offset: 3px; }
-.article a:hover { text-decoration-color: var(--accent); }
+.article a:hover { text-decoration-color: var(--text); }
 .article a.local { color: var(--accent); text-decoration-style: solid; }
 .article blockquote { margin: 1.2em 0; padding: 4px 0 4px 18px; border-left: 3px solid var(--line2); color: var(--dim); font-style: italic; }
 .article ul, .article ol { padding-left: 1.3em; margin: 0 0 1em; }
@@ -318,7 +318,7 @@ a.local:hover { text-decoration: underline; }
 .facts dt { color: var(--faint); font-size: 11.5px; letter-spacing: .09em; text-transform: uppercase; max-width: 11em; }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font: 16px/1.35 var(--serif); }
 .facts dd a { color: var(--text); text-decoration: none; border-bottom: 1px solid var(--line2); }
-.facts dd a:hover { color: var(--accent); border-bottom-color: var(--accent); }
+.facts dd a:hover { color: var(--text); border-bottom-color: var(--text); }
 .facts.mono dd, .facts dd.mono { font: 12.5px/1.5 var(--mono); }
 .links { display: flex; flex-direction: column; gap: 6px; }
 .links a { color: var(--dim); text-decoration: none; display: flex; justify-content: space-between; gap: 10px; }
@@ -355,7 +355,7 @@ a.local:hover { text-decoration: underline; }
 .steps { counter-reset: step; list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 14px; }
 .steps li { position: relative; padding-left: 38px; }
 .steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: -2px; width: 26px; height: 26px;
-                    border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700;
+                    border-radius: 50%; background: var(--panel2); color: var(--label); font-weight: 700;
                     display: flex; align-items: center; justify-content: center; font-size: 13px; }
 table.list { width: 100%; border-collapse: collapse; font-size: 14px; }
 table.list th { text-align: left; color: var(--faint); font-weight: 600; font-size: 12px; letter-spacing: .06em;
@@ -373,7 +373,7 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .log b { color: var(--faint); font-weight: 400; margin-right: 8px; }
 
 /* -- overlays ------------------------------------------------------------------------- */
-.lightbox, .modal { position: fixed; inset: 0; z-index: 60; background: rgba(5,6,9,.9); display: flex;
+.lightbox, .modal { position: fixed; inset: 0; z-index: 60; background: rgba(14,12,10,.92); display: flex;
                     align-items: center; justify-content: center; padding: 30px; }
 .lightbox[hidden], .modal[hidden] { display: none; }
 .lightbox img { max-width: 92vw; max-height: 84vh; border-radius: 3px; object-fit: contain; }
@@ -425,8 +425,9 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
                      background: rgba(0,0,0,.65); color: var(--text); font-size: 12.5px; pointer-events: none; }
   .skel-spread { grid-template-columns: 1fr; }
   .game-skel .sk-box { display: none; }
-  .hero { height: 520px; }
-  .hero .slide { grid-template-columns: minmax(0, 1fr); grid-template-rows: 190px auto; gap: 16px; padding: 16px 16px 50px; }
+  /* Room under the words for the dots and Pause, so they never sit on the button. */
+  .hero { height: 560px; }
+  .hero .slide { grid-template-columns: minmax(0, 1fr); grid-template-rows: 190px auto; gap: 16px; padding: 16px 16px 68px; }
   .hero .screen { order: -1; }
   .hero .copy { align-self: start; }
   .hero .poster { display: none; }
@@ -456,8 +457,8 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .status-chips { margin: 0 0 18px; }
 .chip svg { width: 14px; height: 14px; }
 .art.sleeve { display: flex; flex-direction: column; justify-content: center; gap: 8px; padding: 16px 14px;
-              background: repeating-linear-gradient(135deg, var(--panel) 0 10px, #171c29 10px 20px);
-              border-style: dashed; }
+              background: repeating-linear-gradient(135deg, var(--panel) 0 10px, var(--panel2) 10px 20px);
+              border: 1px dashed var(--line2); border-radius: var(--sleeve); align-items: stretch; }
 .sl-sys { font: 600 10.5px var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
 .sl-t { font: 600 16px/1.2 var(--serif); color: var(--dim); display: -webkit-box; -webkit-line-clamp: 4;
         -webkit-box-orient: vertical; overflow: hidden; }
