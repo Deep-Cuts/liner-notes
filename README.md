@@ -164,11 +164,23 @@ donations. Liner Notes follows the
   article freshness is checked 50 titles per call. When an update stores
   something new from that query, each system's catalogue is read once more
   at the next sync, one query per system at the usual pace.
-- **It remembers.** Articles are stored with their revision id and only
-  fetched again when Wikipedia has a newer revision, checked at most every 30
-  days. Names of developers, genres and countries are kept for 90 days. A
-  page or catalogue that failed is left alone for a day, then a week, then a
-  month. A second sync of an unchanged library sends no requests.
+- **It reads once.** Each catalogue, game's credits and article is read
+  once, and new games once as they arrive. Nothing is read again on a
+  schedule: a second sync of an unchanged library sends no requests, however
+  long ago the first one was. A page or catalogue that failed is left alone
+  for a day, then a week, then a month.
+- **It reads again only when you ask.** **Refresh** reads again what it
+  covers: one game (on its page), a system, your library or everything
+  (on the Settings page, each with the day it last ran to its end). Credits
+  are read again 50 games per call; articles are checked for edits 50
+  titles per call and downloaded again only when their revision moved. A
+  system covers its catalogue, its games and the pages you opened for its
+  games you don't have; everything covers every system and the library. A
+  refresh that stops part way (Stop for now, a pause Wikimedia asked for,
+  the day's requests spent) carries on from there when you press it again.
+  The one thing read again unasked is a page you open, when its credits are
+  90 days old or its article was last checked 30 days ago: one game, at
+  most three requests.
 
 A first sync of a large library (around 15,000 games) takes about 2 to 2.5
 hours at the default pace, or about twice that if you use the page the whole
@@ -290,9 +302,11 @@ so far with the room they take, and the day's background requests to
 Wikimedia against the daily limit. It holds the contact, request pace,
 automatic history, the systems to read first and which pictures to fetch
 (the box, the title screen, a screen from the game), with **Run setup
-again** to go through the first screens once more. **Stop for now** pauses
-the history sync and the picture fill until you resume or Liner Notes next
-starts; pages you open still read their history and show their pictures.
+again** to go through the first screens once more. **Refresh** lists
+everything, your library and each system with the day it was last
+refreshed. **Stop for now** pauses
+the history sync, a refresh and the picture fill until you resume or Liner Notes next
+starts (a stopped refresh waits for you to press it again); pages you open still read their history and show their pictures.
 Resuming never starts what setup still holds back.
 **Forget fetched pictures** deletes them, after asking, to give the room
 back.
@@ -417,8 +431,10 @@ first shows it, at most two at a time; a page waits a couple of seconds for
 a turn and four in all, then shows the game's sleeve instead. In the
 background only title screens and snaps come, best-known games first, one
 picture every two seconds. Box art (a quarter to half a megabyte each) waits
-for a view. Each system's list of names is read once a month. A picture
-libretro doesn't have is not asked for again for 30 days; one that failed
+for a view. Each picture is fetched once and never again, and each
+system's list of names is read once. A picture libretro doesn't have is not
+asked for again until you refresh its game, its system or everything (which
+reads the list of names again too, and keeps the pictures already here); one that failed
 because GitHub couldn't be reached, for ten minutes; one that is damaged or
 too large, for a day, then a week, then a month. A 429 from GitHub stops
 every fetch to that host for as long as it asks, at least a minute and
