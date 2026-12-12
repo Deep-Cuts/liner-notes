@@ -506,6 +506,20 @@ class AppTest(unittest.TestCase):
         self.svc.stop_background()
         self.assertEqual(wait_for(self.svc, "history", timeout=2)["state"], "stopped")
 
+    def test_the_sync_hands_its_stop_event_to_the_client(self):
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.svc.client = lambda: FakeNow()
+        seen = []
+
+        def sync(store, client, systems_, stop=None, **kw):
+            seen.append((getattr(wclient._local, "stop", None), stop))
+            return {"systems": {}, "facts": 0, "articles": {}}
+        with mock.patch.object(history, "sync", sync):
+            job = self.svc.sync_history()
+            self.assertEqual(wait_for(self.svc, "history")["state"], "done")
+        self.assertEqual(seen, [(job.stop, job.stop)])
+        self.assertIsNone(getattr(wclient._local, "stop", None))  # nowhere else
+
     def test_a_stop_during_resume_keeps_the_sync_for_the_next_resume(self):
         self.svc.store.set_setting("contact", "ops@example.org")
         self.svc.boxart_fetch = lambda url: {"tree": []}

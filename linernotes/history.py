@@ -31,7 +31,7 @@ import time
 
 from . import match, systems
 from .wiki import wikidata, wikipedia
-from .wiki.client import Spent, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
+from .wiki.client import Spent, Stopped, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 
 CATALOG_DAYS = 30
 FACTS_DAYS = 90
@@ -41,10 +41,6 @@ RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures
 HEADLINERS_PER_100 = 15  # the best-known part of each system, read before the rest
 NEW_DAYS = 7  # games added this recently are read early too
 OPENED_DAYS = 30  # and games whose page was opened this recently
-
-
-class Stopped(Exception):
-    pass
 
 
 def _check(stop: threading.Event | None):

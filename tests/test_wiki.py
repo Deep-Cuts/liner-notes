@@ -247,6 +247,30 @@ class ClientTest(unittest.TestCase):
         c.json("https://en.wikipedia.org/w/api.php", {"action": "query", "maxlag": "5"})
         self.assertIn("maxlag=5", urls[1])
 
+    def test_a_job_stopped_while_it_waits_for_its_turn_sends_nothing(self):
+        fc = FakeClock()
+        sent = []
+        stop = threading.Event()
+
+        def sleep(s):  # the job is stopped while it waits out a maxlag hold
+            fc.sleep(s)
+            stop.set()
+
+        def opener(req, timeout):
+            sent.append(req.full_url)
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", opener=opener, sleep=sleep, clock=fc.clock)
+        c.gate.hold(fc.clock, background=60, why="Wikidata is behind")
+        api = "https://www.wikidata.org/w/api.php"
+        with client.stop_on(stop):
+            with self.assertRaises(client.Stopped):
+                c.json(api, {"action": "query"})
+            self.assertEqual((sent, c.gate.spent), ([], 0))  # not sent, not counted
+            c.interactive().json(api, {"action": "query"})  # a person's read still goes
+        self.assertEqual(len(sent), 1)
+        c.json(api, {"action": "query"})  # the turn was given back: outside the job, background goes
+        self.assertEqual((len(sent), c.gate.spent), (2, 1))
+
 
 def until(check, timeout=5.0):
     """Wait for another thread to get somewhere; fail rather than hang."""

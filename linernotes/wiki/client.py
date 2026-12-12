@@ -30,6 +30,7 @@ anonymously.
 from __future__ import annotations
 
 import collections
+import contextlib
 import datetime
 import email.utils
 import json
@@ -87,6 +88,25 @@ class Unavailable(RuntimeError):
 
 class Busy(Unavailable):
     """The next turn is further off than an impatient caller will wait."""
+
+
+class Stopped(Exception):
+    """The background job that asked was stopped while it waited for its turn: nothing was sent."""
+
+
+_local = threading.local()
+
+
+@contextlib.contextmanager
+def stop_on(event: threading.Event):
+    """Background requests made in this thread while inside give up their turn unsent once
+    `event` is set: a stopped job sends nothing more, however long its last wait for a turn."""
+    before = getattr(_local, "stop", None)
+    _local.stop = event
+    try:
+        yield
+    finally:
+        _local.stop = before
 
 
 class Spent(Unavailable):
@@ -434,6 +454,12 @@ class Polite:
                 self._sleep(mine - self._clock())
             self.gate.acquire(interactive, self._clock, self._sleep, self._wall, patience,
                               self.min_interval)
+            stop = None if interactive else getattr(_local, "stop", None)
+            if stop is not None and stop.is_set():  # stopped during the wait: send nothing
+                with self.gate.cond:
+                    self.gate.spent = max(0, self.gate.spent - 1)  # nor count it
+                self.gate.release(self._clock)
+                raise Stopped()
             # The pace between requests is the gate's; these are holds on top.
             everyone, background, why = 0.0, 0.0, ""
             started = self._clock()

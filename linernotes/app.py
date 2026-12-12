@@ -230,9 +230,11 @@ class Service:
 
         def work(job):
             job.pause = self.client().gate.pause  # the jobs line says why it waits
-            report = history.sync(self.store, self.client(), systems_, stop=job.stop,
-                                  progress=lambda m: setattr(job, "progress", m),
-                                  force_catalog=force)
+            # Requests from this thread give up their turn, unsent, once the job is stopped.
+            with wclient.stop_on(job.stop):
+                report = history.sync(self.store, self.client(), systems_, stop=job.stop,
+                                      progress=lambda m: setattr(job, "progress", m),
+                                      force_catalog=force)
             job.pause = None  # box art comes from GitHub: Wikimedia's pauses don't hold it
             a = report["articles"]
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
