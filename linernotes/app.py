@@ -1920,20 +1920,23 @@ class Service:
         def work(job):
             progress = lambda m: setattr(job, "progress", m)  # noqa: E731
             either = _Either(job.stop, self._today_due)
-            fetched = 0
+            report = {"games": 0, "fetched": 0, "missing": 0, "failed": 0, "stopped": "", "error": "",
+                      "today": 0}
             while True:
                 self._today_due.clear()
                 today = self._fill_today(job, progress)
-                fetched += today["fetched"]
-                report = today
+                report["today"] += today["fetched"]
+                last = today
                 if today["stopped"] == "" and not job.stop.is_set():
-                    report = art.fill(self.store, self.config.data / "art", self.boxart_bytes, self.github,
-                                      stop=either, progress=progress)
+                    last = art.fill(self.store, self.config.data / "art", self.boxart_bytes, self.github,
+                                    stop=either, progress=progress)
+                    for k in ("games", "fetched", "missing", "failed"):
+                        report[k] += last[k]
+                report.update(stopped=last["stopped"], error=last["error"])
                 # Made way for the games on this day (or they came as it ended): them, then the rest.
-                if not (self._today_due.is_set() and report["stopped"] in ("", "stopped")
+                if not (self._today_due.is_set() and last["stopped"] in ("", "stopped")
                         and not job.stop.is_set()):
                     break
-            report = {**report, "today": fetched}
             if report["stopped"] == "cannot save":
                 self._cannot_save(report["error"])
             elif report["fetched"]:

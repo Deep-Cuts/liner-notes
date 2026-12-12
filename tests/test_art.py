@@ -1214,6 +1214,7 @@ class ArtTest(unittest.TestCase):
         # Meanwhile the history sync reads the games on this day, and asks for their pictures.
         self.on_this_day()
         files[raw(GB, "Named_Titles/Hollow Family (Japan).png")] = held
+        files[raw(GB, "Named_Snaps/Tin Knight Returns (USA).png")] = PNG  # one for after the day's games
         self.svc._today_pictures()
         self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["pictures"])  # the same fill
         go.set()
@@ -1229,6 +1230,9 @@ class ArtTest(unittest.TestCase):
                                               ("Named_Snaps", "Far")])
         self.assertIn(("Named_Titles", "Tin"), asked[far + 3:])
         self.assertEqual(asked.count(("Named_Titles", "Hollow")), 1)
+        # The report counts the fill on both sides of the day's games.
+        self.assertEqual((job.result["fetched"], job.result["today"], job.result["stopped"]), (2, 4, ""))
+        self.assertTrue(any("libretro-thumbnails: 2 fetched" in e["message"] for e in self.svc.store.events(20)))
 
     def test_a_wake_up_for_this_day_the_ending_fill_missed_is_taken_at_the_next_tick(self):
         self.on_this_day()
