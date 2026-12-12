@@ -568,7 +568,8 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   // Shot 0 is usually the title screen, so with two or more the stage opens on the second.
   const lead = g.shots >= 2 ? 1 : 0;
   for (let i = 0; i < g.shots; i++) frames.push({ src: media(g.key, i), label: `Screenshot ${i + 1}` });
-  const start = g.shots ? lead + (wide ? 1 : 0) : 0;
+  // A lone shot is often a menu (Joe Blade IV asks for a joystick); a loading screen says more.
+  const start = g.shots >= 2 ? lead + (wide ? 1 : 0) : 0;
 
   const top = h("section", { class: "game-top" });
   const hue = cover ? tint(cover) : null;
