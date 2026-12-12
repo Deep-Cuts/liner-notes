@@ -411,6 +411,110 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(page["fetched"], ["box"])
         self.assertNotEqual(card["art"], before["art"])
 
+    # -- games you don't have (item pages) -------------------------------------------------------------
+
+    def far_shore(self):
+        """Q9, a Game Boy game you don't have, with a picture name from boxart.py."""
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, links) VALUES('gb', 'Q9', 'Far Shore', '[]', 9)")
+        st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('gb', 'Q9', ?, 'Far Shore (USA).png')", (GB,))
+
+    def test_a_game_you_dont_have_gets_its_pictures_on_view(self):
+        self.far_shore()
+        page = self.svc.item("gb", "Q9")
+        self.assertEqual(page["fill"], ["title", "snap"])
+        self.assertEqual(self.github.urls, [])  # the page itself asks GitHub for nothing
+        self.github.files[raw(GB, "Named_Titles/Far Shore (USA).png")] = PNG
+        path = self.svc.item_picture("gb", "Q9", "title")
+        self.assertEqual(path.read_bytes(), PNG)
+        self.assertTrue(path.is_relative_to(self.svc.config.data / "art"))
+        # Under the item's own name only: it has no ROM to name it after.
+        self.assertEqual(self.github.urls, [raw(GB, "Named_Titles/Far Shore (USA).png")])
+        self.assertEqual(self.svc.item_picture("gb", "Q9", "title"), path)
+        self.assertEqual(len(self.github.urls), 1)  # kept, not asked again
+        # The tag changes once it is here, so no browser keeps the miss it saw before.
+        self.assertNotEqual(self.svc.item("gb", "Q9")["art"], page["art"])
+        # A snap libretro doesn't have is remembered for 30 days, and the page stops asking for it.
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
+        self.assertEqual(len(self.github.urls), 2)
+        row = self.svc.store.one("SELECT * FROM art WHERE key=? AND kind='snap'", (art.item_key("gb", "Q9"),))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), 30 * 86400, delta=60)
+        self.assertEqual(self.svc.item("gb", "Q9")["fill"], ["title"])
+        # Its box is Discover's cover.
+        self.github.files[raw(GB, "Named_Boxarts/Far Shore (USA).png")] = PNG
+        box = self.svc.item_picture("gb", "Q9", "box")
+        self.assertTrue(box.is_relative_to(self.svc.config.data / "boxart"))
+        self.assertEqual(box, self.svc.boxart_image("gb", "Q9"))
+
+    def test_a_game_you_dont_have_tries_again_soon_after_passing_trouble(self):
+        self.far_shore()
+        self.github.fail = unreachable
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
+        self.assertEqual(len(self.github.urls), 1)  # remembered for a while
+        row = self.svc.store.one("SELECT * FROM art WHERE key=?", (art.item_key("gb", "Q9"),))
+        self.assertAlmostEqual(row["retry_at"] - time.time(), boxart.RETRY_SOON, delta=60)
+        self.assertEqual(self.svc.item("gb", "Q9")["fill"], ["title"])
+        self.svc.store.run("UPDATE art SET retry_at = ?", (time.time() - 1,))
+        self.github.fail = None
+        self.github.files[raw(GB, "Named_Snaps/Far Shore (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.item_picture("gb", "Q9", "snap"))
+        # A cut-short picture is not kept.
+        self.github.files[raw(GB, "Named_Titles/Far Shore (USA).png")] = PNG[:30]
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "title"))
+        self.assertEqual(len(list((self.svc.config.data / "art").rglob("*.png"))), 1)
+
+    def test_a_game_you_dont_have_asks_nothing_without_a_name(self):
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('gb', 'Q8', 'No Name', '[]')")
+        self.assertEqual((self.svc.item("gb", "Q8")["fill"], self.svc.item("gb", "Q8")["box"]), ([], ""))
+        for kind in ("box", "title", "snap", "logo"):
+            self.assertIsNone(self.svc.item_picture("gb", "Q8", kind))
+        self.assertIsNone(self.svc.item_picture("pdp1", "Q8", "snap"))  # libretro has no PDP-1
+        self.assertIsNone(self.svc.item_picture("gb", "8", "snap"))
+        self.assertEqual(self.github.urls, [])
+        self.assertIsNone(st.one("SELECT 1 AS x FROM art"))  # nothing tried, nothing remembered
+
+    def test_picture_kinds_are_for_the_library_not_item_pages(self):
+        self.far_shore()
+        self.svc.update_settings({"picture_kinds": []})
+        self.assertIsNone(self.svc.picture(self.key("Lantern Moth (USA).gb"), "snap"))
+        self.assertEqual(self.github.urls, [])
+        self.assertEqual(self.svc.item("gb", "Q9")["fill"], ["title", "snap"])
+        self.github.files[raw(GB, "Named_Snaps/Far Shore (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.item_picture("gb", "Q9", "snap"))
+        # Never in the background: the fill is for library games only.
+        self.svc.update_settings({"picture_kinds": ["title", "snap"]})
+        self.assertNotIn(art.item_key("gb", "Q9"), [g["key"] for g in art.order(self.svc.store)])
+
+    def test_forgetting_covers_item_pages(self):
+        self.far_shore()
+        data = self.svc.config.data
+        self.github.files.update({raw(GB, "Named_Titles/Far Shore (USA).png"): PNG,
+                                  raw(GB, "Named_Boxarts/Far Shore (USA).png"): PNG})
+        seen = {self.svc.item("gb", "Q9")["art"]}
+        boxes = {self.svc.item("gb", "Q9")["box"]}
+        self.assertIsNotNone(self.svc.item_picture("gb", "Q9", "title"))
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))  # libretro has none: remembered
+        self.assertIsNotNone(self.svc.item_picture("gb", "Q9", "box"))
+        seen.add(self.svc.item("gb", "Q9")["art"])
+        out = self.svc.forget_pictures()
+        self.assertEqual((out["done"], out["pictures"], out["covers"]), (True, 1, 1))
+        self.assertEqual(list(data.rglob("*.png")), [])
+        key = art.item_key("gb", "Q9")
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM art WHERE key=? AND file IS NOT NULL", (key,)))
+        self.assertTrue(self.svc.store.one("SELECT 1 AS x FROM art WHERE key=? AND kind='snap'", (key,)))
+        page = self.svc.item("gb", "Q9")
+        self.assertNotIn(page["art"], seen)  # the era moved: no browser shows its cached copy
+        self.assertNotIn(page["box"], boxes)
+        self.assertEqual(page["fill"], ["title"])
+        # It comes back as the page shows it; the snap libretro lacks is not asked for again.
+        asked = len(self.github.urls)
+        self.assertIsNotNone(self.svc.item_picture("gb", "Q9", "title"))
+        self.assertIsNone(self.svc.item_picture("gb", "Q9", "snap"))
+        self.assertEqual(len(self.github.urls), asked + 1)
+
     # -- misses -------------------------------------------------------------------------------------
 
     def test_a_miss_is_remembered_for_30_days(self):

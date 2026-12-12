@@ -435,7 +435,13 @@ def refresh_game(store, client, key: str) -> None:
     m = store.one("SELECT qid FROM matches WHERE key=?", (key,))
     if not m or not m["qid"]:
         return
-    refresh_facts(store, client, [m["qid"]])
-    item = store.one("SELECT enwiki FROM items WHERE qid=?", (m["qid"],))
+    refresh_item(store, client, m["qid"])
+
+
+def refresh_item(store, client, qid: str) -> None:
+    """A Wikidata item's facts and article, read now: for a pin, or a page someone opened
+    (a game in the library, or one you don't have)."""
+    refresh_facts(store, client, [qid])
+    item = store.one("SELECT enwiki FROM items WHERE qid=?", (qid,))
     if item and item["enwiki"]:
         refresh_articles(store, client, [item["enwiki"]])

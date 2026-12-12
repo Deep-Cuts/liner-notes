@@ -338,6 +338,99 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.svc.jobs.list(), [])
         self.assertEqual(fake.asked_now, 0)
 
+    # -- games you don't have ------------------------------------------------------------------------
+
+    def catalogue(self):
+        """Wikidata's Game Boy list: Q100 (whose article is Tennis for Two) and Q200, neither matched yet."""
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year, enwiki, links) "
+               "VALUES('gb', 'Q100', 'Comet Garden', '[]', 2019, 'Tennis for Two', 12)")
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year, links) VALUES('gb', 'Q200', 'The Orbit', '[]', 1990, 3)")
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 2)", (time.time(),))
+
+    def test_a_game_you_dont_have_has_a_page(self):
+        self.catalogue()
+        st = self.svc.store
+        g = self.svc.item("gb", "Q200")
+        self.assertEqual((g["name"], g["year"], g["system_name"], g["qid"]), ("The Orbit", 1990, "Game Boy", "Q200"))
+        self.assertEqual(g["history"], {"matched": True, "facts_fetched": False, "article_fetched": False,
+                                        "article_failed": False})
+        self.assertIsNone(g["article"])
+        self.assertFalse(g["fetching"])  # no contact: nothing is read
+        self.assertEqual((g["box"], g["fill"], g["elsewhere"], g["request"]), ("", [], [], None))
+        self.assertIn("The Cutting Room Floor (search)", [l["label"] for l in g["links"]])
+        # Before its article is read, the catalogue's title still leads to it.
+        self.assertEqual(self.svc.item("gb", "Q100")["links"][0],
+                         {"label": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Tennis_for_Two"})
+        # Credits and the article, once read, as a game's page has them.
+        history.refresh_item(st, FakeWiki(), "Q100")
+        g = self.svc.item("gb", "Q100")
+        self.assertEqual(g["name"], "Label Q100")
+        self.assertEqual(g["article"]["title"], "Tennis for Two")
+        self.assertEqual(g["article"]["revid"], 1369467010)
+        self.assertEqual(g["facts"][0]["label"], "Designed by")
+        self.assertEqual([l["label"] for l in g["links"]][:2], ["Wikipedia", "Wikidata"])
+        self.assertTrue(g["history"]["article_fetched"])
+        # A request for it shows on its page as on its cover.
+        st.run("INSERT INTO requests(system, title, qid, state, progress, created_at, updated_at) "
+               "VALUES('gb', 'Comet Garden', 'Q100', 'downloading', 40, 0, 0)")
+        self.assertEqual(self.svc.item("gb", "Q100")["request"], {"state": "downloading", "progress": 40})
+        # Not on this system's list, not a Wikidata id, not a system: no page.
+        self.assertIsNone(self.svc.item("gb", "Q300"))
+        self.assertIsNone(self.svc.item("gb", "Q1; DROP"))
+        self.assertIsNone(self.svc.item("nope", "Q100"))
+
+    def test_a_game_you_have_sends_its_page_to_the_games(self):
+        self.catalogue()
+        st = self.svc.store
+        comet = "lib/gb/Comet Garden (World).gb"
+        history.pin(st, comet, "Q100")
+        self.assertEqual(self.svc.item("gb", "Q100"), {"owned": comet})
+        # On another system it is still one you don't have here, and the page says where it is.
+        st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('nes', 'Q100', 'Comet Garden', '[]')")
+        g = self.svc.item("nes", "Q100")
+        self.assertEqual(g["elsewhere"], [{"key": comet, "name": "Comet Garden", "system": "gb",
+                                           "system_name": "Game Boy"}])
+        # A hidden game is not one you have.
+        st.run("UPDATE games SET hidden=1 WHERE key=?", (comet,))
+        self.assertEqual(self.svc.item("gb", "Q100")["qid"], "Q100")
+
+    def test_opening_a_game_you_dont_have_reads_its_history_once(self):
+        self.catalogue()
+        self.svc.store.set_setting("contact", "ops@example.org")
+        fake = FakeNow()
+        self.svc.client = lambda: fake
+        fake.go.clear()  # keep the read going while the page is opened again
+        self.assertTrue(self.svc.item("gb", "Q100")["fetching"])
+        self.assertTrue(self.svc.item("gb", "Q100")["fetching"])  # the pending check: no second read
+        jobs = self.svc.jobs.list()
+        self.assertEqual([(j["name"], j["lane"], j["key"]) for j in jobs],
+                         [("open:item:gb/Q100", "wiki-now", "item:gb/Q100")])
+        fake.go.set()
+        self.assertEqual(wait_for(self.svc, "open:item:gb/Q100")["state"], "done")
+        g = self.svc.item("gb", "Q100")
+        self.assertFalse(g["fetching"])  # fresh now: nothing more to read
+        self.assertEqual(g["article"]["title"], "Tennis for Two")
+        self.assertEqual(g["name"], "Label Q100")
+        self.assertEqual(fake.asked_now, 1)
+        self.assertEqual(len(self.svc.jobs.list()), 1)
+        # It is not a library game: nothing is marked opened for the sync, which reads only the library.
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM opened"))
+
+    def test_a_game_you_dont_have_that_read_nothing_is_not_asked_again_at_once(self):
+        self.catalogue()
+        self.svc.store.set_setting("contact", "ops@example.org")
+        fake = FakeNow()
+        self.svc.client = lambda: fake
+        fake.json = lambda *a, **k: (_ for _ in ()).throw(history.WikiError("HTTP 500"))
+        self.assertTrue(self.svc.item("gb", "Q200")["fetching"])
+        wait_for(self.svc, "open:item:gb/Q200")
+        self.assertFalse(self.svc.item("gb", "Q200")["fetching"])  # 15 minutes before it asks again
+        self.assertEqual(len(self.svc.jobs.list()), 1)
+        fake.gate.close(60, "Wikimedia asked Liner Notes to wait 1 minutes.")
+        self.assertFalse(self.svc.item("gb", "Q100")["fetching"])  # the gate is closed: not now
+        self.assertEqual(len(self.svc.jobs.list()), 1)
+
     def test_the_jobs_line_says_why_a_sync_waits(self):
         key, fake = self.reading_now()
         in_boxart, boxart_done = threading.Event(), threading.Event()
@@ -998,6 +1091,33 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.get("/media/box?system=gb&qid=Q301", {"Sec-Fetch-Site": "cross-site"})[0], 403)
         self.assertEqual(self.post("/api/not-interested", {"qid": "Q301"}), (200, {"ok": True}))
         self.assertEqual(self.svc.missing("gb")["total"], 0)
+
+    def test_pages_and_pictures_for_games_you_dont_have(self):
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year) VALUES('gb', 'Q301', 'Lantern Moth', '[]', 1991)")
+        st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('gb', 'Q301', 'R', 'Lantern Moth (USA).png')")
+        png = b"\x89PNG\r\n\x1a\n fake \0\0\0\0IEND\xaeB`\x82"
+        urls = []
+        self.svc.boxart_bytes = lambda url: urls.append(url) or png
+        status, body, _ = self.get("/api/item?system=gb&qid=Q301")
+        page = json.loads(body)
+        self.assertEqual((status, page["name"], page["fill"]), (200, "Lantern Moth", ["title", "snap"]))
+        status, body, headers = self.get(f"/media/item?system=gb&qid=Q301&i=snap&v={page['art']}")
+        self.assertEqual((status, body), (200, png))
+        self.assertIn("immutable", headers["Cache-Control"])
+        self.assertEqual(urls, ["https://raw.githubusercontent.com/libretro-thumbnails/R/master/"
+                                "Named_Snaps/Lantern%20Moth%20%28USA%29.png"])
+        self.assertNotEqual(json.loads(self.get("/api/item?system=gb&qid=Q301")[1])["art"], page["art"])
+        self.assertEqual(self.get(f"/media/item?system=gb&qid=Q301&i=box&v={page['box']}")[:2], (200, png))
+        for bad in ("i=logo", "i=../x", "qid=Q301x&i=snap"):
+            self.assertEqual(self.get(f"/media/item?system=gb&qid=Q301&{bad}")[0], 404, bad)
+        self.assertEqual(self.get("/media/item?system=gb&qid=Q301&i=snap", {"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.get("/api/item?system=gb&qid=Q302")[0], 404)
+        # A game the library has on that system: the page goes to the game's own.
+        st.run("INSERT INTO matches(key, qid, method, score, candidates, matched_at) "
+               "VALUES('lib/gb/Comet Garden (World).gb', 'Q301', 'pinned', 1, '[]', 0)")
+        self.assertEqual(json.loads(self.get("/api/item?system=gb&qid=Q301")[1]),
+                         {"owned": "lib/gb/Comet Garden (World).gb"})
 
     def test_media(self):
         key = urllib.parse.quote("lib/gb/Comet Garden (World).gb")

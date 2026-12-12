@@ -239,6 +239,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/game":
             g = s.game(q.get("key", ""))
             return self._json(g) if g else self._error(404, "No such game.")
+        if path == "/api/item":
+            # A game you don't have; {"owned": key} when the library has it on that system.
+            g = s.item(q.get("system", ""), q.get("qid", ""))
+            return self._json(g) if g else self._error(404, "No such game in that system's catalogue.")
         if path == "/api/cartridge":
             return self._json(s.cartridge(q.get("key", "")))
         if path == "/api/candidates":
@@ -272,6 +276,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/media/box":
             # A cover for a game you don't have, from libretro-thumbnails (boxart.py).
             return self._image(s.boxart_image(q.get("system", ""), q.get("qid", "")), bool(q.get("v")))
+        if path == "/media/item":
+            # A box, title screen or snap for a game you don't have (an item page).
+            return self._image(s.item_picture(q.get("system", ""), q.get("qid", ""), q.get("i", "")),
+                               bool(q.get("v")))
         return self._static(path)
 
     def _image(self, p, versioned: bool = False):

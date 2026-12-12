@@ -43,6 +43,13 @@ kind names (all three unless the owner says otherwise). A kind switched off
 is never asked for, on view or in the background; the library's own
 pictures show as ever, and pictures of that kind fetched earlier stay and
 still show until they are forgotten.
+
+A game you don't have (an item page, ``#/item/<system>/<qid>``) gets a title
+screen and a snap the same way, under the name boxart.py picked for the item
+(it has no ROM to name them after), kept in the same table under
+``item_key`` and in the same folder. They come only on view, never in the
+background, and ``picture_kinds`` doesn't hold them back: like Discover's
+covers, they are for games outside the library. Its box is boxart.py's.
 """
 
 from __future__ import annotations
@@ -57,6 +64,7 @@ from . import boxart, history
 
 KINDS = {"box": "Named_Boxarts", "title": "Named_Titles", "snap": "Named_Snaps"}
 BACKGROUND = ("title", "snap")  # what the background fill fetches; box waits for a view
+ITEM_KINDS = ("title", "snap")  # what an item page fetches here; its box is boxart.py's
 MISS_DAYS = 30
 RETRY_DAYS = (1, 7, 30)  # after the first, second and later failures that won't pass
 PACE = 2.0  # seconds between the background's pictures
@@ -106,9 +114,12 @@ def via_name(store, game: dict) -> str:
 
 
 def names(game: dict, via: str) -> list[tuple[str, str]]:
-    """(repo, file name) to try, in order: the ROM's own name in each repository, then the item's."""
-    stem = PurePosixPath(game["path"]).stem
-    out = [(repo, libretro_name(stem) + ".png") for repo in boxart.REPOS.get(game["system"], ())]
+    """(repo, file name) to try, in order: the ROM's own name in each repository, then the item's.
+    A game you don't have has no ROM: only the item's."""
+    out = []
+    if game.get("path"):
+        stem = PurePosixPath(game["path"]).stem
+        out = [(repo, libretro_name(stem) + ".png") for repo in boxart.REPOS.get(game["system"], ())]
     if via:
         repo, name = via.split("/", 1)
         if (repo, name) not in out:
@@ -158,6 +169,40 @@ def view(store, game: dict) -> dict:
             "fetched": [k for k in KINDS if have.get(k) and have[k]["file"] and lacks(game, k)]}
 
 
+def item_key(system: str, qid: str) -> str:
+    """The ``art`` key for a game you don't have. Never a game's key: those have a file after the
+    system folder, so at least two slashes."""
+    return f"item:{system}/{qid}"
+
+
+def item_game(system: str, qid: str) -> dict:
+    """A game you don't have, as ``get`` takes a game: no ROM, no pictures of its own."""
+    return {"key": item_key(system, qid), "system": system, "path": "", "cover": "", "screenshots": "[]",
+            "qid": qid}
+
+
+def item_view(store, system: str, qid: str) -> dict:
+    """What an item page should ask /media/item for: the title screen and snap that are here, or
+    may be fetched (libretro has a name for the item, and no recent try says it lacks them)."""
+    game = item_game(system, qid)
+    via = via_name(store, game)
+    have = rows(store, game["key"])
+    now = time.time()
+    return {"fill": [k for k in ITEM_KINDS if fetchable(game, k, have.get(k), via, now, on=bool(via))]}
+
+
+def item_get(store, root: Path, system: str, qid: str, kind: str, fetch=boxart.fetch_bytes, gate=None,
+             timeout: float | None = None, deadline: float | None = None) -> tuple[Path | None, bool]:
+    """A title screen or snap for a game you don't have, fetching it if need be: as ``get``, under
+    the item's own picture name only, whatever ``picture_kinds`` says."""
+    if kind not in ITEM_KINDS:
+        return None, False
+    game = item_game(system, qid)
+    if not via_name(store, game):
+        return None, False  # libretro has no name for it: nothing to ask, nothing to remember
+    return get(store, root, game, kind, fetch, gate, timeout=timeout, deadline=deadline, switched=False)
+
+
 def _file(kind: str, system: str, repo: str, name: str) -> str:
     # Named by what it is, so games that share a picture (clone sets, two copies) share the file.
     digest = hashlib.sha1(f"{repo}/{KINDS[kind]}/{name}".encode()).hexdigest()[:20]
@@ -186,7 +231,7 @@ def _known(store, root: Path, game: dict, kind: str) -> tuple[dict | None, str, 
 
 def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate=None,
         pace: float = 0.0, floor: float = 0.0, timeout: float | None = None,
-        deadline: float | None = None) -> tuple[Path | None, bool]:
+        deadline: float | None = None, switched: bool = True) -> tuple[Path | None, bool]:
     """The fetched picture of this kind for a library game, and whether it was downloaded just now.
 
     None when the library has its own, libretro has none, a try is still
@@ -195,7 +240,7 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
     past `deadline` on the gate's clock), which is not remembered, and
     ``boxart.Unwritable``. `pace` spaces pictures (the wait comes before any
     lock is taken, so a view never waits behind it), `floor` the requests
-    within one.
+    within one. `switched` False fetches whatever ``picture_kinds`` says (item pages).
     """
     if kind not in KINDS or not lacks(game, kind) or game["system"] not in boxart.REPOS:
         return None, False
@@ -205,7 +250,7 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
     row, via, here, done = _known(store, root, game, kind)
     if done:
         return here, False
-    if kind not in kinds_on(store):
+    if switched and kind not in kinds_on(store):
         return None, False  # never asked for; one fetched before it was switched off still shows
     gate.pace(pace)
     with boxart.lock(f"art:{key}:{kind}", gate.left(timeout, deadline)):

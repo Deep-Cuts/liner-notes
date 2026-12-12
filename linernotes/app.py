@@ -813,6 +813,82 @@ class Service:
         rank["stamps"] = [{"id": x, "name": ranking.STAMP_NAMES[x]} for x in ranking.STAMPS]
         return rank
 
+    # -- a game you don't have -------------------------------------------------------------------
+
+    def item(self, system: str, qid: str) -> dict | None:
+        """The page for a catalogue game you don't have on this system: its article, credits,
+        pictures and request. None when the system's catalogue doesn't list it. When the library
+        has it on this system, only {"owned": its key}, for the page to go there instead."""
+        if not re.fullmatch(r"Q\d+", qid or "") or not systems.get(system):
+            return None
+        owned = self.store.one(
+            """SELECT g.key FROM matches m JOIN games g ON g.key = m.key
+               WHERE m.qid = ? AND g.system = ? AND g.hidden = 0 ORDER BY g.sort_name, g.key LIMIT 1""",
+            (qid, system))
+        if owned:
+            return {"owned": owned["key"]}
+        cat = self.store.one("""SELECT c.*, b.name AS box FROM catalog c
+                                LEFT JOIN boxart b ON b.system = c.system AND b.qid = c.qid
+                                WHERE c.system = ? AND c.qid = ?""", (system, qid))
+        if not cat:
+            return None
+        item = self.store.one("SELECT * FROM items WHERE qid=?", (qid,))
+        facts, releases, links = self._credits(item, system)
+        article = None
+        if item and item["enwiki"]:
+            article = self.store.one("SELECT * FROM articles WHERE title=?", (item["enwiki"],))
+        name = (item or {}).get("label") or cat["label"]
+        m = {"qid": qid}
+        enwiki = self._enwiki(system, m, item, [])
+        self._further_reading(links, article, name, system)
+        if enwiki and not article:  # the page leads to the article before it is read, too
+            links.insert(0, {"label": "Wikipedia", "url": wikipedia.page_url(enwiki)})
+        notes = self._article_view(article)
+        ikey = art.item_key(system, qid)
+        out = {
+            "qid": qid, "system": system, "system_name": systems.display(system),
+            "short": systems.short(system), "name": name, "year": cat["year"],
+            "links_count": cat["links"] or 0,
+            "box": self._box_tag(cat["box"]),
+            **self._item_pictures(system, qid),
+            "match": {"qid": qid, "label": item["label"] if item else None,
+                      "description": item["description"] if item else None,
+                      "enwiki": enwiki},
+            "history": self._history_state(m, item, article),
+            "fetching": self._read_on_open(ikey, m, item, article,
+                                           lambda job: history.refresh_item(self.store, self.client().interactive(),
+                                                                           qid)),
+            "elsewhere": self._elsewhere(qid),
+            "facts": facts, "releases": releases, "article": notes, "links": links,
+            "local_links": self._local_links(notes), "contact": bool(self.contact()),
+            "not_interested": bool(self.store.one("SELECT 1 AS x FROM not_interested WHERE qid=?", (qid,))),
+            **self._rank_fields({**(self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?",
+                                                  (system, qid)) or {}), "qid": qid}),
+        }
+        self._add_request_state([out])
+        return out
+
+    def _item_pictures(self, system: str, qid: str) -> dict:
+        """An item page's art tag and the fetched pictures to ask /media/item for: a title screen and a
+        snap, under the name boxart.py found for the item. The tag names the pictures here, so it
+        changes when one arrives, and when pictures are forgotten."""
+        ikey = art.item_key(system, qid)
+        return {"art": _art(*art.files(self.store, ikey), era=self._era),
+                **art.item_view(self.store, system, qid)}
+
+    def _elsewhere(self, qid: str) -> list[dict]:
+        """The same Wikidata item in the library on other systems."""
+        rows = self.store.all(
+            """SELECT g.key, g.name, g.system FROM matches m JOIN games g ON g.key = m.key
+               WHERE m.qid = ? AND g.hidden = 0 ORDER BY g.sort_name, g.key""", (qid,))
+        out, seen = [], set()
+        for r in rows:
+            if r["system"] not in seen:
+                seen.add(r["system"])
+                out.append({"key": r["key"], "name": r["name"], "system": r["system"],
+                            "system_name": systems.display(r["system"])})
+        return out
+
     def _pictures(self, g: dict, m: dict | None) -> dict:
         """The game page's art tag, and which fetched pictures to show where the library has none."""
         lacks = any(art.lacks(g, k) for k in art.KINDS)
@@ -831,10 +907,14 @@ class Service:
             return row["enwiki"]
         return next((c.get("enwiki") for c in cands if c.get("qid") == m["qid"] and c.get("enwiki")), None)
 
-    def _read_on_open(self, key: str, m: dict | None, item: dict | None, article: dict | None) -> bool:
+    def _read_on_open(self, key: str, m: dict | None, item: dict | None, article: dict | None,
+                      read=None) -> bool:
         """Opening a matched game whose credits or article are missing or stale
         reads them now, ahead of any sync. Returns whether a read for this game
-        is queued or running, so the page can say so and refresh when it ends."""
+        is queued or running, so the page can say so and refresh when it ends.
+
+        `key` is the game's key, or an item page's (``art.item_key``); `read(job)` does the
+        reading, by default ``history.refresh_game`` for the game `key`."""
         # Only a read counts: a send to a handheld carries the game's key too.
         if self.jobs.pending(key, NOW_LANE):
             return True
@@ -862,9 +942,10 @@ class Service:
             if len(self._opened) > 1000:
                 self._opened = {k: t for k, t in self._opened.items() if now - t < OPEN_AGAIN}
             self._opened[key] = now
-            self.jobs.submit(NOW_LANE, f"open:{key}", "Reading this game's history",
-                             lambda job: history.refresh_game(self.store, self.client().interactive(), key),
-                             key=key)
+            if read is None:
+                def read(job):
+                    return history.refresh_game(self.store, self.client().interactive(), key)
+            self.jobs.submit(NOW_LANE, f"open:{key}", "Reading this game's history", read, key=key)
             # Clicking through twenty pages must not leave twenty reads
             # running after the person has moved on: keep the newest few.
             # A dropped page reads again when it is opened again.
@@ -1583,6 +1664,19 @@ class Service:
         return self._on_view(f"the {kind} picture for {key}", lambda fetch, deadline: art.get(
             self.store, self.config.data / "art", g, kind, fetch, self.github, timeout=boxart.SLOT_WAIT,
             deadline=deadline))
+
+    def item_picture(self, system: str, qid: str, kind: str) -> Path | None:
+        """A picture for a game you don't have, fetched now if need be: "box" is Discover's cover
+        (boxart.py), "title" and "snap" come as for library games (art.item_get), whatever
+        ``picture_kinds`` says. Waits no longer than ``picture`` does."""
+        if kind == "box":
+            return self.boxart_image(system, qid)
+        if kind not in art.ITEM_KINDS or not re.fullmatch(r"Q\d+", qid or "") or system not in boxart.REPOS:
+            return None
+        return self._on_view(f"the {kind} picture for {qid} ({systems.display(system)})",
+                             lambda fetch, deadline: art.item_get(
+                                 self.store, self.config.data / "art", system, qid, kind, fetch, self.github,
+                                 timeout=boxart.SLOT_WAIT, deadline=deadline))
 
     def _on_view(self, what: str, get) -> Path | None:
         """Run `get(fetch, deadline)` for a page waiting on a picture: (path, downloaded just now).
