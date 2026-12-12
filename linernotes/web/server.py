@@ -205,6 +205,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/home":
             return self._json(s.home())
+        if path == "/api/badges":
+            return self._json(s.badges())
         if path == "/api/systems":
             return self._json(s.systems_list())
         if path == "/api/games":

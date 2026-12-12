@@ -156,6 +156,25 @@ def display(system_id: str) -> str:
     return s.name if s else system_id
 
 
+# The few letters a cover's corner has room for, as players say them.
+SHORT = {
+    "nes": "NES", "fds": "FDS", "snes": "SNES", "n64": "N64", "gb": "GB", "gbc": "GBC", "gba": "GBA",
+    "virtualboy": "VB", "gamecube": "GC", "gameandwatch": "G&W", "megadrive": "MD", "mastersystem": "SMS",
+    "gamegear": "GG", "sg1000": "SG-1000", "sega32x": "32X", "segacd": "SCD", "saturn": "SATURN",
+    "dreamcast": "DC", "psx": "PS1", "ps2": "PS2", "psp": "PSP", "pcengine": "PCE", "atari2600": "2600",
+    "atari5200": "5200", "atari7800": "7800", "lynx": "LYNX", "jaguar": "JAGUAR", "atari800": "ATARI 8-BIT",
+    "atarist": "ST", "colecovision": "COLECO", "intellivision": "INTV", "vectrex": "VECTREX",
+    "odyssey2": "O²", "ngp": "NGP", "ngpc": "NGPC", "wonderswan": "WS", "wonderswancolor": "WSC",
+    "neogeo": "NEO GEO", "arcade": "ARCADE", "zxspectrum": "ZX", "c64": "C64", "amiga": "AMIGA",
+    "amstradcpc": "CPC", "msx": "MSX", "apple2": "APPLE II", "samcoupe": "SAM", "coco": "COCO",
+    "dragon": "DRAGON", "dos": "DOS", "macintosh": "MAC", "pdp1": "PDP-1",
+}
+
+
+def short(system_id: str) -> str:
+    return SHORT.get(system_id) or system_id.upper()[:10]
+
+
 # Folder names Knulli (and Batocera, which it follows) uses for its own
 # systems. A library folder with one of these names keeps it on the device:
 # "fbneo" and "mame" are both arcade here, but different emulators there.

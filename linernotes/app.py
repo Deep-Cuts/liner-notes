@@ -147,6 +147,9 @@ class Service:
                 "words": r.get("words") or 0,
                 "on": r.get("on_count") or 0,
                 "on_names": r.get("on_names") or "",
+                "short": systems.short(r["system"]),
+                "developer": r.get("developer") or "",
+                "blurb": _blurb(r.get("lead"), r.get("description")),
             })
         return out
 
@@ -167,7 +170,8 @@ class Service:
         return cards
 
     # on_count/on_names: the devices a game is on, for the tag on its card.
-    CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, a.title AS article_title, a.words,
+    CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
+                  a.title AS article_title, a.words, a.lead,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
                   (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
@@ -179,6 +183,7 @@ class Service:
                   WHERE g.hidden = 0"""
 
     def home(self) -> dict:
+        """Discover's shelves, in the order the page shows them, and a tile per system."""
         today = dt.date.today()
         md = f"-{today.month:02d}-{today.day:02d}"
         on_day = self.store.all(self.CARD_SQL + " AND g.released LIKE ? ORDER BY g.year LIMIT 40",
@@ -186,47 +191,36 @@ class Service:
         recent = self.store.all(self.CARD_SQL + " ORDER BY g.added_at DESC LIMIT 30")
         rich = self.store.all(self.CARD_SQL + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
         random_ = self.store.all(self.CARD_SQL + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
-        featured = self.store.all(
-            """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, g.developer, g.genre,
-                      a.lead, a.title, a.revid
-               FROM games g JOIN matches m ON m.key=g.key JOIN items i ON i.qid=m.qid
-               JOIN articles a ON a.title=i.enwiki
-               WHERE g.hidden=0 AND g.screenshots != '[]' AND a.words > 800
-               ORDER BY RANDOM() LIMIT 6""")
-        if not featured:
-            featured = self.store.all(
-                """SELECT g.key, g.name, g.system, g.year, g.screenshots, g.cover, g.developer, g.genre,
-                          g.description AS lead,
-                          NULL AS title, NULL AS revid FROM games g
-                   WHERE g.hidden=0 AND g.screenshots != '[]' ORDER BY RANDOM() LIMIT 6""")
-        heroes = []
-        for f in featured:
-            heroes.append({"key": f["key"], "name": f["name"], "year": f["year"],
-                           "system_name": systems.display(f["system"]),
-                           "developer": f["developer"] or "", "genre": f["genre"] or "",
-                           "shots": len(json.loads(f["screenshots"] or "[]")),
-                           "art": _art(f["cover"], f["screenshots"]),
-                           "blurb": _first_sentences(f["lead"] or "", 2),
-                           "from_wikipedia": bool(f["title"]),
-                           "article": f["title"],
-                           "article_url": wikipedia.revision_url(f["title"], f["revid"])
-                           if f["title"] and f["revid"] else
-                           (wikipedia.page_url(f["title"]) if f["title"] else None)})
+        on_dev = self.store.all(self.CARD_SQL + " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
+                                " ORDER BY g.sort_name LIMIT 30")
         counts = self.store.one(
             """SELECT COUNT(*) AS games, COUNT(DISTINCT g.system) AS systems,
                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki WHERE g.hidden=0""")
+        od = self.on_devices_summary()
+        holders = [d for d in od["devices"] if d["games"]]
         shelves = [
+            {"id": "recent", "title": "Recently added", "games": self._shelf_cards(recent),
+             "link": "#/all?sort=added"},
+            {"id": "devices", "title": f"On {holders[0]['name']}" if len(holders) == 1 else "On your devices",
+             "games": self._shelf_cards(on_dev), "link": "#/on-devices"},
             {"id": "today", "title": f"Released on this day, {today.strftime('%B')} {today.day}",
              "games": self._shelf_cards(on_day)},
-            {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(rich)},
-            {"id": "recent", "title": "Recently added", "games": self._shelf_cards(recent)},
+            {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(rich),
+             "link": "#/all?sort=notes"},
             {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(random_)},
         ]
-        return {"heroes": heroes, "shelves": [s for s in shelves if s["games"]],
-                "counts": counts, "needs_contact": not self.contact(),
-                "on_devices": self.on_devices_summary()}
+        tiles = sorted(self.systems_list(), key=lambda t: -t["games"])
+        return {"shelves": [s for s in shelves if s["games"]], "systems": tiles,
+                "counts": counts, "needs_contact": not self.contact(), "on_devices": od}
+
+    def badges(self) -> dict:
+        """The counts beside Requests and Devices in the sidebar."""
+        open_ = self.store.one("SELECT COUNT(*) AS n FROM requests WHERE state IN ('downloading', 'importing', 'choose')")
+        online = sum(1 for d in self.store.all("SELECT status FROM devices")
+                     if (d["status"] or "").startswith("{") and json.loads(d["status"]).get("online"))
+        return {"requests": open_["n"], "devices": online}
 
     def on_devices_summary(self) -> dict:
         """How many library games are on devices, in all and per device."""
@@ -248,15 +242,30 @@ class Service:
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki
                WHERE g.hidden=0 GROUP BY g.system""")
+        missing = self.missing_counts()
         out = []
         for r in rows:
             s = systems.get(r["system"])
             out.append({"id": r["system"], "name": systems.display(r["system"]),
+                        "short": systems.short(r["system"]),
                         "maker": s.maker if s else "", "year": s.year if s else None,
                         "kind": s.kind if s else "", "games": r["games"],
-                        "notes": r["notes"] or 0})
+                        "notes": r["notes"] or 0, "missing": missing.get(r["system"])})
         out.sort(key=lambda s: (s["year"] or 9999, s["name"]))
         return out
+
+    # Wikidata items the library has on some system. A game owned on one system is not missing on
+    # another: Lunar on Sega CD is not a gap in the Mega Drive shelf because Wikidata lists both.
+    OWNED_SQL = """SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
+                   WHERE g.hidden = 0 AND m.qid IS NOT NULL"""
+
+    def missing_counts(self) -> dict[str, int]:
+        """For each system whose catalogue has been read: the games on it the library has nowhere."""
+        rows = self.store.all(
+            f"""SELECT s.system, (SELECT COUNT(*) FROM catalog c WHERE c.system = s.system
+                                  AND c.qid NOT IN ({self.OWNED_SQL})) AS n
+                FROM catalog_state s""")
+        return {r["system"]: r["n"] for r in rows}
 
     # Wikidata items that credit someone (a person or company) whose name contains the text.
     CREDITED_SQL = """SELECT i.qid FROM items i, json_each(i.facts, '$.facts') p, json_each(p.value) v
@@ -982,12 +991,13 @@ class Service:
         if self.requests_on() and time.time() - self._polled > 4 and not self._poll_lock.locked():
             threading.Thread(target=self._poll_quietly, daemon=True, name="requests-poll").start()
         rows = self.store.all(
-            """SELECT r.*, d.name AS device, g.name AS game FROM requests r
+            """SELECT r.*, d.name AS device, g.name AS game, g.cover AS game_cover FROM requests r
                LEFT JOIN devices d ON d.id=r.device_id LEFT JOIN games g ON g.key=r.game_key
                ORDER BY r.id DESC LIMIT 100""")
         for r in rows:
             r["files"] = json.loads(r["files"] or "[]")
             r["system_name"] = systems.display(r["system"])
+            r["art"] = _art(r.pop("game_cover", None))
         return rows
 
     def _poll_quietly(self) -> None:
@@ -1180,18 +1190,16 @@ class Service:
                 self.store.log("requests", f"Could not tell SABnzbd to drop {r['title']}: {e}")
 
     def missing(self, sid: str, q: str = "", offset: int = 0) -> dict:
-        """Games Wikidata lists for a system that the library does not have."""
+        """Games Wikidata lists for a system that the library has on no system."""
         sysdef = systems.get(sid)
         if not sysdef:
             raise KeyError(sid)
-        args: list = [sid, sid]
+        args: list = [sid]
         where = ""
         if q.strip():
             where = " AND (c.label LIKE ? OR c.aliases LIKE ?)"
             args += [f"%{q.strip()}%"] * 2
-        base = f"""FROM catalog c WHERE c.system=? AND c.qid NOT IN (
-                     SELECT m.qid FROM matches m JOIN games g ON g.key=m.key
-                     WHERE g.system=? AND m.qid IS NOT NULL){where}"""
+        base = f"""FROM catalog c WHERE c.system=? AND c.qid NOT IN ({self.OWNED_SQL}){where}"""
         total = self.store.one(f"SELECT COUNT(*) n {base}", args)["n"]
         rows = self.store.all(f"SELECT c.qid, c.label, c.year, c.enwiki {base} "
                               "ORDER BY c.label COLLATE NOCASE LIMIT 120 OFFSET ?", args + [max(0, offset)])
@@ -1273,6 +1281,12 @@ def _art(*paths: str | None) -> str:
     """A short tag for a game's art files. Image URLs carry it, so a browser that cached the old
     pictures asks for the new ones when a scraper changes them."""
     return format(zlib.crc32("\n".join(p or "" for p in paths).encode()), "08x")
+
+
+def _blurb(lead: str | None, description: str | None) -> str:
+    """A card's hover text: the article's first sentences, else the box's own words, cut short."""
+    text = _first_sentences(lead or "", 2) or _first_sentences(description or "", 2)
+    return text if len(text) <= 240 else text[:237].rsplit(" ", 1)[0] + "…"
 
 
 def _first_sentences(html_text: str, n: int) -> str:

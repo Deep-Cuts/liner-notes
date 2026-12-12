@@ -504,6 +504,8 @@ class ServiceTest(unittest.TestCase):
         d = self.svc.missing("gb")
         self.assertEqual([g["label"] for g in d["games"]], ["The Orbit"])
         self.assertTrue(d["catalog"])
+        self.assertEqual(self.svc.missing_counts(), {"gb": 1})
+        self.assertEqual(next(s for s in self.svc.systems_list() if s["id"] == "gb")["missing"], 1)
 
     def test_off_without_settings(self):
         svc = Service(Config(data=self.cfg.data, libraries=self.cfg.libraries, port=0))

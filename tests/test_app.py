@@ -116,8 +116,13 @@ class AppTest(unittest.TestCase):
         self.assertEqual(g["facts"][0]["label"], "Designed by")
         self.assertTrue(any(l["label"] == "Wikipedia" for l in g["links"]))
         home = self.svc.home()
-        self.assertTrue(home["heroes"])
-        self.assertIn("developer", home["heroes"][0])
+        self.assertNotIn("heroes", home)
+        card = next(g for s in home["shelves"] for g in s["games"] if g["name"] == "Comet Garden")
+        self.assertEqual(card["short"], "GB")
+        self.assertIn("developer", card)
+        self.assertIn("blurb", card)
+        self.assertEqual(home["systems"][0]["id"], "gb")  # the most games first
+        self.assertEqual(self.svc.badges(), {"requests": 0, "devices": 0})
 
     def test_home_shelves_show_a_game_on_two_systems_once(self):
         st = self.svc.store
