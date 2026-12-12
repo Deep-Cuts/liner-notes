@@ -75,9 +75,10 @@ class FakeNow(FakeWiki):
 
 
 def wait_for(svc, name, timeout=5.0):
+    """Wait for the newest job of that name to end."""
     deadline = time.monotonic() + timeout
     while True:
-        job = next((j for j in svc.jobs.list() if j["name"] == name), None)
+        job = max((j for j in svc.jobs.list() if j["name"] == name), key=lambda j: j["id"], default=None)
         if job and job["state"] not in ("queued", "running"):
             return job
         if time.monotonic() > deadline:
@@ -249,7 +250,12 @@ class AppTest(unittest.TestCase):
             history.pin(self.svc.store, k, f"Q{300 + n}")
         fake.go.clear()  # the first read is still going while the person moves on
         with mock.patch.object(app, "OPEN_QUEUED", 1):
-            for k in [key] + others:
+            self.assertTrue(self.svc.game(key)["fetching"])
+            deadline = time.monotonic() + 5
+            while self.svc.jobs.get(self.svc.jobs.pending(key, "wiki-now").id).state != "running":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.005)
+            for k in others:
                 self.assertTrue(self.svc.game(k)["fetching"])
         left, current = others
         self.assertIsNone(self.svc.jobs.pending(left, "wiki-now"))  # dropped
