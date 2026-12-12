@@ -10,6 +10,9 @@ services:
       # Who Wikimedia should write to if this install misbehaves.
       # Can also be set on the Settings page.
       LINER_NOTES_CONTACT: "you@example.org"
+      # Your time zone. The day's limit of Wikimedia requests starts again
+      # at the server's midnight, and a container runs on UTC without this.
+      TZ: "America/Chicago"
       # Required when the page is reachable from other computers: at least
       # 10 characters, kept in a .env file beside this one.
       LINER_NOTES_PASSWORD: "${LINER_NOTES_PASSWORD:?put LINER_NOTES_PASSWORD in .env}"

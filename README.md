@@ -110,9 +110,10 @@ donations. Liner Notes follows the
   or with `LINER_NOTES_CONTACT`.
 - **One request at a time**, at most one a second by default (never faster
   than two a second), and five seconds after any Action API request that took
-  over a second. After a Wikidata query service request, the next one waits
-  five seconds or as long as the query took, whichever is longer: the query
-  service gives each client 60 seconds of work a minute. Every request in the
+  over a second. After a Wikidata query service request, the next
+  background request waits five seconds or as long as the query took,
+  whichever is longer: the query service gives each client 60 seconds of
+  work a minute. Every request in the
   process goes through one gate, and only one Liner Notes may run per data
   folder, so a sync, a search and a settings change can't add up to two
   streams. Wikimedia allows 200 a minute to identified clients; Liner Notes
@@ -141,9 +142,10 @@ donations. Liner Notes follows the
   allows. A query service timeout is not retried on the spot.
 - **At most 10,000 background requests a day.** A first sync of a large
   library fits in one day; a sync that somehow runs away can't do more. When
-  the day's requests are used up, the sync says so and goes on after
-  midnight. The count and the half-pace hour are kept in the database, so a
-  restart resets neither. Reads a person is waiting for aren't counted, and
+  the day's requests are used up, the sync says so and goes on at midnight
+  in the server's time zone (a container's is UTC unless you set `TZ`). The
+  count and the half-pace hour are kept in the database, so a restart
+  resets neither. Reads a person is waiting for aren't counted, and
   neither the daily limit nor the slower paces hold them back.
 - **It asks for a system at a time, in bulk.** One SPARQL query lists every
   game on a platform; credits come 50 items per call; article freshness is
@@ -209,6 +211,10 @@ python3 -m linernotes key           # print the SSH key to put on devices
 ```
 
 There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml).
+
+The container's clock is UTC unless you set `TZ` (say `TZ=America/Chicago`,
+as in the compose example), and the day's limit of Wikimedia requests starts
+again at the server's midnight.
 
 The container runs as uid 1000. If another user owns your library (TrueNAS apps use 568),
 build with `--build-arg UID=568` so ssh has a user to run as and filed games get the
