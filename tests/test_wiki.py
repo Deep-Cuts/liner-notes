@@ -405,6 +405,25 @@ class GateTest(unittest.TestCase):
         self.assertEqual(sent, ["sync"])
         self.assertEqual(c.gate.waiting(), (0, 0))
 
+    def test_an_impatient_caller_is_told_instead_of_kept_waiting(self):
+        fc = FakeClock()
+        sent = []
+
+        def opener(req, timeout):
+            sent.append(req.full_url)
+            if len(sent) == 1:
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many", {"Retry-After": "120"}, None)
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock, max_tries=1)
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/sync")
+        with self.assertRaises(client.Busy) as e:
+            c.interactive(patience=client.PATIENCE).json("https://example.org/search")
+        self.assertIn("more seconds", str(e.exception))
+        self.assertEqual((len(sent), fc.slept), (1, []))
+        c.interactive().json("https://example.org/page")  # a page read in the background waits it out
+        self.assertEqual(len(sent), 2)
+
     def test_interactive_needs_only_the_floor(self):
         fc = FakeClock()
         sent = []

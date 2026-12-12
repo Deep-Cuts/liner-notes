@@ -63,8 +63,9 @@ class FakeNow(FakeWiki):
         self.go = threading.Event()
         self.go.set()
 
-    def interactive(self):
+    def interactive(self, patience=None):
         self.asked_now += 1
+        self.patience = patience
         return self
 
     def json(self, url, params=None, data=None, retry=None):
@@ -257,6 +258,7 @@ class AppTest(unittest.TestCase):
         fake.json = lambda url, params=None, **k: {"search": [{"id": "Q100", "label": "Comet Garden"}]}
         self.assertEqual(self.svc.candidates(key, "comet")[0]["qid"], "Q100")
         self.assertEqual(fake.asked_now, 1)
+        self.assertEqual(fake.patience, wclient.PATIENCE)  # it never holds the page's request long
 
     def test_game_page_links_the_library(self):
         store = self.svc.store

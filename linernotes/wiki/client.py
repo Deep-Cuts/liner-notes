@@ -52,6 +52,7 @@ REFUSED = "Wikimedia refused"
 GIVE_UPS = 3  # requests in a row that fail after every retry close the gate
 CLOSED_AFTER_FAILURES = 3600.0
 CLOSED_AFTER_403 = 6 * 3600.0
+PATIENCE = 15.0  # a request made inside a page load waits no longer than this for its turn
 
 
 class ContactMissing(RuntimeError):
@@ -66,6 +67,10 @@ class Unavailable(RuntimeError):
     """Wikimedia asked for a long pause, refused us, or keeps failing.
 
     Not a WikiError, so code that skips one bad page still stops for this."""
+
+
+class Busy(Unavailable):
+    """The next turn is further off than an impatient caller will wait."""
 
 
 class Gate:
@@ -124,8 +129,11 @@ class Gate:
         return self.next_at if interactive else max(self.next_at, self.background_at)
 
     def acquire(self, interactive: bool, clock=time.monotonic, sleep=time.sleep,
-                wall=time.time) -> None:
-        """Wait for the turn to send one request; `release` gives it back."""
+                wall=time.time, patience: float | None = None) -> None:
+        """Wait for the turn to send one request; `release` gives it back.
+
+        With `patience`, raise ``Busy`` instead of waiting when everyone is
+        held back longer than that (a Retry-After, a back-off)."""
         place = object()
         line = self._now if interactive else self._later
         with self.cond:
@@ -133,6 +141,7 @@ class Gate:
             try:
                 while True:
                     self.check_open(wall)
+                    _impatient(patience, self.next_at - clock())
                     if self.busy or self._first() is not place:
                         self.cond.wait()
                         continue
@@ -221,9 +230,10 @@ class Polite:
         self.agent = agent
         self.min_interval = max(float(min_interval), MIN_INTERVAL_FLOOR)
 
-    def interactive(self) -> "Interactive":
-        """This client for a request a person is waiting on."""
-        return Interactive(self)
+    def interactive(self, patience: float | None = None) -> "Interactive":
+        """This client for a request a person is waiting on. With `patience`,
+        a request that would wait longer than that raises ``Busy`` instead."""
+        return Interactive(self, patience)
 
     # -- core -------------------------------------------------------------
 
@@ -236,7 +246,8 @@ class Polite:
 
     def get(self, url: str, params: dict | None = None,
             accept: str = "application/json", data: bytes | None = None,
-            retry: frozenset = RETRY_STATUSES, interactive: bool = False) -> tuple[bytes, dict]:
+            retry: frozenset = RETRY_STATUSES, interactive: bool = False,
+            patience: float | None = None) -> tuple[bytes, dict]:
         """Fetch `url`, returning (body, headers). Retries politely."""
         if params:
             url = url + ("&" if "?" in url else "?") + urllib.parse.urlencode(params)
@@ -254,8 +265,9 @@ class Polite:
             # line meanwhile: a search is not kept waiting behind a page
             # read that keeps failing.
             if mine > self._clock():
+                _impatient(patience, mine - self._clock())
                 self._sleep(mine - self._clock())
-            self.gate.acquire(interactive, self._clock, self._sleep, self._wall)
+            self.gate.acquire(interactive, self._clock, self._sleep, self._wall, patience)
             everyone, background = 0.0, self.min_interval
             try:
                 req = urllib.request.Request(url, data=data, headers=headers)
@@ -311,14 +323,16 @@ class Polite:
         raise WikiError(f"gave up after {self.max_tries} tries: {url}: {last}")
 
     def json(self, url: str, params: dict | None = None, data: dict | None = None,
-             retry: frozenset = RETRY_STATUSES, interactive: bool = False) -> dict:
+             retry: frozenset = RETRY_STATUSES, interactive: bool = False,
+             patience: float | None = None) -> dict:
         body = urllib.parse.urlencode(data).encode() if data else None
         params = dict(params or {})
         if interactive:
             # Manual:Maxlag: a request a person is waiting for may leave it out.
             params.pop("maxlag", None)
         for attempt in range(self.max_tries):
-            raw, _ = self.get(url, params, data=body, retry=retry, interactive=interactive)
+            raw, _ = self.get(url, params, data=body, retry=retry, interactive=interactive,
+                              patience=patience)
             try:
                 doc = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as e:
@@ -343,14 +357,21 @@ class Interactive:
     """A ``Polite`` for requests a person is waiting on: they go ahead of
     background work and send no maxlag, through the same gate."""
 
-    def __init__(self, polite: Polite):
+    def __init__(self, polite: Polite, patience: float | None = None):
         self.polite = polite
+        self.patience = patience
 
     def get(self, url: str, params: dict | None = None, **kw) -> tuple[bytes, dict]:
-        return self.polite.get(url, params, interactive=True, **kw)
+        return self.polite.get(url, params, interactive=True, patience=self.patience, **kw)
 
     def json(self, url: str, params: dict | None = None, **kw) -> dict:
-        return self.polite.json(url, params, interactive=True, **kw)
+        return self.polite.json(url, params, interactive=True, patience=self.patience, **kw)
+
+
+def _impatient(patience: float | None, wait: float) -> None:
+    if patience is not None and wait > patience:
+        raise Busy(f"Wikimedia asked Liner Notes to hold off for {math.ceil(wait)} more seconds. "
+                   "Try again then.")
 
 
 def _decoded(body: bytes, headers: dict) -> bytes:

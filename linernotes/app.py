@@ -710,7 +710,8 @@ class Service:
         if text:
             if not self.contact():
                 raise wclient.ContactMissing("Add a contact under Settings to search Wikidata.")
-            return wikidata.search(self.client().interactive(), text)
+            # The search runs inside the page's request: past a short wait it says so instead.
+            return wikidata.search(self.client().interactive(patience=wclient.PATIENCE), text)
         cat = history.load_catalog(self.store, g["system"])
         from . import match
         return match.Index(cat).candidates(dict(g), limit=8) if cat else []
