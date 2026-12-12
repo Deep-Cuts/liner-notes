@@ -197,7 +197,12 @@ Every day after, at the first check after midnight (server time, the same
 midnight as the daily limit), Liner Notes does the same for the day that just
 came into view: about 45 requests to Wikimedia and 120 to GitHub, at the
 usual pace and inside the usual limits. A game already read isn't asked for
-again.
+again. It runs even with reading after each library read switched off, since
+Discover needs it; **Stop for now** holds it like the rest. The games picked
+are the ones Discover could show you: games on systems you've switched off
+for suggestions, games you passed on and Japan-only games (unless you asked
+for those) don't take a place, though a game you have always does. An article
+that fails to load is tried once per window, not once a day.
 
 [The Cutting Room Floor](https://tcrf.net) gets a link on every game page and
 is never fetched: it asks automated clients to stay away.

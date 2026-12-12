@@ -2072,8 +2072,8 @@ function readingPanel(s, r, save) {
       r.stopped ? resume : [gather, stop],
       h("label", { class: "toggle" }, auto, "Also after each library read")),
     s.setup_done ? null : h("p", { class: "note", style: "margin-top:8px" },
-      r.stopped ? "After you resume, reading after each library read and pictures in the background still wait until setup is finished: "
-        : "Reading after each library read and pictures in the background wait until setup is finished: ",
+      r.stopped ? "After you resume, reading and pictures in the background still wait until setup is finished: "
+        : "Reading and pictures in the background wait until setup is finished: ",
       h("a", { href: "#/welcome" }, "finish setting up"), ", save a contact here, or gather history once by hand."),
     h("h3", { class: "sub" }, "Refresh"),
     h("p", { class: "note" }, "Liner Notes reads each game's history and pictures once, and new games as they arrive. Nothing is read again on its own: refresh reads the credits again, an article only if it changed since, and asks libretro again for the pictures it didn't have. Pictures already here stay. A system covers its games you have and the pages you opened for those you don't; everything covers every system and the library. One game refreshes from its own page, and opening a page reads it again when its credits are 90 days old or its article was last checked 30 days ago."),
@@ -2090,7 +2090,7 @@ function readingPanel(s, r, save) {
       h("div", { class: "choices" }, firstBoxes)] : null,
     h("h3", { class: "sub" }, "Pictures where your library has none"),
     h("div", { class: "row" }, kindBoxes),
-    h("p", { class: "note" }, "A picture comes when a page first shows it, and title screens and snaps also slowly in the background. They are kept in the data folder, never written into the library, whose own pictures always win. These choices are for your own games: the covers Discover shows for games you don't have, and the pictures on their pages, come either way, and only when a page shows them."),
+    h("p", { class: "note" }, "A picture comes when a page first shows it, and title screens and snaps also slowly in the background. They are kept in the data folder, never written into the library, whose own pictures always win. These choices are for your own games: the covers Discover shows for games you don't have, and the pictures on their pages, come either way, when a page shows them or, for games that came out on this day, in the background."),
     h("div", { class: "row", style: "margin-top:12px" }, runSetupAgain(),
       h("span", { class: "note" }, "The first questions again (your contact, these systems, these pictures), with your answers so far.")),
     forget ? h("div", { class: "row", style: "margin-top:12px" }, forget,
