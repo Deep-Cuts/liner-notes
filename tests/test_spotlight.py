@@ -278,12 +278,12 @@ class WarmUpTest(unittest.TestCase):
         job = wait_for(self.svc, "spotlight")
         self.assertEqual((job["lane"], job["state"]), ("wiki", "done"))
         self.assertEqual(self.wiki.asked, [("credits", ["Q900"]), ("article", "Day Star")])
+        # The cover and one screen, as a gem's: the snap, so no title screen.
         self.assertEqual(self.pictures(), [["Named_Boxarts", "Day Star (USA).png"],
-                                           ["Named_Titles", "Day Star (USA).png"],
                                            ["Named_Snaps", "Day Star (USA).png"]])
         spot = self.svc.spotlight()
         self.assertEqual((spot["kind"], [g["qid"] for g in spot["games"]]), ("today", ["Q900"]))
-        self.assertEqual(spot["games"][0]["shots"], ["snap", "title"])
+        self.assertEqual(spot["games"][0]["shots"], ["snap"])
         # Once: setup finishing again, or a sync, reads nothing more for it.
         self.svc.update_settings({"setup_done": True})
         self.svc.update_settings({"setup_done": False})

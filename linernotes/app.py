@@ -863,17 +863,35 @@ class Service:
             except Exception as e:  # one game's trouble: the next one may do
                 self.store.log("history", f"Could not read {g['label']} for the spotlight: {e}")
                 continue
-            self.refresh_boxart([s for s in g["systems"] if s in boxart.REPOS])
-            report = art.fill_today(self.store, data / "art", data / "boxart", self.boxart_bytes, self.github,
-                                    stop=stop, pace=0, games=[g])
-            if report["fetched"]:
-                self._disk_changed()
+            try:
+                self._spot_pictures(g)
+            except boxart.NotNow as e:
+                self.store.log("pictures", f"The spotlight's pictures wait: {e}")
+                return {"waiting": str(e) or "rate limited"}
+            except boxart.Unwritable as e:
+                self._cannot_save(e)
+                return {"waiting": "cannot save"}
             if spotlight.ready(self.store, data, cfg, [g], want=1):
                 self.store.log("history", f"Discover's spotlight is ready: {g['label']}.")
                 return {"ready": g["qid"]}
-            if report["stopped"] in ("rate limited", "cannot save"):
-                break
         return {"ready": False}
+
+    def _spot_pictures(self, g: dict) -> None:
+        """A spotlight candidate's cover and one screen, fetched as a gem's are (``_gem_pictures``),
+        without the background's pause between pictures, since setup is waiting on this one: a game
+        you have through its first copy, one you don't on its first system libretro covers."""
+        if g.get("owned"):
+            row = self.store.one("""SELECT g.key, g.system FROM matches m JOIN games g ON g.key = m.key
+                                    WHERE m.qid = ? AND g.hidden = 0 ORDER BY g.sort_name, g.key LIMIT 1""",
+                                 (g["qid"],))
+            if row:
+                self._gem_pictures(row["system"], g["qid"], row["key"], pace=0)
+            return
+        for system in history.system_order(self.store, list(g["systems"])):
+            if system in boxart.REPOS:
+                self.refresh_boxart([system])
+                self._gem_pictures(system, g["qid"], pace=0)
+                return
 
     def badges(self) -> dict:
         """The counts beside Requests and Devices in the sidebar."""
@@ -2507,22 +2525,22 @@ class Service:
         except Paused:
             pass  # stopped just now: the schedule looks again once they resume
 
-    def _gem_pictures(self, system: str, qid: str, key: str | None = None) -> None:
+    def _gem_pictures(self, system: str, qid: str, key: str | None = None, pace: float = art.PACE) -> None:
         """A gem's cover and one screen, fetched ahead: the cover, then a snap, or the title screen when
         libretro has no snap. A game you have gets them as the library's pictures (art.get, so
         ``picture_kinds`` holds), one you don't through ``art.item_fetches``, as its item page and the
-        games on this day do. Each picture waits its turn like the background fill's (art.PACE, and
-        art.FLOOR between one picture's requests). GitHub's pause and a data folder that won't take a
-        picture stop the round."""
+        games on this day do. Each picture waits its turn like the background fill's (`pace`, art.PACE
+        unless the spotlight's warm-up has setup waiting on it, and art.FLOOR between one picture's
+        requests). GitHub's pause and a data folder that won't take a picture stop the round."""
         data = self.config.data
         game = self.store.one("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid FROM games g
                                  LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""", (key,)) if key else None
         if game:
             calls = {k: functools.partial(art.get, self.store, data / "art", game, k, self.boxart_bytes,
-                                          self.github, art.PACE, art.FLOOR) for k in art.KINDS}
+                                          self.github, pace, art.FLOOR) for k in art.KINDS}
         else:
             calls = dict(art.item_fetches(self.store, data / "art", data / "boxart", system, qid,
-                                          self.boxart_bytes, self.github, art.PACE, art.FLOOR))
+                                          self.boxart_bytes, self.github, pace, art.FLOOR))
 
         def one(kind: str) -> bool:
             if kind not in calls:
