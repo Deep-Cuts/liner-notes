@@ -1,0 +1,243 @@
+"""Pictures for games in the library that have none: box, title screen, snap.
+
+The library's own art always wins. A game gets a fetched box only when its
+gamelist names no cover, and a title screen and a snap only when it has no
+screenshots. Fetched pictures come from libretro-thumbnails on GitHub
+(``Named_Boxarts``, ``Named_Titles``, ``Named_Snaps``, all under the same
+names) and are kept in the data folder, never in the library.
+
+A game's picture is looked for under, in order:
+
+1. its ROM file's name, since libraries use No-Intro names as libretro does:
+   ``Mega Man 2 (USA).nes`` is ``Mega Man 2 (USA).png``, in each of the
+   system's repositories;
+2. the name boxart.py picked for its Wikidata item from the system's list.
+
+Names go through libretro's own clean-up first: each of ``&*/:`<>?\\|"``
+becomes ``_``.
+
+When to fetch:
+
+- on view (a card, the game page): always, at most two requests at once;
+- in the background: title screens and snaps for games without
+  screenshots, best known first (``history.reading_order``), one request
+  every two seconds. Box art is 0.25 to 0.5 MB a picture, so it waits for a
+  view.
+
+A picture libretro doesn't have is remembered for 30 days, or until the
+item's name changes (a new match, a new list), and a 429 from GitHub stops
+every fetch until the gate opens again (boxart.Gate).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import threading
+import time
+from pathlib import Path, PurePosixPath
+
+from . import boxart, history
+
+KINDS = {"box": "Named_Boxarts", "title": "Named_Titles", "snap": "Named_Snaps"}
+BACKGROUND = ("title", "snap")  # what the background fill fetches; box waits for a view
+MISS_DAYS = 30
+PACE = 2.0  # seconds between background requests
+DAY = 86400
+_UNSAFE = re.compile(r'[&*/:`<>?\\|"]')
+FAILURES = 3  # the background stops after this many errors in a row (GitHub down, no network)
+
+
+def libretro_name(text: str) -> str:
+    """A name as libretro files it (RetroArch's gfx_thumbnail.c)."""
+    return _UNSAFE.sub("_", text)
+
+
+def lacks(game: dict, kind: str) -> bool:
+    """True when the library has no picture of this kind for the game."""
+    if kind == "box":
+        return not game.get("cover")
+    return game.get("screenshots") in (None, "", "[]")
+
+
+def via_name(store, game: dict) -> str:
+    """The picture name boxart.py picked for the game's Wikidata item, as "repo/name"."""
+    qid = game.get("qid")
+    if qid is None and "qid" not in game:
+        m = store.one("SELECT qid FROM matches WHERE key=?", (game["key"],))
+        qid = m["qid"] if m else None
+    if not qid:
+        return ""
+    row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (game["system"], qid))
+    return f"{row['repo']}/{row['name']}" if row else ""
+
+
+def names(game: dict, via: str) -> list[tuple[str, str]]:
+    """(repo, file name) to try, in order: the ROM's own name in each repository, then the item's."""
+    stem = PurePosixPath(game["path"]).stem
+    out = [(repo, libretro_name(stem) + ".png") for repo in boxart.REPOS.get(game["system"], ())]
+    if via:
+        repo, name = via.split("/", 1)
+        if (repo, name) not in out:
+            out.append((repo, name))
+    return out
+
+
+def settled(row: dict | None, via: str, now: float | None = None) -> bool:
+    """Nothing to fetch: the picture is here, or a recent try found none under every name known now."""
+    if not row:
+        return False
+    if row["file"]:
+        return True
+    now = time.time() if now is None else now
+    if now - row["tried_at"] > MISS_DAYS * DAY:
+        return False
+    return not via or via == row["via"]
+
+
+def fetchable(game: dict, kind: str, row: dict | None, via: str, now: float | None = None) -> bool:
+    """Worth showing a slot for: the library has none, libretro may, and it isn't a known miss."""
+    if not lacks(game, kind) or game["system"] not in boxart.REPOS:
+        return False
+    return bool(row and row["file"]) or not settled(row, via, now)
+
+
+def rows(store, key: str) -> dict[str, dict]:
+    return {r["kind"]: r for r in store.all("SELECT * FROM art WHERE key=?", (key,))}
+
+
+def files(store, key: str) -> list[str]:
+    """The fetched pictures a game has, for its art tag."""
+    return [r["file"] for r in store.all("SELECT file FROM art WHERE key=? AND file IS NOT NULL "
+                                         "ORDER BY kind", (key,))]
+
+
+def view(store, game: dict) -> dict:
+    """What the game page should show: kinds to ask /media for, and those already here."""
+    have = rows(store, game["key"])
+    via = via_name(store, game)
+    now = time.time()
+    return {"fill": [k for k in KINDS if fetchable(game, k, have.get(k), via, now)],
+            "fetched": [k for k in KINDS if have.get(k) and have[k]["file"] and lacks(game, k)]}
+
+
+def _file(kind: str, system: str, repo: str, name: str) -> str:
+    # Named by what it is, so games that share a picture (clone sets, two copies) share the file.
+    digest = hashlib.sha1(f"{repo}/{KINDS[kind]}/{name}".encode()).hexdigest()[:20]
+    return f"{system}/{kind}/{digest}.png"
+
+
+def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate=None,
+          pace: float = 0.0) -> Path | None:
+    """The fetched picture of this kind for a library game, fetching it if need be.
+
+    None when the library has its own, libretro has none, or it's a known
+    miss. Raises ``boxart.RateLimited`` while GitHub has asked for a pause.
+    """
+    if kind not in KINDS or not lacks(game, kind) or game["system"] not in boxart.REPOS:
+        return None
+    root = Path(root)
+    with boxart.lock(f"art:{game['key']}:{kind}"):
+        row = store.one("SELECT * FROM art WHERE key=? AND kind=?", (game["key"], kind))
+        if row and row["file"] and (root / row["file"]).is_file():
+            return root / row["file"]
+        via = via_name(store, game)
+        now = time.time()
+        if row and not row["file"] and settled(row, via, now):
+            return None
+        todo = names(game, via)
+        if row and not row["file"] and now - row["tried_at"] <= MISS_DAYS * DAY:
+            # A recent miss under the old names: only the item's new name is worth a request.
+            todo = todo[len(names(game, "")):]
+        for repo, name in todo:
+            rel = _file(kind, game["system"], repo, name)
+            path = root / rel
+            if not path.is_file():
+                data = boxart.follow(repo, f"{KINDS[kind]}/{name}", fetch, gate, pace)
+                if not data or not data.startswith(b"\x89PNG"):
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(f".{threading.get_ident()}.part")  # two games may share it
+                tmp.write_bytes(data)
+                tmp.replace(path)
+            _remember(store, game["key"], kind, rel, via)
+            return path
+        _remember(store, game["key"], kind, None, via)
+    return None
+
+
+def _remember(store, key: str, kind: str, rel: str | None, via: str) -> None:
+    store.run("INSERT OR REPLACE INTO art(key, kind, file, via, tried_at) VALUES(?,?,?,?,?)",
+              (key, kind, rel, via, time.time()))
+
+
+def order(store, kinds=BACKGROUND) -> list[dict]:
+    """Library games that still want a title screen or snap, best known first.
+
+    The ranking is the history sync's (``history.reading_order``): fame
+    within each system, the headliners of every system before the rest.
+    Games it doesn't rank (no match yet) come after, system by system.
+    """
+    games = store.all("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, g.sort_name, m.qid
+                         FROM games g LEFT JOIN matches m ON m.key = g.key
+                         WHERE g.hidden = 0 AND g.screenshots IN ('', '[]')""")
+    games = [g for g in games if g["system"] in boxart.REPOS]
+    if not games:
+        return []
+    have: dict[tuple[str, str], dict] = {(r["key"], r["kind"]): r for r in store.all(
+        "SELECT key, kind, file, via, tried_at FROM art")}
+    vias = {(r["system"], r["qid"]): f"{r['repo']}/{r['name']}" for r in store.all(
+        "SELECT system, qid, repo, name FROM boxart")}
+    now = time.time()
+    todo = []
+    for g in games:
+        g["via"] = vias.get((g["system"], g["qid"]), "") if g["qid"] else ""
+        if any(not settled(have.get((g["key"], k)), g["via"], now) for k in kinds):
+            todo.append(g)
+    rank: dict[tuple[str, str], int] = {}
+    for n, r in enumerate(history.reading_order(store, now, articles=False)):
+        rank.setdefault((r["system"], r["qid"]), n)
+    place = {s: n for n, s in enumerate(history.system_order(store, list({g["system"] for g in todo})))}
+    todo.sort(key=lambda g: (rank.get((g["system"], g["qid"]), len(rank)), place[g["system"]], g["sort_name"]))
+    return todo
+
+
+def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, progress=None,
+         pace: float = PACE, kinds=BACKGROUND) -> dict:
+    """Fetch title screens and snaps for games without screenshots, one request every `pace` s.
+
+    Stops at once when GitHub answers 429 (the gate stays closed for a while)."""
+    todo = order(store, kinds)
+    report = {"games": len(todo), "fetched": 0, "missing": 0, "stopped": ""}
+    failures = 0
+    for n, g in enumerate(todo, 1):
+        if stop is not None and stop.is_set():
+            report["stopped"] = "stopped"
+            break
+        if progress:
+            progress(f"Pictures: {n} of {len(todo)}")
+        for kind in kinds:
+            try:
+                got = image(store, root, g, kind, fetch, gate, pace)
+            except boxart.RateLimited:
+                report["stopped"] = "rate limited"
+                return report
+            except Exception as e:  # one bad picture must not stop the rest; a dead network does
+                store.log("pictures", f"Could not fetch a {kind} picture for {g['key']}: {e}")
+                failures += 1
+                if failures >= FAILURES:
+                    report["stopped"] = "failing"
+                    return report
+                continue
+            failures = 0
+            report["fetched" if got else "missing"] += 1
+    return report
+
+
+def card_box(r: dict) -> bool:
+    """Whether a card should ask for a fetched box. The row carries art_file, art_tried, art_via
+    and art_now_via (see Service.CARD_SQL)."""
+    row = None
+    if r.get("art_tried") is not None:
+        row = {"file": r.get("art_file"), "tried_at": r["art_tried"], "via": r.get("art_via") or ""}
+    return fetchable({"system": r["system"], "cover": r.get("cover")}, "box", row, r.get("art_now_via") or "")

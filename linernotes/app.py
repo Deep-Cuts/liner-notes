@@ -13,7 +13,7 @@ import urllib.request
 import zlib
 from pathlib import Path
 
-from . import boxart, cartridge, dat, devices, downloads, history, library, ranking, systems
+from . import art, boxart, cartridge, dat, devices, downloads, history, library, ranking, systems
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -220,7 +220,8 @@ class Service:
             out.append({
                 "key": r["key"], "name": r["name"], "system": r["system"],
                 "system_name": systems.display(r["system"]), "year": r.get("year"),
-                "cover": bool(r.get("cover")), "art": _art(r.get("cover")),
+                "cover": bool(r.get("cover")), "fill": art.card_box(r),
+                "art": _art(r.get("cover"), *([r["art_file"]] if r.get("art_file") and not r.get("cover") else [])),
                 "notes": bool(r.get("article_title")),
                 "words": r.get("words") or 0,
                 "on": r.get("on_count") or 0,
@@ -249,9 +250,12 @@ class Service:
         return cards
 
     # on_count/on_names: the devices a game is on, for the tag on its card.
+    # art_*: a fetched box for games the library has none for (art.card_box).
     CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
                   a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
                   rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
+                  ab.file AS art_file, ab.tried_at AS art_tried, ab.via AS art_via,
+                  bx.repo || '/' || bx.name AS art_now_via,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
                   (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
@@ -261,6 +265,8 @@ class Service:
                   LEFT JOIN items i ON i.qid = m.qid
                   LEFT JOIN articles a ON a.title = i.enwiki
                   LEFT JOIN ranks rk ON rk.system = g.system AND rk.qid = m.qid
+                  LEFT JOIN art ab ON ab.key = g.key AND ab.kind = 'box'
+                  LEFT JOIN boxart bx ON bx.system = g.system AND bx.qid = m.qid
                   WHERE g.hidden = 0"""
 
     def home(self) -> dict:
@@ -586,7 +592,7 @@ class Service:
             "publisher": g["publisher"], "genre": g["genre"], "players": g["players"],
             "description": g["description"], "size": g["size"],
             "cover": bool(g["cover"]), "shots": len(json.loads(g["screenshots"] or "[]")),
-            "art": _art(g["cover"], g["screenshots"]),
+            **self._pictures(g, m),
             "match": {"qid": m["qid"] if m else None, "method": m["method"] if m else None,
                       "score": m["score"] if m else None, "candidates": cands,
                       "label": item["label"] if item else None,
@@ -600,6 +606,11 @@ class Service:
             "devices": devices_, "has_header": bool(sysdef and sysdef.header),
             "contact": bool(self.contact()), **rank,
         }
+
+    def _pictures(self, g: dict, m: dict | None) -> dict:
+        """The game page's art tag, and which fetched pictures to show where the library has none."""
+        return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"])),
+                **art.view(self.store, {**g, "qid": m["qid"] if m else None})}
 
     def _enwiki(self, system: str, m: dict | None, item: dict | None, cands: list[dict]) -> str | None:
         """The English Wikipedia title of the matched item, from whatever has been read so far."""
@@ -765,6 +776,10 @@ class Service:
         return out
 
     def media(self, key: str, which: str) -> Path | None:
+        """A library picture: "cover" or a screenshot's number. Where the library has no cover,
+        "cover" is the fetched box; "box", "title" and "snap" are only ever fetched ones."""
+        if which in art.KINDS:
+            return self.picture(key, which)
         g = self.store.one("SELECT library, cover, screenshots FROM games WHERE key=?", (key,))
         if not g:
             return None
@@ -773,6 +788,8 @@ class Service:
             return None
         if which == "cover":
             rel = g["cover"]
+            if not rel:
+                return self.picture(key, "box")
         else:
             shots = json.loads(g["screenshots"] or "[]")
             try:
@@ -1340,6 +1357,34 @@ class Service:
             except downloads.DownloadError as e:
                 self.store.log("requests", f"Could not tell SABnzbd to drop {r['title']}: {e}")
 
+    # -- pictures (art.py) -------------------------------------------------------------------------
+
+    def picture(self, key: str, kind: str) -> Path | None:
+        """A fetched picture for a library game without one of its own, fetched now if need be."""
+        g = self.store.one("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid FROM games g
+                              LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""", (key,))
+        if not g:
+            return None
+        try:
+            return art.image(self.store, self.config.data / "art", g, kind, self.boxart_bytes, self.github)
+        except boxart.RateLimited:
+            return None  # said once, when the gate closed
+        except Exception as e:
+            self.store.log("pictures", f"Could not fetch the {kind} picture for {key}: {e}")
+            return None
+
+    def fill_pictures(self):
+        """Title screens and snaps for games without screenshots, in the background (art.fill)."""
+        def work(job):
+            report = art.fill(self.store, self.config.data / "art", self.boxart_bytes, self.github,
+                              stop=job.stop, progress=lambda m: setattr(job, "progress", m))
+            if report["fetched"] or report["stopped"]:
+                self.store.log("pictures", f"Pictures from libretro-thumbnails: {report['fetched']} fetched, "
+                               f"{report['missing']} not there" +
+                               (f", stopped ({report['stopped']})" if report["stopped"] else ""))
+            return report
+        return self.jobs.submit("art", "pictures", "Fetching title screens and snaps", work)
+
     def _github_paused(self, seconds: float) -> None:
         until = dt.datetime.now() + dt.timedelta(seconds=seconds)
         self.store.log("pictures", "GitHub asked Liner Notes to slow down: no pictures until "
@@ -1540,6 +1585,11 @@ class Service:
         if self.requests_on() and now - self._last.get("recover", 0) > 60:
             self._last["recover"] = now
             self._recover_imports()
+        if now - self._last.get("art", 0) > 3600 and not self.jobs.busy("art") \
+                and not self.github.closed():
+            self._last["art"] = now
+            if art.order(self.store):
+                self.fill_pictures()
         if now - self._last["retry"] > 300:
             self._last["retry"] = now
             if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):

@@ -72,6 +72,15 @@ CREATE TABLE IF NOT EXISTS boxart (
     japan INTEGER DEFAULT 0,         -- every release of it was in Japan or elsewhere in Asia
     PRIMARY KEY (system, qid)
 );
+-- A picture from libretro-thumbnails for a library game that has none of its own (art.py).
+CREATE TABLE IF NOT EXISTS art (
+    key TEXT NOT NULL,               -- games.key
+    kind TEXT NOT NULL,              -- box, title or snap
+    file TEXT,                       -- under data/art; NULL: libretro had none under any name tried
+    via TEXT DEFAULT '',             -- the Wikidata item's picture name ("repo/name") when tried
+    tried_at REAL NOT NULL,
+    PRIMARY KEY (key, kind)
+);
 CREATE TABLE IF NOT EXISTS boxart_state (
     system TEXT PRIMARY KEY,
     fetched_at REAL NOT NULL,
