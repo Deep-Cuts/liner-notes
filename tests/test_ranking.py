@@ -153,6 +153,10 @@ class RerankTest(unittest.TestCase):
         st.run("INSERT INTO articles(title, lead, words, fetched_at, checked_at) VALUES(?,?,?,?,?)",
                ("Doom (1993 video game)", "<p><b>Doom</b> is a 1993 game for <a>MS-DOS</a>.</p>", 9000, now, now))
         st.run("INSERT INTO boxart(system, qid, repo, name, japan) VALUES('snes', 'Q3', 'R', 'Game 3 (Japan)', 1)")
+        # The library has Doom on DOS, so what was read for it counts on the SNES too.
+        st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+               "VALUES('lib/dos/DOOM', 'lib', 'dos', 'dos', 'DOOM', 'Doom', 'doom', 0, 0)")
+        st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES('lib/dos/DOOM', 'Q189784', 'title', 0)")
         out = ranking.rerank(st)
         self.assertEqual(out["games"], 62)  # the homebrew is not ranked
         doom = st.one("SELECT * FROM ranks WHERE system='snes' AND qid='Q189784'")
@@ -165,6 +169,36 @@ class RerankTest(unittest.TestCase):
         ranking.rerank(st)
         self.assertIsNone(st.one("SELECT stamp FROM ranks WHERE system='snes' AND qid='Q189784'")["stamp"])
 
+
+    def test_reading_a_game_you_dont_have_moves_no_rank_or_stamp(self):
+        st = Store(":memory:")
+        now = time.time()
+        st.many("INSERT INTO catalog(system, qid, label, links, year, enwiki) VALUES('gb', ?, ?, ?, 1995, ?)",
+                [(f"Q{i}", f"Game {i}", 4 + i % 13, f"Game {i}") for i in range(1, 61)])
+        st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+               "VALUES('lib/gb/Game 40.gb', 'lib', 'gb', 'gb', 'Game 40.gb', 'Game 40', 'game 40', 0, 0)")
+        st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES('lib/gb/Game 40.gb', 'Q40', 'title', 0)")
+
+        def read(qid, words, lead, facts=None):
+            st.run("INSERT OR REPLACE INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,?)",
+                   (qid, qid, f"Game {qid[1:]}", json.dumps({"facts": facts or {}}), now))
+            st.run("INSERT OR REPLACE INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) "
+                   "VALUES(?, 1, ?, '[]', ?, ?, ?)", (f"Game {qid[1:]}", lead, words, now, now))
+        read("Q40", 3000, "<p>A game.</p>")
+        ranking.rerank(st)
+        ranks = lambda: st.all("SELECT * FROM ranks ORDER BY system, qid")
+        before = ranks()
+        # Pages opened for games you don't have: long articles, awards, and leads that would stamp them.
+        awards = {"P166": [{"id": f"Q90{n}"} for n in range(3)]}
+        read("Q5", 9000, "<p>It has a cult following.</p>", awards)
+        read("Q12", 12000, "<p>It is notorious. It was named among the worst games of all time.</p>")
+        read("Q19", 8000, "<p>Game 19 is a 1995 remake of Game 1.</p>", {"P144": [{"id": "Q1"}]})
+        read("Q26", 7000, "<p>A game.</p>", {"P577": [{"date": "1985-01-01", "platform": "Q192851"},
+                                                     {"date": "1995-01-01", "platform": "Q186437"}]})
+        read("Q33", 100, "<p>A game.</p>")
+        ranking.rerank(st)
+        self.assertEqual(ranks(), before)
+        self.assertEqual(len(before), 60)
 
 if __name__ == "__main__":
     unittest.main()

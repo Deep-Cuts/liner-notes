@@ -77,7 +77,10 @@ is on your Knulli handheld.
   North America) or **Cult classic**. Most games have no stamp. The game page
   says why it got its crest and stamp, and a stamp can be changed there by
   hand. It is all worked out from what Liner Notes has already read, so a
-  game gets more accurate stamps once its article has been read.
+  game gets more accurate stamps once its article has been read. Games you
+  don't have are ranked from Wikidata's lists and libretro's names alone,
+  even once their page has been read, so reading one never moves another
+  game's crest or stamp.
 - **Timeline.** Your library by year, from the 1950s on, with each console's
   launch on the line.
 - **Cartridge headers.** For NES, Game Boy, GBA, SNES, Mega Drive, Master

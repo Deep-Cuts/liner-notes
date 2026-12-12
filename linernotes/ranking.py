@@ -12,6 +12,13 @@ A stamp says what kind of release a game is, at most one per game, checked in
 this order: infamous (a famous flop), remake, port (from an earlier platform),
 import (never released in North America) and cult. Most games get none.
 
+Only what the history sync reads counts: the catalogue (sitelinks, years),
+box art names, and the credits and articles of the games the library has (on
+any system). Games you don't have are ranked and stamped from the catalogue and
+box art alone, even when their page has been opened and its article read: a
+read for one of them must never move another game's rank or stamp, and those
+reads come one at a time, as pages are opened.
+
 Nothing here talks to the network: Service.rerank() calls rerank() after
 syncs, scans and pins, and the cards read the ranks table.
 """
@@ -26,7 +33,7 @@ from dataclasses import dataclass, field
 
 from . import systems
 
-VERSION = 1  # bump when the rules change, so the next start ranks again
+VERSION = 2  # bump when the rules change, so the next start ranks again
 
 NAMES = {1: "Footnote", 2: "Solid", 3: "Notable", 4: "Essential", 5: "Canon"}
 NUMERALS = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V"}
@@ -397,7 +404,12 @@ def rerank(store) -> dict:
     """Rank every catalogue and library game, system by system, into the ranks table."""
     catalog = store.all("SELECT system, qid, links, year, enwiki, kind FROM catalog")
     owned = _owned(store)
-    items = {r["qid"]: r for r in store.all("SELECT qid, enwiki, facts FROM items")}
+    # The Wikidata items the library has, on any system: the history sync reads these and no others.
+    # Credits and articles read for anything else (a page for a game you don't have) are left out,
+    # so reading one never moves a rank or a stamp.
+    read = {r["qid"] for r in store.all("SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key "
+                                        "WHERE m.qid IS NOT NULL")}
+    items = {r["qid"]: r for r in store.all("SELECT qid, enwiki, facts FROM items") if r["qid"] in read}
     words = {r["title"]: r for r in store.all("SELECT title, words, lead FROM articles")}
     box = {(r["system"], r["qid"]): r for r in store.all("SELECT system, qid, name, japan FROM boxart")}
     overrides = {(r["system"], r["qid"]): r["stamp"]
@@ -446,7 +458,7 @@ def rerank(store) -> dict:
                     g.facts = json.loads(it["facts"] or "{}").get("facts", {})
                 except ValueError:
                     g.facts = {}
-            title = (it or {}).get("enwiki") or cat_enwiki.get(qid)
+            title = ((it or {}).get("enwiki") or cat_enwiki.get(qid)) if qid in read else None
             a = words.get(title) if title else None
             if a:
                 g.words = a["words"] or None
