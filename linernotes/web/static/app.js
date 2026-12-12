@@ -1124,7 +1124,8 @@ async function picker(g) {
       close();
       toast(qid ? "Saved. Reading its history…" : "Saved.");
       pollJobs(true);
-      setTimeout(refresh, qid ? 4000 : 200);
+      // Show the new match now; the read it queued (keyed by this game) refreshes the page again when it ends.
+      refresh();
     } catch (e) { toast(e.message); }
   }
   async function load(text) {
