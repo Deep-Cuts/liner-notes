@@ -182,21 +182,24 @@ cd liner-notes
 LINER_NOTES_LIBRARY=/path/to/roms LINER_NOTES_CONTACT=you@example.org python3 -m linernotes
 ```
 
-Open <http://localhost:8460>. The first scan starts on its own, and Discover
-offers to **Finish setting up**: five short screens that say what Liner Notes
+Open <http://localhost:8460>. The first scan starts on its own, and every
+page offers to **Finish setting up**: five short screens that say what Liner Notes
 reads and from where. They show what the library holds, ask for the contact
 Wikimedia wants (left out when `LINER_NOTES_CONTACT` is set), which systems to
 read first, and which pictures to fetch (the box, the title screen, a screen
 from the game), then say how long the first reading will take at the
 configured pace (and over how many days, past the 10,000 background requests
 a day) and why it is slow on purpose. Every screen can be skipped or
-gone back from, and each answer can be changed later on Settings. **Start
-reading** begins the history sync. Until then Liner Notes reads the library
-but starts no history sync and fetches no pictures in the background.
+gone back from, and the answers can be changed later from Settings. **Start
+reading** begins the history sync. Until setup is finished Liner Notes reads
+the library but starts no history sync and fetches no pictures in the
+background. Saving a contact on Settings, or a history sync that runs to its
+end (**Gather history now**, or `python3 -m linernotes sync`), finishes setup
+too.
 
-An install that was in use before this existed (a contact saved on Settings,
-or anything already matched or read from Wikidata) is marked as set up when
-it upgrades and never sees these screens.
+An install that was in use before this existed (anything at all in its
+database: games, fetched pictures, devices, a saved setting) is marked as set
+up when it upgrades and never sees these screens.
 
 The library is a folder of system folders, the layout Knulli, Batocera and
 RetroPie use:
@@ -375,9 +378,10 @@ kept in the data folder (`data/art` and `data/boxart`), never written into
 the library, and the library's own pictures always win.
 
 Liner Notes is polite to GitHub too. Every request names Liner Notes, its
-version and this page in its User-Agent. A kind of picture switched off
-during setup or on Settings is never asked for; the library's own pictures
-still show, and so do any of that kind fetched before. A picture is fetched when a page
+version and this page in its User-Agent. The kinds of picture chosen during
+setup are for games in your library: a kind switched off is never asked for,
+the library's own pictures still show, and so do any of that kind fetched
+before. Covers for games you don't have, on Discover, are fetched either way. A picture is fetched when a page
 first shows it, at most two at a time; a page waits a couple of seconds for
 a turn and four in all, then shows the game's sleeve instead. In the
 background only title screens and snaps come, best-known games first, one
