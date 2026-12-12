@@ -2227,11 +2227,16 @@ class Service:
         q = urllib.parse.quote
         item = f"system={q(r['system'])}&qid={q(r['qid'])}"
         cover = shot = ""
-        if key:
+        if key:  # your copy's pictures, the scraper's or those art.py fetched for it, as its page shows them
             g = self.store.one("SELECT cover, screenshots FROM games WHERE key=?", (key,)) or {}
-            mine = f"/media?key={q(key, safe='')}&v={_art(g.get('cover'), g.get('screenshots'))}&i="
-            cover = mine + "cover" if pics["cover"] == "library" else ""
-            shot = mine + "0" if pics["shot"] == "library" else ""
+            fetched = any(str(p).startswith("own-") for p in pics.values())
+            tag = _art(g.get("cover"), g.get("screenshots"), *art.files(self.store, key),
+                       era=self._era if fetched else 0)
+            mine = f"/media?key={q(key, safe='')}&v={tag}&i="
+            which = {"library": "cover", "own-box": "box"}.get(pics["cover"])
+            cover = mine + which if which else ""
+            which = {"library": "0", "own-snap": "snap", "own-title": "title"}.get(pics["shot"])
+            shot = mine + which if which else ""
         if pics["cover"] == "box":
             cover = f"/media/box?{item}&v={self._box_tag(r['box'])}"
         if pics["shot"] in art.ITEM_KINDS:

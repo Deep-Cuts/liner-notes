@@ -425,6 +425,20 @@ class ReadyTest(unittest.TestCase):
         rows = gems.ready(self.store, self.w.data)
         self.assertEqual([(r["key"], r["pictures"]) for r in rows], [(key, {"cover": "library", "shot": "library"})])
 
+    def test_your_copys_fetched_pictures_count(self):
+        self.w.game("snes", "Q1", "Wild Guns", box=False)
+        self.w.gem("Wild Guns")
+        self.w.article("Wild Guns", "<p>A game.</p>")
+        key = self.w.own("snes", "Q1")  # no scraper cover or screenshots
+        self.assertEqual(self.ready(), [])
+        for kind in ("box", "title"):
+            rel = f"snes/{kind}/mine.png"
+            (self.w.data / "art" / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.w.data / "art" / rel).write_bytes(PNG)
+            self.store.run("INSERT INTO art(key, kind, file, tried_at) VALUES(?,?,?,?)", (key, kind, rel, 0))
+        self.assertEqual(gems.ready(self.store, self.w.data)[0]["pictures"], {"cover": "own-box", "shot": "own-title"})
+        self.assertEqual(gems.to_warm(self.store, self.w.data), [])
+
     def test_a_game_marked_not_interested_is_never_ready(self):
         self.w.ready_gem("snes", "Q1", "Wild Guns")
         self.assertEqual(self.ready(), [("snes", "Q1")])
@@ -600,6 +614,27 @@ class ServiceTest(unittest.TestCase):
         # Showing one asked for one more.
         self.wait()
         self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 4)
+
+    def test_your_copy_shows_its_own_fetched_pictures_and_another_marks_the_gems_title(self):
+        self.store.set_setting("contact", "")  # nothing in the background
+        self.w.gem("Wild Guns")
+        self.store.run("INSERT INTO items(qid, label, enwiki, fetched_at) VALUES('Q0', 'Wild Guns', 'Wild Guns (game)', 0)")
+        self.w.article("Wild Guns (game)", "<p>A game. It has a cult following.</p>")  # moved since the search
+        key = self.w.own("snes", "Q0")
+        for kind in ("box", "snap"):
+            rel = f"snes/{kind}/mine.png"
+            (self.cfg.data / "art" / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.cfg.data / "art" / rel).write_bytes(PNG)
+            self.store.run("INSERT INTO art(key, kind, file, tried_at) VALUES(?,?,?,?)", (key, kind, rel, 0))
+        g = self.svc.gems()["gems"][0]
+        q = __import__("urllib.parse").parse.quote(key, safe="")
+        self.assertTrue(g["cover"].startswith(f"/media?key={q}&v=") and g["cover"].endswith("&i=box"))
+        self.assertTrue(g["shot"].endswith("&i=snap"))
+        self.assertEqual(self.svc.media(key, "snap"), self.cfg.data / "art" / "snes/snap/mine.png")
+        self.assertEqual((g["wiki"], g["title"]), ("Wild Guns (game)", "Wild Guns"))
+        self.store.run("UPDATE gems SET shown = NULL")
+        self.svc.gem_seen(g["title"])
+        self.assertIsNotNone(self.store.one("SELECT shown FROM gems")["shown"])
 
     def test_another_marks_the_gem_shown(self):
         self.w.gem("Wild Guns")

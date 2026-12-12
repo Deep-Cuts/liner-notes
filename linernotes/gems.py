@@ -276,24 +276,36 @@ def candidates(store) -> list[dict]:
 
 def pictures(store, data: Path, row: dict) -> dict:
     """The pictures a gem has on disk now: ``{cover, shot}``, each None or where it comes from.
-    `cover`: "library" (your copy's own) or "box" (libretro's, as Discover shows). `shot`:
-    "library" (your copy's first screenshot), or "snap" or "title" (fetched as an item page does)."""
+
+    For your own copy, its own first: `cover` "library" (the scraper's) or "own-box" (fetched for
+    it by art.py), `shot` "library" (its first screenshot), "own-snap" or "own-title". Then, for any
+    gem, those fetched as an item page fetches them: `cover` "box" (Discover's), `shot` "snap" or
+    "title"."""
+    data = Path(data)
+
+    def fetched(key: str) -> dict[str, str]:
+        return {r["kind"]: r["file"] for r in store.all(
+            "SELECT kind, file FROM art WHERE key=? AND file IS NOT NULL", (key,))
+            if (data / "art" / r["file"]).is_file()}
     cover = shot = None
     if row.get("key"):
         g = store.one("SELECT cover, screenshots FROM games WHERE key=?", (row["key"],))
+        mine = fetched(row["key"])
         if g and g["cover"]:
             cover = "library"
+        elif "box" in mine:
+            cover = "own-box"
         if g and not art.lacks(g, "snap"):
             shot = "library"
-    data = Path(data)
+        else:
+            shot = next((f"own-{k}" for k in ("snap", "title") if k in mine), None)
     if cover is None:
         box = boxart.cover_path(store, data / "boxart", row["system"], row["qid"])
         if box is not None and box.is_file():
             cover = "box"
     if shot is None:
-        files = {r["kind"]: r["file"] for r in store.all(
-            "SELECT kind, file FROM art WHERE key=? AND file IS NOT NULL", (art.item_key(row["system"], row["qid"]),))}
-        shot = next((k for k in ("snap", "title") if k in files and (data / "art" / files[k]).is_file()), None)
+        item = fetched(art.item_key(row["system"], row["qid"]))
+        shot = next((k for k in ("snap", "title") if k in item), None)
     return {"cover": cover, "shot": shot}
 
 
