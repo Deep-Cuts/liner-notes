@@ -10,11 +10,12 @@ import re
 import secrets
 import threading
 import time
+import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
 
-from . import art, boxart, cartridge, dat, devices, downloads, history, library, ranking, systems, welcome
+from . import art, boxart, cartridge, dat, devices, downloads, gems, history, library, ranking, systems, welcome
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -31,10 +32,11 @@ OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retr
 CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
 DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
+GEMS_EVERY = 600  # how often the schedule looks for hidden gems to search for or warm (gems.py)
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
-# on this day and the picture fill. Reads a person waits on (NOW_LANE, pins, searches, pictures
-# fetched on view) never stop.
-BACKGROUND = {"wiki": ("history", "today"), "art": ("pictures",)}
+# on this day, the picture fill and the hidden gems' search and warm-up. Reads a person waits on
+# (NOW_LANE, pins, searches, pictures fetched on view) never stop.
+BACKGROUND = {"wiki": ("history", "today"), "art": ("pictures",), "gems": ("gems",)}
 
 
 class Paused(ValueError):
@@ -505,8 +507,8 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history", "today" or "pictures") now, or hold it for
-        resume while stopped; one step under the lock, so it is never lost between the two."""
+        """Start the background job `name` ("history", "today", "pictures" or "gems") now, or hold it
+        for resume while stopped; one step under the lock, so it is never lost between the two."""
         with self._background:
             if self._paused:
                 self._held.add(name)
@@ -519,6 +521,8 @@ class Service:
                     self._today_pictures()  # from GitHub: they need no credits first
                     if self.contact():
                         self.read_today()
+                elif name == "gems":
+                    self.warm_gems()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -2194,6 +2198,117 @@ class Service:
             self.store.run("DELETE FROM not_interested WHERE qid=?", (qid,))
         return {"ok": True}
 
+    # -- hidden gems (gems.py) -----------------------------------------------------------------
+
+    def gems(self) -> dict:
+        """Discover's Hidden gems: up to gems.DRAW ready gems, drawn a system first, each with its
+        pictures, two lines of story and why it counts. Reads the database and the picture folders
+        only, never the network. The first one counts as shown, which may queue one more warm-up."""
+        ready = gems.ready(self.store, self.config.data)
+        drawn = gems.draw(ready)
+        out = [self._gem_card(r) for r in drawn]
+        if drawn:
+            gems.shown(self.store, drawn[0]["title"])
+            drawn[0]["shown"] = time.time()  # the same row as in `ready`, which the warm-up counts from
+        self._warm_gems_soon(ready)
+        return {"gems": out}
+
+    def gem_seen(self, title: str) -> dict:
+        """"Another" showed this gem: it no longer counts as one kept ready ahead."""
+        gems.shown(self.store, str(title or "")[:300])
+        self._warm_gems_soon()
+        return {"ok": True}
+
+    def _gem_card(self, r: dict) -> dict:
+        """A ready gem as the band shows it: the URLs of its pictures (your copy's own, else those
+        fetched as its item page fetches them), its story and why it counts."""
+        a, pics, key = r["article"], r["pictures"], r["key"]
+        why = gems.why(self.store, r, a)
+        q = urllib.parse.quote
+        item = f"system={q(r['system'])}&qid={q(r['qid'])}"
+        cover = shot = ""
+        if key:
+            g = self.store.one("SELECT cover, screenshots FROM games WHERE key=?", (key,)) or {}
+            mine = f"/media?key={q(key, safe='')}&v={_art(g.get('cover'), g.get('screenshots'))}&i="
+            cover = mine + "cover" if pics["cover"] == "library" else ""
+            shot = mine + "0" if pics["shot"] == "library" else ""
+        if pics["cover"] == "box":
+            cover = f"/media/box?{item}&v={self._box_tag(r['box'])}"
+        if pics["shot"] in art.ITEM_KINDS:
+            tag = _art(*art.files(self.store, art.item_key(r["system"], r["qid"])), era=self._era)
+            shot = f"/media/item?{item}&i={pics['shot']}&v={tag}"
+        return {"qid": r["qid"], "system": r["system"], "system_name": systems.display(r["system"]),
+                "short": systems.short(r["system"]), "name": r["label"], "year": r["year"], "key": key,
+                "cover": cover, "shot": shot, "story": gems.story(a["lead"], why), "why": why,
+                "wiki": a["title"], "wiki_url": wikipedia.revision_url(a["title"], a["revid"])}
+
+    def warm_gems(self):
+        """The hidden gems' background work (gems.py): the monthly search when it is due, then a few
+        gems warmed ahead. One job in its own lane, so it neither waits behind a long history sync nor
+        holds one up; Wikimedia's gate paces the two as one stream."""
+        def work(job):
+            client = self.client()
+            job.pause = client.gate.pause
+            report: dict = {}
+            with wclient.stop_on(job.stop):
+                try:
+                    try:
+                        report["found"] = gems.refresh(self.store, client)
+                    except (wclient.Unavailable, wclient.Stopped):
+                        raise
+                    except Exception as e:  # last month's set stays; the warm-up still runs on it
+                        self.store.log("history", f"The search for hidden gems failed: {e}")
+                    report.update(gems.warm(self.store, client, self._gem_pictures, self.config.data,
+                                            stop=job.stop, progress=lambda m: setattr(job, "progress", m)))
+                except (wclient.Unavailable, wclient.Stopped, boxart.NotNow) as e:
+                    report["stopped"] = str(e) or type(e).__name__  # the next round goes on from here
+                except boxart.Unwritable as e:
+                    self._cannot_save(e)
+                    report["stopped"] = "cannot save"
+            return report
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("gems", "gems", "Finding hidden gems", work)
+
+    def _warm_gems_soon(self, ready: list[dict] | None = None) -> None:
+        """Start ``warm_gems`` when it has something to do and background reading may run: setup
+        done, a contact, the history sync switched on, nothing stopped for now."""
+        if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
+                or not self.contact() or self.paused or self.jobs.busy("gems"):
+            return
+        try:
+            if gems.due(self.store, self.config.data, ready):
+                self.warm_gems()
+        except Paused:
+            pass  # stopped just now: the schedule looks again once they resume
+
+    def _gem_pictures(self, system: str, qid: str) -> None:
+        """A gem's cover and one screen, fetched ahead the way its item page fetches them on view: the
+        cover, then a snap, or the title screen when libretro has no snap. Spaced like the background
+        picture fill. GitHub's pause and a data folder that won't take a picture stop the round."""
+        data = self.config.data
+
+        def one(get) -> bool:
+            try:
+                return bool(get())
+            except (boxart.NotNow, boxart.Unwritable):
+                raise
+            except Exception as e:
+                if not boxart.transient(e):
+                    self.store.log("pictures", f"Could not fetch a picture for {qid} "
+                                   f"({systems.display(system)}): {e}")
+                return False
+        self.github.pace(art.PACE)
+        try:
+            one(lambda: boxart.image(self.store, data / "boxart", system, qid, self.boxart_bytes, self.github))
+            for kind in ("snap", "title"):
+                if one(lambda: art.item_get(self.store, data / "art", system, qid, kind, self.boxart_bytes,
+                                            self.github)[0]):
+                    break
+        finally:
+            self._disk_changed()
+
     # -- notifications --------------------------------------------------------------------------
 
     def notify(self, message: str) -> None:
@@ -2273,6 +2388,9 @@ class Service:
                     self.fill_pictures()
                 except Paused:
                     self._last["art"] = 0.0  # stopped just now: look again once they resume
+        if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
+            self._last["gems"] = now
+            self._warm_gems_soon()
         if now - self._last["retry"] > 300:
             self._last["retry"] = now
             if self.store.one("SELECT 1 AS x FROM transfers WHERE state='waiting' LIMIT 1"):

@@ -215,6 +215,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/home":
             return self._json(s.home())
+        if path == "/api/gems":
+            # Discover's Hidden gems: ready ones only, from the database and the picture folders.
+            return self._json(s.gems())
         if path == "/api/badges":
             return self._json(s.badges())
         if path == "/api/systems":
@@ -390,6 +393,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/not-interested":
             return self._json(s.not_interested(str(b.get("qid", "")), bool(b.get("on", True))))
+        if path == "/api/gems/seen":
+            return self._json(s.gem_seen(str(b.get("title", ""))))
         if path == "/api/requests/cancel":
             s.cancel_request(int(b.get("id", 0)))
             return self._json({"ok": True})

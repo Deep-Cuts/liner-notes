@@ -6,7 +6,9 @@ import time
 import unittest
 from pathlib import Path
 
-from linernotes import boxart, gems, history, ranking
+from linernotes import app, boxart, gems, history, ranking
+from linernotes.app import Service
+from linernotes.config import Config
 from linernotes.store import Store
 from linernotes.wiki import client as wclient
 
@@ -482,6 +484,118 @@ class WarmTest(unittest.TestCase):
         ranking.rerank(self.store)
         self.assertEqual(self.store.all("SELECT system, qid, score, rank, stamp FROM ranks ORDER BY system, qid"),
                          before)
+
+
+class ServiceTest(unittest.TestCase):
+    """The band's API, and its work in the background: held by Stop for now like the rest."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cfg = Config(data=Path(self.tmp.name) / "data", port=0)
+        self.svc = Service(self.cfg)
+        self.store = self.svc.store
+        self.store.set_setting("setup_done", True)
+        self.store.set_setting("contact", "ops@example.org")
+        self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('snes', ?, 1)", (time.time(),))
+        self.w = World(self)
+        self.w.store, self.w.data = self.store, self.cfg.data
+        self.titles = ["Wild Guns", "Metal Warriors", "Hagane: The Final Conflict", "Sutte Hakkun"]
+        for i, t in enumerate(self.titles):
+            self.w.game("snes", f"Q{i}", t)
+        self.fake = FakeWiki({t: f"{t} is a 1995 game. It gained a cult following." for t in self.titles},
+                             {f"Q{i}": t for i, t in enumerate(self.titles)})
+        self.fake.pages = [{"query": {"search": [{"title": t, "snippet": ""} for t in self.titles]}}]
+        self.fake.gate = wclient.Gate()
+        self.svc.client = lambda: self.fake
+        self.svc.boxart_bytes = lambda url: PNG
+        self.addCleanup(self.wait)  # before the folder goes: a round a test started may still be writing
+
+    def wait(self, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        while self.svc.jobs.busy("gems"):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+
+    def test_hidden_when_none_are_ready(self):
+        self.store.set_setting("contact", "")  # nothing starts in the background either
+        self.assertEqual(self.svc.gems(), {"gems": []})
+        self.w.gem("Wild Guns")
+        self.w.article("Wild Guns")  # an article, but no picture yet
+        self.assertEqual(self.svc.gems(), {"gems": []})
+
+    def test_the_band_gets_ready_gems_with_pictures_story_and_why(self):
+        self.svc.warm_gems()
+        self.wait()
+        self.assertEqual(len(self.fake.requests), 1)  # the search
+        out = self.svc.gems()["gems"]
+        self.assertEqual(len(out), 3)  # three warmed ahead
+        g = out[0]
+        self.assertEqual(g["why"], "It gained a cult following.")
+        self.assertEqual(g["story"], f"{g['wiki']} is a 1995 game.")  # the why isn't told twice
+        self.assertTrue(g["cover"].startswith(f"/media/box?system=snes&qid={g['qid']}&v="))
+        self.assertTrue(g["shot"].startswith(f"/media/item?system=snes&qid={g['qid']}&i=snap&v="))
+        self.assertIsNone(g["key"])
+        self.assertTrue(g["wiki_url"].endswith("oldid=77"))
+        self.assertTrue(self.svc.item_picture("snes", g["qid"], "snap"))  # served from disk, as the URL asks
+        # Showing one asked for one more.
+        self.wait()
+        self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 4)
+
+    def test_another_marks_the_gem_shown(self):
+        self.w.gem("Wild Guns")
+        self.svc.gem_seen("Wild Guns")
+        self.assertIsNotNone(self.store.one("SELECT shown FROM gems")["shown"])
+
+    def test_the_hold_while_stopped(self):
+        self.w.gem("Wild Guns")
+        self.svc.stop_background()
+        self.svc._warm_gems_soon()
+        self.assertFalse(self.svc.jobs.busy("gems"))
+        with self.assertRaises(app.Paused):
+            self.svc.warm_gems()
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "gems": 0.0}
+        self.svc._tick()
+        self.assertFalse(self.svc.jobs.busy("gems"))
+        self.assertEqual(self.fake.requests, [])
+        # A running round stops at once and comes back on resume.
+        self.svc.resume_background()
+        go = threading.Event()
+        search = self.fake.json
+
+        def slow(url, params=None, **kw):
+            go.wait(5)
+            return search(url, params, **kw)
+        self.fake.json = slow
+        job = self.svc.warm_gems()
+        self.svc.stop_background()
+        self.assertTrue(job.stop.is_set())
+        go.set()
+        self.wait()
+        self.assertIn("gems", self.svc._held)
+        self.assertEqual(gems.ready(self.store, self.cfg.data), [])
+        self.fake.json = search
+        self.svc.resume_background()
+        self.wait()
+        self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 3)
+
+    def test_the_schedule_starts_the_round_when_it_is_due(self):
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "gems": 0.0}
+        self.svc._tick()
+        self.wait()
+        self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 3)
+        self.svc._last["gems"] = 0.0
+        self.svc._tick()  # nothing due: no job, no request
+        self.assertFalse(self.svc.jobs.busy("gems"))
+        self.assertEqual(len(self.fake.requests), 1)
+
+    def test_nothing_runs_before_setup_or_with_the_sync_switched_off(self):
+        for key, value in (("setup_done", False), ("auto_history", False)):
+            self.store.set_setting("setup_done", True)
+            self.store.set_setting("auto_history", True)
+            self.store.set_setting(key, value)
+            self.svc._warm_gems_soon()
+            self.assertFalse(self.svc.jobs.busy("gems"), key)
 
 
 if __name__ == "__main__":
