@@ -276,6 +276,44 @@ class ArtTest(unittest.TestCase):
         self.assertNotIn(self.cards()[lantern]["art"], seen)  # so no browser shows its cached copy
         self.assertIn("1 picture could not be deleted", self.svc.store.events(5)[1]["message"])
 
+    def test_a_cancelled_forget_says_what_happened(self):
+        self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG
+        self.assertIsNotNone(self.svc.picture(self.key("Lantern Moth (USA).gb"), "box"))
+        delete = app._delete_pngs
+
+        def cancelled_meanwhile(folder):
+            for j in self.svc.jobs.list():
+                if j["name"] == "forget":
+                    self.svc.jobs.cancel(j["id"])  # from the jobs list, while it deletes
+            return delete(folder)
+        with mock.patch.object(app, "_delete_pngs", cancelled_meanwhile):
+            out = self.svc.forget_pictures()
+        self.assertEqual((out["done"], out["pictures"]), (True, 1))  # it ran to the end all the same
+        # Cancelled while it waited behind a fill: nothing was deleted, and it says so.
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        started, go = threading.Event(), threading.Event()
+
+        def slow(url):
+            started.set()
+            go.wait(5)
+            return PNG
+        self.github.fail = slow
+        fill = self.svc.fill_pictures()
+        self.assertTrue(started.wait(5))
+        got = []
+        asking = threading.Thread(target=lambda: got.append(self.svc.forget_pictures(wait=5)))
+        asking.start()
+        deadline = time.monotonic() + 5
+        while not any(j["name"] == "forget" and j["state"] == "queued" for j in self.svc.jobs.list()):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        forget = next(j for j in self.svc.jobs.list() if j["name"] == "forget" and j["state"] == "queued")
+        self.svc.jobs.cancel(forget["id"])
+        go.set()
+        asking.join(10)
+        self.wait(fill)
+        self.assertEqual(got, [{"done": False, "stopped": True}])
+
     def test_forgetting_waits_for_a_running_fill_to_stop(self):
         self.svc.github = boxart.Gate(sleep=lambda s: None)
         started, go = threading.Event(), threading.Event()

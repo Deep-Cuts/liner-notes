@@ -1874,7 +1874,8 @@ function readingPanel(s, r, save) {
   const forget = fetched ? busyButton({ class: "btn danger" }, `Forget fetched pictures (${fmtBytes(room)})`, async () => {
     if (!confirm(`Forget ${plural(fetched, "fetched picture")} (${fmtBytes(room)})? They are deleted from the data folder. Your library's own pictures stay where they are.`)) return;
     const out = await api("/api/pictures/forget", {});
-    toast(!out.done ? "Still forgetting; it finishes on its own"
+    toast(out.stopped ? "Forgetting was cancelled before it began; nothing was deleted"
+      : !out.done ? "Still forgetting; it finishes on its own"
       : out.failed ? `Forgot ${plural(out.pictures + out.covers, "picture")}; ${plural(out.failed, "picture")} could not be deleted (the activity log says why)`
       : `Forgot ${plural(out.pictures + out.covers, "picture")}`);
     again();

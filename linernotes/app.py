@@ -1599,7 +1599,8 @@ class Service:
     def forget_pictures(self, wait: float = 30.0) -> dict:
         """Forget fetched pictures: delete them, for the room they take. A running picture fill stops
         first: the forgetting takes its turn in the art lane, after it. Waits up to `wait` seconds
-        for it; "done" is False when it is still going (it finishes on its own)."""
+        for it; "done" is False when it is still going (it finishes on its own), and "stopped" says
+        it was cancelled before it began."""
         with self._background:
             for j in self.jobs.list():
                 if j["lane"] == "art" and j["name"] == "pictures" and j["state"] in ("queued", "running"):
@@ -1610,7 +1611,11 @@ class Service:
             time.sleep(0.02)
         if job.state == "failed":
             raise ValueError(f"Could not forget every picture: {job.error}")
-        return {"done": job.state == "done", **(job.result if isinstance(job.result, dict) else {})}
+        if isinstance(job.result, dict):
+            return {"done": True, **job.result}  # cancelled from the jobs list or not, it ran to the end
+        if job.state == "stopped":
+            return {"done": False, "stopped": True}  # cancelled before it began: nothing was deleted
+        return {"done": False}
 
     def _forget(self, job) -> dict:
         """Delete the pictures for library games (data/art and their rows in ``art``) and Discover's
