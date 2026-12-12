@@ -1,6 +1,7 @@
 import datetime
 import json
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
@@ -288,6 +289,8 @@ class WarmUpTest(unittest.TestCase):
                                   for k in ("Boxarts", "Titles", "Snaps") for _, label, _, _ in self.games])
         self.svc.boxart_bytes = self.github
         self.svc.github = boxart.Gate(sleep=lambda s: None)
+        self.interactive = []  # each read a person waits on, which Stop for now doesn't end
+        self.wiki.interactive = lambda patience=None: self.interactive.append(1) or self.wiki
 
     def catalogue(self):
         self.st.many("INSERT INTO catalog(system, qid, label, aliases, year, released, links, enwiki) "
@@ -305,6 +308,7 @@ class WarmUpTest(unittest.TestCase):
         job = wait_for(self.svc, "spotlight")
         self.assertEqual((job["lane"], job["state"]), ("wiki", "done"))
         self.assertEqual(self.wiki.asked, [("credits", ["Q900"]), ("article", "Day Star")])
+        self.assertTrue(self.interactive)  # setup is waiting on it
         # The cover and one screen, as a gem's: the snap, so no title screen.
         self.assertEqual(self.pictures(), [["Named_Boxarts", "Day Star (USA).png"],
                                            ["Named_Snaps", "Day Star (USA).png"]])
@@ -342,12 +346,48 @@ class WarmUpTest(unittest.TestCase):
         self.svc.sync_history(["gb"])
         self.assertEqual(wait_for(self.svc, "history", timeout=10)["state"], "done")
         self.assertEqual(self.wiki.asked[:3], [("catalogue",), ("credits", ["Q900"]), ("article", "Day Star")])
+        self.assertEqual(self.interactive, [])  # the sync's own client: Stop for now ends it
         self.assertEqual(self.wiki.asked[3:5], [("credits", ["Q901"]), ("article", "Day Game")])
         self.assertEqual(sum(1 for a in self.wiki.asked if a == ("article", "Day Star")), 1)
         self.assertEqual(self.pictures()[0], ["Named_Boxarts", "Day Star (USA).png"])
         self.assertFalse(self.st.setting("spotlight_warm"))
         # By now the day's other game is ready too: the draw picks between them.
         self.assertEqual(sorted(g["qid"] for g in self.svc.spotlight()["games"]), ["Q900", "Q901"])
+
+    def test_stopped_for_now_it_waits_for_resume(self):
+        self.catalogue()
+        self.svc.stop_background()
+        self.svc.update_settings({"setup_done": True})
+        self.assertEqual(self.svc.jobs.list(), [])
+        self.assertTrue(self.st.setting("spotlight_warm"))
+        self.assertEqual((self.wiki.asked, self.github.urls), ([], []))
+        self.svc.resume_background()
+        self.assertEqual(wait_for(self.svc, "spotlight")["state"], "done")
+        self.assertEqual(self.wiki.asked, [("credits", ["Q900"]), ("article", "Day Star")])
+
+    def test_stop_for_now_ends_it_and_resume_starts_it_again(self):
+        self.catalogue()
+        self.st.set_setting("spotlight_warm", True)
+        stop = threading.Event()
+        stop.set()
+        self.assertEqual(self.svc._warm(self.wiki, stop), {"stopped": True})
+        self.assertEqual(self.wiki.asked, [])
+        self.assertTrue(self.st.setting("spotlight_warm"))  # still to do
+        # A running one is Stop's to cancel, and held for Resume.
+        self.wiki.go.clear()
+        self.svc.update_settings({"setup_done": True})
+        deadline = time.monotonic() + 5
+        while not any(j["name"] == "spotlight" and j["state"] == "running" for j in self.svc.jobs.list()) \
+                and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.svc.stop_background()
+        self.wiki.go.set()
+        self.assertEqual(wait_for(self.svc, "spotlight")["state"], "stopped")
+        self.assertTrue(self.st.setting("spotlight_warm"))
+        self.svc.resume_background()
+        wait_for(self.svc, "spotlight")
+        self.assertFalse(self.st.setting("spotlight_warm"))
+        self.assertEqual(self.svc.spotlight()["games"][0]["qid"], "Q900")
 
     def test_a_contact_saved_on_settings_ends_setup_and_warms_it(self):
         self.catalogue()

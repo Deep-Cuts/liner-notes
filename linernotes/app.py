@@ -41,9 +41,9 @@ DAY_SHELF = 60  # cards on Discover's shelf of the games released on this day
 SPOT_CREDITS = 4  # credits under the spotlight's story
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
-# on this day, the picture fill and the hidden gems' search and warm-up. Reads a person waits on
-# (NOW_LANE, pins, searches, pictures fetched on view) never stop.
-BACKGROUND = {"wiki": ("history", "today"), "art": ("pictures",), "gems": ("gems",)}
+# on this day, the spotlight's warm-up after setup, the picture fill and the hidden gems' search and
+# warm-up. Reads a person waits on (NOW_LANE, pins, searches, pictures fetched on view) never stop.
+BACKGROUND = {"wiki": ("history", "today", "spotlight"), "art": ("pictures",), "gems": ("gems",)}
 
 
 class Paused(ValueError):
@@ -266,7 +266,7 @@ class Service:
                 report = history.sync(self.store, self.client(), systems_, stop=job.stop,
                                       progress=lambda m: setattr(job, "progress", m),
                                       force_catalog=force, then=self._today_pictures,
-                                      first=lambda: self._warm(job.stop))
+                                      first=lambda: self._warm(self.client(), job.stop))
             job.pause = None  # box art comes from GitHub: Wikimedia's pauses don't hold it
             a = report["articles"]
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
@@ -531,7 +531,7 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history", "today", "pictures" or "gems") now, or hold it
+        """Start the background job `name` ("history", "today", "spotlight", "pictures" or "gems") now, or hold it
         for resume while stopped; one step under the lock, so it is never lost between the two."""
         with self._background:
             if self._paused:
@@ -547,6 +547,8 @@ class Service:
                         self.read_today()
                 elif name == "gems":
                     self._warm_gems_soon()  # with the same checks as the schedule's
+                elif name == "spotlight":
+                    self.warm_spotlight()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -837,7 +839,8 @@ class Service:
         be (its credits and article, then its pictures), so the first Discover already has a
         spotlight. In the wiki lane, so it never reads a game while the history sync or the daily
         read reads it too. Before any catalogue is read there is nothing to choose from: the next
-        sync does it once the catalogues are in (``_warm``, its ``first``)."""
+        sync does it once the catalogues are in (``_warm``, its ``first``). While stopped for now,
+        it waits for Resume, as the rest of the background does."""
         self.store.set_setting("spotlight_warm", True)
         if not self.contact():
             return  # history waits for a contact, and the sync that comes with one warms it
@@ -849,21 +852,37 @@ class Service:
             return  # one is ready already: nothing to read
 
         def work(job):
+            # Setup is waiting on it, so its reads go first; Stop for now ends it between games.
             with wclient.stop_on(job.stop):
-                return self._warm(job.stop, progress=lambda m: setattr(job, "progress", m))
-        self.jobs.submit("wiki", "spotlight", "Reading a game for Discover's spotlight", work)
+                return self._warm(self.client().interactive(), job.stop,
+                                  progress=lambda m: setattr(job, "progress", m))
+        with self._background:
+            if self._paused:
+                self._held.add("spotlight")
+                return
+            self.jobs.submit("wiki", "spotlight", "Reading a game for Discover's spotlight", work)
 
-    def _warm(self, stop=None, progress=None) -> dict:
+    def _warm(self, client, stop=None, progress=None) -> dict:
         """The warm-up itself, when setup asked for one (the setting ``spotlight_warm``): up to
-        WARM_TRIES of today's games, best known first, until one is ready. Asked once: once there
-        are games to choose from, it is done, whatever it found."""
+        WARM_TRIES of today's games, best known first, until one is ready, read through `client`
+        (the background's inside a sync, so Stop for now interrupts it). Asked once: once there
+        are games to choose from, it is done, whatever it found, unless Stop for now ended it,
+        when it runs again after Resume."""
         if not self.store.setting("spotlight_warm") or not self.contact():
             return {}
-        day = history.today_window()[0]
-        games = spotlight.day_games(self.store, day)
-        if not games:
-            return {"waiting": "no catalogue read yet"}
-        self.store.set_setting("spotlight_warm", False)
+        try:
+            games = spotlight.day_games(self.store, history.today_window()[0])
+            if not games:
+                return {"waiting": "no catalogue read yet"}
+            self.store.set_setting("spotlight_warm", False)
+            report = self._warm_round(client, games, stop, progress)
+        except wclient.Stopped:
+            report = {"stopped": True}
+        if report.get("stopped"):
+            self.store.set_setting("spotlight_warm", True)
+        return report
+
+    def _warm_round(self, client, games: list[dict], stop=None, progress=None) -> dict:
         data, cfg = self.config.data, self.config
         if spotlight.ready(self.store, data, cfg, games, want=1):
             return {"ready": True}
@@ -873,13 +892,17 @@ class Service:
             if progress:
                 progress(f"Spotlight: {g['label']}")
             try:
-                history.refresh_item(self.store, self.client().interactive(), g["qid"])
-            except (wclient.Stopped, wclient.Unavailable) as e:
+                history.refresh_item(self.store, client, g["qid"])
+            except wclient.Stopped:
+                return {"stopped": True}
+            except wclient.Unavailable as e:
                 self.store.log("history", f"The spotlight waits: {e}")
                 return {"waiting": str(e)}
             except Exception as e:  # one game's trouble: the next one may do
                 self.store.log("history", f"Could not read {g['label']} for the spotlight: {e}")
                 continue
+            if stop is not None and stop.is_set():
+                return {"stopped": True}
             try:
                 self._spot_pictures(g)
             except boxart.NotNow as e:
