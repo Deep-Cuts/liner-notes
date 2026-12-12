@@ -246,6 +246,64 @@ function wantCard(g) {
   return el;
 }
 
+// A game you don't have that only a name list knows (libretro-database): no page of its own, so the
+// card shows what is known (year, maker, genre) and offers a request and a look on Wikidata.
+function nameCard(g) {
+  const el = h("div", { class: "card want" });
+  const art = cover(el, "", g);
+  const rs = requestState(g.request);
+  const st = rs ? h("span", { class: `st ${rs.cls}`, role: "img", title: rs.label, "aria-label": rs.label }, rs.icon ? svg(rs.icon) : null) : null;
+  if (rs && rs.cls === "dl") st.style.setProperty("--p", `${rs.pct}%`);
+  const maker = g.developer && g.publisher && g.developer !== g.publisher ? `${g.developer} for ${g.publisher}` : g.developer || g.publisher;
+  el.append(h("div", { class: "plain", tabindex: "0", "aria-label": [g.name, g.year, g.system_name, maker].filter(Boolean).join(", ") }, art,
+    h("div", { class: "t" }, g.name),
+    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · "))),
+    h("div", { class: "over" }, h("div", { class: "box" },
+      h("span", { class: "pill" }, g.short || g.system_name),
+      st,
+      h("div", { class: "hov" },
+        h("span", { class: "hy" }, [g.year, g.genre].filter(Boolean).join(" · ")),
+        h("span", { class: "ht" }, g.name),
+        maker ? h("p", {}, maker) : null,
+        h("div", { class: "acts" },
+          requestsOn && !rs ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
+            onclick: () => findRelease({ system: g.system, title: g.name, qid: null, devices: DEV.list }) }, svg(ICON.down), h("span", {}, "Request")) : null,
+          h("a", { class: "btn ghost icon", href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer",
+            title: "Find it on Wikidata", "aria-label": `Find ${g.name} on Wikidata` }, svg(ICON.ext)))))));
+  return el;
+}
+
+// Below a search's library results: the games you don't have whose names match, from every name
+// libretro-database and Wikidata know for your systems. Hidden while nothing matches.
+function knownSection(q) {
+  const grid = h("div", { class: "grid" });
+  const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
+  const count = h("span", { class: "sub" });
+  const credit = h("p", { class: "muted credit" });
+  const sec = h("section", { class: "shelf known", style: "display:none" },
+    h("div", { class: "shelf-head" }, h("h2", {}, "Not on your shelf"), count), grid, more, credit);
+  let offset = 0;
+  async function load(reset) {
+    more.disabled = true;
+    let d;
+    try { d = await api(`/api/known?q=${encodeURIComponent(q)}&offset=${reset ? 0 : offset}`); }
+    finally { more.disabled = false; }
+    if (reset) { grid.replaceChildren(); offset = 0; }
+    grid.append(...d.games.map((g) => (g.qid ? wantCard(g) : nameCard(g))));
+    offset += d.games.length;
+    count.textContent = plural(d.total, "game");
+    more.style.display = offset < d.total ? "flex" : "none";
+    sec.style.display = d.total ? "" : "none";
+    const src = d.source;
+    credit.replaceChildren("Names, years and makers from ",
+      h("a", { href: src.url, target: "_blank", rel: "noopener noreferrer" }, src.name), " (",
+      h("a", { href: src.license_url, target: "_blank", rel: "noopener noreferrer" }, src.license), ") and Wikidata.");
+  }
+  more.addEventListener("click", () => { if (!more.disabled) load(false).catch((e) => toast(e.message)); });
+  load(true).catch((e) => toast(e.message));
+  return sec;
+}
+
 // Send from the cover: straight to the one device, or to the game's page to pick one of several.
 function cardAction(g) {
   const devs = DEV.list;
@@ -773,7 +831,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     sub ? h("p", { class: "lede" }, sub) : null,
     system ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
     h("div", { class: "filters" }, search, devSel, decade, stampSel, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
-    letters, grid, more);
+    letters, grid, more, searching && q.trim() ? knownSection(q) : null);
 }
 
 // -- timeline -------------------------------------------------------------------------------------

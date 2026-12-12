@@ -15,6 +15,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+import offline  # noqa: F401  (before any Service: no libretro-database downloads)
 from linernotes import app, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library

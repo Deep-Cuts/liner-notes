@@ -1,0 +1,411 @@
+"""The name of every game a system had, for search, from libretro-database.
+
+libretro-database (github.com/libretro/libretro-database, CC BY-SA 4.0)
+compiles what it knows of each system's dumps into one file,
+``rdb/<System>.rdb``: a record per dump with its name and, when known, the
+developer, publisher, release year and genre. The page credits it wherever
+its names show.
+
+Liner Notes reads that file for each system in the library once, and again
+a month later (``REREAD_DAYS``), through the same GitHub gate as the
+pictures. The dumps of one game ("(USA)", "(Europe) (Rev 1)", "[b]") become
+one name per system in ``known_names``, with the year, developer, publisher
+and genre most of its dumps agree on. Prototypes, demos, hacks and pirate
+copies are left out.
+
+``link`` joins each name to the system's Wikidata catalogue by name, so a
+search result Wikidata knows opens the page for a game you don't have, and
+adds the catalogue games libretro has no name for. Only names, years and
+makers are kept: no pictures, no text.
+
+``search`` finds names by their words, and, with a typo, by their trigrams
+(SQLite FTS5's trigram tokenizer, when this SQLite has it).
+"""
+
+from __future__ import annotations
+
+import collections
+import difflib
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import boxart, match
+
+RDB = "https://raw.githubusercontent.com/libretro/libretro-database/master/rdb/{name}.rdb"
+SOURCE = {"name": "libretro-database", "url": "https://github.com/libretro/libretro-database",
+          "license": "CC BY-SA 4.0", "license_url": "https://creativecommons.org/licenses/by-sa/4.0/"}
+MAX_BYTES = 48 * 1024 * 1024  # the largest today, the ZX Spectrum's, is 15 MB
+TIMEOUT = 120
+REREAD_DAYS = 30
+RETRY_DAYS = (1, 7, 30)  # a system's file refused once, twice, more: asked for again after
+FAILED = "libretro names"  # the wiki_failures kind
+# Systems libretro-thumbnails has no repository for, but libretro-database has a file for.
+EXTRA = {"apple2": ("Apple - II",)}
+# Dumps that are not the game as sold. Unlicensed, aftermarket and homebrew games stay: they are games.
+SKIP = {"beta", "proto", "prototype", "demo", "sample", "hack", "pirate", "kiosk", "debug", "bootleg",
+        "program", "test program"}
+CATALOG_SKIP = {"hack", "bootleg", "accessory"}  # catalogue kinds that are not a game to search for
+CUT_RE = re.compile(r"\s*[\(\[]")
+TAGS_RE = re.compile(r"[\(\[]([^\)\]]*)[\)\]]")
+ARTICLE_RE = re.compile(r"^(.+?), (The|A|An)( - .+)?$")
+# DOS names mark a demo without brackets: "Tin Knight Demo", "Hollow Family, The Beta".
+TRAILING_RE = re.compile(r"\s(?:demo|beta|proto|prototype|preview|shareware demo)$", re.I)
+FUZZY = 0.85  # how alike a name's words must be to the words searched for, without every word in it
+WIDE = 2000  # the most names one search looks at
+
+
+def databases(system_id: str) -> tuple[str, ...]:
+    """libretro-database's names for the system's files, in the order to read them."""
+    if system_id in EXTRA:
+        return EXTRA[system_id]
+    return tuple(r.replace("_", " ") for r in boxart.REPOS.get(system_id, ()))
+
+
+def fetch_bytes(url: str, timeout: float = TIMEOUT) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": boxart.AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(MAX_BYTES + 1)
+        length = r.headers.get("Content-Length")
+    if len(data) > MAX_BYTES:
+        raise ValueError("file too large")
+    if length and length.isdigit() and len(data) < int(length):
+        raise boxart.Incomplete(f"got {len(data)} of {length} bytes")
+    return data
+
+
+# -- reading an rdb file --------------------------------------------------------------------------
+
+def records(data: bytes):
+    """Each record of an rdb file, as a dict. The file is "RARCHDB\\0", where its index starts
+    (8 bytes), then one MessagePack map per dump, ended by a nil."""
+    if data[:8] != b"RARCHDB\0":
+        raise ValueError("not a libretro-database file")
+    try:
+        yield from _maps(memoryview(data), 16)
+    except IndexError:
+        raise ValueError("libretro-database file cut short") from None
+
+
+def _maps(data, pos: int):
+    def value(pos):
+        b = data[pos]
+        pos += 1
+        if b <= 0x7f:
+            return b, pos
+        if b >= 0xe0:
+            return b - 256, pos
+        if 0x80 <= b <= 0x8f:
+            return mapping(b & 0x0f, pos)
+        if 0x90 <= b <= 0x9f:
+            return array(b & 0x0f, pos)
+        if 0xa0 <= b <= 0xbf:
+            n = b & 0x1f
+            return str(data[pos:pos + n], "utf-8", "replace"), pos + n
+        if b == 0xc0:
+            return None, pos
+        if b in (0xc2, 0xc3):
+            return b == 0xc3, pos
+        width = {0xc4: 1, 0xc5: 2, 0xc6: 4, 0xd9: 1, 0xda: 2, 0xdb: 4, 0xcc: 1, 0xcd: 2, 0xce: 4, 0xcf: 8,
+                 0xd0: 1, 0xd1: 2, 0xd2: 4, 0xd3: 8, 0xdc: 2, 0xdd: 4, 0xde: 2, 0xdf: 4}.get(b)
+        if width is None:
+            raise ValueError(f"unknown MessagePack type {b:#x}")
+        n = int.from_bytes(data[pos:pos + width], "big", signed=0xd0 <= b <= 0xd3)
+        if len(data[pos:pos + width]) < width:
+            raise IndexError
+        pos += width
+        if b in (0xc4, 0xc5, 0xc6):
+            return bytes(data[pos:pos + n]), pos + n
+        if b in (0xd9, 0xda, 0xdb):
+            return str(data[pos:pos + n], "utf-8", "replace"), pos + n
+        if b in (0xdc, 0xdd):
+            return array(n, pos)
+        if b in (0xde, 0xdf):
+            return mapping(n, pos)
+        return n, pos
+
+    def mapping(n, pos):
+        out = {}
+        for _ in range(n):
+            k, pos = value(pos)
+            v, pos = value(pos)
+            if isinstance(k, str):
+                out[k] = v
+        return out, pos
+
+    def array(n, pos):
+        out = []
+        for _ in range(n):
+            v, pos = value(pos)
+            out.append(v)
+        return out, pos
+
+    while data[pos] != 0xc0:
+        rec, pos = value(pos)
+        if isinstance(rec, dict):
+            yield rec
+
+
+# -- names ----------------------------------------------------------------------------------------
+
+def display(title: str) -> str:
+    """'Hollow Family, The - Night Shift' as 'The Hollow Family - Night Shift'."""
+    m = ARTICLE_RE.match(title)
+    return f"{m.group(2)} {m.group(1)}{m.group(3) or ''}" if m else title
+
+
+def parse_name(name: str) -> str | None:
+    """A dump's name as the game's title, or None for a dump that is not the game as sold.
+
+    No-Intro ("Tin Knight II (USA) (Rev 1)"), TOSEC ("Tin Knight (1990)(Acme)[a]") and plain
+    names ("Tin Knight") all lose what follows the title."""
+    m = CUT_RE.search(name)
+    title = (name[:m.start()] if m else name).strip()
+    if not title or TRAILING_RE.search(title):
+        return None
+    if m:
+        for tag in TAGS_RE.findall(name[m.start():]):
+            t = tag.strip().lower()
+            if t in SKIP or t.split(" ")[0] in SKIP:
+                return None
+    return display(title)
+
+
+def name_key(title: str) -> str:
+    """The key names are grouped and joined by: match.key, or for a name in another script
+    (which match.key folds to nothing) the name itself, lower case, without spaces."""
+    return match.key(title) or re.sub(r"\s+", "", title.lower())
+
+
+def words(title: str) -> str:
+    """What search looks in: the name's words, normalised as matching normalises them."""
+    return " ".join(match.tokens(title)) or title.lower().strip()
+
+
+def collapse(recs) -> list[dict]:
+    """One row per game from a system's dumps: {key, title, year, developer, publisher, genre}.
+    The title most dumps carry, the earliest year, the maker most dumps agree on."""
+    groups: dict[str, dict] = {}
+    for r in recs:
+        name = r.get("name")
+        if not isinstance(name, str):
+            continue
+        title = parse_name(name)
+        if not title:
+            continue
+        key = name_key(title)
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {"titles": collections.Counter(), "years": [],
+                               "developer": collections.Counter(), "publisher": collections.Counter(),
+                               "genre": collections.Counter()}
+        g["titles"][title] += 1
+        year = r.get("releaseyear")
+        if isinstance(year, int) and 1940 <= year <= 2100:
+            g["years"].append(year)
+        for field in ("developer", "publisher", "genre"):
+            v = r.get(field)
+            if isinstance(v, str) and v.strip():
+                g[field][v.strip()] += 1
+    out = []
+    for key, g in groups.items():
+        out.append({"key": key, "title": g["titles"].most_common(1)[0][0],
+                    "year": min(g["years"]) if g["years"] else None,
+                    **{f: (g[f].most_common(1)[0][0] if g[f] else "") for f in ("developer", "publisher", "genre")}})
+    return out
+
+
+# -- reading and keeping --------------------------------------------------------------------------
+
+def _due(state: dict | None, since: float | None = None, now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    return not state or state["fetched_at"] < now - REREAD_DAYS * 86400 \
+        or (since is not None and state["fetched_at"] < since)
+
+
+def _failed(store, system_id: str) -> bool:
+    row = store.one("SELECT retry_at FROM wiki_failures WHERE kind = ? AND key = ?", (FAILED, system_id))
+    return bool(row) and row["retry_at"] > time.time()
+
+
+def _failure(store, system_id: str, e: Exception) -> None:
+    """As a box art list's failure (boxart._names_failure): trouble that passes waits ten minutes,
+    doubling up to a day; a refusal waits a day, then a week, then a month."""
+    row = store.one("SELECT tries FROM wiki_failures WHERE kind = ? AND key = ?", (FAILED, system_id))
+    tries = (row["tries"] if row else 0) + 1
+    if boxart.transient(e):
+        wait = min(boxart.RETRY_SOON * 2 ** (tries - 1), 86400)
+    else:
+        wait = RETRY_DAYS[min(tries, len(RETRY_DAYS)) - 1] * 86400
+    store.run("INSERT OR REPLACE INTO wiki_failures(kind, key, tries, retry_at, error) VALUES(?,?,?,?,?)",
+              (FAILED, system_id, tries, time.time() + wait, str(e)[:300] or type(e).__name__))
+
+
+def due(store, system_id: str) -> bool:
+    """Whether ``refresh`` would read the system's names, or join them to its catalogue again."""
+    if not databases(system_id) or not _catalogued(store, system_id):
+        return False
+    state = store.one("SELECT * FROM known_state WHERE system=?", (system_id,))
+    return (_due(state) and not _failed(store, system_id)) or (state is not None and _link_due(store, state))
+
+
+def _catalogued(store, system_id: str) -> bool:
+    return bool(store.one("SELECT 1 AS x FROM catalog_state WHERE system=?", (system_id,)))
+
+
+def _link_due(store, state: dict) -> bool:
+    cat = store.one("SELECT fetched_at, reread FROM catalog_state WHERE system=?", (state["system"],))
+    return bool(cat) and not cat["reread"] and cat["fetched_at"] > (state["linked_at"] or 0)
+
+
+def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None = None,
+            since: float | None = None, force: bool = False) -> int | None:
+    """Read the system's names if they were never read, were read a month ago, or (a refresh,
+    `since`) before the refresh began; then join them to the catalogue if it was read since.
+    The number of names kept, or None for a system libretro-database has no file for, or whose
+    Wikidata catalogue has not been read yet (the names wait for it, to be joined at once)."""
+    names = databases(system_id)
+    if not names or not _catalogued(store, system_id):
+        return None
+    state = store.one("SELECT * FROM known_state WHERE system=?", (system_id,))
+    if not force and (not _due(state, since) or (since is None and _failed(store, system_id))):
+        if state is not None and _link_due(store, state):
+            link(store, system_id)
+        return state["count"] if state else None
+    recs: list[dict] = []
+    try:
+        for i, name in enumerate(names):
+            try:
+                data = (gate or boxart.GATE).get(fetch, RDB.format(name=urllib.parse.quote(name)))
+            except urllib.error.HTTPError as e:
+                if e.code != 404 or i == 0:
+                    raise
+                continue  # a second file not there (Philips - Videopac): the first one still counts
+            recs.extend(records(data))
+    except boxart.NotNow:
+        raise  # a 429's stop is the gate's to keep
+    except Exception as e:
+        _failure(store, system_id, e)
+        raise
+    store.run("DELETE FROM wiki_failures WHERE kind = ? AND key = ?", (FAILED, system_id))
+    rows = collapse(recs)
+    with store._write_lock, store.connect() as db:
+        db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
+        db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
+                       "source) VALUES(?,?,?,?,?,?,?,?,'libretro')",
+                       [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
+                         r["publisher"], r["genre"]) for r in rows])
+        db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
+                   (system_id, time.time(), len(rows)))
+    link(store, system_id)
+    return len(rows)
+
+
+def link(store, system_id: str) -> int:
+    """Join the system's names to its Wikidata catalogue: a name any of a catalogue game's names
+    has (as match.key has it) becomes that game, and searches by its aliases too. Catalogue games
+    no name matched are added as names of their own. Returns how many names were joined."""
+    cat = store.all("SELECT qid, label, aliases, year, kind FROM catalog WHERE system=?", (system_id,))
+    rows = store.all("SELECT id, key, title, search, qid FROM known_names "
+                     "WHERE system=? AND source='libretro'", (system_id,))
+    by_key = {r["key"]: r for r in rows}
+    joined: dict[int, tuple[str, str]] = {}  # id -> (qid, search)
+    extra = []
+    for c in cat:
+        if (c["kind"] or "") in CATALOG_SKIP:
+            continue
+        try:
+            aliases = [a for a in json.loads(c["aliases"] or "[]") if isinstance(a, str)]
+        except ValueError:
+            aliases = []
+        names = list(dict.fromkeys([c["label"], *aliases]))
+        keys = [k for k in dict.fromkeys(name_key(n) for n in names) if k]
+        hit = next((by_key[k] for k in keys if k in by_key and by_key[k]["id"] not in joined), None)
+        said = " ".join(dict.fromkeys(words(n) for n in names))
+        if hit:
+            own = words(hit["title"])
+            more = " ".join(w for w in dict.fromkeys(words(n) for n in names) if w != own)
+            joined[hit["id"]] = (c["qid"], f"{own} {more}".strip())
+        elif keys:
+            extra.append((system_id, keys[0], c["label"], said, c["year"], c["qid"]))
+    changes = []
+    for r in rows:
+        qid, search = joined.get(r["id"], (None, words(r["title"])))
+        if (qid, search) != (r["qid"], r["search"]):
+            changes.append((qid, search, r["id"]))
+    with store._write_lock, store.connect() as db:
+        db.execute("DELETE FROM known_names WHERE system=? AND source='wikidata'", (system_id,))
+        db.executemany("UPDATE known_names SET qid=?, search=? WHERE id=?", changes)
+        db.executemany("INSERT OR IGNORE INTO known_names(system, key, title, search, year, source, qid) "
+                       "VALUES(?,?,?,?,?,'wikidata',?)", extra)
+        db.execute("UPDATE known_state SET linked_at=? WHERE system=?", (time.time(), system_id))
+    return len(joined)
+
+
+# -- search ---------------------------------------------------------------------------------------
+
+def search(store, q: str) -> list[dict]:
+    """Names for the text, best first, at most ``WIDE``: each known_names row with ``tier``
+    (0 the name itself, 1 a name that starts with it, 2 one with every word in it, 3 one alike
+    with a typo) and ``score`` (how alike, for tier 3)."""
+    toks = match.tokens(q)
+    text = " ".join(toks) or q.lower().strip()
+    if len(text) < 2:
+        return []
+    qkey = name_key(q)
+    long_ = [t for t in toks if len(t) >= 3] or ([text] if not toks and len(text) >= 3 else [])
+    short = [t for t in toks if len(t) < 3]
+    trigram = getattr(store, "trigram", False)
+    where, args = [], []
+    if long_ and trigram:
+        where.append("k.id IN (SELECT rowid FROM known_fts WHERE known_fts MATCH ?)")
+        args.append(" AND ".join(_quote(t) for t in long_))
+    else:
+        for t in long_:
+            where.append("k.search LIKE ?")
+            args.append(f"%{t}%")
+    for t in short:
+        where.append("(' ' || k.search || ' ') LIKE ?")
+        args.append(f"% {t} %")
+    if not where:
+        return []
+    found: dict[int, dict] = {}
+    for r in store.all(f"SELECT k.* FROM known_names k WHERE {' AND '.join(where)} LIMIT ?", args + [WIDE]):
+        s = r["search"]
+        r["tier"] = 0 if r["key"] == qkey else 1 if s.startswith(text) else 2
+        r["score"] = 1.0
+        found[r["id"]] = r
+    if trigram and len(found) < 30 and long_:
+        grams = list(dict.fromkeys(t[i:i + 3] for t in long_ for i in range(len(t) - 2)))
+        rows = store.all("SELECT k.* FROM known_fts f JOIN known_names k ON k.id = f.rowid "
+                         "WHERE known_fts MATCH ? ORDER BY f.rank LIMIT 500",
+                         (" OR ".join(_quote(g) for g in grams),))
+        for r in rows:
+            if r["id"] in found:
+                continue
+            score = alike(toks or [text], r["search"].split())
+            if score >= FUZZY:
+                r["tier"], r["score"] = 3, score
+                found[r["id"]] = r
+    return sorted(found.values(), key=lambda r: (r["tier"], -r["score"], len(r["search"]), r["title"].lower()))
+
+
+def alike(want: list[str], have: list[str]) -> float:
+    """How alike two names' words are: for each word searched for, the closest word the name has
+    (difflib's ratio), averaged. Numbers must be there as they are."""
+    if not want or not have:
+        return 0.0
+    total = 0.0
+    for w in want:
+        if w.isdigit():
+            total += 1.0 if w in have else 0.0
+            continue
+        total += max(difflib.SequenceMatcher(None, w, h).ratio() for h in have)
+    return total / len(want)
+
+
+def _quote(s: str) -> str:
+    return '"' + s.replace('"', '""') + '"'

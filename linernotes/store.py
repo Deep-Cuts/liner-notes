@@ -14,6 +14,23 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+# Search over known_names by trigram, kept in step by triggers. Left out where SQLite has no
+# FTS5 trigram tokenizer (before 3.34): search then matches whole words only.
+TRIGRAM = """
+CREATE VIRTUAL TABLE IF NOT EXISTS known_fts USING fts5(
+    search, content='known_names', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS known_names_ai AFTER INSERT ON known_names BEGIN
+    INSERT INTO known_fts(rowid, search) VALUES (new.id, new.search);
+END;
+CREATE TRIGGER IF NOT EXISTS known_names_ad AFTER DELETE ON known_names BEGIN
+    INSERT INTO known_fts(known_fts, rowid, search) VALUES ('delete', old.id, old.search);
+END;
+CREATE TRIGGER IF NOT EXISTS known_names_au AFTER UPDATE OF search ON known_names BEGIN
+    INSERT INTO known_fts(known_fts, rowid, search) VALUES ('delete', old.id, old.search);
+    INSERT INTO known_fts(rowid, search) VALUES (new.id, new.search);
+END;
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS games (
     key TEXT PRIMARY KEY,            -- '<library>/<system folder>/<path>'
@@ -240,6 +257,30 @@ CREATE TABLE IF NOT EXISTS requests (
     updated_at REAL NOT NULL
 );
 
+-- The name of every game libretro-database knows for a library system, and the catalogue
+-- games it has no name for (names.py), for search.
+CREATE TABLE IF NOT EXISTS known_names (
+    id INTEGER PRIMARY KEY,
+    system TEXT NOT NULL,
+    key TEXT NOT NULL,               -- names.name_key of the title
+    title TEXT NOT NULL,
+    search TEXT NOT NULL,            -- the title's words (and its catalogue game's aliases), normalised
+    year INTEGER,
+    developer TEXT DEFAULT '',
+    publisher TEXT DEFAULT '',
+    genre TEXT DEFAULT '',
+    source TEXT NOT NULL,            -- 'libretro' or 'wikidata'
+    qid TEXT,                        -- the catalogue game it is, once joined (names.link)
+    UNIQUE (system, key)
+);
+CREATE INDEX IF NOT EXISTS known_names_qid ON known_names(qid);
+CREATE TABLE IF NOT EXISTS known_state (
+    system TEXT PRIMARY KEY,
+    fetched_at REAL NOT NULL,        -- when libretro-database's file was read
+    count INTEGER DEFAULT 0,
+    linked_at REAL DEFAULT 0         -- when the names were last joined to the catalogue
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -289,6 +330,7 @@ class Store:
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")
+            self.trigram = _trigram(db)
 
     @contextmanager
     def connect(self):
@@ -357,3 +399,16 @@ class Store:
 
     def events(self, limit: int = 100) -> list[dict]:
         return self.all("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
+
+
+def _trigram(db) -> bool:
+    """Make the trigram index over known_names, filled from what is there, if this SQLite can."""
+    have = db.execute("SELECT 1 FROM sqlite_master WHERE name='known_fts'").fetchone()
+    if have:
+        return True
+    try:
+        db.executescript(TRIGRAM)
+    except sqlite3.OperationalError:
+        return False
+    db.execute("INSERT INTO known_fts(known_fts) VALUES ('rebuild')")
+    return True

@@ -273,6 +273,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.item_request(q.get("system", ""), q.get("qid", "")))
         if path == "/api/requests/systems":
             return self._json(s.requestable_systems())
+        if path == "/api/known":
+            return self._json(s.known(q.get("q", "")[:120], int(q.get("offset", "0") or 0)
+                                      if q.get("offset", "0").isdigit() else 0))
         if path == "/api/missing":
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
                                         int(q.get("offset", "0") or 0), q.get("sort", "mixed"),

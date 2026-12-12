@@ -37,8 +37,11 @@ def used_before(store) -> bool:
     Only true before the first library read of this start (see ``settle``)."""
     if store.one("SELECT 1 AS x FROM settings WHERE key != 'setup_done' LIMIT 1"):
         return True
-    tables = [r["name"] for r in store.all(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'settings'")]
+    rows = store.all("SELECT name, sql FROM sqlite_master WHERE type = 'table' "
+                     "AND name NOT LIKE 'sqlite_%' AND name != 'settings'")
+    # A search index (a virtual table) keeps rows of its own in its shadow tables from the start.
+    index = [r["name"] for r in rows if (r["sql"] or "").upper().startswith("CREATE VIRTUAL TABLE")]
+    tables = [r["name"] for r in rows if not any(r["name"] == v or r["name"].startswith(v + "_") for v in index)]
     return any(store.one(f'SELECT 1 AS x FROM "{t}" LIMIT 1') for t in tables)
 
 

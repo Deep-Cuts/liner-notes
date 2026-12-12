@@ -11,6 +11,7 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
+import offline  # noqa: F401  (before any Service: no libretro-database downloads)
 from linernotes import app, art, boxart, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
@@ -1237,7 +1238,7 @@ class ArtTest(unittest.TestCase):
     def test_a_wake_up_for_this_day_the_ending_fill_missed_is_taken_at_the_next_tick(self):
         self.on_this_day()
         self.svc._today_due.set()  # set as a fill ended, past its last look
-        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time()}
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "names": time.time()}
         self.svc.stop_background()
         self.svc._tick()
         self.assertEqual(self.svc.jobs.list(), [])  # not while stopped
@@ -1362,7 +1363,8 @@ class ArtTest(unittest.TestCase):
         self.on_this_day()
         self.svc.store.run("UPDATE games SET screenshots = '[\"x.png\"]'")  # the library wants nothing
         self.assertEqual(art.order(self.svc.store), [])
-        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time() - app.ART_EVERY - 1}
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time() - app.ART_EVERY - 1,
+                          "names": time.time()}
         self.svc._tick()
         jobs = self.svc.jobs.list()
         self.assertEqual([j["name"] for j in jobs], ["pictures"])

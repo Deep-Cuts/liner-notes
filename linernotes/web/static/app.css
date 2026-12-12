@@ -203,7 +203,12 @@ pre.key { white-space: pre-wrap; word-break: break-all; background: var(--bg2); 
 .shelf-row > * { scroll-snap-align: start; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 24px 24px; }
 .card { position: relative; display: flex; flex-direction: column; min-width: 0; }
-.card > a { display: flex; flex-direction: column; gap: 8px; text-decoration: none; min-width: 0; }
+.card > a, .card > .plain { display: flex; flex-direction: column; gap: 8px; text-decoration: none; min-width: 0; }
+.card > .plain { outline-offset: 4px; border-radius: var(--sleeve); }
+/* Below a search: the games you don't have whose names match, and where the names came from. */
+.known { margin-top: 44px; }
+.known .credit { margin-top: 18px; font-size: 13px; }
+.known .credit a { color: inherit; }
 /* Covers stand on the shelf like sleeves: no tile around them, each at its own shape, all on one baseline. */
 .card .art { position: relative; aspect-ratio: 3/4; margin-bottom: 10px; display: flex; align-items: flex-end; justify-content: center; }
 .card .art img { position: relative; display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: var(--sleeve);

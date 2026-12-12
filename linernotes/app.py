@@ -17,8 +17,8 @@ import urllib.request
 import zlib
 from pathlib import Path
 
-from . import (art, boxart, cartridge, dat, devices, downloads, gems, history, library, ranking, spotlight,
-               systems, welcome)
+from . import (art, boxart, cartridge, dat, devices, downloads, gems, history, library, names, ranking,
+               spotlight, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -37,13 +37,15 @@ OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long s
 DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
 FORGET_WAITS = 30.0  # how long forgetting pictures waits for a stopped hidden gems round to end
 GEMS_EVERY = 600  # how often the schedule looks for hidden gems to search for or warm (gems.py)
+NAMES_EVERY = 3600  # how often the schedule looks for game names due a reading (names.py)
 DAY_SHELF = 60  # cards on Discover's shelf of the games released on this day
 SPOT_CREDITS = 4  # credits under the spotlight's story
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
 # on this day, the spotlight's warm-up after setup, the picture fill and the hidden gems' search and
 # warm-up. Reads a person waits on (NOW_LANE, pins, searches, pictures fetched on view) never stop.
-BACKGROUND = {"wiki": ("history", "today", "spotlight"), "art": ("pictures",), "gems": ("gems",)}
+BACKGROUND = {"wiki": ("history", "today", "spotlight"), "art": ("pictures",), "gems": ("gems",),
+              "names": ("names",)}
 
 
 class Paused(ValueError):
@@ -69,6 +71,8 @@ class Service:
         # Discover and pictures for the library alike, takes a turn at one gate.
         self.boxart_fetch = boxart.fetch_json
         self.boxart_bytes = boxart.fetch_bytes
+        self.names_fetch = names.fetch_bytes  # libretro-database's files, through the same gate
+        self._owned_keys_cache: tuple = (None, set())
         self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
                                   on_change=lambda state: self.store.set_setting("github_gate", state))
         self.github.restore(self.store.setting("github_gate", {}))  # a 429's pause outlives a restart
@@ -272,6 +276,7 @@ class Service:
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
                            f"{a.get('changed', 0)} changed, {self.client().requests} requests so far")
             report["boxart"] = self.refresh_boxart(list(report["systems"]), force=force, job=job)
+            report["names"] = self.refresh_names(list(report["systems"]), force=force, job=job)
             self.rerank()
             # A sync that ran to its end (Gather history now, the command line) ends setup too, so a
             # new install set up by hand never waits on the welcome's questions.
@@ -371,6 +376,8 @@ class Service:
             job.pause = None
             sids = [x for x in history.scope_systems(self.store, scope, system) if x in boxart.REPOS]
             report["boxart"] = self.refresh_boxart(sids, job=job, since=since)
+            report["names"] = self.refresh_names(history.scope_systems(self.store, scope, system), job=job,
+                                                 since=since)
             self.rerank()
             if job.stop.is_set():
                 return report
@@ -531,8 +538,9 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history", "today", "spotlight", "pictures" or "gems") now, or hold it
-        for resume while stopped; one step under the lock, so it is never lost between the two."""
+        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems" or "names")
+        now, or hold it for resume while stopped; one step under the lock, so it is never lost between
+        the two."""
         with self._background:
             if self._paused:
                 self._held.add(name)
@@ -549,6 +557,8 @@ class Service:
                     self._warm_gems_soon()  # with the same checks as the schedule's
                 elif name == "spotlight":
                     self.warm_spotlight()
+                elif name == "names":
+                    self.gather_names()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -2340,6 +2350,45 @@ class Service:
                 self.store.log("history", f"Box art names for {systems.display(sid)} failed: {e}")
         return out
 
+    def refresh_names(self, system_ids: list[str], force: bool = False, job=None,
+                      since: float | None = None) -> dict:
+        """Read libretro-database's game names for the systems (names.refresh): once, a month
+        later, or for a refresh that began at `since`; and join them to catalogues read since."""
+        out = {}
+        for sid in system_ids:
+            if job is not None and job.stop.is_set():
+                break
+            if not names.databases(sid):
+                continue
+            if job is not None:
+                job.progress = f"Game names: {systems.display(sid)}"
+            try:
+                out[sid] = names.refresh(self.store, sid, self.names_fetch, gate=self.github, since=since,
+                                         force=force)
+            except boxart.RateLimited:
+                break  # the rest wait for the next pass
+            except Exception as e:  # GitHub down, or a file that would not read: the next pass tries again
+                self.store.log("history", f"Game names for {systems.display(sid)} failed: {e}")
+        return out
+
+    def gather_names(self):
+        """Read the game names of every library system that is due, in the background."""
+        def work(job):
+            report = self.refresh_names(history.system_order(self.store, history.library_systems(self.store)),
+                                        job=job)
+            read = {k: v for k, v in report.items() if v}
+            if read:
+                self.store.log("history", f"Game names: {sum(read.values()):,} names for {len(read)} "
+                               f"system{'' if len(read) == 1 else 's'} from libretro-database")
+            return report
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("names", "names", "Reading game names", work)
+
+    def _names_due(self) -> bool:
+        return any(names.due(self.store, s) for s in history.library_systems(self.store))
+
     def boxart_image(self, sid: str, qid: str) -> Path | None:
         if not re.fullmatch(r"Q\d+", qid or ""):
             return None
@@ -2444,6 +2493,51 @@ class Service:
                 "catalog": bool(self.store.one(
                     "SELECT 1 AS x FROM catalog_state" + (" WHERE system=?" if sid else " LIMIT 1"),
                     (sid,) if sid else ()))}
+
+    def known(self, q: str = "", offset: int = 0, limit: int = 60) -> dict:
+        """Games you don't have whose names match the text: every name libretro-database and the
+        Wikidata catalogues know for the library's systems (names.search), best match first,
+        without the games the library has on that system. One Wikidata knows opens its page."""
+        rows = names.search(self.store, q)
+        owned_keys = self._owned_keys()
+        owned = {(r["system"], r["qid"]) for r in self.store.all(
+            "SELECT g.system, m.qid FROM matches m JOIN games g ON g.key = m.key "
+            "WHERE g.hidden = 0 AND m.qid IS NOT NULL")}
+        keep = [r for r in rows if (r["system"], r["key"]) not in owned_keys
+                and not (r["qid"] and (r["system"], r["qid"]) in owned)]
+        page = keep[max(0, offset):max(0, offset) + max(1, min(limit, 120))]
+        games = [self._known_card(r) for r in page]
+        self._add_request_state([g for g in games if g["qid"]])
+        return {"total": len(keep), "games": games, "source": names.SOURCE,
+                "read": bool(self.store.one("SELECT 1 AS x FROM known_state LIMIT 1"))}
+
+    def _known_card(self, r: dict) -> dict:
+        c = None
+        if r["qid"]:
+            c = self.store.one(f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, b.name AS box,
+                                          rk.rank, rk.score, rk.stamp, rk.rank_reason, rk.stamp_reason
+                                   {self.MISSING_FROM} WHERE c.system = ? AND c.qid = ?""",
+                               (r["system"], r["qid"]))
+        card = self._want_card(c) if c else {
+            "qid": None, "name": r["title"], "label": r["title"], "year": r["year"], "enwiki": None,
+            "links": 0, "system": r["system"], "system_name": systems.display(r["system"]),
+            "short": systems.short(r["system"]), "box": "", **self._rank_fields({})}
+        card.update(year=card["year"] or r["year"], developer=r["developer"] or "",
+                    publisher=r["publisher"] or "", genre=r["genre"] or "", source=r["source"],
+                    request=card.get("request"), requested=card.get("requested"))
+        return card
+
+    def _owned_keys(self) -> set[tuple[str, str]]:
+        """(system, names.name_key) of every game in the library, worked out again only when the
+        library changes."""
+        mark = tuple(self.store.one("SELECT COUNT(*) AS n, MAX(seen_at) AS s, MAX(added_at) AS a "
+                                    "FROM games WHERE hidden = 0").values())
+        seen, keys = self._owned_keys_cache
+        if seen != mark:
+            keys = {(r["system"], names.name_key(r["name"]))
+                    for r in self.store.all("SELECT system, name FROM games WHERE hidden = 0")}
+            self._owned_keys_cache = (mark, keys)
+        return keys
 
     def _want_card(self, r: dict) -> dict:
         return {"qid": r["qid"], "name": r["label"], "label": r["label"], "year": r["year"],
@@ -2686,6 +2780,15 @@ class Service:
                     self.fill_pictures()
                 except Paused:
                     self._last["art"] = 0.0  # stopped just now: look again once they resume
+        if ready and now - self._last.get("names", 0) > NAMES_EVERY and not self.paused \
+                and not self.jobs.busy("names") and not self.jobs.busy("wiki") \
+                and not self.github.closed(boxart.RAW_HOST):
+            self._last["names"] = now
+            if self._names_due():
+                try:
+                    self.gather_names()
+                except Paused:
+                    self._last["names"] = 0.0  # stopped just now: look again once they resume
         if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
             self._last["gems"] = now
             self._warm_gems_soon()
