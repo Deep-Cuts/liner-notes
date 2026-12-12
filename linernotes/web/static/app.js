@@ -531,15 +531,17 @@ route(/^\/year\/(\d{4})(?:-(\d{4}))?$/, async ([y, to]) => {
 // -- game ------------------------------------------------------------------------------------------
 // The page opens like an album: title and actions on top, then the box and the game's screen side by side.
 route(/^\/game\/(.+)$/, async ([key]) => {
-  const [g, jobs, cover] = await Promise.all([
+  const [g, jobs] = await Promise.all([
     api(`/api/game?key=${encodeURIComponent(key)}`),
     api("/api/jobs").catch(() => null),
-    loadImage(media(key)), // its shape decides the layout, its colour tints the header
   ]);
+  // The cover's shape decides the layout and its colour tints the header. Only a game that has one
+  // asks for it (no 404 for the rest), and a slow one still shows, as a portrait box with no tint.
+  const cover = g.cover ? await loadImage(media(key), 4000) : null;
   document.title = `${g.name} · Liner Notes`;
-  const shown = g.cover && cover;
+  const shown = !!g.cover;
   // A landscape "cover" (a Spectrum loading screen, a scan of a wide box) is a screen, not a poster.
-  const wide = !!(shown && cover.naturalWidth > cover.naturalHeight);
+  const wide = !!(cover && cover.naturalWidth > cover.naturalHeight);
   const frames = [];
   if (wide) frames.push({ src: media(g.key), label: "Cover" });
   // Shot 0 is usually the title screen, so with two or more the stage opens on the second.
@@ -548,7 +550,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const start = g.shots ? lead + (wide ? 1 : 0) : 0;
 
   const top = h("section", { class: "game-top" });
-  const hue = shown ? tint(cover) : null;
+  const hue = cover ? tint(cover) : null;
   if (hue) top.style.setProperty("--tint", hue);
 
   const devs = [g.developer, g.publisher && g.publisher !== g.developer ? g.publisher : null].filter(Boolean).join(" / ");
@@ -774,7 +776,8 @@ function factsSummary(g) {
   let genre = by.P136 ? by.P136[0].text : "";
   if (genre && !/(\bgames?|'em up|platformer|shooter|simulator|roguelike)$/i.test(genre)) genre += " game";
   const what = [year, genre || "game"].filter(Boolean).join(" ");
-  const out = [`${g.name} is ${/^[aeiou]/i.test(what) ? "an" : "a"} ${what}`];
+  // The facts describe the Wikidata item, so name it as Wikidata does (a file may be called "MK2").
+  const out = [`${g.match.label || g.name} is ${/^[aeiou]/i.test(what) ? "an" : "a"} ${what}`];
   const devs = by.P178 || [];
   const pubs = (by.P123 || []).filter((p) => !devs.some((d) => d.text === p.text));
   if (devs.length) out.push(" by ", list(devs));
@@ -807,7 +810,8 @@ function historyJob(jobs) {
 function historyNote(g, job) {
   const st = g.history || {};
   if (!st.matched || g.article) return null;
-  const title = g.match.enwiki;
+  // Wikipedia's title without its disambiguator: "Aerostar", not "Aerostar (video game)".
+  const title = (g.match.enwiki || "").replace(/\s*\([^)]*\)$/, "");
   const has = title ? `Wikipedia has an article on ${title}.` : "";
   if (!g.contact) return `${has} Add a contact on the Settings page and Liner Notes will ${title ? "read it" : "gather its credits"}.`.trim();
   if (!st.facts_fetched) {
