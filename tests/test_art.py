@@ -212,6 +212,73 @@ class ArtTest(unittest.TestCase):
         self.assertNotEqual(card_after["art"], card["art"])
         self.assertTrue(card_after["fill"])
 
+    # -- forgetting ----------------------------------------------------------------------------------------
+
+    def cards(self) -> dict:
+        return {c["key"]: c for c in self.svc.games(system="gb")["games"]}
+
+    def test_forgetting_deletes_fetched_pictures_and_changes_their_tags(self):
+        st, data = self.svc.store, self.svc.config.data
+        lantern, hollow = self.key("Lantern Moth (USA).gb"), self.key("Hollow Family (Japan).gb")
+        comet = self.key("Comet Garden (World).gb")
+        st.run("INSERT INTO catalog(system, qid, label, aliases, links) VALUES('gb', 'Q9', 'Far Shore', '[]', 9)")
+        st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('gb', 'Q9', ?, 'Far Shore (USA).png')", (GB,))
+        self.github.files.update({raw(GB, "Named_Boxarts/Lantern Moth (USA).png"): PNG,
+                                  raw(GB, "Named_Snaps/Lantern Moth (USA).png"): PNG,
+                                  raw(GB, "Named_Boxarts/Far Shore (USA).png"): PNG})
+        # Every tag a browser may have kept a picture under: before it came, and after.
+        seen = {"card": {self.cards()[lantern]["art"]}, "page": {self.svc.game(lantern)["art"]}}
+        self.assertIsNotNone(self.svc.picture(lantern, "box"))
+        self.assertIsNotNone(self.svc.picture(lantern, "snap"))
+        self.assertIsNone(self.svc.picture(hollow, "title"))  # libretro has none: remembered
+        self.assertIsNotNone(self.svc.boxart_image("gb", "Q9"))
+        seen["card"].add(self.cards()[lantern]["art"])
+        seen["page"].add(self.svc.game(lantern)["art"])
+        box = self.svc.missing("gb")["games"][0]
+        self.assertEqual(box["qid"], "Q9")
+        comet_tag = self.cards()[comet]["art"]
+        library_cover = self.svc.media(comet, "cover")
+
+        out = self.svc.forget_pictures()
+        self.assertEqual((out["done"], out["pictures"], out["covers"], out["bytes"]), (True, 2, 1, 3 * len(PNG)))
+        self.assertEqual(list(data.rglob("*.png")), [])
+        self.assertIsNone(st.one("SELECT 1 AS x FROM art WHERE file IS NOT NULL"))
+        self.assertTrue(st.one("SELECT 1 AS x FROM art WHERE key=? AND kind='title' AND file IS NULL", (hollow,)))
+        self.assertEqual(library_cover.read_bytes(), b"library cover")  # the library's own art stays
+        self.assertNotIn(self.cards()[lantern]["art"], seen["card"])
+        self.assertNotIn(self.svc.game(lantern)["art"], seen["page"])
+        self.assertNotEqual(self.svc.missing("gb")["games"][0]["box"], box["box"])
+        self.assertEqual(self.cards()[comet]["art"], comet_tag)  # a library cover keeps its tag
+        self.assertEqual(Service(self.svc.config)._era, 1)  # browsers outlive a restart
+        self.assertTrue(any(e["message"].startswith("Forgot 2 fetched pictures and 1 cover for games you don't")
+                            for e in st.events(5)))
+        # They come back as pages show them; what libretro lacks is not asked for again.
+        asked = len(self.github.urls)
+        self.assertIsNotNone(self.svc.picture(lantern, "box"))
+        self.assertIsNone(self.svc.picture(hollow, "title"))
+        self.assertEqual(len(self.github.urls), asked + 1)
+
+    def test_forgetting_waits_for_a_running_fill_to_stop(self):
+        self.svc.github = boxart.Gate(sleep=lambda s: None)
+        started, go = threading.Event(), threading.Event()
+
+        def slow(url):
+            started.set()
+            go.wait(5)
+            return PNG
+        self.github.fail = slow
+        fill = self.svc.fill_pictures()
+        self.assertTrue(started.wait(5))
+        self.assertEqual(self.svc.forget_pictures(wait=0.1), {"done": False})  # still waiting its turn
+        self.assertTrue(fill.stop.is_set())
+        go.set()
+        self.wait(fill)
+        forget = next(self.svc.jobs.get(j["id"]) for j in self.svc.jobs.list() if j["name"] == "forget")
+        self.wait(forget)
+        self.assertEqual((fill.state, forget.state), ("stopped", "done"))
+        self.assertGreaterEqual(forget.started, fill.finished)
+        self.assertEqual(list(self.svc.config.data.rglob("*.png")), [])  # what the fill got went too
+
     def test_a_cover_the_library_gains_later_wins_over_the_fetched_box(self):
         key = self.key("Lantern Moth (USA).gb")
         self.github.files[raw(GB, "Named_Boxarts/Lantern Moth (USA).png")] = PNG

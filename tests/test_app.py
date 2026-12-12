@@ -909,6 +909,17 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.post("/api/reading/resume", {}), (200, {"stopped": False}))
         self.assertEqual(self.svc.jobs.list(), [])  # nothing was running, so nothing starts
 
+    def test_forget_fetched_pictures(self):
+        pic = self.cfg.data / "art" / "gb" / "box" / "a.png"
+        pic.parent.mkdir(parents=True)
+        pic.write_bytes(b"\x89PNG")
+        library_art = sorted(self.cfg.libraries[0].path.rglob("*.png"))
+        self.assertTrue(library_art)
+        status, body = self.post("/api/pictures/forget", {})
+        self.assertEqual((status, body["done"], body["pictures"]), (200, True, 1))
+        self.assertFalse(pic.exists())
+        self.assertEqual(sorted(self.cfg.libraries[0].path.rglob("*.png")), library_art)
+
     def test_writes_need_json_from_this_site(self):
         req = urllib.request.Request(self.base + "/api/settings", data=b"contact=x",
                                      headers={"Content-Type": "application/x-www-form-urlencoded"})

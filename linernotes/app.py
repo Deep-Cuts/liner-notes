@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import random
 import re
 import secrets
@@ -81,6 +82,10 @@ class Service:
         self._background = threading.Lock()
         self._paused = False
         self._held: set[str] = set()  # background jobs a stop put off (BACKGROUND names), for resume
+        # Goes up each time fetched pictures are forgotten. It is part of the art tag of every
+        # picture that may be a fetched one, so a browser never shows a forgotten picture again.
+        era = self.store.setting("pictures_era", 0)
+        self._era = era if isinstance(era, int) and era > 0 else 0
 
     # -- settings ----------------------------------------------------------------------
 
@@ -339,7 +344,8 @@ class Service:
                 "key": r["key"], "name": r["name"], "system": r["system"],
                 "system_name": systems.display(r["system"]), "year": r.get("year"),
                 "cover": bool(r.get("cover")), "fill": art.card_box(r, box_on),
-                "art": _art(r.get("cover"), *([r["art_file"]] if r.get("art_file") and not r.get("cover") else [])),
+                "art": _art(r.get("cover"), *([r["art_file"]] if r.get("art_file") and not r.get("cover") else []),
+                            era=0 if r.get("cover") else self._era),
                 "notes": bool(r.get("article_title")),
                 "words": r.get("words") or 0,
                 "on": r.get("on_count") or 0,
@@ -728,7 +734,9 @@ class Service:
 
     def _pictures(self, g: dict, m: dict | None) -> dict:
         """The game page's art tag, and which fetched pictures to show where the library has none."""
-        return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"])),
+        lacks = any(art.lacks(g, k) for k in art.KINDS)
+        return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"]),
+                            era=self._era if lacks else 0),
                 **art.view(self.store, {**g, "qid": m["qid"] if m else None})}
 
     def _enwiki(self, system: str, m: dict | None, item: dict | None, cands: list[dict]) -> str | None:
@@ -1282,8 +1290,9 @@ class Service:
         for r in rows:
             r["files"] = json.loads(r["files"] or "[]")
             r["system_name"] = systems.display(r["system"])
-            r["art"] = _art(r.pop("game_cover", None))
-            r["box"] = boxart.version(r["box"])
+            own = r.pop("game_cover", None)
+            r["art"] = _art(own, era=0 if own else self._era)
+            r["box"] = self._box_tag(r["box"])
         return rows
 
     def _poll_quietly(self) -> None:
@@ -1538,6 +1547,37 @@ class Service:
                 raise Paused()
             return self.jobs.submit("art", "pictures", "Fetching title screens and snaps", work)
 
+    def forget_pictures(self, wait: float = 30.0) -> dict:
+        """Forget fetched pictures: delete them, for the room they take. A running picture fill stops
+        first: the forgetting takes its turn in the art lane, after it. Waits up to `wait` seconds
+        for it; "done" is False when it is still going (it finishes on its own)."""
+        with self._background:
+            for j in self.jobs.list():
+                if j["lane"] == "art" and j["name"] == "pictures" and j["state"] in ("queued", "running"):
+                    self.jobs.cancel(j["id"])
+            job = self.jobs.submit("art", "forget", "Forgetting fetched pictures", self._forget)
+        end = time.monotonic() + wait
+        while job.state in ("queued", "running") and time.monotonic() < end:
+            time.sleep(0.02)
+        if job.state == "failed":
+            raise ValueError(f"Could not forget every picture: {job.error}")
+        return {"done": job.state == "done", **(job.result if isinstance(job.result, dict) else {})}
+
+    def _forget(self, job) -> dict:
+        """Delete the pictures for library games (data/art and their rows in ``art``) and Discover's
+        covers (data/boxart). The library's own art is never touched. What libretro doesn't have,
+        and failures still waiting to be tried again, stay remembered, so forgetting pictures sends
+        GitHub no requests for pictures it never had."""
+        rows = self.store.run("DELETE FROM art WHERE file IS NOT NULL")
+        pictures, size = _delete_pngs(self.config.data / "art")
+        covers, more = _delete_pngs(self.config.data / "boxart")
+        self._era += 1
+        self.store.set_setting("pictures_era", self._era)
+        self.store.log("pictures", f"Forgot {_count(pictures, 'fetched picture')} and "
+                       f"{_count(covers, 'cover')} for games you don't have ({_size(size + more)}). "
+                       "They come back as pages show them.")
+        return {"rows": rows, "pictures": pictures, "covers": covers, "bytes": size + more}
+
     def _github_paused(self, host: str, seconds: float) -> None:
         until = dt.datetime.now() + dt.timedelta(seconds=seconds)
         self.store.log("pictures", f"GitHub ({host}) asked Liner Notes to slow down: nothing more from it "
@@ -1670,7 +1710,13 @@ class Service:
         return {"qid": r["qid"], "name": r["label"], "label": r["label"], "year": r["year"],
                 "enwiki": r["enwiki"], "links": r["links"] or 0, "system": r["system"],
                 "system_name": systems.display(r["system"]), "short": systems.short(r["system"]),
-                "box": boxart.version(r["box"]), **self._rank_fields(r)}
+                "box": self._box_tag(r["box"]), **self._rank_fields(r)}
+
+    def _box_tag(self, name: str | None) -> str:
+        """A Discover cover's tag: its picture's name, and how often pictures were forgotten."""
+        if not name:
+            return ""
+        return boxart.version(name if not self._era else f"{name}\n{self._era}")
 
     def _add_request_state(self, games: list[dict]) -> None:
         """What became of the last request for each game, if any."""
@@ -1780,10 +1826,50 @@ def _md(text: str) -> str:
     return text.replace("://", ":\u2060//")[:200]
 
 
-def _art(*paths: str | None) -> str:
+def _art(*paths: str | None, era: int = 0) -> str:
     """A short tag for a game's art files. Image URLs carry it, so a browser that cached the old
-    pictures asks for the new ones when a scraper changes them."""
-    return format(zlib.crc32("\n".join(p or "" for p in paths).encode()), "08x")
+    pictures asks for the new ones when a scraper changes them. `era` counts the times fetched
+    pictures were forgotten, for games that may show one."""
+    return format(zlib.crc32("\n".join([p or "" for p in paths] + ([f"era {era}"] if era else [])).encode()),
+                  "08x")
+
+
+def _pngs(folder: Path):
+    """Every picture file under `folder` (none when it doesn't exist), with its size."""
+    for root, _dirs, names in os.walk(folder):
+        for name in names:
+            if name.endswith(".png"):
+                p = Path(root) / name
+                try:
+                    yield p, p.stat().st_size
+                except OSError:
+                    continue  # gone meanwhile
+
+
+def _delete_pngs(folder: Path) -> tuple[int, int]:
+    """Delete the pictures under `folder`; (how many, bytes). Folders and other files stay: a
+    picture being saved right now finishes, and .miss and .err notes keep what they remember."""
+    count = size = 0
+    for p, n in list(_pngs(folder)):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            continue
+        count += 1
+        size += n
+    return count, size
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
+
+
+def _size(n: int) -> str:
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "bytes" or n >= 10 else f"{n:.1f} {unit}"
+        n /= 1024
+    return ""
 
 
 def _blurb(lead: str | None, description: str | None) -> str:

@@ -334,6 +334,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.stop_background())
         if path == "/api/reading/resume":
             return self._json(s.resume_background())
+        if path == "/api/pictures/forget":
+            return self._json(s.forget_pictures())
         if path == "/api/jobs/cancel":
             return self._json({"ok": s.jobs.cancel(int(b.get("id", 0)))})
         if path == "/api/pin":
