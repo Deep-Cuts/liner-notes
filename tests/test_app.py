@@ -258,8 +258,8 @@ class AppTest(unittest.TestCase):
         fake.go.clear()  # keep the read going while the page is opened again
         self.assertTrue(self.svc.game(key)["fetching"])
         self.assertTrue(self.svc.game(key)["fetching"])
-        self.assertEqual(len([j for j in self.svc.jobs.list() if j["key"] == key]), 1)
-        job = next(j for j in self.svc.jobs.list() if j["key"] == key)
+        self.assertEqual(len([j for j in self.svc.jobs.list() if j["key"] == "qid:Q100"]), 1)
+        job = next(j for j in self.svc.jobs.list() if j["key"] == "qid:Q100")
         self.assertEqual(job["lane"], "wiki-now")
         fake.go.set()
         self.assertEqual(wait_for(self.svc, job["name"])["state"], "done")
@@ -286,9 +286,9 @@ class AppTest(unittest.TestCase):
         for t in threads:
             t.join(10)
         self.assertEqual(seen, [True] * 8)
-        self.assertEqual([j["name"] for j in self.svc.jobs.list()], [f"open:{key}"])
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["open:qid:Q100"])
         fake.go.set()
-        wait_for(self.svc, f"open:{key}")
+        wait_for(self.svc, "open:qid:Q100")
 
     def test_pages_left_behind_are_not_read(self):
         key, fake = self.reading_now()
@@ -300,26 +300,26 @@ class AppTest(unittest.TestCase):
         with mock.patch.object(app, "OPEN_QUEUED", 1):
             self.assertTrue(self.svc.game(key)["fetching"])
             deadline = time.monotonic() + 5
-            while self.svc.jobs.get(self.svc.jobs.pending(key, "wiki-now").id).state != "running":
+            while self.svc.jobs.get(self.svc.jobs.pending("qid:Q100", "wiki-now").id).state != "running":
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.005)
             for k in others:
                 self.assertTrue(self.svc.game(k)["fetching"])
         left, current = others
-        self.assertIsNone(self.svc.jobs.pending(left, "wiki-now"))  # dropped
-        self.assertIsNotNone(self.svc.jobs.pending(current, "wiki-now"))
+        self.assertIsNone(self.svc.jobs.pending("qid:Q300", "wiki-now"))  # dropped
+        self.assertIsNotNone(self.svc.jobs.pending("qid:Q301", "wiki-now"))
         fake.go.set()
-        self.assertEqual(wait_for(self.svc, f"open:{current}")["state"], "done")
-        self.assertEqual(wait_for(self.svc, f"open:{left}")["state"], "stopped")
+        self.assertEqual(wait_for(self.svc, "open:qid:Q301")["state"], "done")
+        self.assertEqual(wait_for(self.svc, "open:qid:Q300")["state"], "stopped")
         # Back on the page that was dropped, it reads after all.
         self.assertTrue(self.svc.game(left)["fetching"])
-        wait_for(self.svc, f"open:{left}")
+        wait_for(self.svc, "open:qid:Q300")
 
     def test_a_read_that_found_nothing_is_not_asked_again_at_once(self):
         key, fake = self.reading_now()
         fake.json = lambda *a, **k: (_ for _ in ()).throw(history.WikiError("HTTP 500"))
         self.assertTrue(self.svc.game(key)["fetching"])
-        wait_for(self.svc, f"open:{key}")
+        wait_for(self.svc, "open:qid:Q100")
         self.assertIsNone(self.svc.game(key)["article"])
         self.assertFalse(self.svc.game(key)["fetching"])  # the refresh after it asks nothing
         self.assertEqual(len(self.svc.jobs.list()), 1)
@@ -347,6 +347,14 @@ class AppTest(unittest.TestCase):
                "VALUES('gb', 'Q100', 'Comet Garden', '[]', 2019, 'Tennis for Two', 12)")
         st.run("INSERT INTO catalog(system, qid, label, aliases, year, links) VALUES('gb', 'Q200', 'The Orbit', '[]', 1990, 3)")
         st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 2)", (time.time(),))
+
+    def reading_items(self):
+        """The catalogue, a contact, and a fake Wikimedia behind the gate."""
+        self.catalogue()
+        self.svc.store.set_setting("contact", "ops@example.org")
+        fake = FakeNow()
+        self.svc.client = lambda: fake
+        return fake
 
     def test_a_game_you_dont_have_has_a_page(self):
         self.catalogue()
@@ -396,18 +404,15 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.svc.item("gb", "Q100")["qid"], "Q100")
 
     def test_opening_a_game_you_dont_have_reads_its_history_once(self):
-        self.catalogue()
-        self.svc.store.set_setting("contact", "ops@example.org")
-        fake = FakeNow()
-        self.svc.client = lambda: fake
+        fake = self.reading_items()
         fake.go.clear()  # keep the read going while the page is opened again
         self.assertTrue(self.svc.item("gb", "Q100")["fetching"])
         self.assertTrue(self.svc.item("gb", "Q100")["fetching"])  # the pending check: no second read
         jobs = self.svc.jobs.list()
         self.assertEqual([(j["name"], j["lane"], j["key"]) for j in jobs],
-                         [("open:item:gb/Q100", "wiki-now", "item:gb/Q100")])
+                         [("open:qid:Q100", "wiki-now", "qid:Q100")])
         fake.go.set()
-        self.assertEqual(wait_for(self.svc, "open:item:gb/Q100")["state"], "done")
+        self.assertEqual(wait_for(self.svc, "open:qid:Q100")["state"], "done")
         g = self.svc.item("gb", "Q100")
         self.assertFalse(g["fetching"])  # fresh now: nothing more to read
         self.assertEqual(g["article"]["title"], "Tennis for Two")
@@ -417,15 +422,36 @@ class AppTest(unittest.TestCase):
         # It is not a library game: nothing is marked opened for the sync, which reads only the library.
         self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM opened"))
 
+    def test_one_item_is_read_once_on_every_system_and_page(self):
+        fake = self.reading_items()
+        st = self.svc.store
+        for sid in ("nes", "snes", "gba"):
+            st.run("INSERT INTO catalog(system, qid, label, aliases, enwiki) "
+                   "VALUES(?, 'Q100', 'Comet Garden', '[]', 'Tennis for Two')", (sid,))
+        fake.go.clear()  # the first read is still going while the same item is opened elsewhere
+        for sid in ("gb", "nes", "snes", "gba"):
+            self.assertTrue(self.svc.item(sid, "Q100")["fetching"])
+        history.pin(st, "lib/gb/Orbit, The (USA).gb", "Q100")  # and a game in the library is that item
+        self.assertTrue(self.svc.game("lib/gb/Orbit, The (USA).gb")["fetching"])
+        self.assertEqual([j["name"] for j in self.svc.jobs.list()], ["open:qid:Q100"])
+        fake.go.set()
+        wait_for(self.svc, "open:qid:Q100")
+        self.assertEqual(fake.asked_now, 1)
+        self.assertEqual(sum(1 for _u, p in fake.requests if p and p.get("action") == "wbgetentities"), 2)
+        # A read queued for an item that is fresh by the time it runs asks Wikimedia nothing.
+        asked = len(fake.requests)
+        history.refresh_item(st, fake, "Q100")
+        self.assertEqual(len(fake.requests), asked)
+
     def test_a_game_you_dont_have_that_read_nothing_is_not_asked_again_at_once(self):
-        self.catalogue()
-        self.svc.store.set_setting("contact", "ops@example.org")
-        fake = FakeNow()
-        self.svc.client = lambda: fake
+        fake = self.reading_items()
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, links) VALUES('nes', 'Q200', 'The Orbit', '[]', 3)")
         fake.json = lambda *a, **k: (_ for _ in ()).throw(history.WikiError("HTTP 500"))
         self.assertTrue(self.svc.item("gb", "Q200")["fetching"])
-        wait_for(self.svc, "open:item:gb/Q200")
+        wait_for(self.svc, "open:qid:Q200")
         self.assertFalse(self.svc.item("gb", "Q200")["fetching"])  # 15 minutes before it asks again
+        self.assertFalse(self.svc.item("nes", "Q200")["fetching"])  # on any system
         self.assertEqual(len(self.svc.jobs.list()), 1)
         fake.gate.close(60, "Wikimedia asked Liner Notes to wait 1 minutes.")
         self.assertFalse(self.svc.item("gb", "Q100")["fetching"])  # the gate is closed: not now
@@ -527,7 +553,7 @@ class AppTest(unittest.TestCase):
             self.svc.sync_history()
         # A page, a pin and a search still read.
         self.assertTrue(self.svc.game(key)["fetching"])
-        self.assertEqual(wait_for(self.svc, f"open:{key}")["state"], "done")
+        self.assertEqual(wait_for(self.svc, "open:qid:Q100")["state"], "done")
         self.assertEqual(self.svc.game(key)["article"]["title"], "Tennis for Two")
         self.svc.pin(key, "Q100")
         self.assertEqual(wait_for(self.svc, f"pin:{key}")["state"], "done")
@@ -965,25 +991,36 @@ const draw = async () => { await api("/api/game"); await new Promise((r) => setT
         self.assertIn("toLocaleTimeString", self.src[self.src.index("const fmtClock"):][:200])
         self.assertNotIn("refresh()", self.piece("async function pollJobs("))
 
-    def test_an_item_pages_reads_are_known_by_art_item_key(self):
-        i = self.src.index("const gameOnScreen = () => {")
-        piece = self.src[i:self.src.index("\n};\n", i) + 4]
-        out = subprocess.run(["node", "-e", "globalThis.location = { hash: '' };\n" + piece + """
-const seen = [];
-for (const hash of ["#/item/gb/Q301", "#/item/game%20gear/Q5", "#/game/lib%2Fgb%2FA%20(USA).gb", "#/missing", "#/item/gb/Q1?x"]) {
-  location.hash = hash;
-  seen.push(gameOnScreen());
-}
-console.log(JSON.stringify(seen));
-"""], capture_output=True, text=True, timeout=30)
+    def node(self, code):
+        out = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        from linernotes import art
-        self.assertEqual(json.loads(out.stdout), [art.item_key("gb", "Q301"), art.item_key("game gear", "Q5"),
-                                                  "lib/gb/A (USA).gb", None, None])
+        return json.loads(out.stdout)
+
+    def test_a_page_knows_its_reads_by_its_wikidata_item(self):
+        i = self.src.index("let shownQid = ")
+        piece = self.src[i:self.src.index("\n};\n", i) + 4]
+        seen = self.node("globalThis.location = { hash: '' };\n" + piece + """
+const seen = [];
+const look = (hash) => { location.hash = hash; seen.push(gameOnScreen()); };
+look("#/item/gb/Q301");
+look("#/item/gb/Q301?from=spotlight");  // the router ignores a query, and so does this
+look("#/game/lib%2Fgb%2FA%20(USA).gb");  // before the page has loaded: only its own key (its pin)
+shownQid = { key: "lib/gb/A (USA).gb", qid: "Q7" };
+look("#/game/lib%2Fgb%2FA%20(USA).gb");
+look("#/game/lib%2Fgb%2FA%20(USA).gb?x=1");
+look("#/game/lib%2Fgb%2FB.gb");  // another game: not the item shown before
+look("#/missing");
+console.log(JSON.stringify(seen));
+""")
+        self.assertEqual(seen, [[app.read_key("Q301")], [app.read_key("Q301")], ["lib/gb/A (USA).gb"],
+                                ["lib/gb/A (USA).gb", app.read_key("Q7")], ["lib/gb/A (USA).gb", app.read_key("Q7")],
+                                ["lib/gb/B.gb"], []])
+        self.assertIn("keys.includes(j.key)", self.piece("async function pollJobs("))
         # Cards for games you don't have open their page, and keep Request on the hover.
         want = self.piece("function wantCard(")
         self.assertIn('h("a", { href: itemHref(g.system, g.qid) }', want)
         self.assertIn("findRelease(", want)
+
 
 
 class ServerTest(unittest.TestCase):

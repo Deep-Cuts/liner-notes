@@ -73,7 +73,7 @@ class Service:
             self.sabnzbd = sabnzbd or downloads.Sabnzbd(config.sabnzbd, config.sabnzbd_key,
                                                         config.sab_category)
         self._found: dict[str, tuple[float, dict]] = {}  # search token -> (expires, result)
-        self._opened: dict[str, float] = {}  # game key -> when opening its page last asked Wikimedia
+        self._opened: dict[str, float] = {}  # read_key(qid) -> when opening a page last asked Wikimedia
         self._poll_lock = threading.Lock()
         self._polled = 0.0
         self._poll_error = ("", 0.0)  # last SABnzbd error logged, and when
@@ -699,7 +699,7 @@ class Service:
                       "description": item["description"] if item else None,
                       "enwiki": self._enwiki(g["system"], m, item, cands)},
             "history": self._history_state(m, item, article),
-            "fetching": self._read_on_open(key, m, item, article),
+            "fetching": self._read_on_open(m, item, article, key),
             "also": self._also(g, m["qid"] if m else None),
             "facts": facts, "releases": releases, "article": art, "links": links,
             "local_links": self._local_links(art, key), "on_devices": on, "transfers": transfers,
@@ -844,7 +844,6 @@ class Service:
         if enwiki and not article:  # the page leads to the article before it is read, too
             links.insert(0, {"label": "Wikipedia", "url": wikipedia.page_url(enwiki)})
         notes = self._article_view(article)
-        ikey = art.item_key(system, qid)
         out = {
             "qid": qid, "system": system, "system_name": systems.display(system),
             "short": systems.short(system), "name": name, "year": cat["year"],
@@ -855,9 +854,7 @@ class Service:
                       "description": item["description"] if item else None,
                       "enwiki": enwiki},
             "history": self._history_state(m, item, article),
-            "fetching": self._read_on_open(ikey, m, item, article,
-                                           lambda job: history.refresh_item(self.store, self.client().interactive(),
-                                                                           qid)),
+            "fetching": self._read_on_open(m, item, article),
             "elsewhere": self._elsewhere(qid),
             "facts": facts, "releases": releases, "article": notes, "links": links,
             "local_links": self._local_links(notes), "contact": bool(self.contact()),
@@ -907,18 +904,20 @@ class Service:
             return row["enwiki"]
         return next((c.get("enwiki") for c in cands if c.get("qid") == m["qid"] and c.get("enwiki")), None)
 
-    def _read_on_open(self, key: str, m: dict | None, item: dict | None, article: dict | None,
-                      read=None) -> bool:
+    def _read_on_open(self, m: dict | None, item: dict | None, article: dict | None, key: str = "") -> bool:
         """Opening a matched game whose credits or article are missing or stale
         reads them now, ahead of any sync. Returns whether a read for this game
         is queued or running, so the page can say so and refresh when it ends.
 
-        `key` is the game's key, or an item page's (``art.item_key``); `read(job)` does the
-        reading, by default ``history.refresh_game`` for the game `key`."""
+        The read is the Wikidata item's, whichever page asked: its job and its 15-minute memory
+        go by ``read_key(qid)``, so an item opened on three systems, or as a game you have and
+        one you don't, is read once. `key`, a library game's, also counts its pin's read."""
+        qid = m["qid"] if m else None
+        rkey = read_key(qid) if qid else ""
         # Only a read counts: a send to a handheld carries the game's key too.
-        if self.jobs.pending(key, NOW_LANE):
+        if (key and self.jobs.pending(key, NOW_LANE)) or (rkey and self.jobs.pending(rkey, NOW_LANE)):
             return True
-        if not (m and m["qid"]) or not self.contact():
+        if not qid or not self.contact():
             return False
         now = time.time()
         facts_due = not item or (item["fetched_at"] or 0) < now - history.FACTS_DAYS * history.DAY
@@ -937,15 +936,14 @@ class Service:
         with self._lock:
             # A read that came back with nothing (Wikidata down, no such item)
             # must not turn every refresh of the page into another request.
-            if now - self._opened.get(key, 0) < OPEN_AGAIN:
-                return self.jobs.pending(key, NOW_LANE) is not None
+            if now - self._opened.get(rkey, 0) < OPEN_AGAIN:
+                return self.jobs.pending(rkey, NOW_LANE) is not None
             if len(self._opened) > 1000:
                 self._opened = {k: t for k, t in self._opened.items() if now - t < OPEN_AGAIN}
-            self._opened[key] = now
-            if read is None:
-                def read(job):
-                    return history.refresh_game(self.store, self.client().interactive(), key)
-            self.jobs.submit(NOW_LANE, f"open:{key}", "Reading this game's history", read, key=key)
+            self._opened[rkey] = now
+            self.jobs.submit(NOW_LANE, f"open:{rkey}", "Reading this game's history",
+                             lambda job: history.refresh_item(self.store, self.client().interactive(), qid),
+                             key=rkey)
             # Clicking through twenty pages must not leave twenty reads
             # running after the person has moved on: keep the newest few.
             # A dropped page reads again when it is opened again.
@@ -1118,8 +1116,10 @@ class Service:
             history.pin(self.store, key, qid or None)
         self.rerank()
         if self.contact():
-            with self._lock:
-                self._opened.pop(key, None)  # a new match deserves a fresh read
+            now = self.store.one("SELECT qid FROM matches WHERE key=?", (key,))
+            if now and now["qid"]:
+                with self._lock:
+                    self._opened.pop(read_key(now["qid"]), None)  # a new match deserves a fresh read
 
             def read(job):
                 out = history.refresh_game(self.store, self.client().interactive(), key)
@@ -2030,6 +2030,11 @@ class Service:
 
     def stop(self):
         self._stop.set()
+
+
+def read_key(qid: str) -> str:
+    """The key a page-open read of a Wikidata item carries in the jobs list (and the page looks for)."""
+    return f"qid:{qid}"
 
 
 def _md(text: str) -> str:

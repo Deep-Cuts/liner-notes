@@ -440,8 +440,11 @@ def refresh_game(store, client, key: str) -> None:
 
 def refresh_item(store, client, qid: str) -> None:
     """A Wikidata item's facts and article, read now: for a pin, or a page someone opened
-    (a game in the library, or one you don't have)."""
-    refresh_facts(store, client, [qid])
+    (a game in the library, or one you don't have). What is fresh by the time it runs (read by
+    another job queued for the same item) is not asked for again."""
+    row = store.one("SELECT fetched_at FROM items WHERE qid=?", (qid,))
+    if not row or (row["fetched_at"] or 0) < time.time() - FACTS_DAYS * DAY:
+        refresh_facts(store, client, [qid])
     item = store.one("SELECT enwiki FROM items WHERE qid=?", (qid,))
     if item and item["enwiki"]:
         refresh_articles(store, client, [item["enwiki"]])

@@ -676,6 +676,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   // asks for it (no 404 for the rest), and a slow one still shows, as a portrait box with no tint.
   // Opening a game whose history is missing or stale asks for it now; a quick poll
   // sees the read end, and pollJobs then refreshes this page in place.
+  shownQid = { key: g.key, qid: g.match.qid };
   if (g.fetching) pollJobs(true);
   const cover = g.cover ? await loadImage(media(g), 4000) : null;
   document.title = `${g.name} · Liner Notes`;
@@ -2158,13 +2159,21 @@ function jobView(j) {
     : h("div", { class: "job" }, kids);
 }
 
-// The key the open page's reads carry: a game's key, or for a game you don't have, art.item_key's.
+// The Wikidata item the game page on screen is about, once it has loaded (its reads go by the item).
+let shownQid = { key: null, qid: null };
+// The keys the open page's reads carry in the jobs list: a game's own (its pin) and app.read_key's for
+// its Wikidata item; for a game you don't have, the item's from the address. A query after the
+// address doesn't count, as the router ignores it.
 const gameOnScreen = () => {
   try {
-    if (location.hash.startsWith("#/game/")) return decodeURIComponent(location.hash.slice(7));
-    const m = /^#\/item\/([^/?]+)\/(Q\d+)$/.exec(location.hash);
-    return m ? `item:${decodeURIComponent(m[1])}/${m[2]}` : null;
-  } catch (e) { return null; }
+    const path = location.hash.split("?")[0];
+    if (path.startsWith("#/game/")) {
+      const key = decodeURIComponent(path.slice(7));
+      return shownQid.key === key && shownQid.qid ? [key, `qid:${shownQid.qid}`] : [key];
+    }
+    const m = /^#\/item\/[^/]+\/(Q\d+)$/.exec(path);
+    return m ? [`qid:${m[1]}`] : [];
+  } catch (e) { return []; }
 };
 
 // A quiet re-render that leaves the reader where they were on the page.
@@ -2208,10 +2217,10 @@ async function pollJobs(soon) {
     pollJobs.primed = true;
     window.dispatchEvent(new CustomEvent("linernotes:jobs", { detail: jobs }));
     if (live.length) next = 2500;
-    const key = gameOnScreen();
+    const keys = gameOnScreen();
     // Any end, not only "done": a read that failed (the gate closed mid-read) must not leave
     // the page saying it is reading.
-    if (key && ended.some((j) => j.key === key)) refreshInPlace();
+    if (ended.some((j) => j.key && keys.includes(j.key))) refreshInPlace();
     else if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refreshUnasked();
     pollJobs.wasLive = live.length > 0;
   } catch (e) { /* offline for a moment */ }
