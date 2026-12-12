@@ -174,7 +174,14 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False) -> int
     if state and not force and time.time() - state["fetched_at"] < DAYS * 86400 \
             and state["fetched_at"] >= cat_state["fetched_at"]:
         return state["count"]
-    listing = [(repo, n) for repo in repos for n in names(repo, fetch)]
+    listing = []
+    for repo in repos:
+        try:
+            listing += [(repo, n) for n in names(repo, fetch)]
+        except urllib.error.HTTPError as e:
+            if e.code != 404 or repo == repos[0]:
+                raise
+            # A second repository with no box art yet (Atari_-_Jaguar_CD): the first one still counts.
     catalog = [{"qid": r["qid"], "names": json.loads(r["aliases"]), "year": r["year"], "enwiki": r["enwiki"]}
                for r in store.all("SELECT qid, aliases, year, enwiki FROM catalog WHERE system=?", (system_id,))]
     picked = assign(catalog, listing)

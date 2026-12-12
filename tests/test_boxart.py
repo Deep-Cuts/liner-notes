@@ -91,6 +91,18 @@ class MissingTest(unittest.TestCase):
         self.assertEqual(self.svc.refresh_boxart(["gb"]), {"gb": 3})  # a month apart: no second call
         self.assertEqual(len(self.fetched), 1)
 
+    def test_a_second_repository_without_box_art_is_skipped(self):
+        import urllib.error
+        from unittest import mock
+        fetch = self.svc.boxart_fetch
+
+        def jaguar_cd(url):
+            if "Second" in url:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            return fetch(url)
+        with mock.patch.dict(boxart.REPOS, {"gb": ("Nintendo_-_Game_Boy", "Second")}):
+            self.assertEqual(boxart.refresh(self.svc.store, "gb", jaguar_cd), 3)
+
     def test_not_interested_and_back(self):
         self.svc.not_interested("Q301")
         self.assertEqual(self.names(), ["Hollow Family", "Tin Knight"])  # no box art read yet: nothing is Japan-only
