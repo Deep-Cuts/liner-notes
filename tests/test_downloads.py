@@ -360,6 +360,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(r["state"], "done", r["detail"])
         self.assertEqual(r["game_key"], "lib/gb/Lantern Moth.gb")
         self.assertTrue((self.lib / "gb" / "Lantern Moth.gb").is_file())
+        for _ in range(100):  # the request reads done a moment before its folder goes
+            if not job.exists():
+                break
+            time.sleep(0.02)
         self.assertFalse(job.exists())  # the finished download is cleared away
         m = self.svc.store.one("SELECT qid, method FROM matches WHERE key='lib/gb/Lantern Moth.gb'")
         self.assertEqual((m["qid"], m["method"]), ("Q300", "pinned"))
