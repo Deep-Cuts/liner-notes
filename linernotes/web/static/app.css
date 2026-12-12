@@ -193,6 +193,7 @@ pre.key { white-space: pre-wrap; word-break: break-all; background: var(--bg2); 
 .card .noart { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
                padding: 14px; text-align: center; font: 600 15px/1.25 var(--serif); color: var(--dim);
                background: var(--panel); border: 1px solid var(--line); border-radius: var(--sleeve); }
+.wide-art .card .art { aspect-ratio: 4/3; }
 .card .badges { position: absolute; left: 6px; bottom: 6px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
 .card .badges .badge { position: static; }
 .card .badge { position: absolute; left: 8px; top: 8px; background: rgba(14,12,10,.84); color: var(--label);

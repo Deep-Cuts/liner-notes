@@ -95,6 +95,13 @@ function card(g) {
   if (g.cover) {
     const img = h("img", { src: media(g.key), alt: "", loading: "lazy", decoding: "async" });
     img.addEventListener("error", () => { img.remove(); art.append(h("div", { class: "noart" }, g.name)); });
+    // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
+    // so the screens don't stand under an empty band.
+    img.addEventListener("load", () => {
+      art.classList.toggle("wide", img.naturalWidth > img.naturalHeight);
+      const grid = art.closest(".grid, .shelf-row");
+      if (grid) grid.classList.toggle("wide-art", $$(".art.wide", grid).length * 2 > $$(".art", grid).length);
+    });
     art.append(img);
   } else {
     art.append(h("div", { class: "noart" }, g.name));
