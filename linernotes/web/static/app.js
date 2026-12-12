@@ -73,6 +73,8 @@ const fmtBytes = (n) => {
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
   return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${u[i]}`;
 };
+// An epoch time as the reader's own clock shows it: "14:20", or "2:20 PM".
+const fmtClock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const fmtDate = (s) => {
   if (!s) return "";
   const [y, m, d] = s.replace(/^-/, "").split("-");
@@ -1680,12 +1682,14 @@ function jobView(j) {
   const c = counted(j.progress);
   const pct = c ? 100 * c.n / Math.max(c.of, 1) : /^\d+%$/.test(j.progress) ? parseInt(j.progress, 10) : null;
   const note = j.name === "history" ? jobNote(j.progress) : "";
-  // A pause says why and until when, so the bar doesn't look stuck; the time left is measured afresh after it.
-  if (j.pause) jobsPace.delete(j.id);
-  const left = c && !j.pause ? timeLeft(j, c) : "";
+  // A pause says why and until when (in the reader's time zone), so the bar doesn't look stuck;
+  // the time left is measured afresh after it.
+  const pause = j.pause ? j.pause + (j.pause_until ? `, back at ${fmtClock(j.pause_until)}` : "") : "";
+  if (pause) jobsPace.delete(j.id);
+  const left = c && !pause ? timeLeft(j, c) : "";
   const kids = [h("b", {}, h("span", { class: "dot" }), j.title),
     j.progress ? h("div", {}, j.progress) : null,
-    j.pause ? h("div", { class: "why" }, j.pause) : note ? h("div", { class: "why" }, note) : null,
+    pause ? h("div", { class: "why" }, pause) : note ? h("div", { class: "why" }, note) : null,
     left ? h("div", { class: "why" }, left) : null,
     h("div", { class: pct === null ? "bar" : "bar known" }, h("i", pct === null ? {} : { style: `width:${Math.max(2, pct).toFixed(1)}%` }))];
   return j.lane === "wiki" ? h("a", { class: "job", href: "#/settings", title: "History settings and the activity log" }, kids)

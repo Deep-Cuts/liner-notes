@@ -336,7 +336,13 @@ class AppTest(unittest.TestCase):
 
     def test_the_jobs_line_says_why_a_sync_waits(self):
         key, fake = self.reading_now()
-        self.svc.boxart_fetch = lambda url: (_ for _ in ()).throw(OSError("no network in tests"))
+        in_boxart, boxart_done = threading.Event(), threading.Event()
+
+        def boxart_fetch(url):
+            in_boxart.set()
+            boxart_done.wait(5)
+            raise OSError("no network in tests")
+        self.svc.boxart_fetch = boxart_fetch
         fake.go.clear()  # the sync's first request is out
         fake.gate.hold(background=600, why="Wikimedia asked for a pause")
         job = self.svc.sync_history(["gb"])
@@ -344,10 +350,18 @@ class AppTest(unittest.TestCase):
         while self.svc.jobs.get(job.id).state != "running":
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.005)
-        row = next(j for j in self.svc.jobs.list() if j["id"] == job.id)
-        self.assertRegex(row["pause"], r"^Wikimedia asked for a pause, back at \d\d:\d\d$")
+        row = self.svc.jobs.get(job.id).view()
+        self.assertEqual(row["pause"], "Wikimedia asked for a pause")
+        # The time goes out as a moment, for the page to write in the reader's time zone.
+        self.assertAlmostEqual(row["pause_until"], time.time() + 600, delta=5)
         fake.go.set()
-        self.assertEqual(wait_for(self.svc, "history")["pause"], "")  # only while running
+        # Box art comes from GitHub: not held by Wikimedia's pause, nor by the day's limit.
+        fake.gate.day, fake.gate.spent = wclient._day(time.time()), fake.gate.ceiling
+        self.assertTrue(in_boxart.wait(5))
+        row = self.svc.jobs.get(job.id).view()
+        self.assertEqual((row["state"], row["pause"], row["pause_until"]), ("running", "", None))
+        boxart_done.set()
+        self.assertEqual(wait_for(self.svc, "history")["pause"], "")
 
     def test_the_client_keeps_its_count_in_the_store(self):
         self.svc.store.set_setting("contact", "ops@example.org")

@@ -64,7 +64,7 @@ SLOWED_BY = frozenset({429, 503})  # after one of these ...
 SLOW_FOR = 3600.0  # ... background work runs at half pace this long once the wait is over
 DAILY_CEILING = 10_000  # background requests a day; after that, the rest wait for tomorrow
 QUERY_SERVICE = "query.wikidata.org"
-QUERY_PAUSE = 5.0  # after a query service request, wait this long or as long as it took
+QUERY_PAUSE = 5.0  # after a query service request, background work waits this long or as long as it took
 PAUSE_SHOWN = 10.0  # a hold longer than this is a pause worth explaining on the page
 BUDGET_KEY = "wiki_budget"  # the store setting that keeps the day's count and the half pace
 SAVE_EVERY = 20  # the count is written to the store every this many requests ...
@@ -123,8 +123,8 @@ class Gate:
     (``touch``), doubled for an hour after a 429 or 503 (``slow_down``), and
     never under the floor. It is checked again after every wait, so a
     person arriving mid-wait slows the next request. Background requests
-    are counted per local day; past ``ceiling`` they raise ``Spent``.
-    Interactive requests are neither paced nor counted.
+    are counted per day of the server's time zone; past ``ceiling`` they
+    raise ``Spent``. Interactive requests are neither paced nor counted.
     ``remember`` keeps the count and the half pace in the store, so a
     restart resets neither; the count is written after the turn is given
     back, and only every ``SAVE_EVERY`` requests or ``SAVE_SECONDS``, so no
@@ -203,7 +203,7 @@ class Gate:
         if self._count(wall) >= self.ceiling:
             until = _next_day(wall())
             raise Spent(f"Liner Notes has sent Wikimedia {self.ceiling:,} background requests "
-                        f"today, its daily limit. It goes on at {_hhmm(until)}.", until)
+                        "today, its daily limit. It goes on at midnight, server time.", until)
 
     def acquire(self, interactive: bool, clock=time.monotonic, sleep=time.sleep,
                 wall=time.time, patience: float | None = None, interval: float = 0.0) -> None:
@@ -279,16 +279,18 @@ class Gate:
             self.slow_until = max(self.slow_until, wall() + seconds)
         self._save(clock, force=True)
 
-    def pause(self, clock=time.monotonic, wall=time.time) -> str:
-        """Why background work is held back now, in words, or "" if it is not."""
+    def pause(self, clock=time.monotonic, wall=time.time) -> tuple[str, float] | None:
+        """Why background work is held back now, and until when (wall
+        clock), or None if it is not. The page puts the time in words in
+        the reader's own time zone."""
         with self.cond:
             if self._count(wall) >= self.ceiling:
-                return (f"Today's {self.ceiling:,} requests to Wikimedia are used up, "
-                        f"back at {_hhmm(_next_day(wall()))}")
+                return (f"Today's {self.ceiling:,} background requests to Wikimedia are used up",
+                        _next_day(wall()))
             wait = max(self.next_at, self.background_at) - clock()
             if self.why and wait > PAUSE_SHOWN:
-                return f"{self.why}, back at {_hhmm(wall() + wait)}"
-        return ""
+                return self.why, wall() + wait
+        return None
 
     # -- kept across restarts --------------------------------------------------
 
@@ -553,10 +555,6 @@ def _next_day(t: float) -> float:
     """When the local day after the one holding `t` starts."""
     d = datetime.date.fromtimestamp(t) + datetime.timedelta(days=1)
     return time.mktime((d.year, d.month, d.day, 0, 0, 0, 0, 0, -1))
-
-
-def _hhmm(t: float) -> str:
-    return time.strftime("%H:%M", time.localtime(t))
 
 
 def _impatient(patience: float | None, wait: float) -> None:

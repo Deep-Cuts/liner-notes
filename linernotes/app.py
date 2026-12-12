@@ -166,6 +166,7 @@ class Service:
             report = history.sync(self.store, self.client(), systems_, stop=job.stop,
                                   progress=lambda m: setattr(job, "progress", m),
                                   force_catalog=force)
+            job.pause = None  # box art comes from GitHub: Wikimedia's pauses don't hold it
             a = report["articles"]
             self.store.log("history", f"History sync: {a.get('fetched', 0)} articles read, "
                            f"{a.get('changed', 0)} changed, {self.client().requests} requests so far")

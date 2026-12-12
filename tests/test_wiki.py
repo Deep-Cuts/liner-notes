@@ -581,16 +581,18 @@ class PaceTest(unittest.TestCase):
         with self.assertRaises(client.Spent) as e:
             c.json("https://example.org/sync")
         self.assertEqual(e.exception.until, local(2026, 12, 12, 0, 0, 0))
-        self.assertIn("It goes on at 00:00", str(e.exception))
+        self.assertIn("3 background requests today", str(e.exception))
+        self.assertIn("at midnight, server time", str(e.exception))
         self.assertIsInstance(e.exception, client.Unavailable)  # a sync stops for it
         self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock),
-                         "Today's 3 requests to Wikimedia are used up, back at 00:00")
+                         ("Today's 3 background requests to Wikimedia are used up",
+                          local(2026, 12, 12, 0, 0, 0)))
         # A person waiting is still served, and not counted.
         c.interactive().json("https://example.org/page")
         c.interactive().json("https://example.org/page")
         self.assertEqual((len(self.sent), c.gate.spent), (5, 3))
         self.fc.now = local(2026, 12, 12, 0, 0, 1)
-        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock), "")
+        self.assertIsNone(c.gate.pause(self.fc.clock, self.fc.clock))
         c.json("https://example.org/sync")
         self.assertEqual(len(self.sent), 6)
         self.assertEqual(c.gate.spent, 1)
@@ -682,13 +684,37 @@ class PaceTest(unittest.TestCase):
         self.answers = [urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "120"}, None)]
         with self.assertRaises(client.WikiError):
             c.json("https://example.org/sync")
-        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock),
-                         "Wikimedia asked for a pause, back at 14:02")
-        self.fc.now += 121
-        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock), "")
+        why, until = c.gate.pause(self.fc.clock, self.fc.clock)
+        self.assertEqual(why, "Wikimedia asked for a pause")
+        self.assertGreaterEqual(until, self.fc.now + 120)
+        self.assertLess(until, self.fc.now + 122)  # plus up to a second of jitter
+
+    def test_the_pause_note_clears_when_the_pause_ends(self):
+        c = self.client(min_interval=1.0, max_tries=1)
+        self.answers = [urllib.error.HTTPError("u", 429, "Too Many", {"Retry-After": "120"}, None)]
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/sync")
+        self.assertIsNotNone(c.gate.pause(self.fc.clock, self.fc.clock))
+        self.fc.now += 122
+        self.assertIsNone(c.gate.pause(self.fc.clock, self.fc.clock))
         c.gate.touch(self.fc.clock)  # the ordinary pace is not a pause
         c.json("https://example.org/sync")
-        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock), "")
+        self.assertIsNone(c.gate.pause(self.fc.clock, self.fc.clock))
+        # Its reason went with it: a later hold without one is not explained by it.
+        c.gate.hold(self.fc.clock, background=60)
+        self.assertIsNone(c.gate.pause(self.fc.clock, self.fc.clock))
+
+    def test_short_holds_are_not_shown(self):
+        c = self.client(min_interval=1.0)
+        self.answers = [1.0, 30.0]
+        query = "https://query.wikidata.org/sparql"
+        c.json(query)  # a 5 s rest: too short to explain
+        self.assertIsNone(c.gate.pause(self.fc.clock, self.fc.clock))
+        c.json(query)  # a 30 s rest is
+        self.assertEqual(c.gate.pause(self.fc.clock, self.fc.clock),
+                         ("Giving the Wikidata query service a rest", self.fc.now + 30))
+        self.fc.now += 25  # 5 s left
+        self.assertIsNone(c.gate.pause(self.fc.clock, self.fc.clock))
 
     def store(self):
         from linernotes.store import Store
