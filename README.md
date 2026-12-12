@@ -110,11 +110,17 @@ donations. Liner Notes follows the
   or with `LINER_NOTES_CONTACT`.
 - **One request at a time**, at most one a second by default (never faster
   than two a second), and five seconds after any Action API request that took
-  over a second. Every request in the process goes through one gate, and only
-  one Liner Notes may run per data folder, so a sync, a search and a settings
-  change can't add up to two streams. Wikimedia allows 200 a minute to
-  identified clients; Liner Notes uses under a third of that. Responses come
-  gzipped.
+  over a second. After a Wikidata query service request, the next one waits
+  five seconds or as long as the query took, whichever is longer: the query
+  service gives each client 60 seconds of work a minute. Every request in the
+  process goes through one gate, and only one Liner Notes may run per data
+  folder, so a sync, a search and a settings change can't add up to two
+  streams. Wikimedia allows 200 a minute to identified clients; Liner Notes
+  uses under a third of that. Responses come gzipped.
+- **Slower while you use it.** While you're using the page (anything you
+  did in the last two minutes; the page's own polling doesn't count), the
+  sync slows to one request every three seconds, so what you open is read
+  quickly.
 - **A person waiting goes first.** Opening a game whose credits or article
   are missing or stale reads that one game now, and a pin or a search does
   the same. These requests go ahead of the sync's next one and need only the
@@ -126,11 +132,19 @@ donations. Liner Notes follows the
   403, or three requests in a row that fail after every retry stop the sync
   and keep Liner Notes quiet until the wait is over (an hour after failures,
   six after a 403). Everyone waits at least five seconds after a 429 or 503;
-  the sync waits out the whole back-off. Background Wikidata calls send
+  the sync waits out the whole back-off, then runs at half pace for an hour.
+  The page says why the sync is waiting and when it goes on ("Wikimedia
+  asked for a pause, back at 14:20"). Background Wikidata calls send
   `maxlag=5` and wait when the servers are behind; reads a person is waiting
   for leave it out, as the
   [maxlag manual](https://www.mediawiki.org/wiki/Manual:Maxlag_parameter)
   allows. A query service timeout is not retried on the spot.
+- **At most 10,000 background requests a day.** A first sync of a large
+  library fits in one day; a sync that somehow runs away can't do more. When
+  the day's requests are used up, the sync says so and goes on after
+  midnight. The count and the half-pace hour are kept in the database, so a
+  restart resets neither. Reads a person is waiting for aren't counted, and
+  neither the daily limit nor the slower paces hold them back.
 - **It asks for a system at a time, in bulk.** One SPARQL query lists every
   game on a platform; credits come 50 items per call; article freshness is
   checked 50 titles per call.
@@ -141,7 +155,8 @@ donations. Liner Notes follows the
   month. A second sync of an unchanged library sends no requests.
 
 A first sync of a large library (around 15,000 games) takes about 2 to 2.5
-hours at the default pace. That's on purpose. The best-known games come
+hours at the default pace, or about twice that if you use the page the whole
+time. That's on purpose. The best-known games come
 first: catalogues and credits for every system in the first ten to fifteen
 minutes, then articles in order of how many Wikipedias write about
 each game, ranked within its own system. The systems keep pace with each
