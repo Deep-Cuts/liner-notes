@@ -120,15 +120,12 @@ class Gate:
     def _first(self):
         return self._now[0] if self._now else self._later[0] if self._later else None
 
-    def _ready(self, interactive: bool, not_before: float) -> float:
-        at = max(self.next_at, not_before)
-        return at if interactive else max(at, self.background_at)
+    def _ready(self, interactive: bool) -> float:
+        return self.next_at if interactive else max(self.next_at, self.background_at)
 
     def acquire(self, interactive: bool, clock=time.monotonic, sleep=time.sleep,
-                wall=time.time, not_before: float = 0.0) -> None:
-        """Wait for the turn to send one request; `release` gives it back.
-
-        `not_before` is this caller's own back-off before a retry."""
+                wall=time.time) -> None:
+        """Wait for the turn to send one request; `release` gives it back."""
         place = object()
         line = self._now if interactive else self._later
         with self.cond:
@@ -139,7 +136,7 @@ class Gate:
                     if self.busy or self._first() is not place:
                         self.cond.wait()
                         continue
-                    delay = self._ready(interactive, not_before) - clock()
+                    delay = self._ready(interactive) - clock()
                     if delay <= 1e-6:
                         self.busy = True
                         return
@@ -252,9 +249,13 @@ class Polite:
         last: Exception | None = None
         mine = 0.0  # this caller's own back-off before its next try
         for attempt in range(self.max_tries):
-            # Each try takes its own turn, so a back-off is never slept
-            # while holding the turn other callers need.
-            self.gate.acquire(interactive, self._clock, self._sleep, self._wall, not_before=mine)
+            # A retry sleeps out its own back-off before it joins the line,
+            # so it neither holds the turn nor stands at the front of the
+            # line meanwhile: a search is not kept waiting behind a page
+            # read that keeps failing.
+            if mine > self._clock():
+                self._sleep(mine - self._clock())
+            self.gate.acquire(interactive, self._clock, self._sleep, self._wall)
             everyone, background = 0.0, self.min_interval
             try:
                 req = urllib.request.Request(url, data=data, headers=headers)

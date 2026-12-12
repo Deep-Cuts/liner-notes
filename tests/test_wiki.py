@@ -5,6 +5,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from unittest import mock
 from pathlib import Path
 
 from linernotes.wiki import client, wikidata, wikipedia
@@ -343,6 +344,36 @@ class GateTest(unittest.TestCase):
         self.assertEqual(flying[1], 1)
         spans.sort()
         self.assertTrue(all(b[0] >= a[1] for a, b in zip(spans, spans[1:])))
+
+    def test_a_retry_backing_off_does_not_keep_other_people_waiting(self):
+        sent = []
+        backing_off = threading.Event()
+        let_go = threading.Event()
+
+        def opener(req, timeout):
+            what = req.full_url.rsplit("/", 1)[-1]
+            sent.append(what)
+            if what == "page" and sent.count("page") == 1:
+                raise urllib.error.HTTPError(req.full_url, 503, "Unavailable", {}, None)
+            return Resp(b"{}")
+
+        def page_sleep(s):  # the failing read's own back-off lasts until let go
+            backing_off.set()
+            let_go.wait(5)
+        gate = client.Gate(floor=0.0)
+        page = client.Polite("ops@example.org", opener=opener, gate=gate, sleep=page_sleep)
+        search = client.Polite("ops@example.org", opener=opener, gate=gate)
+        page.min_interval = search.min_interval = 0.0
+        with mock.patch.object(client, "BACKOFF", 0.01):
+            reading = self.run_in_thread(page.interactive().json, "https://example.org/page")
+            until(backing_off.is_set)
+            started = time.monotonic()
+            search.interactive().json("https://example.org/search")
+            self.assertLess(time.monotonic() - started, 1.0)
+            self.assertEqual(sent, ["page", "search"])
+            let_go.set()
+            reading.join(5)
+        self.assertEqual(sent, ["page", "search", "page"])
 
     def test_interactive_needs_only_the_floor(self):
         fc = FakeClock()
