@@ -128,6 +128,17 @@ class ArtTest(unittest.TestCase):
     def key(self, rom: str) -> str:
         return f"lib/gb/{rom}"
 
+    def game(self, rom: str) -> dict:
+        return dict(self.svc.store.one("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid
+                                          FROM games g LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""",
+                                       (self.key(rom),)))
+
+    def held_by_two(self):
+        """Wait until some lock has a second thread waiting for it."""
+        deadline = time.time() + 5
+        while not any(n >= 2 for _, n in list(boxart._locks.values())) and time.time() < deadline:
+            time.sleep(0.005)
+
     # -- lookup order ----------------------------------------------------------------------------
 
     def test_the_rom_name_first_then_the_items_name(self):
@@ -279,7 +290,7 @@ class ArtTest(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=Response(whole)):
             self.assertEqual(boxart.fetch_bytes(raw(GB, "Named_Snaps/x.png")), whole)
 
-    def test_a_cut_short_picture_is_tried_again_soon_and_views_wait_ten_seconds(self):
+    def test_a_cut_short_picture_is_tried_again_soon_and_views_wait_four_seconds_at_most(self):
         key = self.key("Lantern Moth (USA).gb")
         self.svc.boxart_bytes = boxart.fetch_bytes
         timeouts = []
@@ -290,7 +301,8 @@ class ArtTest(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", urlopen):
             self.assertIsNone(self.svc.picture(key, "snap"))
             self.assertIsNone(self.svc.boxart_image("gb", "Q2"))
-        self.assertEqual(timeouts, [boxart.VIEW_TIMEOUT] * 2)
+        self.assertEqual(len(timeouts), 2)
+        self.assertTrue(all(0 < s <= boxart.VIEW_DEADLINE for s in timeouts), timeouts)
         self.assertFalse(list(self.svc.config.data.rglob("*.png")))
         self.assertFalse(list(self.svc.config.data.rglob("*.part")))
         row = self.svc.store.one("SELECT * FROM art WHERE key=?", (key,))
@@ -387,6 +399,119 @@ class ArtTest(unittest.TestCase):
         with mock.patch.object(Path, "write_bytes", half), self.assertRaises(boxart.Unwritable):
             boxart.save(target, PNG)
         self.assertEqual(list(target.parent.iterdir()), [])
+
+    # -- how long a view waits ---------------------------------------------------------------------
+
+    def test_a_view_waits_briefly_behind_another_fetch_of_its_picture(self):
+        inside, go = threading.Event(), threading.Event()
+
+        def slow(url):
+            inside.set()
+            go.wait(5)
+            return missing(url)
+        fill = threading.Thread(target=art.image, args=(self.svc.store, self.svc.config.data / "art",
+                                                        self.game("Lantern Moth (USA).gb"), "title", slow,
+                                                        boxart.Gate()))
+        fill.start()
+        got = []
+        try:
+            self.assertTrue(inside.wait(5))
+            with mock.patch.object(boxart, "SLOT_WAIT", 0.1):
+                view = threading.Thread(target=lambda: got.append(
+                    self.svc.picture(self.key("Lantern Moth (USA).gb"), "title")))
+                started = time.time()
+                view.start()
+                view.join(3)
+                took = time.time() - started
+        finally:
+            go.set()
+            fill.join()
+        self.assertEqual(got, [None])
+        self.assertLess(took, 1.5)
+        self.assertEqual(self.github.urls, [])
+
+    def test_a_view_gives_up_at_its_deadline_across_names_and_links(self):
+        def link(url):
+            time.sleep(0.15)
+            return b"elsewhere.png"  # every name a link to another
+        self.github.fail = link
+        with mock.patch.object(boxart, "VIEW_DEADLINE", 0.4):
+            started = time.time()
+            self.assertIsNone(self.svc.picture(self.key("Tin Knight: Return? (USA).gb"), "snap"))
+            took = time.time() - started
+        self.assertLess(took, 1.0)
+        self.assertLessEqual(len(self.github.urls), 3)
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM art"))  # not a miss
+
+    def test_a_discover_cover_waits_no_longer_than_a_page_may(self):
+        gate = self.svc.github = boxart.Gate()
+        inside, go = threading.Semaphore(0), threading.Event()
+
+        def slow(url):
+            inside.release()
+            go.wait(5)
+            return PNG
+        holders = [threading.Thread(target=gate.get, args=(slow, f"https://raw.githubusercontent.com/{i}"))
+                   for i in range(2)]
+        for t in holders:
+            t.start()
+        try:
+            self.assertTrue(inside.acquire(timeout=5) and inside.acquire(timeout=5))
+            with mock.patch.object(boxart, "SLOT_WAIT", 0.05):
+                started = time.time()
+                self.assertIsNone(self.svc.boxart_image("gb", "Q2"))
+                took = time.time() - started
+        finally:
+            go.set()
+            for t in holders:
+                t.join()
+        self.assertLess(took, 1.0)
+
+    def test_two_fetches_of_one_picture_make_one_request(self):
+        inside, go = threading.Event(), threading.Event()
+        urls = []
+
+        def slow(url):
+            urls.append(url)
+            inside.set()
+            go.wait(5)
+            return missing(url)
+        args = (self.svc.store, self.svc.config.data / "art", self.game("Lantern Moth (USA).gb"), "snap", slow,
+                boxart.Gate())
+        first, second = (threading.Thread(target=art.image, args=args) for _ in range(2))
+        first.start()
+        self.assertTrue(inside.wait(5))
+        second.start()
+        self.held_by_two()
+        go.set()
+        first.join()
+        second.join()
+        self.assertEqual(len(urls), 1)
+
+    def test_a_lock_stays_one_lock_while_anyone_holds_or_waits_for_it(self):
+        a_in, a_go, b_in, b_go = (threading.Event() for _ in range(4))
+
+        def hold(entered, go):
+            with boxart.lock("x"):
+                entered.set()
+                go.wait(5)
+        a = threading.Thread(target=hold, args=(a_in, a_go))
+        b = threading.Thread(target=hold, args=(b_in, b_go))
+        a.start()
+        self.assertTrue(a_in.wait(5))
+        b.start()
+        self.held_by_two()
+        a_go.set()
+        try:
+            self.assertTrue(b_in.wait(5))
+            with self.assertRaises(boxart.Busy):  # b holds it now: nobody else gets in
+                with boxart.lock("x", timeout=0.05):
+                    pass
+        finally:
+            b_go.set()
+            a.join()
+            b.join()
+        self.assertEqual(boxart._locks, {})
 
     # -- the gate -----------------------------------------------------------------------------------------
 
@@ -518,6 +643,18 @@ class ArtTest(unittest.TestCase):
         before = len(fetch.urls)
         art.fill(self.svc.store, self.svc.config.data / "art", fetch, gate)
         self.assertEqual(len(fetch.urls), before)  # every miss remembered: a second pass asks nothing
+
+    def test_the_background_waits_its_pace_holding_no_lock(self):
+        clock = Clock()
+        held = []
+
+        def sleep(s):
+            if s > art.FLOOR:  # a pace, not the floor between one picture's requests
+                held.append([k for k in boxart._locks if k.startswith("art:")])
+            clock.sleep(s)
+        art.fill(self.svc.store, self.svc.config.data / "art", FakeGitHub(), boxart.Gate(clock=clock, sleep=sleep))
+        self.assertTrue(held)
+        self.assertEqual([h for h in held if h], [])
 
     def test_the_fill_counts_only_what_it_downloaded(self):
         self.github.files[raw(GB, "Named_Titles/Lantern Moth (USA).png")] = PNG

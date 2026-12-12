@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import functools
 import json
 import random
 import re
@@ -1368,15 +1367,16 @@ class Service:
     def picture(self, key: str, kind: str) -> Path | None:
         """A fetched picture for a library game without one of its own, fetched now if need be.
 
-        This runs while a page waits: it takes a slot only if one frees within two seconds and
-        gives GitHub ten, and otherwise answers None at once, so the page shows the sleeve."""
+        This runs while a page waits: it waits at most two seconds for a slot or for another fetch
+        of the same picture, and four in all, then answers None, so the page shows the sleeve."""
         g = self.store.one("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid FROM games g
                               LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""", (key,))
         if not g:
             return None
+        fetch, deadline = self._view()
         try:
-            path, new = art.get(self.store, self.config.data / "art", g, kind, self._view_fetch(), self.github,
-                                timeout=boxart.SLOT_WAIT)
+            path, new = art.get(self.store, self.config.data / "art", g, kind, fetch, self.github,
+                                timeout=boxart.SLOT_WAIT, deadline=deadline)
         except boxart.NotNow:
             return None  # a 429 is logged once, when the gate closes; a busy slot is not news
         except boxart.Unwritable as e:
@@ -1390,10 +1390,14 @@ class Service:
             self._save_failing = False
         return path
 
-    def _view_fetch(self):
-        """The picture fetcher for a page view: the real one waits ten seconds, not thirty."""
+    def _view(self):
+        """A page view's fetcher and deadline (on the gate's clock): everything it asks of GitHub,
+        every name and link, ends VIEW_DEADLINE seconds after it began."""
+        end = self.github.now() + boxart.VIEW_DEADLINE
         f = self.boxart_bytes
-        return functools.partial(f, timeout=boxart.VIEW_TIMEOUT) if f is boxart.fetch_bytes else f
+        if f is boxart.fetch_bytes:
+            return (lambda url: f(url, timeout=max(0.1, end - self.github.now()))), end
+        return f, end
 
     def _cannot_save(self, e: Exception) -> None:
         if not self._save_failing:
@@ -1447,9 +1451,10 @@ class Service:
     def boxart_image(self, sid: str, qid: str) -> Path | None:
         if not re.fullmatch(r"Q\d+", qid or ""):
             return None
+        fetch, deadline = self._view()
         try:
-            return boxart.image(self.store, self.config.data / "boxart", sid, qid, self._view_fetch(),
-                                self.github, timeout=boxart.SLOT_WAIT)
+            return boxart.image(self.store, self.config.data / "boxart", sid, qid, fetch,
+                                self.github, timeout=boxart.SLOT_WAIT, deadline=deadline)
         except boxart.NotNow:
             return None
         except boxart.Unwritable as e:

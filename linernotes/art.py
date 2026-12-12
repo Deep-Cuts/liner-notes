@@ -19,8 +19,8 @@ becomes ``_``.
 When to fetch:
 
 - on view (a card, the game page): always, at most two requests at once.
-  A view waits at most two seconds for a free slot and ten for GitHub, then
-  shows the sleeve;
+  A view waits at most two seconds for a free slot (or for another fetch of
+  the same picture), and four in all, then shows the sleeve;
 - in the background: title screens and snaps for games without
   screenshots, best known first (``history.reading_order``), one picture
   every two seconds (the requests within one, half a second apart). Box art
@@ -145,33 +145,48 @@ class Damaged(ValueError):
 
 
 def image(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate=None,
-          pace: float = 0.0, floor: float = 0.0, timeout: float | None = None) -> Path | None:
+          pace: float = 0.0, floor: float = 0.0, timeout: float | None = None,
+          deadline: float | None = None) -> Path | None:
     """The fetched picture of this kind for a library game, fetching it if need be (see ``get``)."""
-    return get(store, root, game, kind, fetch, gate, pace, floor, timeout)[0]
+    return get(store, root, game, kind, fetch, gate, pace, floor, timeout, deadline)[0]
+
+
+def _known(store, root: Path, game: dict, kind: str) -> tuple[dict | None, str, Path | None, bool]:
+    """(row, via, the picture if it is here, whether a recent try still stands)."""
+    row = store.one("SELECT * FROM art WHERE key=? AND kind=?", (game["key"], kind))
+    if row and row["file"] and (root / row["file"]).is_file():
+        return row, "", root / row["file"], True
+    via = via_name(store, game)
+    return row, via, None, bool(row and not row["file"] and settled(row, via))
 
 
 def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate=None,
-        pace: float = 0.0, floor: float = 0.0, timeout: float | None = None) -> tuple[Path | None, bool]:
+        pace: float = 0.0, floor: float = 0.0, timeout: float | None = None,
+        deadline: float | None = None) -> tuple[Path | None, bool]:
     """The fetched picture of this kind for a library game, and whether it was downloaded just now.
 
     None when the library has its own, libretro has none, or a try is
     still remembered. A failure is remembered, then raised. Raises
-    ``boxart.NotNow`` (a 429 pause, no free slot within `timeout`), which is
-    not remembered, and ``boxart.Unwritable``. `pace` spaces pictures,
-    `floor` the requests within one.
+    ``boxart.NotNow`` (a 429 pause, no slot or lock free within `timeout`,
+    past `deadline` on the gate's clock), which is not remembered, and
+    ``boxart.Unwritable``. `pace` spaces pictures (the wait comes before any
+    lock is taken, so a view never waits behind it), `floor` the requests
+    within one.
     """
     if kind not in KINDS or not lacks(game, kind) or game["system"] not in boxart.REPOS:
         return None, False
     root = Path(root)
+    gate = gate or boxart.GATE
     key = game["key"]
-    with boxart.lock(f"art:{key}:{kind}"):
-        row = store.one("SELECT * FROM art WHERE key=? AND kind=?", (key, kind))
-        if row and row["file"] and (root / row["file"]).is_file():
-            return root / row["file"], False
-        via = via_name(store, game)
+    row, via, here, done = _known(store, root, game, kind)
+    if done:
+        return here, False
+    gate.pace(pace)
+    with boxart.lock(f"art:{key}:{kind}", gate.left(timeout, deadline)):
+        row, via, here, done = _known(store, root, game, kind)  # another view may have just fetched it
+        if done:
+            return here, False
         now = time.time()
-        if row and not row["file"] and settled(row, via, now):
-            return None, False
         todo = names(game, via)
         if row and not row["file"] and not row["error"] and now < row["retry_at"]:
             # A recent miss under the old names: only the item's new name is worth a request.
@@ -181,10 +196,11 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
             rel = _file(kind, game["system"], repo, name)
             path = root / rel
             downloaded = False
-            with boxart.lock(rel):  # games that share the file share the request
+            with boxart.lock(rel, gate.left(timeout, deadline)):  # games that share the file share the request
                 if not path.is_file():
                     try:
-                        data = boxart.follow(repo, f"{KINDS[kind]}/{name}", fetch, gate, pace, floor, timeout)
+                        data = boxart.follow(repo, f"{KINDS[kind]}/{name}", fetch, gate, pace, floor, timeout,
+                                             deadline)
                     except boxart.NotNow:
                         raise
                     except Exception as e:

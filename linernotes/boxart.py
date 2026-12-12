@@ -41,8 +41,8 @@ MISS_DAYS = 30  # a picture GitHub doesn't have is asked for again after this lo
 AGENT = f"LinerNotes/{__version__} (+https://github.com/NathanielInman/liner-notes)"
 SLOTS = 2  # GitHub asks for requests one after another; RetroArch makes one at a time
 TIMEOUT = 30  # seconds for a request in the background
-VIEW_TIMEOUT = 10  # and while a page waits for it
-SLOT_WAIT = 2  # how long a page view waits for a free slot before showing the sleeve
+VIEW_DEADLINE = 4  # a page view gives up on GitHub this long after it began, across every name and link
+SLOT_WAIT = 2  # how long a page view waits for a free slot (or a picture's lock) before showing the sleeve
 RAW_HOST = "raw.githubusercontent.com"  # where pictures come from; api.github.com has the lists
 BACKOFF = (60.0, 3600.0)  # a 429 without Retry-After closes the gate this long, doubling to the most
 
@@ -245,14 +245,32 @@ class Gate:
                 self._until[host] = now + min(until - wall, wait)
                 self._wait[host] = wait
 
+    def pace(self, seconds: float) -> None:
+        """Wait until `seconds` after the last picture began (see ``turn``), holding nothing."""
+        with self._lock:
+            wait = self._picture + seconds - self._clock() if seconds and self._picture is not None else 0.0
+        if wait > 0:
+            self._sleep(wait)
+
+    def left(self, timeout: float | None, deadline: float | None) -> float | None:
+        """How long a caller may still wait: `timeout`, cut to what is left before `deadline` (on
+        this gate's clock). ``Busy`` once the deadline has passed."""
+        if deadline is None:
+            return timeout
+        left = deadline - self._clock()
+        if left <= 0:
+            raise Busy()
+        return left if timeout is None else min(timeout, left)
+
     @contextmanager
-    def turn(self, url: str, pace: float = 0.0, floor: float = 0.0, timeout: float | None = None):
+    def turn(self, url: str, pace: float = 0.0, floor: float = 0.0, timeout: float | None = None,
+             deadline: float | None = None):
         """One request to `url`.
 
         ``pace``: this request starts a picture; wait until that long after
         the last picture began. ``floor``: wait until that long after the
         last request began. ``timeout``: give up on a slot after this long
-        (``Busy``)."""
+        (``Busy``). ``deadline``: give up at this time on the gate's clock."""
         host = urllib.parse.urlsplit(url).hostname or ""
         if self.closed(host):
             raise RateLimited()
@@ -265,7 +283,7 @@ class Gate:
                 wait = max(wait, self._last + floor - now)
         if wait > 0:
             self._sleep(wait)
-        if not self._slots.acquire(timeout=timeout):
+        if not self._slots.acquire(timeout=self.left(timeout, deadline)):
             raise Busy()
         try:
             if self.closed(host):
@@ -278,8 +296,9 @@ class Gate:
         finally:
             self._slots.release()
 
-    def get(self, fetch, url: str, pace: float = 0.0, floor: float = 0.0, timeout: float | None = None):
-        with self.turn(url, pace, floor, timeout) as host:
+    def get(self, fetch, url: str, pace: float = 0.0, floor: float = 0.0, timeout: float | None = None,
+            deadline: float | None = None):
+        with self.turn(url, pace, floor, timeout, deadline) as host:
             try:
                 data = fetch(url)
             except urllib.error.HTTPError as e:
@@ -440,14 +459,19 @@ _locks_guard = threading.Lock()
 
 
 @contextmanager
-def lock(name: str):
-    """One lock per name (a picture's file), so two views of it make one request."""
+def lock(name: str, timeout: float | None = None):
+    """One lock per name (a picture's file), so two views of it make one request. ``Busy`` when
+    it isn't free within `timeout` seconds (None waits as long as it takes)."""
     with _locks_guard:
         entry = _locks.setdefault(name, [threading.Lock(), 0])
         entry[1] += 1
     try:
-        with entry[0]:
+        if not entry[0].acquire(timeout=-1 if timeout is None else max(timeout, 0.0)):
+            raise Busy()
+        try:
             yield
+        finally:
+            entry[0].release()
     finally:
         with _locks_guard:
             entry[1] -= 1
@@ -487,28 +511,30 @@ def _mark(marker: Path) -> None:
 
 
 def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
-          gate: Gate | None = None, timeout: float | None = None) -> Path | None:
+          gate: Gate | None = None, timeout: float | None = None, deadline: float | None = None) -> Path | None:
     """The cover for a catalogue game, fetched once and kept in `cache_dir`.
 
     A cover GitHub lacks or refuses is remembered for 30 days (a ``.miss``
     file), one that failed for a passing reason (the network, a timeout, a 5xx, a file
     cut short, a folder that wouldn't take it) for ten minutes (``.err``). Raises
-    ``NotNow`` (a 429 pause, no free slot within `timeout`), which is not
-    remembered, and ``Unwritable``."""
+    ``NotNow`` (a 429 pause, no free slot or lock within `timeout`, past `deadline`),
+    which is not remembered, and ``Unwritable``."""
     row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
     if not row or systems.get(system_id) is None:
         return None
+    gate = gate or GATE
     path = cache_dir / system_id / f"{qid}-{version(row['name'])}.png"
     miss, err = path.with_suffix(".miss"), path.with_suffix(".err")
     if path.is_file():
         return path
     if _fresh(miss, MISS_DAYS * 86400) or _fresh(err, RETRY_SOON):
         return None
-    with lock(str(path)):
+    with lock(str(path), gate.left(timeout, deadline)):
         if path.is_file():
             return path
         try:
-            data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate, timeout=timeout)
+            data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate, timeout=timeout,
+                          deadline=deadline)
         except NotNow:
             raise
         except Exception as e:
@@ -529,19 +555,19 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
 
 
 def follow(repo: str, rel: str, fetch, gate: Gate | None = None, pace: float = 0.0,
-           floor: float = 0.0, timeout: float | None = None) -> bytes | None:
+           floor: float = 0.0, timeout: float | None = None, deadline: float | None = None) -> bytes | None:
     """A file from the repository, through up to three git symlinks.
 
     raw.githubusercontent.com serves a symlink as a short text file holding the
     target's path, relative to the link's folder: "Final Fantasy VII (USA) (Disc 1).png"
     holds "Final Fantasy VII (USA).png". None when GitHub has no such file.
-    ``pace`` goes to the first request only (it starts a picture), ``floor``
-    and ``timeout`` to each (see ``Gate.turn``).
+    ``pace`` goes to the first request only (it starts a picture), ``floor``,
+    ``timeout`` and ``deadline`` to each (see ``Gate.turn``).
     """
     for hop in range(4):
         try:
             data = (gate or GATE).get(fetch, RAW.format(repo=repo, path=urllib.parse.quote(rel)),
-                                      pace if hop == 0 else 0.0, floor, timeout)
+                                      pace if hop == 0 else 0.0, floor, timeout, deadline)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
