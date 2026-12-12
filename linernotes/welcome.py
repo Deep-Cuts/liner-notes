@@ -3,18 +3,20 @@
 The page asks them at ``#/welcome``: who to name as the contact, which
 systems to read first, which kinds of picture to fetch, and then says how
 long the first reading will take. ``setup_done`` (a setting) says whether
-that has been done. Until it has, Discover shows one "Finish setting up"
-line, and the schedule neither starts the history sync nor fills pictures
-in the background; a page view, a pin or "Gather history now" still work.
+that has been done. Until it has, every page offers to "Finish setting up",
+and the schedule neither starts the history sync nor fills pictures in the
+background; a page view, a pin or "Gather history now" still work.
 
 ``setup_done`` is decided once, the first time a version that knows it
-starts (``settle``). An install that has been used already is marked done
-and never sees the questions. It counts as used when it has a contact saved
-from Settings, or anything matched to Wikidata or read from it (matches,
-credits, articles, a system's catalogue). A library read alone doesn't
-count, since a new install reads its library before anyone opens the page,
-and neither does a contact from LINER_NOTES_CONTACT, which a new Docker
-install sets before its first start.
+starts (``settle``), when the service opens the database and before its
+first library read. A new install's database is empty then, so anything in
+it at all (a game from an earlier library read, a fetched picture, a device,
+an event in the log, a setting someone saved) means an earlier version used
+it: that install is marked done and never sees the questions.
+
+Setup also ends (``finish``) without the last screen when a contact is saved
+on Settings, or when a history sync runs to its end, from Settings or the
+command line, so a new install never waits on questions nobody is looking at.
 """
 
 from __future__ import annotations
@@ -28,14 +30,16 @@ from .wiki import client as wclient
 # at a time, then one request per article), which took 2 to 2.5 hours at one request a second.
 REQUESTS_PER_GAME = 5700 / 15000
 SLOW = 1.4  # the pauses after slow requests and retries: 5,700 requests at 1 s took about 2.2 h
-USED = ("matches", "items", "articles", "catalog_state")  # tables only a used install has rows in
 
 
 def used_before(store) -> bool:
-    """Whether this database belongs to an install that was in use before setup existed."""
-    if str(store.setting("contact") or "").strip():
+    """Whether this database was in use before: any row in any table, or any setting saved.
+    Only true before the first library read of this start (see ``settle``)."""
+    if store.one("SELECT 1 AS x FROM settings WHERE key != 'setup_done' LIMIT 1"):
         return True
-    return any(store.one(f"SELECT 1 AS x FROM {table} LIMIT 1") for table in USED)
+    tables = [r["name"] for r in store.all(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'settings'")]
+    return any(store.one(f'SELECT 1 AS x FROM "{t}" LIMIT 1') for t in tables)
 
 
 def settle(store) -> bool:
@@ -47,7 +51,14 @@ def settle(store) -> bool:
 
 
 def done(store) -> bool:
-    return bool(store.setting("setup_done", True))
+    return store.setting("setup_done", True) is not False
+
+
+def finish(store) -> None:
+    """Setup is over: the schedule may read from the web on its own."""
+    if not done(store):
+        store.set_setting("setup_done", True)
+        store.log("history", "Setup is finished: history and pictures now come on their own.")
 
 
 def library_systems(store) -> list[dict]:

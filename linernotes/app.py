@@ -27,6 +27,7 @@ PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
 NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
 OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retried sooner
+CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
 
 
@@ -92,11 +93,19 @@ class Service:
         }
 
     def update_settings(self, body: dict) -> dict:
+        if "setup_done" in body and not isinstance(body["setup_done"], bool):
+            raise ValueError("setup_done takes true or false.")
         if "contact" in body:
             c = str(body["contact"] or "").strip()
             if c:
+                # It travels in a header, which http.client sends as Latin-1: keep to plain ASCII.
+                if len(c) > CONTACT_MAX or not all(" " <= ch <= "~" for ch in c):
+                    raise ValueError(f"Keep the contact to plain letters, digits and punctuation (no accents "
+                                     f"or other alphabets), at most {CONTACT_MAX} characters.")
                 wclient.user_agent(c)  # validates
             self.store.set_setting("contact", c)
+            if c and not body.get("during_setup"):
+                welcome.finish(self.store)  # a contact saved on Settings: the owner has set up by hand
         if "interval" in body:
             self.store.set_setting("interval", max(wclient.MIN_INTERVAL_FLOOR, float(body["interval"])))
         if "discord" in body:
@@ -118,7 +127,7 @@ class Service:
                     (quiet.discard if on else quiet.add)(str(sid))
             self.store.set_setting("quiet_systems", sorted(quiet))
         if "first_systems" in body:
-            chosen = body["first_systems"] or []
+            chosen = body["first_systems"]  # null is refused, as for picture_kinds; [] means no preference
             if not isinstance(chosen, list) or not all(
                     isinstance(s, str) and systems.get(s) for s in chosen):
                 raise ValueError("first_systems takes a list of system ids.")
@@ -126,7 +135,7 @@ class Service:
         if "picture_kinds" in body:  # which pictures art.py may fetch: "box", "title", "snap"
             self.store.set_setting("picture_kinds", art.check_kinds(body["picture_kinds"]))
         if "setup_done" in body:
-            self.store.set_setting("setup_done", bool(body["setup_done"]))
+            self.store.set_setting("setup_done", body["setup_done"])
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
         return self.settings()
@@ -209,6 +218,9 @@ class Service:
                            f"{a.get('changed', 0)} changed, {self.client().requests} requests so far")
             report["boxart"] = self.refresh_boxart(list(report["systems"]), force=force, job=job)
             self.rerank()
+            # A sync that ran to its end (Gather history now, the command line) ends setup too, so a
+            # new install set up by hand never waits on the welcome's questions.
+            welcome.finish(self.store)
             return report
         return self.jobs.submit("wiki", "history", "Gathering history from Wikipedia", work)
 
@@ -356,7 +368,7 @@ class Service:
         open_ = self.store.one("SELECT COUNT(*) AS n FROM requests WHERE state IN ('downloading', 'importing', 'choose')")
         online = sum(1 for d in self.store.all("SELECT status FROM devices")
                      if (d["status"] or "").startswith("{") and json.loads(d["status"]).get("online"))
-        return {"requests": open_["n"], "devices": online}
+        return {"requests": open_["n"], "devices": online, "setup": not welcome.done(self.store)}
 
     def on_devices_summary(self) -> dict:
         """How many library games are on devices, in all and per device."""

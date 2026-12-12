@@ -1,3 +1,6 @@
+import contextlib
+import dataclasses
+import io
 import json
 import tempfile
 import threading
@@ -6,14 +9,20 @@ import unittest
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
-from linernotes import history, library, welcome
+from linernotes import art, history, library, systems, welcome
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
 from linernotes.web import server
 from linernotes.wiki import client as wclient
+from test_app import FakeNow, wait_for
 from test_library import make_library
+
+
+def unreachable(*args, **kwargs):
+    raise OSError("no network in tests")
 
 
 class SetupFlagTest(unittest.TestCase):
@@ -47,15 +56,20 @@ class SetupFlagTest(unittest.TestCase):
         self.assertIs(svc.store.setting("setup_done"), False)  # written down, not worked out each time
 
     def test_an_install_in_use_is_marked_done_on_upgrade(self):
+        key = "lib/gb/Comet Garden (World).gb"
         cases = {
+            "a library read by an earlier version": ((), {}),
             "a contact saved on Settings": ((), {"contact": "me@example.org"}),
-            "games matched": (("INSERT INTO matches(key, qid, method, matched_at) "
-                               "VALUES('lib/gb/Comet Garden (World).gb', 'Q1', 'title', 0)",), {}),
-            "a game known to be on no item": (("INSERT INTO matches(key, qid, method, matched_at) "
-                                               "VALUES('lib/gb/Comet Garden (World).gb', NULL, 'none', 0)",), {}),
+            "a pace chosen on Settings": ((), {"interval": 2.0}),
+            "automatic history switched off": ((), {"auto_history": False}),
+            "games matched": ((f"INSERT INTO matches(key, qid, method, matched_at) VALUES('{key}', 'Q1', 'title', 0)",), {}),
             "credits read": (("INSERT INTO items(qid, fetched_at) VALUES('Q1', 0)",), {}),
             "an article read": (("INSERT INTO articles(title, fetched_at, checked_at) VALUES('Tennis for Two', 0, 0)",), {}),
             "a catalogue read": (("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', 0, 0)",), {}),
+            "a picture fetched": ((f"INSERT INTO art(key, kind, file, tried_at) VALUES('{key}', 'title', 'x.png', 0)",), {}),
+            "a page opened": ((f"INSERT INTO opened(key, at) VALUES('{key}', 0)",), {}),
+            "a device": (("INSERT INTO devices(name, host, added_at) VALUES('Pocket', '192.0.2.1', 0)",), {}),
+            "an event logged": (("INSERT INTO events(at, kind, message) VALUES(0, 'library', 'Library read')",), {}),
         }
         for why, (sql, settings) in cases.items():
             with self.subTest(why):
@@ -65,28 +79,80 @@ class SetupFlagTest(unittest.TestCase):
                 self.assertTrue(svc.settings()["setup_done"])
                 self.assertTrue(svc.home()["setup_done"])
 
-    def test_a_library_read_or_a_contact_from_the_server_is_not_use(self):
-        self.old_install(interval=2.0)
+    def test_an_empty_database_is_new_whatever_the_server_sets(self):
         self.cfg.contact = "docker@example.org"  # LINER_NOTES_CONTACT on a fresh container
         svc = Service(self.cfg)
         self.assertFalse(svc.settings()["setup_done"])
         self.assertTrue(svc.welcome()["contact_from_server"])
 
+    def test_a_library_with_a_contact_from_the_server_and_a_sync_that_failed_is_in_use(self):
+        st = self.old_install("INSERT INTO wiki_failures(kind, key, tries, retry_at, error) "
+                              "VALUES('catalog', 'gb', 1, 0, 'timed out')")
+        st.log("history", "Catalogue for Game Boy failed: timed out")
+        self.cfg.contact = "me@example.org"
+        self.assertTrue(Service(self.cfg).settings()["setup_done"])
+
+    def test_a_library_with_fetched_pictures_and_no_contact_is_in_use(self):
+        self.old_install("INSERT INTO art(key, kind, file, via, tried_at) "
+                         "VALUES('lib/gb/Comet Garden (World).gb', 'title', 'gb/title/x.png', '', 0)")
+        svc = Service(self.cfg)
+        self.assertEqual(svc.contact(), "")
+        self.assertTrue(svc.settings()["setup_done"])
+
     def test_the_answer_is_kept_once_given(self):
         svc = Service(self.cfg)
-        # During the welcome the new install saves a contact and its first sync matches games.
-        svc.update_settings({"contact": "me@example.org"})
-        svc.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', 0, 0)")
+        # During the welcome the new install saves a contact, and its library is read.
+        svc.update_settings({"contact": "me@example.org", "during_setup": True})
+        library.save(svc.store, "lib", self.lib)
         self.assertFalse(Service(self.cfg).settings()["setup_done"])  # a restart doesn't skip the rest
         svc.update_settings({"setup_done": True})
-        svc.store.run("DELETE FROM catalog_state")
         self.assertTrue(Service(self.cfg).settings()["setup_done"])
-        self.assertFalse(svc.update_settings({"setup_done": False})["setup_done"])  # "run setup again"
+        self.assertFalse(svc.update_settings({"setup_done": False})["setup_done"])
+
+    def test_setup_done_takes_only_true_or_false(self):
+        svc = Service(self.cfg)
+        for bad in ("false", "no", 0, 1, None, [True]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                svc.update_settings({"setup_done": bad, "interval": 5})
+        self.assertFalse(svc.settings()["setup_done"])
+        self.assertEqual(svc.settings()["interval"], 1.0)  # a refused body changes nothing
+
+    def test_a_contact_saved_on_settings_finishes_setup(self):
+        svc = Service(self.cfg)
+        svc.update_settings({"contact": ""})
+        self.assertFalse(svc.settings()["setup_done"])  # clearing it is not setting up
+        svc.update_settings({"contact": "me@example.org", "during_setup": True})
+        self.assertFalse(svc.settings()["setup_done"])  # the welcome's own screen: its last one ends it
+        self.assertTrue(svc.update_settings({"contact": "me@example.org"})["setup_done"])
+        self.assertFalse(svc.badges()["setup"])
+
+    def test_the_contact_is_plain_ascii_and_not_too_long(self):
+        svc = Service(self.cfg)
+        for bad in ("j\u00f6rg@example.org", "\u5c71\u7530@example.jp", "me\u00a0@example.org", "a" * 190 + "@example.org"):
+            with self.assertRaises(ValueError, msg=bad) as caught:
+                svc.update_settings({"contact": bad})
+            self.assertIn("plain letters", str(caught.exception))
+        self.assertEqual(svc.contact(), "")
+        self.assertFalse(svc.settings()["setup_done"])
+        ok = "User:Somebody; me@example.org"
+        self.assertEqual(svc.update_settings({"contact": ok})["contact"], ok)
+
+    def test_null_is_refused_for_first_systems_and_picture_kinds(self):
+        svc = Service(self.cfg)
+        svc.update_settings({"first_systems": ["gb"], "picture_kinds": ["box"]})
+        for key in ("first_systems", "picture_kinds"):
+            with self.assertRaises(ValueError, msg=key):
+                svc.update_settings({key: None})
+        s = svc.settings()
+        self.assertEqual((s["first_systems"], s["picture_kinds"]), (["gb"], ["box"]))
+        s = svc.update_settings({"first_systems": [], "picture_kinds": []})
+        self.assertEqual((s["first_systems"], s["picture_kinds"]), ([], []))
 
     def test_the_schedule_reads_nothing_from_the_web_until_setup_is_done(self):
         svc = Service(self.cfg)
         library.save(svc.store, "lib", self.lib)
-        svc.update_settings({"contact": "me@example.org"})
+        svc.update_settings({"contact": "me@example.org", "during_setup": True})
+        self.assertTrue(svc.badges()["setup"])  # the rail says so on every page
         started = []
         svc.sync_history = lambda *a, **k: started.append("history")
         svc.fill_pictures = lambda: started.append("pictures")
@@ -99,6 +165,46 @@ class SetupFlagTest(unittest.TestCase):
         svc._last = {"scan": long_ago, "retry": time.time(), "art": long_ago}
         svc._tick()
         self.assertEqual(started, ["library", "library", "history", "pictures"])
+
+    def test_a_sync_that_runs_to_its_end_finishes_setup(self):
+        svc = Service(self.cfg)
+        library.save(svc.store, "lib", self.lib)
+        self.cfg.contact = "me@example.org"
+        fake = FakeNow()
+        svc.client = lambda: fake
+        svc.boxart_fetch = unreachable
+        job = svc.sync_history(["gb"])
+        wait_for(svc, "history")
+        self.assertEqual(job.state, "done", job.error)
+        self.assertTrue(svc.settings()["setup_done"])
+        self.assertTrue(Service(self.cfg).settings()["setup_done"])
+
+    def test_a_sync_that_stops_short_leaves_setup_as_it_was(self):
+        svc = Service(self.cfg)
+        library.save(svc.store, "lib", self.lib)
+        self.cfg.contact = "me@example.org"
+        fake = FakeNow()
+        fake.go.clear()  # hold the first request
+        svc.client = lambda: fake
+        job = svc.sync_history(["gb"])
+        svc.jobs.cancel(job.id)
+        fake.go.set()
+        wait_for(svc, "history")
+        self.assertNotEqual(job.state, "done")
+        self.assertFalse(svc.settings()["setup_done"])
+
+    def test_a_sync_from_the_command_line_finishes_setup_for_the_next_serve(self):
+        from linernotes import __main__ as cli, boxart, config as configmod
+        Service(self.cfg)  # the first start: an empty database, a new install
+        library.save(Store(self.cfg.db), "lib", self.lib)
+        self.cfg.contact = "me@example.org"
+        fake = FakeNow()
+        with mock.patch.object(configmod, "load", return_value=self.cfg), \
+                mock.patch.object(Service, "client", lambda svc: fake), \
+                mock.patch.object(boxart, "fetch_json", unreachable), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["sync", "gb"]), 0)
+        self.assertTrue(Service(self.cfg).settings()["setup_done"])
 
 
 class WelcomeTest(unittest.TestCase):
