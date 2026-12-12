@@ -285,8 +285,24 @@ class Service:
             sizes[name] = {"count": len(found), "bytes": sum(found)}
         return {"games": row["games"], "credits": row["credits"] or 0, "articles": row["articles"] or 0,
                 "pictures": sizes["art"], "covers": sizes["boxart"], "stopped": self._paused,
+                "requests": self._requests_today(),
                 "systems": sorted(({"id": s, "name": systems.display(s)}
                                    for s in history.library_systems(self.store)), key=lambda s: s["name"])}
+
+    def _requests_today(self) -> dict:
+        """Background requests sent to Wikimedia today, against the daily ceiling: the gate's own
+        count once the client is up, else what the last run kept in the store."""
+        today = wclient._day(time.time())
+        gate = self._client.gate if self._client is not None else None
+        if gate is not None and gate.store is self.store:
+            with gate.cond:
+                day, spent, ceiling = gate.day, gate.spent, gate.ceiling
+        else:
+            saved = self.store.setting(wclient.BUDGET_KEY, {})
+            saved = saved if isinstance(saved, dict) else {}
+            day, spent, ceiling = saved.get("day"), saved.get("spent"), wclient.DAILY_CEILING
+        ok = day == today and isinstance(spent, int) and not isinstance(spent, bool)
+        return {"today": max(0, spent) if ok else 0, "ceiling": ceiling}
 
     def resume_background(self) -> dict:
         """Undo ``stop_background``, and start again what it stopped (or the schedule held off)."""

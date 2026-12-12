@@ -1850,6 +1850,7 @@ function readingPanel(s, r, save) {
   const ledger = h("dl", { class: "facts ledger" },
     h("dt", {}, "Credits"), h("dd", {}, of(r.credits)),
     h("dt", {}, "Articles"), h("dd", {}, of(r.articles)),
+    h("dt", {}, "Today"), h("dd", {}, `${Number(r.requests.today).toLocaleString()} of the day's ${Number(r.requests.ceiling).toLocaleString()} background requests to Wikimedia`),
     h("dt", {}, "Pictures"), h("dd", {}, fetched
       ? `${plural(r.pictures.count, "picture")} for your games and ${plural(r.covers.count, "cover")} for games you don't have, ${fmtBytes(room)} in all`
       : "None fetched yet"));

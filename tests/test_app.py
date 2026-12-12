@@ -462,6 +462,20 @@ class AppTest(unittest.TestCase):
         self.assertEqual((r["credits"], r["articles"], r["stopped"]), (1, 1, True))  # Comet Garden, as Q100
         self.assertEqual((r["pictures"], r["covers"]), ({"count": 1, "bytes": 5}, {"count": 1, "bytes": 7}))
 
+    def test_reading_counts_the_days_background_requests(self):
+        self.assertEqual(self.svc.reading()["requests"], {"today": 0, "ceiling": wclient.DAILY_CEILING})
+        today = wclient._day(time.time())
+        self.svc.store.set_setting(wclient.BUDGET_KEY, {"day": today, "spent": 42})
+        self.assertEqual(self.svc.reading()["requests"]["today"], 42)  # kept by the last run
+        self.svc.store.set_setting(wclient.BUDGET_KEY, {"day": "2000-01-01", "spent": 42})
+        self.assertEqual(self.svc.reading()["requests"]["today"], 0)  # another day's
+        self.svc.store.set_setting("contact", "ops@example.org")
+        gate = wclient.Gate()
+        gate.day, gate.spent = today, 9
+        with mock.patch.object(wclient, "GATE", gate):
+            self.svc.client()
+        self.assertEqual(self.svc.reading()["requests"]["today"], 9)  # the gate's own, once it is up
+
     def test_the_schedule_holds_off_while_stopped_and_a_restart_clears_it(self):
         self.svc.store.set_setting("setup_done", True)  # setup's own hold is another test's
         self.svc.store.set_setting("contact", "ops@example.org")

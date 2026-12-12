@@ -271,8 +271,9 @@ Or put them in `data/config.json`, where the environment still wins:
 
 The page's Settings hold the rest: rescan schedule, Discover's suggestions and
 the Discord webhook, and a **Reading and pictures** panel. That panel counts
-the games with credits and with a Wikipedia article and the pictures fetched
-so far, with the room they take, and holds the contact, request pace,
+the games with credits and with a Wikipedia article, the pictures fetched
+so far with the room they take, and the day's background requests to
+Wikimedia against the daily limit. It holds the contact, request pace,
 automatic history, the systems to read first and which pictures to fetch
 (the box, the title screen, a screen from the game). **Stop for now** pauses
 the history sync and the picture fill until you resume or Liner Notes next
