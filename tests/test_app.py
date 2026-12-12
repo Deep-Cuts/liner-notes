@@ -590,6 +590,7 @@ class AppTest(unittest.TestCase):
         tid = self.svc.send(key, did)["id"]
         job = next(j for j in self.svc.jobs.list() if j["name"] == f"transfer:{tid}")
         self.assertEqual(job["key"], key)
+        wait_for(self.svc, f"transfer:{tid}")  # or tearDown races its last write
 
     def test_settings_validate(self):
         with self.assertRaises(ValueError):
