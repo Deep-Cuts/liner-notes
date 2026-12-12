@@ -897,8 +897,55 @@ class WikidataTest(unittest.TestCase):
         spacewar = next(x for x in cat if x["qid"] == "Q782919")
         self.assertEqual(spacewar["enwiki"], "Spacewar!")
         self.assertEqual(spacewar["year"], 1962)
+        self.assertEqual(spacewar["released"], "")  # the fixture predates ?released
         self.assertIn("Spacewar", spacewar["names"])
         self.assertEqual(len(spacewar["names"]), len(set(spacewar["names"])))
+
+    def test_catalog_release_day_against_year_precision(self):
+        def game(qid, year=None, released=None):
+            b = {"item": {"value": f"http://www.wikidata.org/entity/{qid}"},
+                 "label": {"value": qid}}
+            if year is not None:
+                b["year"] = {"value": str(year)}
+            if released is not None:
+                b["released"] = {"value": released}
+            return b
+
+        class C:
+            def json(self, url, params, retry=None):
+                self.query = params["query"]
+                return {"results": {"bindings": [
+                    game("Qday", 1980, "1980-05-22T00:00:00Z"),
+                    # Known only to the year (stored as 1 January) or the month
+                    # (the 1st): the query leaves ?released unbound.
+                    game("Qyear", 1981),
+                    game("Qmonth", 1982),
+                    # The earliest day is a port seven years on.
+                    game("Qport", 1978, "1985-04-17T00:00:00Z"),
+                    game("Qnoyear", None, "1990-01-02T00:00:00Z"),
+                    game("Qbad", 1990, "1990-02-30T00:00:00Z"),
+                ]}}
+        c = C()
+        cat = {x["qid"]: x for x in wikidata.catalog(c, ["Q172742"])}
+        self.assertEqual(cat["Qday"]["released"], "1980-05-22")
+        self.assertEqual(cat["Qday"]["year"], 1980)
+        for qid in ("Qyear", "Qmonth", "Qport", "Qnoyear", "Qbad"):
+            self.assertEqual(cat[qid]["released"], "", qid)
+        self.assertEqual(cat["Qyear"]["year"], 1981)
+        # Day precision is asked of the query service, from the full value.
+        self.assertIn("wikibase:timePrecision 11", c.query)
+        self.assertIn("psv:P577", c.query)
+        self.assertIn("(MIN(?day) AS ?released)", c.query)
+
+    def test_release_day(self):
+        self.assertEqual(wikidata.release_day("1958-10-18T00:00:00Z", 1958), "1958-10-18")
+        self.assertEqual(wikidata.release_day("1958-10-18", 1958), "1958-10-18")
+        self.assertEqual(wikidata.release_day("1959-10-18T00:00:00Z", 1958), "")
+        self.assertEqual(wikidata.release_day("1958-10-18T00:00:00Z", None), "")
+        self.assertEqual(wikidata.release_day("", 1958), "")
+        self.assertEqual(wikidata.release_day(None, 1958), "")
+        self.assertEqual(wikidata.release_day("1958-10", 1958), "")
+        self.assertEqual(wikidata.release_day("-0500-01-02T00:00:00Z", -500), "")
 
     def test_catalog_query_rejects_odd_ids(self):
         q = wikidata.catalog_query(["Q1", "Q2 } DELETE {", "P31"])

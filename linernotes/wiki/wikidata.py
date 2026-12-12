@@ -3,7 +3,8 @@
 Two kinds of request, both batched so a whole library costs few of them:
 
 - ``catalog``: one SPARQL query per system lists every video game Wikidata
-  files under that platform, with its names, first release year, English
+  files under that platform, with its names, first release year, the day
+  of that first release when Wikidata knows it to the day, English
   Wikipedia article, how many Wikipedias write about it (to rank the games
   you don't have) and whether it is homebrew, a hack or never came out.
   Matching happens locally against this list.
@@ -17,6 +18,7 @@ label instead of an English one, so both are read.
 
 from __future__ import annotations
 
+import datetime
 import urllib.parse
 
 SPARQL = "https://query.wikidata.org/sparql"
@@ -67,6 +69,11 @@ IDENTIFIERS = {
 
 
 def catalog_query(platforms: list[str]) -> str:
+    # ?released is the earliest release known to the day. Wikidata stores a
+    # date known only to the year or month as 1 January or the 1st, so only
+    # precision 11 (day) counts, and deprecated statements don't. The
+    # subquery gives one row per game, so the dates don't multiply the
+    # names; it repeats the platforms so it only reads this system's games.
     values = " ".join(f"wd:{q}" for q in platforms if q.startswith("Q") and q[1:].isdigit())
     langs = ", ".join(f'"{l}"' for l in LANGS)
     odd = " ".join(f"wd:{q}" for q in NOT_A_RELEASE)
@@ -74,6 +81,7 @@ def catalog_query(platforms: list[str]) -> str:
 SELECT ?item
   (GROUP_CONCAT(DISTINCT ?name; separator="{SEP}") AS ?names)
   (MIN(YEAR(?date)) AS ?year)
+  (MIN(?day) AS ?released)
   (SAMPLE(?art) AS ?article)
   (SAMPLE(COALESCE(?en, ?mul)) AS ?label)
   (MAX(?links) AS ?sitelinks)
@@ -89,6 +97,14 @@ WHERE {{
   OPTIONAL {{ ?item rdfs:label ?mul FILTER(LANG(?mul) = "mul") }}
   OPTIONAL {{ ?item wikibase:sitelinks ?links }}
   OPTIONAL {{ VALUES ?odd {{ {odd} }} ?item wdt:P31 ?odd }}
+  OPTIONAL {{
+    SELECT ?item (MIN(?t) AS ?day) WHERE {{
+      VALUES ?platform {{ {values} }}
+      ?item wdt:P400 ?platform ; p:P577 ?st .
+      ?st psv:P577 [ wikibase:timeValue ?t ; wikibase:timePrecision 11 ] .
+      FILTER NOT EXISTS {{ ?st wikibase:rank wikibase:DeprecatedRank }}
+    }} GROUP BY ?item
+  }}
 }}
 GROUP BY ?item
 """
@@ -101,6 +117,25 @@ def article_title(url: str | None) -> str | None:
     if not url.startswith(prefix):
         return None
     return urllib.parse.unquote(url[len(prefix):]).replace("_", " ")
+
+
+def release_day(value: str | None, year: int | None) -> str:
+    """``YYYY-MM-DD`` from the query's ?released, or '' when it is not the
+    game's first release.
+
+    The query only returns dates known to the day. A day in a later year
+    than the game's first release is a port or a later region (Space
+    Invaders, 1978, has 17 April 1985 as its earliest day), so it is left
+    out: "released on this day" should mean the game's first release.
+    """
+    if not value or year is None:
+        return ""
+    day = value[:10]
+    try:
+        parsed = datetime.date.fromisoformat(day)
+    except ValueError:
+        return ""
+    return day if parsed.year == year and value[10:11] in ("", "T") else ""
 
 
 def catalog(client, platforms: list[str]) -> list[dict]:
@@ -120,12 +155,14 @@ def catalog(client, platforms: list[str]) -> list[dict]:
         if not names:
             continue
         year = b.get("year", {}).get("value")
+        year = int(year) if year and year.lstrip("-").isdigit() else None
         links = b.get("sitelinks", {}).get("value", "")
         kind = b.get("kind", {}).get("value", "").rsplit("/", 1)[-1]
         out.append({
             "qid": qid,
             "names": names,
-            "year": int(year) if year and year.lstrip("-").isdigit() else None,
+            "year": year,
+            "released": release_day(b.get("released", {}).get("value"), year),
             "enwiki": article_title(b.get("article", {}).get("value")),
             "links": int(links) if links.isdigit() else 0,
             "kind": NOT_A_RELEASE.get(kind, ""),
