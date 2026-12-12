@@ -269,6 +269,25 @@ class Service:
                            "for now. Pages you open still read their history and show their pictures.")
         return {"stopped": True}
 
+    def reading(self) -> dict:
+        """What has been read and fetched so far, and whether background work is stopped: Settings'
+        Reading and pictures panel. Pictures are counted on disk, where their room is taken."""
+        props = ",".join("?" * len(self.CREDIT_PROPS))
+        row = self.store.one(
+            f"""SELECT COUNT(*) AS games,
+                       SUM(CASE WHEN {self.HAS_CREDITS_SQL.format(props=props)} THEN 1 ELSE 0 END) AS credits,
+                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS articles
+                FROM games g LEFT JOIN matches m ON m.key = g.key LEFT JOIN items i ON i.qid = m.qid
+                LEFT JOIN articles a ON a.title = i.enwiki WHERE g.hidden = 0""", self.CREDIT_PROPS)
+        sizes = {}
+        for name in ("art", "boxart"):
+            found = [n for _p, n in _pngs(self.config.data / name)]
+            sizes[name] = {"count": len(found), "bytes": sum(found)}
+        return {"games": row["games"], "credits": row["credits"] or 0, "articles": row["articles"] or 0,
+                "pictures": sizes["art"], "covers": sizes["boxart"], "stopped": self._paused,
+                "systems": sorted(({"id": s, "name": systems.display(s)}
+                                   for s in history.library_systems(self.store)), key=lambda s: s["name"])}
+
     def resume_background(self) -> dict:
         """Undo ``stop_background``, and start again what it stopped (or the schedule held off)."""
         with self._background:

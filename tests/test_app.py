@@ -446,6 +446,22 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.svc.resume_background(), {"stopped": False})
         self.assertEqual(wait_for(self.svc, "history")["state"], "done")
 
+    def test_reading_counts_what_has_been_read_and_fetched(self):
+        r = self.svc.reading()
+        shown = self.svc.store.one("SELECT COUNT(*) AS n FROM games WHERE hidden = 0")["n"]
+        self.assertEqual((r["games"], r["credits"], r["articles"], r["stopped"]), (shown, 0, 0, False))
+        self.assertEqual((r["pictures"], r["covers"]), ({"count": 0, "bytes": 0}, {"count": 0, "bytes": 0}))
+        self.assertIn({"id": "gb", "name": "Game Boy"}, r["systems"])
+        self.sync()
+        for folder, size in (("art/gb/snap", 5), ("boxart/gb", 7)):
+            (self.cfg.data / folder).mkdir(parents=True)
+            (self.cfg.data / folder / "x.png").write_bytes(b"\0" * size)
+            (self.cfg.data / folder / "x.miss").write_bytes(b"")
+        self.svc.stop_background()
+        r = self.svc.reading()
+        self.assertEqual((r["credits"], r["articles"], r["stopped"]), (1, 1, True))  # Comet Garden, as Q100
+        self.assertEqual((r["pictures"], r["covers"]), ({"count": 1, "bytes": 5}, {"count": 1, "bytes": 7}))
+
     def test_the_schedule_holds_off_while_stopped_and_a_restart_clears_it(self):
         self.svc.store.set_setting("setup_done", True)  # setup's own hold is another test's
         self.svc.store.set_setting("contact", "ops@example.org")
@@ -903,6 +919,7 @@ class ServerTest(unittest.TestCase):
     def test_stop_for_now_and_resume(self):
         self.svc.store.set_setting("contact", "ops@example.org")
         self.assertEqual(self.post("/api/reading/stop", {}), (200, {"stopped": True}))
+        self.assertTrue(json.loads(self.get("/api/reading")[1])["stopped"])
         status, body = self.post("/api/sync", {})
         self.assertEqual(status, 400)
         self.assertIn("stopped for now", body["error"])

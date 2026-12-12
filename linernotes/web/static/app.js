@@ -1815,14 +1815,99 @@ function welcomePace(w) {
 }
 
 // -- settings ----------------------------------------------------------------------------------------
-route(/^\/settings$/, async () => {
-  const [s, events] = await Promise.all([api("/api/settings"), api("/api/events")]);
+// Reading and pictures: what Wikimedia and libretro-thumbnails have given so far, what goes first,
+// which pictures to fetch, and a way to pause the background or take back the room pictures use.
+function readingPanel(s, r, save) {
   const contact = h("input", { class: "text", value: s.contact, placeholder: "you@example.org or https://example.org/about", style: "width:100%" });
   const interval = h("input", { class: "text", type: "number", min: "0.5", step: "0.5", value: s.interval, style: "width:100px" });
-  const discord = h("input", { class: "text", type: "url", placeholder: s.discord ? "Saved (paste a new one to replace it)" : "https://discord.com/api/webhooks/…", style: "width:100%" });
-  const hours = h("input", { class: "text", type: "number", min: "0", value: s.auto_library_hours, style: "width:100px" });
   const auto = h("input", { type: "checkbox", checked: s.auto_history });
   auto.addEventListener("change", () => save({ auto_history: auto.checked }));
+  const again = () => render({ quiet: true });
+
+  // First systems are read in the order they were ticked.
+  let first = [...(s.first_systems || [])];
+  const firstBoxes = r.systems.map((sy) => {
+    const box = h("input", { type: "checkbox", checked: first.includes(sy.id) });
+    box.addEventListener("change", () => {
+      first = box.checked ? [...first.filter((x) => x !== sy.id), sy.id] : first.filter((x) => x !== sy.id);
+      save({ first_systems: first }, box.checked ? `${sy.name} is read first` : `${sy.name} takes its usual turn`);
+    });
+    return h("label", { class: "toggle" }, box, sy.name);
+  });
+  let kinds = [...(s.picture_kinds || PICTURE_KINDS.map(([k]) => k))];
+  const kindBoxes = PICTURE_KINDS.map(([k, label]) => {
+    const box = h("input", { type: "checkbox", checked: kinds.includes(k) });
+    box.addEventListener("change", () => {
+      kinds = PICTURE_KINDS.map(([x]) => x).filter((x) => (x === k ? box.checked : kinds.includes(x)));
+      save({ picture_kinds: kinds });
+    });
+    return h("label", { class: "toggle" }, box, label);
+  });
+
+  const fetched = r.pictures.count + r.covers.count;
+  const room = r.pictures.bytes + r.covers.bytes;
+  const of = (n) => `${Number(n).toLocaleString()} of ${plural(r.games, "game")}`;
+  const ledger = h("dl", { class: "facts ledger" },
+    h("dt", {}, "Credits"), h("dd", {}, of(r.credits)),
+    h("dt", {}, "Articles"), h("dd", {}, of(r.articles)),
+    h("dt", {}, "Pictures"), h("dd", {}, fetched
+      ? `${plural(r.pictures.count, "picture")} for your games and ${plural(r.covers.count, "cover")} for games you don't have, ${fmtBytes(room)} in all`
+      : "None fetched yet"));
+
+  const gather = h("button", { class: "btn primary", onclick: async () => {
+    await save({ contact: contact.value, interval: +interval.value }, "Saved");
+    try { await api("/api/sync", {}); toast("Gathering history"); pollJobs(true); } catch (e) { toast(e.message); }
+  } }, svg(ICON.sync), "Gather history now");
+  const stop = busyButton({ class: "btn" }, "Stop for now", async () => {
+    await api("/api/reading/stop", {});
+    toast("Stopped for now");
+    pollJobs(true);
+    again();
+  });
+  const resume = busyButton({ class: "btn primary" }, "Resume", async () => {
+    await api("/api/reading/resume", {});
+    toast("Carrying on");
+    pollJobs(true);
+    again();
+  });
+  const forget = fetched ? busyButton({ class: "btn danger" }, `Forget fetched pictures (${fmtBytes(room)})`, async () => {
+    if (!confirm(`Forget ${plural(fetched, "fetched picture")} (${fmtBytes(room)})? They are deleted from the data folder. Your library's own pictures stay where they are.`)) return;
+    const out = await api("/api/pictures/forget", {});
+    toast(out.done ? `Forgot ${plural(out.pictures + out.covers, "picture")}` : "Still forgetting; it finishes on its own");
+    again();
+  }) : null;
+
+  return h("div", { class: "panel" },
+    h("h2", {}, "Reading and pictures"),
+    h("p", { class: "muted" }, "History comes from Wikidata and Wikipedia, read slowly in the background. Pictures fill the gaps in your library and give Discover its covers for games you don't have."),
+    ledger,
+    r.stopped ? h("p", { class: "stopped-note" }, "Stopped for now. Pages you open still read their history and show their pictures; the rest waits until you resume, or until Liner Notes next starts.") : null,
+    h("div", { class: "row", style: "margin-top:14px" },
+      r.stopped ? resume : [gather, stop],
+      h("label", { class: "toggle" }, auto, "Also after each library read")),
+    h("p", { class: "muted", style: "margin-top:22px" }, "Wikimedia asks every program that reads its sites to say who runs it, so they can get in touch if something goes wrong. Liner Notes sends only this contact, one request at a time, at most one per the pause below, and reads each article once (later only articles that changed)."),
+    h("label", { class: "field" }, "Your contact: an email address, a web page or a User: page (several joined with ;)", contact),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("label", { class: "field" }, "Seconds between requests", interval),
+      h("span", { class: "spacer" }),
+      h("button", { class: "btn", onclick: () => save({ contact: contact.value, interval: +interval.value }) }, "Save")),
+    firstBoxes.length ? [
+      h("h3", { class: "sub" }, "Start with these systems"),
+      h("p", { class: "note" }, "Their games are read first, in the order you tick them. The rest follow, the biggest folders first."),
+      h("div", { class: "choices" }, firstBoxes)] : null,
+    h("h3", { class: "sub" }, "Pictures where your library has none"),
+    h("div", { class: "row" }, kindBoxes),
+    h("p", { class: "note" }, "A picture comes when a page first shows it, and title screens and snaps also slowly in the background. They are kept in the data folder, never written into the library, whose own pictures always win."),
+    forget ? h("div", { class: "row", style: "margin-top:12px" }, forget,
+      h("span", { class: "note" }, "They come back as pages show them.")) : null,
+    h("p", { class: "note", style: "margin-top:14px" }, credit()),
+    h("p", { class: "note" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped."));
+}
+
+route(/^\/settings$/, async () => {
+  const [s, r, events] = await Promise.all([api("/api/settings"), api("/api/reading"), api("/api/events")]);
+  const discord = h("input", { class: "text", type: "url", placeholder: s.discord ? "Saved (paste a new one to replace it)" : "https://discord.com/api/webhooks/…", style: "width:100%" });
+  const hours = h("input", { class: "text", type: "number", min: "0", value: s.auto_library_hours, style: "width:100px" });
   const japan = h("input", { type: "checkbox", checked: s.show_japan });
   japan.addEventListener("change", () => save({ show_japan: japan.checked }));
   const suggest = (s.suggest_systems || []).map((sy) => {
@@ -1834,28 +1919,10 @@ route(/^\/settings$/, async () => {
   return h("div", {},
     h("h1", { class: "page-title" }, "Settings"),
     h("div", { class: "settings" },
-      h("div", { class: "panel" },
-        h("h2", {}, "History from Wikipedia"),
-        h("p", { class: "muted" }, "Wikimedia asks every program that reads its sites to say who runs it, so they can get in touch if something goes wrong. Liner Notes sends only this contact, one request at a time, at most one per the pause below, and reads each article once (later only articles that changed)."),
-        h("label", { class: "field" }, "Your contact: an email address, a web page or a User: page (several joined with ;)", contact),
-        h("div", { class: "row", style: "margin-top:12px" },
-          h("label", { class: "field" }, "Seconds between requests", interval),
-          h("span", { class: "spacer" }),
-          h("button", { class: "btn", onclick: () => save({ contact: contact.value, interval: +interval.value }) }, "Save")),
-        h("div", { class: "row", style: "margin-top:18px" },
-          h("button", { class: "btn primary", onclick: async () => {
-            await save({ contact: contact.value, interval: +interval.value }, "Saved");
-            try { await api("/api/sync", {}); toast("Gathering history"); pollJobs(true); } catch (e) { toast(e.message); }
-          } }, svg(ICON.sync), "Gather history now"),
-          h("label", { class: "toggle" }, auto, "Also after each library read")),
-        s.setup_done ? null : h("p", { class: "note", style: "margin-top:8px" }, "Reading after each library read waits until setup is finished: ",
-          h("a", { href: "#/welcome" }, "finish setting up"), ", save a contact here, or gather history once by hand."),
-        h("p", { class: "note", style: "margin-top:14px" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped.")),
+      readingPanel(s, r, save),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
         h("p", { class: "muted" }, s.requests.on ? "Liner Notes writes here only to file a requested game, always into the first library below, and never replaces a file." : "Read-only. Liner Notes never changes files in the library."),
-        h("p", { class: "note" }, "A game with no box, title screen or snap of its own gets one from libretro-thumbnails on GitHub: when a page shows it, and title screens and snaps slowly in the background. They are kept in the data folder and never written into the library, whose own pictures always win."),
-        h("p", { class: "note" }, credit()),
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path))),
         s.dats ? h("p", { class: "note" }, "No-Intro DATs: ", h("code", {}, s.dats)) : null,
         h("div", { class: "row", style: "margin-top:12px" },
@@ -1865,7 +1932,7 @@ route(/^\/settings$/, async () => {
           h("button", { class: "btn primary", onclick: async () => { await api("/api/scan", {}); toast("Reading the library"); pollJobs(true); } }, svg(ICON.scan), "Read now"))),
       h("div", { class: "panel" },
         h("h2", {}, "Games you don't have"),
-        h("p", { class: "muted" }, "Discover suggests games from Wikidata's list for each of your systems, with covers from libretro-thumbnails on GitHub, fetched when a page first shows one and kept on the server."),
+        h("p", { class: "muted" }, "Discover suggests games from Wikidata's list for each of your systems. Their covers come from the same place as the pictures under Reading and pictures."),
         h("label", { class: "toggle" }, japan, "Include games that only came out in Japan"),
         suggest.length ? h("p", { class: "note", style: "margin:14px 0 6px" }, "Suggest games from these systems on Discover. A system's own page still lists all of them.") : null,
         suggest.length ? h("div", { class: "suggest-systems" }, suggest) : null,

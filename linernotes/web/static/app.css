@@ -464,6 +464,11 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 /* -- settings ------------------------------------------------------------------------- */
 .settings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
 .settings .panel h2 { font: 600 20px var(--serif); margin-bottom: 6px; }
+.settings .panel h3.sub { font: 600 15px var(--serif); margin: 22px 0 6px; }
+.settings .ledger { margin: 14px 0 4px; }
+.settings .ledger dd { font-size: 15px; }
+.stopped-note { color: var(--accent); font-size: 13.5px; margin: 12px 0 0; }
+.choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px 14px; margin-top: 6px; }
 .log { max-height: 380px; overflow: auto; font: 12.5px/1.55 var(--mono); color: var(--dim); }
 .log div { padding: 5px 0; border-bottom: 1px solid var(--line); white-space: pre-wrap; }
 .log b { color: var(--faint); font-weight: 400; margin-right: 8px; }
