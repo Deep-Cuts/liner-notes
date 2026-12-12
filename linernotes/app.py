@@ -78,8 +78,9 @@ class Service:
         self._poll_error = ("", 0.0)  # last SABnzbd error logged, and when
         self._rank_lock = threading.Lock()
         # "Stop for now" lives only in memory, so the next start clears it. The lock makes stopping
-        # and starting background work one step each, so a stop never misses a job just queued.
-        self._background = threading.Lock()
+        # and starting background work one step each, so a stop never misses a job just queued and
+        # a resume never loses one to a stop. Reentrant: resume starts jobs while it holds it.
+        self._background = threading.RLock()
         self._paused = False
         self._held: set[str] = set()  # background jobs a stop put off (BACKGROUND names), for resume
         # Goes up each time fetched pictures are forgotten. It is part of the art tag of every
@@ -305,24 +306,34 @@ class Service:
         return {"today": max(0, spent) if ok else 0, "ceiling": ceiling}
 
     def resume_background(self) -> dict:
-        """Undo ``stop_background``, and start again what it stopped (or the schedule held off)."""
+        """Undo ``stop_background``, and start again what it stopped (or the schedule held off).
+        All in one hold of the lock, so a stop arriving meanwhile waits and then stops (and holds)
+        what this started, rather than finding nothing and losing it."""
         with self._background:
             was = self._paused
             self._paused = False
             held, self._held = self._held, set()
+            for name in sorted(held):
+                self._restart(name)
         if was:
             self.store.log("background", "Background reading and pictures carry on.")
-        if "history" in held and self.contact():
-            try:
-                self.sync_history()
-            except (wclient.ContactMissing, Paused):
-                pass
-        if "pictures" in held:
-            try:
-                self.fill_pictures()
-            except Paused:
-                pass  # stopped again already
         return {"stopped": self._paused}
+
+    def _restart(self, name: str) -> None:
+        """Start the background job `name` ("history" or "pictures") now, or hold it for resume
+        while stopped; one step under the lock, so it is never lost between the two."""
+        with self._background:
+            if self._paused:
+                self._held.add(name)
+                return
+            try:
+                if name == "history":
+                    if self.contact():
+                        self.sync_history()
+                else:
+                    self.fill_pictures()
+            except wclient.ContactMissing:
+                pass
 
     # -- queries ---------------------------------------------------------------------------
 
@@ -1828,9 +1839,7 @@ class Service:
                 except wclient.ContactMissing:
                     pass
                 except Paused:
-                    with self._background:
-                        if self._paused:
-                            self._held.add("history")  # this sync comes when they resume
+                    self._restart("history")  # held: this sync comes when they resume
         if self.requests_on() and now - self._polled > 50:
             self._poll_quietly()
         if self.requests_on() and now - self._last.get("recover", 0) > 60:

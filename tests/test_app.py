@@ -506,6 +506,35 @@ class AppTest(unittest.TestCase):
         self.svc.stop_background()
         self.assertEqual(wait_for(self.svc, "history", timeout=2)["state"], "stopped")
 
+    def test_a_stop_during_resume_keeps_the_sync_for_the_next_resume(self):
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.svc.boxart_fetch = lambda url: {"tree": []}
+        self.svc.client = lambda: FakeNow()
+        self.svc.stop_background()
+        self.svc._held.add("history")  # a sync the stop put off
+        events = len(self.svc.store.events(100))
+        start, stopper = self.svc.sync_history, []
+
+        def stop_in_the_gap(*a, **k):
+            # Resume is starting the sync: a Stop from another request lands right now.
+            if not stopper:
+                stopper.append(threading.Thread(target=self.svc.stop_background))
+                stopper[0].start()
+                stopper[0].join(0.2)
+            return start(*a, **k)
+        self.svc.sync_history = stop_in_the_gap
+        self.svc.resume_background()
+        stopper[0].join(5)
+        self.assertTrue(self.svc.paused)
+        self.assertEqual(self.svc._held, {"history"})  # not lost: the next resume starts it
+        self.svc.sync_history = start
+        self.svc.resume_background()
+        self.assertEqual(wait_for(self.svc, "history")["state"], "done")
+        # A resume with nothing stopped says nothing.
+        events = len(self.svc.store.events(100))
+        self.svc.resume_background()
+        self.assertEqual(len(self.svc.store.events(100)), events)
+
     def test_the_schedule_holds_off_while_stopped_and_a_restart_clears_it(self):
         self.svc.store.set_setting("setup_done", True)  # setup's own hold is another test's
         self.svc.store.set_setting("contact", "ops@example.org")
