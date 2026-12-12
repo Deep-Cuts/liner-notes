@@ -32,6 +32,7 @@ OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retr
 CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
 DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
+FORGET_WAITS = 30.0  # how long forgetting pictures waits for a stopped hidden gems round to end
 GEMS_EVERY = 600  # how often the schedule looks for hidden gems to search for or warm (gems.py)
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
 # on this day, the picture fill and the hidden gems' search and warm-up. Reads a person waits on
@@ -522,7 +523,7 @@ class Service:
                     if self.contact():
                         self.read_today()
                 elif name == "gems":
-                    self.warm_gems()
+                    self._warm_gems_soon()  # with the same checks as the schedule's
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -1981,7 +1982,8 @@ class Service:
         self._picture_folders()  # refused at once, before a fill is stopped for nothing
         with self._background:
             for j in self.jobs.list():
-                if j["lane"] == "art" and j["name"] == "pictures" and j["state"] in ("queued", "running"):
+                if j["state"] in ("queued", "running") and (j["lane"], j["name"]) in (
+                        ("art", "pictures"), ("gems", "gems")):
                     self.jobs.cancel(j["id"])
             job = self.jobs.submit("art", "forget", "Forgetting fetched pictures", self._forget)
         end = time.monotonic() + wait
@@ -2001,6 +2003,10 @@ class Service:
         and failures still waiting to be tried again, stay remembered, so forgetting pictures sends
         GitHub no requests for pictures it never had."""
         art_dir, boxart_dir = self._picture_folders()
+        # A hidden gems round was stopped with the fill; it may be inside a fetch, so let it end first.
+        end = time.monotonic() + FORGET_WAITS
+        while self.jobs.busy("gems") and time.monotonic() < end and not job.stop.is_set():
+            time.sleep(0.05)
         # The tag moves first: should a picture refuse to go, no card keeps the tag a browser
         # cached it under, and the next view asks for it again.
         self._era += 1
@@ -2011,12 +2017,18 @@ class Service:
             covers, more, kept_covers, why_covers = _delete_pngs(boxart_dir)
         finally:
             self._disk_changed()
+            self.store.run("UPDATE gems SET warmed = NULL")  # gems without pictures now: warm them again
         failed = kept + kept_covers
         self.store.log("pictures", f"Forgot {_count(pictures, 'fetched picture')} and "
                        f"{_count(covers, 'cover')} for games you don't have ({_size(size + more)}). "
                        "They come back as pages show them and as the background fills them in." +
                        (f" {_count(failed, 'picture')} could not be deleted: {why or why_covers}." if failed else ""))
         return {"rows": rows, "pictures": pictures, "covers": covers, "bytes": size + more, "failed": failed}
+
+    def _forgetting(self) -> bool:
+        """Fetched pictures are being forgotten: nothing new should fetch them meanwhile."""
+        return any(j["lane"] == "art" and j["name"] == "forget" and j["state"] in ("queued", "running")
+                   for j in self.jobs.list())
 
     def _picture_folders(self) -> tuple[Path, Path]:
         """data/art and data/boxart, the folders a forget deletes pictures from. Either one being a
@@ -2281,7 +2293,7 @@ class Service:
         """Start ``warm_gems`` when it has something to do and background reading may run: setup
         done, a contact, the history sync switched on, nothing stopped for now."""
         if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
-                or not self.contact() or self.paused or self.jobs.busy("gems"):
+                or not self.contact() or self.paused or self.jobs.busy("gems") or self._forgetting():
             return
         try:
             if gems.due(self.store, self.config.data, ready):

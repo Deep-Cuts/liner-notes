@@ -656,6 +656,49 @@ class ServiceTest(unittest.TestCase):
                                                            (key,))}, {"box", "snap"})
         self.assertIsNone(self.store.one("SELECT 1 AS x FROM art WHERE key LIKE 'item:%'"))
 
+    def test_forgetting_pictures_stops_a_round_and_lets_gems_warm_again(self):
+        go = threading.Event()
+        search = self.fake.json
+
+        def slow(url, params=None, **kw):
+            go.wait(5)
+            return search(url, params, **kw)
+        self.fake.json = slow
+        job = self.svc.warm_gems()
+        forgetting = threading.Thread(target=self.svc.forget_pictures)
+        forgetting.start()
+        deadline = time.monotonic() + 5
+        while not job.stop.is_set():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.svc._warm_gems_soon()  # nothing new starts while pictures are forgotten
+        go.set()
+        forgetting.join(10)
+        self.wait()
+        self.fake.json = search
+        self.store.run("UPDATE gems SET warmed = 1")
+        self.svc.warm_gems()
+        self.wait()
+        self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 3)
+        self.svc.forget_pictures()
+        self.assertEqual(gems.ready(self.store, self.cfg.data), [])
+        self.assertEqual(self.store.one("SELECT COUNT(*) AS n FROM gems WHERE warmed IS NOT NULL")["n"], 0)
+        self.assertEqual(len(gems.to_warm(self.store, self.cfg.data)), 3)
+
+    def test_resume_starts_the_round_only_as_the_schedule_would(self):
+        self.w.gem("Wild Guns")
+        self.svc.stop_background()
+        self.svc._held.add("gems")
+        self.store.set_setting("auto_history", False)
+        self.svc.resume_background()
+        self.assertFalse(self.svc.jobs.busy("gems"))
+        self.store.set_setting("auto_history", True)
+        self.svc.stop_background()
+        self.svc._held.add("gems")
+        self.svc.resume_background()
+        self.wait()
+        self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 3)
+
     def test_another_marks_the_gem_shown(self):
         self.w.gem("Wild Guns")
         self.svc.gem_seen("Wild Guns")
