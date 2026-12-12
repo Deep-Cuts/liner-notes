@@ -394,11 +394,20 @@ route(/^\/$/, async () => {
   const put = (x) => { if (x) wrap.append(shelf(x.title, x.games, { link: x.link })); };
   const requested = h("div", {});
   put(by.recent);
+  // One game's story, then the rest of the games first released on this day, yours and not. The shelf
+  // leaves out the game the spotlight shows.
+  const day = by.today ? shelf(by.today.title, by.today.games, { sub: by.today.sub, make: dayCard }) : null;
+  if (d.spotlight) wrap.append(spotlight(d.spotlight, (g) => {
+    if (!day) return;
+    const cards = $$(".card", day);
+    for (const c of cards) c.hidden = c.dataset.qid === g.qid;
+    day.hidden = cards.every((c) => c.hidden);
+  }));
+  if (day) wrap.append(day);
   wrap.append(requested);
   put(by.devices);
   if (d.missing && d.missing.games.length) wrap.append(shelf("Missing from your shelf", d.missing.games,
     { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: "Each system's best-known games that you don't have yet, in turn", make: wantCard }));
-  put(by.today);
   if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
   // Hidden gems come after the systems once some are ready; until then there is nothing here at all.
   const gemsBox = h("div", {});
@@ -491,6 +500,112 @@ function tile(sy) {
     h("div", {},
       h("div", { class: "m" }, known ? `${sy.games.toLocaleString()} on your server · ${sy.missing.toLocaleString()} to find` : plural(sy.games, "game")),
       known ? h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })) : null));
+}
+
+// A card on the shelf of the games released on this day: yours, or one you don't have.
+function dayCard(g) {
+  const el = g.key ? card(g) : wantCard(g);
+  el.dataset.qid = g.qid || "";
+  return el;
+}
+
+// -- the spotlight -------------------------------------------------------------------------------
+// One game released on this day, owned or not, told from what is already here: its story's first lines,
+// a few credits, its cover beside a screen, on a glow taken from that screen. The server sends the day's
+// pick and a few more, so "Another" needs nothing from it. The screen is never cropped: a whole-number
+// enlargement when 2x or more fits SPOT_FIT pixels high, else SPOT_H high. Small bars under it flip
+// between screens; the server lists gameplay first, since the first screenshot is usually the title.
+const SPOT_FIT = 320;
+const SPOT_H = 300;
+const SPOT_WIDE = 440; // a large, modern capture stands no wider than this
+const spotHref = (g) => (g.key ? gameHref(g.key) : itemHref(g.system, g.qid));
+const spotCover = (g) => (g.key ? media(g) : boxSrc(g));
+const spotShot = (g, i) => (g.key ? media(g, i) : itemSrc(g, i));
+const CC_BY_SA = "https://creativecommons.org/licenses/by-sa/4.0/";
+
+function spotlight(sp, onShow = () => {}) {
+  const el = h("section", { class: "spot", "aria-label": sp.kind === "today" ? "A game released on this day" : "A game from the archive" });
+  let at = 0;
+  const show = (i) => {
+    at = (i + sp.games.length) % sp.games.length;
+    const g = sp.games[at];
+    el.replaceChildren(...spotBody(el, sp, g, () => show(at + 1)));
+    onShow(g);
+  };
+  show(0);
+  return el;
+}
+
+function spotBody(el, sp, g, another) {
+  el.style.removeProperty("--glow");
+  const glow = (src) => el.style.setProperty("--glow", `url("${src}")`);
+  const rs = !g.key ? requestState(g.request) : null;
+  const request = !g.key && requestsOn && !rs
+    ? h("button", { class: "btn spot-req", type: "button", title: `Request ${g.name}`, "aria-label": `Request ${g.name}`,
+        onclick: () => findRelease({ system: g.system, title: g.name, qid: g.qid, devices: DEV.list }) },
+      svg(ICON.down), h("span", {}, "Request"))
+    : rs ? h(rs.cls === "need" ? "a" : "span", { class: `spill ${rs.cls}`, href: rs.cls === "need" ? "#/requests" : null }, svg(rs.icon || ICON.down), rs.label) : null;
+  const text = h("div", { class: "spot-text" },
+    h("div", { class: "spot-kicker" }, h("span", {}, sp.kind === "today" ? "On this day" : "From the archive"), " ",
+      [g.year, g.system_name].filter(Boolean).join(" · ")),
+    h("h2", {}, h("a", { href: spotHref(g) }, g.name)),
+    g.lead ? h("p", { class: "spot-story" }, g.lead) : null,
+    g.credits.length ? h("dl", { class: "spot-credits" }, g.credits.map((c) => h("div", {},
+      h("dt", {}, c.label), h("dd", {}, c.work ? h("i", {}, c.text) : c.text, c.year ? ` (${c.year})` : null)))) : null,
+    h("div", { class: "spot-actions" },
+      h("a", { class: "btn primary", href: spotHref(g) }, svg(ICON.disc), h("span", {}, "Read the liner notes")),
+      request,
+      sp.games.length > 1 ? h("button", { class: "btn ghost spot-again", type: "button", title: "Another game", "aria-label": "Another game", onclick: another },
+        svg(ICON.shuffle), h("span", {}, "Another")) : null),
+    h("div", { class: "spot-attrib" }, "From Wikipedia's ",
+      h("a", { href: g.article.url, target: "_blank", rel: "noopener noreferrer" }, g.article.title), " · ",
+      h("a", { href: CC_BY_SA, target: "_blank", rel: "noopener noreferrer" }, "CC BY-SA 4.0")));
+
+  const pics = h("div", { class: "spot-media" });
+  el.classList.toggle("no-sleeve", !g.cover);
+  if (g.cover) {
+    const sl = h("img", { class: "spot-sleeve", src: spotCover(g), alt: `${g.name} box art`, decoding: "async" });
+    sl.addEventListener("error", () => { sl.remove(); el.classList.add("no-sleeve"); });
+    pics.append(sl);
+  }
+  const shots = [...g.shots];
+  if (shots.length) {
+    let i = 0;
+    const img = h("img", { class: "shot fade", alt: "", decoding: "async" });
+    img.style.height = `${SPOT_H}px`;
+    img.addEventListener("load", () => {
+      const nw = img.naturalWidth, nh = img.naturalHeight;
+      const k = nh ? Math.floor(SPOT_FIT / nh) : 0;
+      img.style.height = `${k >= 2 ? nh * k : nw > 640 ? Math.min(SPOT_H, Math.round(SPOT_WIDE * nh / nw)) : SPOT_H}px`;
+      img.style.setProperty("--w", String(nw));
+      img.classList.toggle("px", nw <= 640); // an old capture: crisp pixels
+      img.classList.add("in");
+    });
+    const ticks = h("div", { class: "spot-ticks" });
+    const flip = (j) => {
+      i = j;
+      img.src = spotShot(g, shots[i]);
+      img.alt = `${g.name}, picture ${i + 1}`;
+      glow(img.src);
+      [...ticks.children].forEach((b, n) => { b.classList.toggle("on", n === i); b.setAttribute("aria-pressed", String(n === i)); });
+    };
+    const paint = () => ticks.replaceChildren(...(shots.length > 1 ? shots.map((_, n) =>
+      h("button", { type: "button", "aria-label": `Picture ${n + 1}`, onclick: () => flip(n) })) : []));
+    // A screen that won't load leaves; with none left, the cover stands alone.
+    img.addEventListener("error", () => {
+      shots.splice(i, 1);
+      if (!shots.length) { tv.remove(); if (g.cover) glow(spotCover(g)); return; }
+      paint();
+      flip(Math.min(i, shots.length - 1));
+    });
+    const tv = h("div", { class: "spot-tv" }, img, ticks);
+    pics.append(tv);
+    paint();
+    flip(0);
+  } else if (g.cover) {
+    glow(spotCover(g));
+  }
+  return [h("div", { class: "spot-glow", "aria-hidden": "true" }), text, pics];
 }
 
 // -- systems ------------------------------------------------------------------------------------

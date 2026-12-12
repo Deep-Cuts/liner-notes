@@ -283,6 +283,71 @@ img.fade.in { opacity: 1; }
            -webkit-box-orient: vertical; overflow: hidden; }
 .card .s { color: var(--faint); font-size: 12.5px; margin-top: -4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+.card[hidden], .shelf[hidden] { display: none; }
+
+/* -- the spotlight: one game's story, its cover and its screen whole, on a glow taken from the screen -- */
+.spot { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 40px;
+        margin: 4px 0 30px; padding: 34px 40px 34px 36px; border-radius: 8px; overflow: hidden; isolation: isolate;
+        background: #100e0b; }
+.spot-glow { position: absolute; inset: -60px; z-index: -1; background: var(--glow, none) center / cover;
+             filter: blur(56px) saturate(1.5); opacity: .42; transform: scale(1.1); }
+.spot::after { content: ""; position: absolute; inset: 0; z-index: -1;
+               background: linear-gradient(to right, #100e0b 0%, rgba(16,14,11,.82) 40%, rgba(16,14,11,.35) 100%); }
+.spot-text { min-width: 0; max-width: 560px; }
+.spot-kicker { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; font-weight: 600; color: var(--label); }
+.spot-kicker span { color: var(--accent); }
+.spot h2 { font: 600 44px/1.02 var(--serif); margin: 10px 0 12px; letter-spacing: -.01em; text-wrap: balance; }
+.spot h2 a { text-decoration: none; }
+.spot h2 a:hover { text-decoration: underline; text-decoration-color: var(--line2); text-underline-offset: 5px; }
+.spot-story { margin: 0 0 20px; color: #ddd7cb; font: 17px/1.55 var(--serif); max-width: 52ch;
+              display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.spot-credits { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 22px; }
+.spot-credits dt { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+.spot-credits dd { margin: 2px 0 0; color: var(--text); font-size: 14px; }
+.spot-actions { display: flex; gap: 10px; align-items: center; }
+.spot-again, .spot-req { background: rgba(14,12,10,.5); }
+.spot-actions .spill { margin-top: 0; padding: 6px 12px; font-size: 13px; text-decoration: none; }
+.spot-attrib { margin-top: 14px; font-size: 11.5px; color: var(--faint); }
+.spot-attrib a { color: var(--faint); }
+/* The cover beside the screen, never over it; the screen never cropped: its own size or a whole-number
+   enlargement (the script sets its height once it loads, and --w, its width in pixels). */
+.spot-media { display: flex; align-items: flex-end; gap: 18px; }
+.spot-tv { position: relative; display: inline-block; line-height: 0; }
+.spot-tv .shot { --w: 256; display: block; width: auto; max-width: 100%; border-radius: 3px;
+                 box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 24px 60px rgba(0,0,0,.6); }
+.spot-tv .shot.px { image-rendering: pixelated; }
+.spot-ticks { display: flex; gap: 6px; justify-content: center; margin-top: 12px; }
+.spot-ticks button { width: 18px; height: 4px; padding: 0; border: 0; border-radius: 2px; background: rgba(255,255,255,.4); cursor: pointer; }
+.spot-ticks button.on { background: #fff; }
+.spot-sleeve { flex: none; width: 150px; height: auto; border-radius: var(--sleeve); box-shadow: 0 18px 40px rgba(0,0,0,.7); }
+@media (max-width: 1250px) {
+  .spot { grid-template-columns: minmax(0, 1fr) minmax(0, 52%); gap: 28px; }
+  .spot-media { min-width: 0; }
+  .spot-sleeve { width: 26%; }
+  .spot-tv { min-width: 0; flex: 1; }
+  .spot-tv .shot { height: auto !important; width: 100%; }
+  .spot h2 { font-size: 38px; }
+}
+@media (max-width: 820px) {
+  .spot { grid-template-columns: 70px minmax(0, 1fr); grid-template-areas: "tv tv" "sl ki" "sl ti" "st st" "cr cr" "ac ac" "at at";
+          column-gap: 14px; row-gap: 0; align-items: start; padding: 16px 16px 20px; container-type: inline-size;
+          margin: 0 0 26px; border-radius: 6px; }
+  .spot.no-sleeve { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tv" "ki" "ti" "st" "cr" "ac" "at"; }
+  .spot::after { background: linear-gradient(to bottom, rgba(16,14,11,.25) 0%, rgba(16,14,11,.85) 45%, #100e0b 75%); }
+  .spot-media, .spot-text { display: contents; }
+  .spot-tv { grid-area: tv; justify-self: center; margin-bottom: 16px; }
+  .spot-tv .shot { width: min(100cqw - 32px, var(--w) * 2px) !important; height: auto !important; }
+  .spot-sleeve { grid-area: sl; width: 70px; align-self: start; box-shadow: 0 4px 12px rgba(0,0,0,.5); margin-bottom: 14px; }
+  .spot-kicker { grid-area: ki; align-self: end; }
+  .spot h2 { grid-area: ti; font-size: 28px; margin: 4px 0 14px; align-self: start; }
+  .spot-story { grid-area: st; margin-top: 2px; font-size: 16px; -webkit-line-clamp: 4; }
+  .spot-credits { grid-area: cr; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+  .spot-actions { grid-area: ac; }
+  .spot-attrib { grid-area: at; }
+  .spot-actions .btn.primary { flex: 1; justify-content: center; }
+  .spot-again span, .spot-req span { display: none; }
+}
+
 /* -- systems ------------------------------------------------------------------------- */
 .systems { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
 .sys { display: flex; flex-direction: column; gap: 8px; padding: 16px 0 6px; border-top: 1px solid var(--line2);
