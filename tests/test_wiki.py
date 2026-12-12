@@ -284,6 +284,14 @@ def until(check, timeout=5.0):
 class GateTest(unittest.TestCase):
     """Interactive requests go first, and the gate still sends one at a time."""
 
+    def test_today_names_the_day_and_its_count(self):
+        gate = client.Gate()
+        now = time.time()
+        gate.day, gate.spent = client._day(now), 12
+        self.assertEqual(gate.today(lambda: now), (client._day(now), 12))
+        tomorrow = now + 86400 + 3600
+        self.assertEqual(gate.today(lambda: tomorrow), (client._day(tomorrow), 0))  # a new day starts at 0
+
     def client(self, opener, **kw):
         c = client.Polite("ops@example.org", opener=opener, gate=client.Gate(floor=0.0), **kw)
         c.min_interval = 0.0  # real clocks here: keep the test fast

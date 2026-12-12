@@ -310,18 +310,13 @@ class Service:
 
     def _requests_today(self) -> dict:
         """Background requests sent to Wikimedia today, against the daily ceiling: the gate's own
-        count once the client is up, else what the last run kept in the store."""
-        today = wclient._day(time.time())
+        count once the client is up, else what the last run kept, read the way the gate reads it."""
         gate = self._client.gate if self._client is not None else None
-        if gate is not None and gate.store is self.store:
-            with gate.cond:
-                day, spent, ceiling = gate.day, gate.spent, gate.ceiling
-        else:
-            saved = self.store.setting(wclient.BUDGET_KEY, {})
-            saved = saved if isinstance(saved, dict) else {}
-            day, spent, ceiling = saved.get("day"), saved.get("spent"), wclient.DAILY_CEILING
-        ok = day == today and isinstance(spent, int) and not isinstance(spent, bool)
-        return {"today": max(0, spent) if ok else 0, "ceiling": ceiling}
+        if gate is None or gate.store is not self.store:
+            gate = wclient.Gate()
+            gate.remember(self.store)
+        _day, spent = gate.today()
+        return {"today": spent, "ceiling": gate.ceiling}
 
     def resume_background(self) -> dict:
         """Undo ``stop_background``, and start again what it stopped (or the schedule held off).

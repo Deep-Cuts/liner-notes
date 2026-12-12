@@ -219,6 +219,12 @@ class Gate:
             self.day, self.spent = day, 0
         return self.spent
 
+    def today(self, wall=time.time) -> tuple[str, int]:
+        """Today's date (the server's time zone) and the background requests sent on it."""
+        with self.cond:
+            spent = self._count(wall)
+            return self.day, spent
+
     def _check_budget(self, wall=time.time) -> None:
         if self._count(wall) >= self.ceiling:
             until = _next_day(wall())
