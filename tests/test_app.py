@@ -458,6 +458,7 @@ class AppTest(unittest.TestCase):
             (self.cfg.data / folder / "x.png").write_bytes(b"\0" * size)
             (self.cfg.data / folder / "x.miss").write_bytes(b"")
         self.svc.stop_background()
+        self.svc._disk_changed()  # as a picture saved through Liner Notes does
         r = self.svc.reading()
         self.assertEqual((r["credits"], r["articles"], r["stopped"]), (1, 1, True))  # Comet Garden, as Q100
         self.assertEqual((r["pictures"], r["covers"]), ({"count": 1, "bytes": 5}, {"count": 1, "bytes": 7}))

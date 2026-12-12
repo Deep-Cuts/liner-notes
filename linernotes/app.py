@@ -30,6 +30,7 @@ NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
 OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retried sooner
 CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
+DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
 # The background work "Stop for now" holds, by lane: the history sync and the picture fill. Reads a
 # person waits on (NOW_LANE, pins, searches, pictures fetched on view) never stop.
 BACKGROUND = {"wiki": "history", "art": "pictures"}
@@ -87,6 +88,7 @@ class Service:
         # picture that may be a fetched one, so a browser never shows a forgotten picture again.
         era = self.store.setting("pictures_era", 0)
         self._era = era if isinstance(era, int) and era > 0 else 0
+        self._disk: tuple[float, dict] | None = None  # (when, sizes): the pictures counted on disk
 
     # -- settings ----------------------------------------------------------------------
 
@@ -282,15 +284,29 @@ class Service:
                        SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS articles
                 FROM games g LEFT JOIN matches m ON m.key = g.key LEFT JOIN items i ON i.qid = m.qid
                 LEFT JOIN articles a ON a.title = i.enwiki WHERE g.hidden = 0""", self.CREDIT_PROPS)
-        sizes = {}
-        for name in ("art", "boxart"):
-            found = [n for _p, n in _pngs(self.config.data / name)]
-            sizes[name] = {"count": len(found), "bytes": sum(found)}
+        sizes = self._on_disk()
         return {"games": row["games"], "credits": row["credits"] or 0, "articles": row["articles"] or 0,
                 "pictures": sizes["art"], "covers": sizes["boxart"], "stopped": self._paused,
                 "requests": self._requests_today(),
                 "systems": sorted(({"id": s, "name": systems.display(s)}
                                    for s in history.library_systems(self.store)), key=lambda s: s["name"])}
+
+    def _on_disk(self) -> dict:
+        """The fetched pictures' count and size, per folder. Walking tens of thousands of files is
+        slow on a NAS, so the total is kept, and counted again when a picture is saved or
+        forgotten (``_disk_changed``), or after DISK_FRESH seconds while a fill runs."""
+        kept = self._disk
+        if kept is not None and time.monotonic() - kept[0] < DISK_FRESH:
+            return kept[1]
+        sizes = {}
+        for name in ("art", "boxart"):
+            found = [n for _p, n in _pngs(self.config.data / name)]
+            sizes[name] = {"count": len(found), "bytes": sum(found)}
+        self._disk = (time.monotonic(), sizes)
+        return sizes
+
+    def _disk_changed(self) -> None:
+        self._disk = None
 
     def _requests_today(self) -> dict:
         """Background requests sent to Wikimedia today, against the daily ceiling: the gate's own
@@ -1562,6 +1578,7 @@ class Service:
             return None
         if new:
             self._save_failing = False
+            self._disk_changed()
         return path
 
     def _view(self):
@@ -1588,6 +1605,8 @@ class Service:
                 self._cannot_save(report["error"])
             elif report["fetched"]:
                 self._save_failing = False
+            if report["fetched"]:
+                self._disk_changed()
             if report["fetched"] or report["stopped"] not in ("", "cannot save"):
                 self.store.log("pictures", f"Pictures from libretro-thumbnails: {report['fetched']} fetched, "
                                f"{report['missing']} not there, {report['failed']} failed" +
@@ -1631,8 +1650,11 @@ class Service:
         self._era += 1
         self.store.set_setting("pictures_era", self._era)
         rows = self.store.run("DELETE FROM art WHERE file IS NOT NULL")
-        pictures, size, kept, why = _delete_pngs(art_dir)
-        covers, more, kept_covers, why_covers = _delete_pngs(boxart_dir)
+        try:
+            pictures, size, kept, why = _delete_pngs(art_dir)
+            covers, more, kept_covers, why_covers = _delete_pngs(boxart_dir)
+        finally:
+            self._disk_changed()
         failed = kept + kept_covers
         self.store.log("pictures", f"Forgot {_count(pictures, 'fetched picture')} and "
                        f"{_count(covers, 'cover')} for games you don't have ({_size(size + more)}). "
@@ -1681,9 +1703,13 @@ class Service:
         if not re.fullmatch(r"Q\d+", qid or ""):
             return None
         fetch, deadline = self._view()
+        began = time.time()
         try:
-            return boxart.image(self.store, self.config.data / "boxart", sid, qid, fetch,
+            path = boxart.image(self.store, self.config.data / "boxart", sid, qid, fetch,
                                 self.github, timeout=boxart.SLOT_WAIT, deadline=deadline)
+            if path is not None and path.stat().st_mtime >= began - 1:
+                self._disk_changed()  # saved just now
+            return path
         except boxart.NotNow:
             return None
         except boxart.Unwritable as e:

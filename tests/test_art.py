@@ -330,6 +330,34 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(self.svc._era, 0)
         self.assertFalse(any(j["name"] == "forget" for j in self.svc.jobs.list()))
 
+    def test_settings_count_the_pictures_again_only_when_they_change(self):
+        lantern = self.key("Lantern Moth (USA).gb")
+        self.github.files.update({raw(GB, "Named_Boxarts/Lantern Moth (USA).png"): PNG,
+                                  raw(GB, "Named_Boxarts/Tin Knight Returns (USA).png"): PNG})
+        with mock.patch.object(app, "_pngs", wraps=app._pngs) as walk:
+            first = self.svc.reading()
+            self.svc.reading()
+            self.assertEqual(walk.call_count, 2)  # art and boxart, once: the second read kept them
+            stray = self.svc.config.data / "art" / "gb" / "x.png"
+            stray.parent.mkdir(parents=True)
+            stray.write_bytes(PNG)
+            self.assertEqual(self.svc.reading()["pictures"], first["pictures"])  # not walked for this
+            self.svc.picture(lantern, "box")  # a page fetched one
+            self.assertEqual(self.svc.reading()["pictures"]["count"], 2)
+            self.svc.boxart_image("gb", "Q2")  # a Discover cover
+            self.assertEqual(self.svc.reading()["covers"]["count"], 1)
+            self.svc.reading()
+            self.assertEqual(walk.call_count, 6)
+            self.svc.forget_pictures()
+            self.assertEqual(self.svc.reading()["pictures"]["count"], 0)
+            self.svc.github = boxart.Gate(sleep=lambda s: None)
+            self.github.files[raw(GB, "Named_Snaps/Lantern Moth (USA).png")] = PNG
+            self.wait(self.svc.fill_pictures())  # the background fetched one
+            self.assertEqual(self.svc.reading()["pictures"]["count"], 1)
+            with mock.patch.object(app, "DISK_FRESH", 0):  # and now and then while a fill runs
+                stray.write_bytes(PNG)
+                self.assertEqual(self.svc.reading()["pictures"]["count"], 2)
+
     def test_forgetting_waits_for_a_running_fill_to_stop(self):
         self.svc.github = boxart.Gate(sleep=lambda s: None)
         started, go = threading.Event(), threading.Event()
