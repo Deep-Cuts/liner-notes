@@ -334,6 +334,21 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.svc.jobs.list(), [])
         self.assertEqual(fake.asked_now, 0)
 
+    def test_the_jobs_line_says_why_a_sync_waits(self):
+        key, fake = self.reading_now()
+        self.svc.boxart_fetch = lambda url: (_ for _ in ()).throw(OSError("no network in tests"))
+        fake.go.clear()  # the sync's first request is out
+        fake.gate.hold(background=600, why="Wikimedia asked for a pause")
+        job = self.svc.sync_history(["gb"])
+        deadline = time.monotonic() + 5
+        while self.svc.jobs.get(job.id).state != "running":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        row = next(j for j in self.svc.jobs.list() if j["id"] == job.id)
+        self.assertRegex(row["pause"], r"^Wikimedia asked for a pause, back at \d\d:\d\d$")
+        fake.go.set()
+        self.assertEqual(wait_for(self.svc, "history")["pause"], "")  # only while running
+
     def test_the_client_keeps_its_count_in_the_store(self):
         self.svc.store.set_setting("contact", "ops@example.org")
         self.svc.store.set_setting(wclient.BUDGET_KEY, {"day": "2026-12-11", "spent": 7, "slow_until": 5.0})

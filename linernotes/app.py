@@ -162,6 +162,7 @@ class Service:
                 "Add a contact under Settings first: Wikimedia asks every client for one.")
 
         def work(job):
+            job.pause = self.client().gate.pause  # the jobs line says why it waits
             report = history.sync(self.store, self.client(), systems_, stop=job.stop,
                                   progress=lambda m: setattr(job, "progress", m),
                                   force_catalog=force)

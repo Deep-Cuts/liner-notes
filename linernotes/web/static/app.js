@@ -1680,10 +1680,12 @@ function jobView(j) {
   const c = counted(j.progress);
   const pct = c ? 100 * c.n / Math.max(c.of, 1) : /^\d+%$/.test(j.progress) ? parseInt(j.progress, 10) : null;
   const note = j.name === "history" ? jobNote(j.progress) : "";
-  const left = c ? timeLeft(j, c) : "";
+  // A pause says why and until when, so the bar doesn't look stuck; the time left is measured afresh after it.
+  if (j.pause) jobsPace.delete(j.id);
+  const left = c && !j.pause ? timeLeft(j, c) : "";
   const kids = [h("b", {}, h("span", { class: "dot" }), j.title),
     j.progress ? h("div", {}, j.progress) : null,
-    note ? h("div", { class: "why" }, note) : null,
+    j.pause ? h("div", { class: "why" }, j.pause) : note ? h("div", { class: "why" }, note) : null,
     left ? h("div", { class: "why" }, left) : null,
     h("div", { class: pct === null ? "bar" : "bar known" }, h("i", pct === null ? {} : { style: `width:${Math.max(2, pct).toFixed(1)}%` }))];
   return j.lane === "wiki" ? h("a", { class: "job", href: "#/settings", title: "History settings and the activity log" }, kids)

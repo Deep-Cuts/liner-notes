@@ -35,12 +35,22 @@ class Job:
         self.started = None
         self.finished = None
         self.stop = threading.Event()
+        self.pause = None  # says, in words, why the running job is waiting ("" when it is not)
 
     def view(self) -> dict:
         return {"id": self.id, "lane": self.lane, "name": self.name, "title": self.title,
                 "key": self.key, "state": self.state, "progress": self.progress, "error": self.error,
+                "pause": self._pause(),
                 "created": self.created, "started": self.started, "finished": self.finished,
                 "result": self.result if isinstance(self.result, (dict, list, str, int)) else None}
+
+    def _pause(self) -> str:
+        if self.pause is None or self.state != "running":
+            return ""
+        try:
+            return self.pause()
+        except Exception:  # a note must never break the jobs list
+            return ""
 
 
 class Runner:
