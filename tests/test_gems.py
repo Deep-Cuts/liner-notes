@@ -13,6 +13,7 @@ from linernotes.app import Service
 from linernotes.config import Config
 from linernotes.store import Store
 from linernotes.wiki import client as wclient
+from test_art import Clock
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32 + b"\0\0\0\0IEND\xaeB`\x82"
 DAY = 86400
@@ -591,6 +592,8 @@ class ServiceTest(unittest.TestCase):
         self.fake.gate = wclient.Gate()
         self.svc.client = lambda: self.fake
         self.svc.boxart_bytes = lambda url: PNG
+        self.clock = Clock()  # each picture waits art.PACE on this clock, not the test's
+        self.svc.github = boxart.Gate(clock=self.clock, sleep=self.clock.sleep)
         self.addCleanup(self.wait)  # before the folder goes: a round a test started may still be writing
 
     def wait(self, timeout=5.0):
@@ -645,12 +648,16 @@ class ServiceTest(unittest.TestCase):
         self.svc.gem_seen(g["title"])
         self.assertIsNotNone(self.store.one("SELECT shown FROM gems")["shown"])
 
-    def test_every_fetch_in_a_warm_waits_its_turn(self):
-        paced = []
-        self.svc.github.pace = lambda seconds: paced.append(seconds)
-        self.svc.boxart_bytes = lambda url: PNG if "Named_Boxarts" in url else None  # no snap, no title
+    def test_every_picture_in_a_warm_waits_its_turn(self):
+        starts = []
+
+        def fetch(url):
+            starts.append(self.clock())
+            return PNG if "Named_Boxarts" in url else None  # no snap, no title
+        self.svc.boxart_bytes = fetch
         self.svc._gem_pictures("snes", "Q0")
-        self.assertEqual([p for p in paced if p], [art.PACE] * 3)  # the cover, the snap, the title screen
+        self.assertEqual(len(starts), 3)  # the cover, the snap, the title screen
+        self.assertTrue(all(b - a >= art.PACE for a, b in zip(starts, starts[1:])), starts)
 
     def test_your_copy_fetches_as_the_library_does_and_picture_kinds_holds(self):
         key = self.w.own("snes", "Q0")

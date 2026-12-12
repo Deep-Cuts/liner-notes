@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import os
 import random
@@ -2304,17 +2305,25 @@ class Service:
     def _gem_pictures(self, system: str, qid: str, key: str | None = None) -> None:
         """A gem's cover and one screen, fetched ahead: the cover, then a snap, or the title screen when
         libretro has no snap. A game you have gets them as the library's pictures (art.get, so
-        ``picture_kinds`` holds), one you don't as its item page fetches them on view. Each fetch
-        waits its turn like the background picture fill's. GitHub's pause and a data folder that
-        won't take a picture stop the round."""
+        ``picture_kinds`` holds), one you don't through ``art.item_fetches``, as its item page and the
+        games on this day do. Each picture waits its turn like the background fill's (art.PACE, and
+        art.FLOOR between one picture's requests). GitHub's pause and a data folder that won't take a
+        picture stop the round."""
         data = self.config.data
         game = self.store.one("""SELECT g.key, g.system, g.path, g.cover, g.screenshots, m.qid FROM games g
                                  LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""", (key,)) if key else None
+        if game:
+            calls = {k: functools.partial(art.get, self.store, data / "art", game, k, self.boxart_bytes,
+                                          self.github, art.PACE, art.FLOOR) for k in art.KINDS}
+        else:
+            calls = dict(art.item_fetches(self.store, data / "art", data / "boxart", system, qid,
+                                          self.boxart_bytes, self.github, art.PACE, art.FLOOR))
 
-        def one(get) -> bool:
-            self.github.pace(art.PACE)
+        def one(kind: str) -> bool:
+            if kind not in calls:
+                return False  # here already, or nothing to ask for
             try:
-                return bool(get())
+                return bool(calls[kind]()[0])
             except (boxart.NotNow, boxart.Unwritable):
                 raise
             except Exception as e:
@@ -2322,19 +2331,10 @@ class Service:
                     self.store.log("pictures", f"Could not fetch a picture for {qid} "
                                    f"({systems.display(system)}): {e}")
                 return False
-
-        def fetch(kind: str):
-            if game:
-                return lambda: art.get(self.store, data / "art", game, kind, self.boxart_bytes, self.github)[0]
-            if kind == "box":
-                return lambda: boxart.image(self.store, data / "boxart", system, qid, self.boxart_bytes, self.github)
-            return lambda: art.item_get(self.store, data / "art", system, qid, kind, self.boxart_bytes,
-                                        self.github)[0]
         try:
-            one(fetch("box"))
-            for kind in ("snap", "title"):
-                if one(fetch(kind)):
-                    break
+            one("box")
+            if not one("snap"):
+                one("title")
         finally:
             self._disk_changed()
 
