@@ -432,6 +432,14 @@ class ArtTest(unittest.TestCase):
         self.assertEqual(order, [self.key("Hollow Family (Japan).gb"), self.key("Lantern Moth (USA).gb"),
                                  self.key("Tin Knight: Return? (USA).gb")])
 
+    def test_a_game_opened_lately_gets_its_pictures_early(self):
+        tin = self.key("Tin Knight: Return? (USA).gb")
+        self.svc.store.run("INSERT INTO opened(key, at) VALUES(?, ?)", (tin, time.time()))
+        # A headliner now, behind only the system's best known game; before Lantern Moth, which is better known.
+        self.assertEqual([g["key"] for g in art.order(self.svc.store)],
+                         [self.key("Hollow Family (Japan).gb"), tin, self.key("Lantern Moth (USA).gb"),
+                          self.key("Comet Garden (World).gb")])
+
     def test_background_paces_pictures_and_never_fetches_box_art(self):
         clock = Clock()
         gate = boxart.Gate(clock=clock, sleep=clock.sleep)
