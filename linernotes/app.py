@@ -665,67 +665,13 @@ class Service:
         self.store.run("INSERT OR REPLACE INTO opened(key, at) VALUES(?,?)", (key, time.time()))
         m = self.store.one("SELECT * FROM matches WHERE key=?", (key,))
         item = article = None
-        facts: list[dict] = []
-        links: list[dict] = []
-        releases: list[dict] = []
         sysdef = systems.get(g["system"])
         if m and m["qid"]:
             item = self.store.one("SELECT * FROM items WHERE qid=?", (m["qid"],))
-        if item:
-            data = json.loads(item["facts"] or "{}")
-            raw = data.get("facts", {})
-            ids = data.get("identifiers", {})
-            names = {r["qid"]: r for r in self._labels(raw)}
-            for prop in FACT_ORDER:
-                if prop not in raw or prop == "P577":
-                    continue
-                vals = []
-                seen = set()
-                for v in raw[prop]:
-                    if "id" in v:
-                        lab = names.get(v["id"], {})
-                        val = {"text": lab.get("label") or v["id"], "qid": v["id"],
-                               "wiki": lab.get("enwiki")}
-                    elif "text" in v:
-                        val = {"text": v["text"]}
-                    else:
-                        continue
-                    # One statement per release often names the same publisher again.
-                    if (val.get("qid"), val["text"]) not in seen:
-                        seen.add((val.get("qid"), val["text"]))
-                        vals.append(val)
-                if vals:
-                    facts.append({"prop": prop, "label": wikidata.FACTS[prop], "values": vals,
-                                  "group": "people" if prop in PEOPLE else
-                                  "companies" if prop in COMPANIES else "work"})
-            here = set(sysdef.platforms) if sysdef else set()
-            for v in raw.get("P577", []):
-                if v.get("date"):
-                    places = [names.get(p, {}).get("label") or p for p in v.get("places", [])]
-                    plat = names.get(v.get("platform"), {}).get("label") if v.get("platform") else None
-                    releases.append({"date": v["date"], "places": places, "platform": plat,
-                                     "platform_qid": v.get("platform"),
-                                     "here": bool(v.get("platform")) and v.get("platform") in here})
-            self._local_values(facts, key, g["system"])
-            releases.sort(key=lambda r: r["date"])
-            links.append({"label": "Wikidata", "url": f"https://www.wikidata.org/wiki/{m['qid']}"})
-            for prop, (label, fmt) in wikidata.IDENTIFIERS.items():
-                if prop in ids and not any(l["label"] == label for l in links):
-                    links.append({"label": label, "url": fmt.format(ids[prop])})
-            if item["enwiki"]:
-                article = self.store.one("SELECT * FROM articles WHERE title=?", (item["enwiki"],))
-        if article:
-            links.insert(0, {"label": "Wikipedia", "url": wikipedia.page_url(article["title"])})
-        title = (item or {}).get("label") or g["name"]
-        quoted = urllib.request.quote(title)
-        if not any(l["label"] == "MobyGames" for l in links):
-            links.append({"label": "MobyGames (search)", "url": "https://www.mobygames.com/search/?q=" + quoted})
-        if g["system"] == "zxspectrum":
-            links.append({"label": "Spectrum Computing (search)",
-                          "url": "https://spectrumcomputing.co.uk/list?title=" + quoted})
-            links.append({"label": "ZXInfo (search)", "url": "https://zxinfo.dk/search/" + quoted})
-        links.append({"label": "The Cutting Room Floor (search)",
-                      "url": "https://tcrf.net/index.php?search=" + quoted})
+        facts, releases, links = self._credits(item, g["system"], key)
+        if item and item["enwiki"]:
+            article = self.store.one("SELECT * FROM articles WHERE title=?", (item["enwiki"],))
+        self._further_reading(links, article, (item or {}).get("label") or g["name"], g["system"])
         cands = json.loads(m["candidates"]) if m and m["candidates"] else []
         on = self.store.all(
             """SELECT d.id, d.name, f.path FROM device_files f JOIN devices d ON d.id=f.device_id
@@ -733,42 +679,12 @@ class Service:
         transfers = self.store.all(
             """SELECT t.*, d.name AS device FROM transfers t JOIN devices d ON d.id=t.device_id
                WHERE t.game_key=? ORDER BY t.id DESC LIMIT 5""", (key,))
-        art = None
-        sections = []
-        if article:
-            sections = json.loads(article["sections"] or "[]")
-            art = {"title": article["title"], "revid": article["revid"],
-                   "url": wikipedia.page_url(article["title"]),
-                   "revision_url": wikipedia.revision_url(article["title"], article["revid"]),
-                   "lead": article["lead"], "sections": sections, "words": article["words"],
-                   "fetched_at": article["fetched_at"]}
-        # Links inside the article that are other games in this library.
-        local = {}
-        if art:
-            titles = set()
-            import re
-            for h in [art["lead"]] + [s["html"] for s in sections]:
-                titles.update(re.findall(r'data-wiki="([^"]+)"', h))
-            if titles:
-                import html as _html
-                titles = {_html.unescape(t) for t in titles}
-                qmarks = ",".join("?" * len(titles))
-                for r in self.store.all(
-                        f"""SELECT i.enwiki, MIN(g.key) AS key FROM items i
-                            JOIN matches m ON m.qid=i.qid JOIN games g ON g.key=m.key
-                            WHERE i.enwiki IN ({qmarks}) GROUP BY i.enwiki""", list(titles)):
-                    if r["key"] != key:
-                        local[r["enwiki"]] = r["key"]
+        art = self._article_view(article)
         devices_ = [{"id": d["id"], "name": d["name"]} for d in self.store.all(
             "SELECT id, name FROM devices ORDER BY name")]
         rank: dict = self._rank_fields({})
         if m and m["qid"]:
-            rk = self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?", (g["system"], m["qid"]))
-            rank = self._rank_fields({**(rk or {}), "qid": m["qid"]})
-            chosen = self.store.one("SELECT stamp FROM stamp_overrides WHERE system=? AND qid=?",
-                                    (g["system"], m["qid"]))
-            rank["stamp_chosen"] = None if chosen is None else (chosen["stamp"] or "none")
-            rank["stamps"] = [{"id": x, "name": ranking.STAMP_NAMES[x]} for x in ranking.STAMPS]
+            rank = self._standing(g["system"], m["qid"])
         return {
             "key": g["key"], "name": g["name"], "system": g["system"],
             "system_name": systems.display(g["system"]), "path": g["path"],
@@ -786,10 +702,116 @@ class Service:
             "fetching": self._read_on_open(key, m, item, article),
             "also": self._also(g, m["qid"] if m else None),
             "facts": facts, "releases": releases, "article": art, "links": links,
-            "local_links": local, "on_devices": on, "transfers": transfers,
+            "local_links": self._local_links(art, key), "on_devices": on, "transfers": transfers,
             "devices": devices_, "has_header": bool(sysdef and sysdef.header),
             "contact": bool(self.contact()), **rank,
         }
+
+    def _credits(self, item: dict | None, system: str, key: str = "") -> tuple[list, list, list]:
+        """A Wikidata item's credits (facts), its releases, and links to it (Wikidata and the
+        sites it names). Values that are games in this library, other than `key`, carry its key."""
+        facts: list[dict] = []
+        releases: list[dict] = []
+        links: list[dict] = []
+        if not item:
+            return facts, releases, links
+        sysdef = systems.get(system)
+        data = json.loads(item["facts"] or "{}")
+        raw = data.get("facts", {})
+        ids = data.get("identifiers", {})
+        names = {r["qid"]: r for r in self._labels(raw)}
+        for prop in FACT_ORDER:
+            if prop not in raw or prop == "P577":
+                continue
+            vals = []
+            seen = set()
+            for v in raw[prop]:
+                if "id" in v:
+                    lab = names.get(v["id"], {})
+                    val = {"text": lab.get("label") or v["id"], "qid": v["id"],
+                           "wiki": lab.get("enwiki")}
+                elif "text" in v:
+                    val = {"text": v["text"]}
+                else:
+                    continue
+                # One statement per release often names the same publisher again.
+                if (val.get("qid"), val["text"]) not in seen:
+                    seen.add((val.get("qid"), val["text"]))
+                    vals.append(val)
+            if vals:
+                facts.append({"prop": prop, "label": wikidata.FACTS[prop], "values": vals,
+                              "group": "people" if prop in PEOPLE else
+                              "companies" if prop in COMPANIES else "work"})
+        here = set(sysdef.platforms) if sysdef else set()
+        for v in raw.get("P577", []):
+            if v.get("date"):
+                places = [names.get(p, {}).get("label") or p for p in v.get("places", [])]
+                plat = names.get(v.get("platform"), {}).get("label") if v.get("platform") else None
+                releases.append({"date": v["date"], "places": places, "platform": plat,
+                                 "platform_qid": v.get("platform"),
+                                 "here": bool(v.get("platform")) and v.get("platform") in here})
+        self._local_values(facts, key, system)
+        releases.sort(key=lambda r: r["date"])
+        links.append({"label": "Wikidata", "url": f"https://www.wikidata.org/wiki/{item['qid']}"})
+        for prop, (label, fmt) in wikidata.IDENTIFIERS.items():
+            if prop in ids and not any(l["label"] == label for l in links):
+                links.append({"label": label, "url": fmt.format(ids[prop])})
+        return facts, releases, links
+
+    @staticmethod
+    def _further_reading(links: list[dict], article: dict | None, title: str, system: str) -> None:
+        """Add Wikipedia (first), then searches on the sites that have no id in Wikidata."""
+        if article:
+            links.insert(0, {"label": "Wikipedia", "url": wikipedia.page_url(article["title"])})
+        quoted = urllib.request.quote(title)
+        if not any(l["label"] == "MobyGames" for l in links):
+            links.append({"label": "MobyGames (search)", "url": "https://www.mobygames.com/search/?q=" + quoted})
+        if system == "zxspectrum":
+            links.append({"label": "Spectrum Computing (search)",
+                          "url": "https://spectrumcomputing.co.uk/list?title=" + quoted})
+            links.append({"label": "ZXInfo (search)", "url": "https://zxinfo.dk/search/" + quoted})
+        links.append({"label": "The Cutting Room Floor (search)",
+                      "url": "https://tcrf.net/index.php?search=" + quoted})
+
+    @staticmethod
+    def _article_view(article: dict | None) -> dict | None:
+        """A stored article as the page shows it, signed with its title and revision."""
+        if not article:
+            return None
+        return {"title": article["title"], "revid": article["revid"],
+                "url": wikipedia.page_url(article["title"]),
+                "revision_url": wikipedia.revision_url(article["title"], article["revid"]),
+                "lead": article["lead"], "sections": json.loads(article["sections"] or "[]"),
+                "words": article["words"], "fetched_at": article["fetched_at"]}
+
+    def _local_links(self, art: dict | None, key: str = "") -> dict:
+        """Links inside the article that are other games in this library: title -> a game's key."""
+        local: dict = {}
+        if not art:
+            return local
+        titles = set()
+        for h in [art["lead"]] + [s["html"] for s in art["sections"]]:
+            titles.update(re.findall(r'data-wiki="([^"]+)"', h))
+        if titles:
+            import html as _html
+            titles = {_html.unescape(t) for t in titles}
+            qmarks = ",".join("?" * len(titles))
+            for r in self.store.all(
+                    f"""SELECT i.enwiki, MIN(g.key) AS key FROM items i
+                        JOIN matches m ON m.qid=i.qid JOIN games g ON g.key=m.key
+                        WHERE i.enwiki IN ({qmarks}) GROUP BY i.enwiki""", list(titles)):
+                if r["key"] != key:
+                    local[r["enwiki"]] = r["key"]
+        return local
+
+    def _standing(self, system: str, qid: str) -> dict:
+        """A matched game's crest and stamp, with the stamp chosen by hand if any, for its page."""
+        rk = self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?", (system, qid))
+        rank = self._rank_fields({**(rk or {}), "qid": qid})
+        chosen = self.store.one("SELECT stamp FROM stamp_overrides WHERE system=? AND qid=?", (system, qid))
+        rank["stamp_chosen"] = None if chosen is None else (chosen["stamp"] or "none")
+        rank["stamps"] = [{"id": x, "name": ranking.STAMP_NAMES[x]} for x in ranking.STAMPS]
+        return rank
 
     def _pictures(self, g: dict, m: dict | None) -> dict:
         """The game page's art tag, and which fetched pictures to show where the library has none."""
@@ -1558,10 +1580,16 @@ class Service:
                               LEFT JOIN matches m ON m.key = g.key WHERE g.key=?""", (key,))
         if not g:
             return None
+        return self._on_view(f"the {kind} picture for {key}", lambda fetch, deadline: art.get(
+            self.store, self.config.data / "art", g, kind, fetch, self.github, timeout=boxart.SLOT_WAIT,
+            deadline=deadline))
+
+    def _on_view(self, what: str, get) -> Path | None:
+        """Run `get(fetch, deadline)` for a page waiting on a picture: (path, downloaded just now).
+        None for anything that went wrong, said in the log where it is news."""
         fetch, deadline = self._view()
         try:
-            path, new = art.get(self.store, self.config.data / "art", g, kind, fetch, self.github,
-                                timeout=boxart.SLOT_WAIT, deadline=deadline)
+            path, new = get(fetch, deadline)
         except boxart.NotNow:
             return None  # a 429 is logged once, when the gate closes; a busy slot is not news
         except boxart.Unwritable as e:
@@ -1569,7 +1597,7 @@ class Service:
             return None
         except Exception as e:
             if not boxart.transient(e):  # passing trouble is logged once per outage, by the gate
-                self.store.log("pictures", f"Could not fetch the {kind} picture for {key}: {e}")
+                self.store.log("pictures", f"Could not fetch {what}: {e}")
             return None
         if new:
             self._save_failing = False
