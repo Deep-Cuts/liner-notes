@@ -354,6 +354,11 @@ route(/^\/on-devices$/, async (_m, params) => {
 route(/^\/search$/, async (_m, params) => {
   const q = params.get("q") || "";
   if (document.activeElement !== $("#q")) $("#q").value = q;
+  if (!q.trim()) {
+    setTimeout(() => $("#q").focus(), 0);
+    return h("div", { class: "empty" }, h("h2", {}, "Search the library"),
+      h("p", {}, "Type a game, a person or a company in the box above."));
+  }
   const all = await api("/api/systems");
   return browse({ title: `Search: ${q}`, q, notes: all.reduce((n, s) => n + s.notes, 0), params });
 });
@@ -398,7 +403,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     }, l || "All")));
   };
   const text = () => (own ? search.value.trim() : q);
-  const filtered = () => !!(decade.value || state.letter || flags.some((f) => f.box.checked));
+  const filtered = () => !!(decade.value || state.letter || (devSel && devSel.value !== "all") || flags.some((f) => f.box.checked));
   const query = () => {
     const p = new URLSearchParams();
     if (text()) p.set("q", text());
@@ -439,12 +444,19 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     const steps = [];
     if (filtered()) steps.push(h("button", { class: "btn", onclick: () => {
       decade.value = ""; state.letter = "";
+      if (devSel) devSel.value = "all";
       for (const f of flags) f.box.checked = false;
       changed();
     } }, "Clear the filters"));
     if (system && t) steps.push(h("a", { class: "btn", href: `#/search?q=${encodeURIComponent(t)}` }, "Search every system"));
     if (t && requestsOn) steps.push(h("a", { class: "btn primary", href: `#/requests?${new URLSearchParams(system ? { title: t, system } : { title: t })}` }, `Request ${t}`));
     if (t) steps.push(h("a", { class: "btn ghost", href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(t)}`, target: "_blank", rel: "noopener noreferrer" }, "Find it on Wikidata", svg(ICON.ext)));
+    if (devices && !t && !filtered()) {
+      return h("div", { class: "empty", style: "grid-column:1/-1" },
+        h("h2", {}, "Nothing from your library is on a device yet"),
+        h("p", {}, "Send a game from its page, or have Liner Notes look at what a device already holds."),
+        h("div", { class: "row next" }, h("a", { class: "btn", href: "#/devices" }, "Devices")));
+    }
     return h("div", { class: "empty", style: "grid-column:1/-1" },
       h("h2", {}, t ? `Nothing in the library matches “${t}”` : "No games match"),
       h("p", {}, filtered() ? "The filters may be hiding it." : t ? "It may be under another name, or not in the library yet." : "Try fewer filters."),
