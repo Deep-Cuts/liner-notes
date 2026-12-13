@@ -1885,7 +1885,8 @@ class Service:
             for r in results:
                 token = secrets.token_urlsafe(12)
                 self._found[token] = (now + 3600, {**r, "system": sysdef.id})
-                out.append({k: v for k, v in r.items() if not k.startswith("_")} | {"token": token})
+                out.append({k: v for k, v in r.items() if not k.startswith("_")}
+                           | {"token": token, "system_name": sysdef.name})
         return out
 
     def _open_request(self, sid: str, title: str, qid: str | None, states: tuple[str, ...]) -> dict | None:

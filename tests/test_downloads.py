@@ -61,6 +61,19 @@ class RankTest(unittest.TestCase):
         self.assertTrue(any("collection" in w for w in pack["warnings"]))
         self.assertTrue(all(r["_url"].startswith("http://prowlarr.lan/") for r in found))
 
+    def test_releases_are_read_and_listed_once(self):
+        found = downloads.rank([
+            result("Golden.Axe.III.USA.SMD.VC.WII-P2P", size=14 << 20, indexer="NZBgeek"),
+            result("Golden.Axe.III.USA.SMD.VC.WII-P2P", size=14 << 20, indexer="altHUB", cats=(4000,)),
+            result("Golden.Axe.S01E06.iTALiAN.1080p.WEB.H264-CHEOPE", cats=(5000, 8000)),
+            result("Golden.Axe.III.JAP.Genesis-ROMz", size=1 << 20),
+        ], "Golden Axe III", "megadrive")
+        self.assertEqual([(r["title"], r["verdict"]) for r in found],
+                         [("Golden.Axe.III.JAP.Genesis-ROMz", "fits"), ("Golden.Axe.III.USA.SMD.VC.WII-P2P", "package")])
+        self.assertEqual(found[1]["indexer"], "NZBgeek, altHUB")
+        self.assertEqual(found[1]["about"]["host"], "wii")
+        self.assertIn("Wii", found[1]["says"])
+
     def test_sequel_numbers_are_flagged(self):
         found = downloads.rank([result("Game Boy - Iron Owl 2 (USA)")], "Iron Owl 3", "gb")
         self.assertTrue(found[0]["warnings"])

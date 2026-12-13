@@ -641,6 +641,22 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .progress { height: 4px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; max-width: 220px; }
 .progress i { display: block; height: 100%; background: var(--teal); }
 .warn { color: var(--accent); font-size: 12.5px; }
+.cand.rel { align-items: flex-start; }
+.rchips { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 4px; }
+.rchip { padding: 1px 8px; border-radius: 999px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); color: var(--dim); }
+.rchip.faint { color: var(--faint); border-color: transparent; }
+.rchip.kind { color: var(--teal); border-color: rgba(124,196,192,.4); }
+.rchip.sys { color: var(--text); font-weight: 500; }
+.rchip.sys.fits { background: rgba(143,201,139,.14); border-color: rgba(143,201,139,.5); color: #b4e3b0; }
+.rchip.sys.collection { background: rgba(124,196,192,.13); border-color: rgba(124,196,192,.45); color: var(--teal); }
+.rchip.sys.unknown { background: var(--accent-soft); border-color: rgba(242,166,90,.45); color: #f7c08a; }
+.rchip.sys.package, .rchip.sys.other, .rchip.sys.addon { background: rgba(229,121,123,.13); border-color: rgba(229,121,123,.45); color: #f4aeb0; }
+.cand .says { font-size: 13.5px; color: var(--text); }
+.cand .gloss { margin-top: 2px; }
+.verdict-none { color: #f7c08a; margin: 4px 0 8px; }
+.rel-rest { margin-top: 12px; }
+.rel-rest > summary { cursor: pointer; color: var(--dim); padding: 6px 0; }
+.toggle.small { font-size: 13px; }
 .missing-list .cand .yr { color: var(--faint); font-variant-numeric: tabular-nums; min-width: 3.2em; }
 .request-form { display: grid; grid-template-columns: minmax(160px, 260px) 1fr auto; gap: 12px; align-items: end; }
 @media (max-width: 640px) { .request-form { grid-template-columns: 1fr; } }

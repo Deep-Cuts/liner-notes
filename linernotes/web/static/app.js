@@ -1896,36 +1896,85 @@ async function wantPage(system) {
   return h("div", {}, title, lede, h("div", { class: "filters" }, search, stampSel, sort, h("span", { class: "spacer" }), count), grid, more);
 }
 
+// Find it: Prowlarr's releases for a requested game, read for people by default (the game's name, the system
+// it is for, region, what kind of download it is, and what the acronyms in its name mean), or as the raw
+// release names with "Show release names". Releases that fit the system come first; those for another
+// system, or wrapped in another system's package, fold away below.
+const RAW_KEY = "liner-notes.release-names";
 function findRelease({ system, title, qid, devices, id }) {
   const results = h("div", {}, h("p", { class: "muted" }, "Asking Prowlarr… this can take a minute."));
   const q = h("input", { class: "text", type: "search", value: title, "aria-label": "Search for", style: "flex:1" });
   const dev = h("select", { "aria-label": "Then send it to" }, h("option", { value: "" }, "Just the library"),
     (devices || []).map((d) => h("option", { value: d.id }, `Then send it to ${d.name}`)));
+  let raw = localStorage.getItem(RAW_KEY) === "1";
+  const rawBox = h("input", { type: "checkbox", checked: raw, onchange: () => {
+    raw = rawBox.checked;
+    localStorage.setItem(RAW_KEY, raw ? "1" : "0");
+    if (list) paint();
+  } });
   const close = modal(
     h("h2", {}, `Find ${title}`),
-    h("p", { class: "muted" }, "Pick the release that is this one game. Single games for this system come first; collections and other systems are marked."),
+    h("p", { class: "muted" }, "Pick the release that is this one game for this system."),
     h("form", { class: "row", style: "margin:14px 0", onsubmit: (e) => { e.preventDefault(); load(); } }, q, h("button", { class: "btn" }, "Search")),
-    h("div", { class: "row", style: "margin-bottom:6px" }, dev),
+    h("div", { class: "row", style: "margin-bottom:6px" }, dev, h("span", { class: "spacer" }),
+      h("label", { class: "toggle small" }, rawBox, "Show release names")),
     results,
     h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => close() }, "Close")));
-  let seq = 0;
+  let seq = 0, list = null;
+  const take = (r) => busyButton({ class: "btn small", "aria-label": `Fetch ${r.title}` }, "Fetch", async () => {
+    await api("/api/requests", { token: r.token, title, qid, device: dev.value || null, id: id || null });
+    close();
+    toast(`Fetching ${title}`);
+    if (location.hash === "#/requests") render({ quiet: true }); else location.hash = "#/requests";
+  });
+  const meta = (r) => [fmtBytes(r.size), r.indexer, r.age ? `${r.age} days old` : ""].filter(Boolean).join(" · ");
+  function row(r) {
+    if (raw) return h("div", { class: "cand" },
+      h("div", { class: "grow" }, h("b", {}, r.title),
+        h("div", { class: "note" }, [meta(r), r.category].filter(Boolean).join(" · ")),
+        r.warnings.map((w) => h("div", { class: "warn" }, w))),
+      take(r));
+    const a = r.about;
+    const sysChip = a.origin_name && a.host_name ? `${a.origin_name} → ${a.host_name}${a.package ? ` (${a.package})` : ""}`
+      : a.host_name || a.origin_name ? `${a.host_name || a.origin_name}${a.package ? ` (${a.package})` : ""}` : "No system named";
+    const kind = { collection: "Several games", compilation: "Compilation", addon: "Not the game" }[a.kind];
+    return h("div", { class: `cand rel ${r.verdict}`, title: r.title },
+      h("div", { class: "grow" },
+        h("b", {}, a.name), a.year ? h("span", { class: "muted" }, ` ${a.year}`) : null,
+        h("div", { class: "rchips" },
+          h("span", { class: `rchip sys ${r.verdict}` }, sysChip),
+          a.regions.map((x) => h("span", { class: "rchip" }, x)),
+          kind ? h("span", { class: "rchip kind" }, kind) : null,
+          a.formats.map((x) => h("span", { class: "rchip" }, x)),
+          a.group ? h("span", { class: "rchip faint", title: "The group that posted it" }, `by ${a.group}`) : null),
+        h("div", { class: "says" }, r.says),
+        a.glossary.length ? h("div", { class: "note gloss" }, a.glossary.map((g, i) => [i ? " · " : "", h("b", {}, g.word), `: ${g.means}`])) : null,
+        r.warnings.filter((w) => !/^Large for one|collection/.test(w)).map((w) => h("div", { class: "warn" }, w)),
+        h("div", { class: "note" }, meta(r))),
+      take(r));
+  }
+  function paint() {
+    const good = list.filter((r) => ["fits", "unknown", "collection"].includes(r.verdict));
+    const rest = list.filter((r) => !good.includes(r));
+    const name = list[0] && list[0].system_name;
+    const fits = list.some((r) => r.verdict === "fits");
+    results.replaceChildren(
+      !fits ? h("p", { class: "verdict-none" }, `Nothing here is clearly a ${name} release.`,
+        good.length ? " The ones below don't say their system, or hold several games: read them before you take one." : "") : null,
+      ...good.map(row),
+      rest.length ? h("details", { class: "rel-rest", open: !good.length && raw }, h("summary", {},
+        `${plural(rest.length, "other release")}: for another system, wrapped for one, or not the game`), ...rest.map(row)) : null);
+  }
   async function load() {
     const mine = ++seq;
+    list = null;
     results.replaceChildren(h("p", { class: "muted" }, "Asking Prowlarr… this can take a minute."));
     try {
-      const list = await api("/api/requests/search", { system, title: q.value });
+      const found = await api("/api/requests/search", { system, title: q.value });
       if (mine !== seq) return;
-      results.replaceChildren(...(list.length ? list.map((r) => h("div", { class: "cand" },
-        h("div", { class: "grow" }, h("b", {}, r.title),
-          h("div", { class: "note" }, [fmtBytes(r.size), r.indexer, r.category, r.age ? `${r.age} days old` : ""].filter(Boolean).join(" · ")),
-          r.warnings.map((w) => h("div", { class: "warn" }, w))),
-        busyButton({ class: "btn small", "aria-label": `Request ${r.title}` }, "Request", async () => {
-          await api("/api/requests", { token: r.token, title, qid, device: dev.value || null, id: id || null });
-          close();
-          toast(`Fetching ${title}`);
-          if (location.hash === "#/requests") render({ quiet: true }); else location.hash = "#/requests";
-        }))) :
-        [h("p", { class: "muted" }, "Nothing that looks like this game. Try a shorter or different name.")]));
+      list = found;
+      if (!list.length) return results.replaceChildren(h("p", { class: "muted" }, "Nothing that looks like this game. Try a shorter or different name."));
+      paint();
     } catch (e) { if (mine === seq) results.replaceChildren(h("p", { class: "muted" }, e.message)); }
   }
   load();

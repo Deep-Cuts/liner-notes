@@ -28,7 +28,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-from . import library, match, systems
+from . import library, match, releases, systems
 
 # Prowlarr's top categories that are never a game.
 NOT_GAMES = {2000, 3000, 5000, 6000, 7000}  # movies, audio, TV, adult, books
@@ -176,8 +176,10 @@ def system_words(sid: str) -> set[str]:
 
 
 def rank(results: list[dict], title: str, sid: str) -> list[dict]:
-    """Usenet results for `title` on system `sid`, best first, each with
-    `score` and plain-language `warnings`. Drops what is clearly not a game."""
+    """Usenet results for `title` on system `sid`, best first. Each is read for people
+    (releases.describe: its name, system, region, kind) and carries a `verdict` for the system asked
+    for, a sentence saying what it means (`says`), and plain-language `warnings`. Drops what is
+    clearly not a game, and lists a release posted to several indexers once."""
     want = [t for t in match.tokens(title) if t not in match.STOP] or match.tokens(title)
     if not want:
         return []
@@ -185,32 +187,43 @@ def rank(results: list[dict], title: str, sid: str) -> list[dict]:
     sysdef = systems.get(sid)
     limit = CARTRIDGE_LIMIT if sysdef and sysdef.header else None
     hints = system_words(sid)
-    out = []
+    out: list[dict] = []
+    seen: dict[str, dict] = {}
     for r in results:
         if r.get("protocol") != "usenet" or not r.get("downloadUrl") or not r.get("title"):
             continue
         cats = {_category(c.get("id", 0)) for c in r.get("categories") or [] if isinstance(c, dict)}
-        if cats and cats <= NOT_GAMES:
-            continue
+        if cats & NOT_GAMES and not cats & {1000, 4000}:
+            continue  # films, music, TV, books: "Other" beside them doesn't make them games
         toks = match.tokens(r["title"])
         found = sum(1 for t in want if t in toks) / len(want)
         if found < 0.6:
             continue
+        about = releases.describe(r["title"])
+        if about["kind"] in ("film", "music", "book"):
+            continue
+        size = int(r.get("size") or 0)
+        indexer = str(r.get("indexer") or "")[:80]
+        same = seen.get(str(r["title"]).strip().lower())
+        if same:  # one release, posted to several indexers: one row
+            if indexer and indexer not in same["indexers"]:
+                same["indexers"].append(indexer)
+                same["indexer"] = ", ".join(same["indexers"])
+            continue
         joined = " ".join(toks)
         flat = "".join(toks)
-        on_system = any((" " in w and f" {w} " in f" {joined} ") or w in toks or
-                        (len(w) > 6 and w in flat) for w in hints)
+        labelled = any((" " in w and f" {w} " in f" {joined} ") or w in toks or
+                       (len(w) > 6 and w in flat) for w in hints)
+        large = bool(limit and size > limit)
+        verdict, says = releases.verdict(about, sid, large=large)
         warnings = []
         score = found * 0.6
         if nums - set(toks):
             warnings.append("Different numbers in the name: maybe another game in the series")
             score -= 0.3
-        if on_system:
+        if verdict == "fits" or (labelled and verdict == "unknown"):
             score += 0.25
-        else:
-            warnings.append(f"Not labelled {sysdef.name if sysdef else sid}")
-        size = int(r.get("size") or 0)
-        if limit and size > limit:
+        if large:
             warnings.append(f"Large for one {sysdef.name} game: probably a collection")
             score -= 0.25
         elif size:
@@ -218,14 +231,17 @@ def rank(results: list[dict], title: str, sid: str) -> list[dict]:
         if cats and not cats & {1000, 4000, 8000}:
             warnings.append("Filed in a category that is not games")
             score -= 0.1
-        out.append({
-            "title": str(r["title"])[:300], "indexer": str(r.get("indexer") or "")[:80],
+        row = {
+            "title": str(r["title"])[:300], "indexer": indexer, "indexers": [indexer] if indexer else [],
             "size": size, "age": int(r.get("age") or 0), "grabs": r.get("grabs"),
             "category": ", ".join(CATEGORY_NAMES.get(c, str(c)) for c in sorted(cats)) or "",
             "score": round(score, 3), "warnings": warnings,
+            "verdict": verdict, "says": says, "about": about,
             "_url": r["downloadUrl"],
-        })
-    out.sort(key=lambda x: (-x["score"], x["size"] or 1 << 62))
+        }
+        seen[row["title"].strip().lower()] = row
+        out.append(row)
+    out.sort(key=lambda x: (releases.ORDER.get(x["verdict"], 9), -x["score"], x["size"] or 1 << 62))
     return out[:40]
 
 
