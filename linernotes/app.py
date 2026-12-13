@@ -1869,8 +1869,13 @@ class Service:
         return sysdef
 
     def find_releases(self, sid: str, title: str) -> list[dict]:
+        """Releases of a game for one system, read for people. Any system can be searched, to see
+        what is out there; a fetch (request) takes only those whose games are single files."""
         self._need_downloads()
-        sysdef = self._request_system(sid)
+        sysdef = systems.get(sid)
+        if not sysdef:
+            raise ValueError("Pick a system.")
+        fetchable = self._fetchable(sysdef.id)
         title = " ".join(str(title or "").split())[:120]
         if len(title) < 2:
             raise ValueError("Type the game's name.")
@@ -1886,7 +1891,7 @@ class Service:
                 token = secrets.token_urlsafe(12)
                 self._found[token] = (now + 3600, {**r, "system": sysdef.id})
                 out.append({k: v for k, v in r.items() if not k.startswith("_")}
-                           | {"token": token, "system_name": sysdef.name})
+                           | {"token": token, "system_name": sysdef.name, "fetchable": fetchable})
         return out
 
     def _open_request(self, sid: str, title: str, qid: str | None, states: tuple[str, ...]) -> dict | None:
@@ -1922,14 +1927,15 @@ class Service:
             raise ValueError(f"{title} is already in your library.")
         open_ = self._open_request(sysdef.id, title, qid, OPEN_REQUEST)
         if open_:
-            return {"id": open_["id"], "state": open_["state"], "already": True}
+            return {"id": open_["id"], "state": open_["state"], "already": True,
+                    "fetchable": self._fetchable(sysdef.id)}
         now = time.time()
         rid = self.store.insert(
             "INSERT INTO requests(system, title, qid, state, detail, device_id, created_at, updated_at) "
             "VALUES(?,?,?, 'wanted', '', ?,?,?)", (sysdef.id, title, qid, device_id, now, now))
         self.store.log("requests", f"Requested {title} ({sysdef.name})")
         self.notify(f"Requested **{_md(title)}** ({systems.display(sysdef.id)}).")
-        return {"id": rid, "state": "wanted"}
+        return {"id": rid, "state": "wanted", "fetchable": self._fetchable(sysdef.id)}
 
     def request(self, body: dict) -> dict:
         """Fetch a release found by find_releases (its token) for a game. The release is fetched for the

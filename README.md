@@ -418,7 +418,9 @@ without ever replacing a file, reads that system folder again, and deletes
 the finished download. When a download holds several games, the Requests page
 asks which one you wanted. A fetch that fails, or that you stop, puts the game
 back on the list with the reason, ready for another **Find it**. Games that
-are folders of files (DOS, PC) can be requested but not fetched. The API keys
+are folders of files (DOS, PC) can be requested and searched for, to see what
+is out there, but not fetched: their downloads hold programs, which Liner
+Notes never files. The API keys
 stay on the server: the page never sees them, nor Prowlarr's download links.
 
 ## Knulli devices

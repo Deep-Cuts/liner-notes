@@ -550,8 +550,13 @@ class ServiceTest(unittest.TestCase):
     def test_expired_tokens_and_folder_systems(self):
         with self.assertRaises(ValueError):
             self.svc.request({"token": "made-up"})
+        # A folder system's games can be looked for, never fetched: the import takes single files.
+        found = self.svc.find_releases("dos", "Lantern Moth")
+        self.assertEqual({r["fetchable"] for r in found}, {False})
+        self.assertTrue(self.svc.find_releases("gb", "Lantern Moth")[0]["fetchable"])
         with self.assertRaises(ValueError):
-            self.svc.find_releases("dos", "Cave Crawler")
+            self.svc.request({"token": found[0]["token"], "title": "Cave Crawler"})
+        self.assertEqual(self.svc.want({"system": "dos", "title": "Cave Crawler"})["fetchable"], False)
 
     def test_missing_lists_what_the_library_lacks(self):
         history.sync(self.svc.store, FakeWiki(), ["gb"])
@@ -583,7 +588,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(r["release"], "Game Boy - Lantern Moth (World)")
         self.assertEqual(self.svc.store.one("SELECT COUNT(*) AS n FROM requests")["n"], 1)
         self.assertEqual(self.svc.want({"system": "gb", "title": "Lantern Moth", "qid": "Q300"}),
-                         {"id": rid, "state": "downloading", "already": True})
+                         {"id": rid, "state": "downloading", "already": True, "fetchable": True})
         self.assertTrue(self.svc.requests()[0]["fetchable"])
 
 

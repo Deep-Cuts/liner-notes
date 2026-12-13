@@ -1675,7 +1675,7 @@ function itemActions(g) {
     box.replaceChildren(h(rs.cls === "need" ? "a" : "span", { class: `spill ${rs.cls}`, href: rs.cls === "need" ? "#/requests" : null, title: r.detail || null },
       svg(rs.icon || ICON.down), rs.label));
     if (r.state === "wanted") {
-      if (downloadsOn && r.fetchable !== false) box.append(h("button", { class: "btn primary", type: "button",
+      if (downloadsOn) box.append(h("button", { class: "btn primary", type: "button",
         onclick: () => findRelease({ system: g.system, title: g.name, qid: g.qid, devices: DEV.list, id: r.id }) }, svg(ICON.down), h("span", {}, "Find it")));
       box.append(busyButton({ class: "btn ghost", type: "button" }, "Remove request", async () => {
         await api("/api/requests/cancel", { id: r.id });
@@ -1834,7 +1834,7 @@ function requestRow(r, reload) {
     h("td", { class: "acts" },
       finished ? act("Clear", "ghost", () => api("/api/requests/cancel", { id: r.id }))
       : r.state === "wanted" ? [
-        r.fetchable ? h("button", { class: "btn small", type: "button", "aria-label": `Find ${r.title}`,
+        downloadsOn ? h("button", { class: "btn small", type: "button", "aria-label": `Find ${r.title}`,
           onclick: () => findRelease({ system: r.system, title: r.title, qid: r.qid, devices: DEV.list, id: r.id }) }, "Find it") : null,
         act("Remove", "ghost", async () => {
           if (!confirm(`Take ${r.title} off your requests?`)) return false;
@@ -1921,7 +1921,8 @@ function findRelease({ system, title, qid, devices, id }) {
     results,
     h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => close() }, "Close")));
   let seq = 0, list = null;
-  const take = (r) => busyButton({ class: "btn small", "aria-label": `Fetch ${r.title}` }, "Fetch", async () => {
+  // A folder system's games (MS-DOS, Windows) can be looked for but not filed from a download.
+  const take = (r) => r.fetchable === false ? null : busyButton({ class: "btn small", "aria-label": `Fetch ${r.title}` }, "Fetch", async () => {
     await api("/api/requests", { token: r.token, title, qid, device: dev.value || null, id: id || null });
     close();
     toast(`Fetching ${title}`);
@@ -1959,6 +1960,7 @@ function findRelease({ system, title, qid, devices, id }) {
     const name = list[0] && list[0].system_name;
     const fits = list.some((r) => r.verdict === "fits");
     results.replaceChildren(
+      list[0] && list[0].fetchable === false ? h("p", { class: "muted" }, `${name} games are folders of files, and Liner Notes can't file one from a download yet. These are what's out there; fetch one by hand.`) : null,
       !fits ? h("p", { class: "verdict-none" }, `Nothing here is clearly a ${name} release.`,
         good.length ? " The ones below don't say their system, or hold several games: read them before you take one." : "") : null,
       ...good.map(row),

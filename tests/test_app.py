@@ -1392,7 +1392,7 @@ const note = (box) => log.push([label(box), timers.length, asked.length, refresh
                                       ["Filing into the library", 0, 3, 1]])
 
 
-    def test_a_wanted_game_offers_find_it_only_when_it_can_be_fetched(self):
+    def test_a_wanted_game_offers_find_it_while_fetching_is_on(self):
         out = self.node("""
 let requestsTimer = null, downloadsOn = true;
 const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
@@ -1413,7 +1413,7 @@ console.log(JSON.stringify(out));
 """)
         self.assertEqual(out, {"none": ["Request", "ni"],
                                "wanted": ["bRequested", "dFind it", "Remove request", "Last fetch failed: gone"],
-                               "folder": ["bRequested", "Remove request"],
+                               "folder": ["bRequested", "dFind it", "Remove request"],  # to look, not fetch
                                "off": ["bRequested", "Remove request"]})
 class ServerTest(unittest.TestCase):
     def setUp(self):
