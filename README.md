@@ -404,8 +404,14 @@ whether you may, is up to you.
    system's folder.
 
 Then choose **Find it** on a requested game, on the Requests page or the
-game's own page. Prowlarr's results come back ranked: single games labelled for
-that system first, collections and other systems marked. Once SABnzbd
+game's own page. Each release is read for you: the game's name, the system it
+is for, its region, what kind of download it is, and what the acronyms in its
+name mean (`SMD.VC.WII` is the Mega Drive game in a Wii Virtual Console
+package, which Liner Notes can't take the game out of). Releases that fit the
+system come first; those for another system, wrapped in another system's
+package, or not the game (trainers, updates) fold away below. **Show release
+names** switches to the names as posted. A release posted to several indexers
+is listed once, and films, music and TV episodes are left out. Once SABnzbd
 finishes, Liner Notes takes only the game files from the download (never
 programs, scripts, NFOs or leftover archives), copies them into the library
 without ever replacing a file, reads that system folder again, and deletes
