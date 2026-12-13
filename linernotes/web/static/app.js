@@ -2384,7 +2384,7 @@ route(/^\/settings$/, async () => {
       readingPanel(s, r, save),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
-        h("p", { class: "muted" }, s.requests.downloads ? "Liner Notes writes here only to file a requested game, always into the first library below, and never replaces a file." : "Read-only. Liner Notes never changes files in the library."),
+        h("p", { class: "muted" }, s.requests.fetch ? "Liner Notes writes here only to file a requested game, always into the first library below, and never replaces a file." : "Read-only. Liner Notes never changes files in the library."),
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path))),
         s.dats ? h("p", { class: "note" }, "No-Intro DATs: ", h("code", {}, s.dats)) : null,
         h("div", { class: "row", style: "margin-top:12px" },
@@ -2405,7 +2405,7 @@ route(/^\/settings$/, async () => {
       h("div", { class: "panel" },
         h("h2", {}, "Requests"),
         h("p", { class: "muted" }, "Request a game you don't have and it waits on the Requests page until it is in your library."),
-        s.requests.downloads ? [
+        s.requests.fetch ? [
           h("p", { class: "muted" }, "Fetching is on. Searches go to your Prowlarr, downloads to your SABnzbd; the keys stay on the server."),
           h("p", { class: "note" }, `Prowlarr ${s.requests.prowlarr} · SABnzbd ${s.requests.sabnzbd}, category `, h("code", {}, s.requests.category)),
           h("p", { class: "note" }, "Finished downloads: ", h("code", {}, s.requests.downloads)),
@@ -2587,7 +2587,7 @@ $(".skip").addEventListener("click", (e) => { e.preventDefault(); $("#main").foc
 window.addEventListener("hashchange", () => { document.title = "Liner Notes"; render(); });
 // Find it shows only when the server can fetch: it has Prowlarr and SABnzbd set up.
 api("/api/settings").then((s) => {
-  downloadsOn = !!(s.requests && s.requests.downloads);
+  downloadsOn = !!(s.requests && s.requests.fetch);
   if (downloadsOn && /^#\/(requests|item\/)/.test(location.hash)) render({ quiet: true });
 }).catch(() => {});
 render();

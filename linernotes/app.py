@@ -1843,7 +1843,7 @@ class Service:
                 return f"{u.hostname}{':' + str(u.port) if u.port else ''}" if u.hostname else ""
             except ValueError:
                 return ""
-        return {"downloads": self.downloads_on(), "missing": missing,
+        return {"fetch": self.downloads_on(), "missing": missing,
                 "prowlarr": where(c.prowlarr), "sabnzbd": where(c.sabnzbd),
                 "category": c.sab_category, "downloads": str(c.downloads or ""),
                 "library": c.libraries[0].name if c.libraries else ""}

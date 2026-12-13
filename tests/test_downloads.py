@@ -542,8 +542,9 @@ class ServiceTest(unittest.TestCase):
 
     def test_fetching_is_off_without_settings(self):
         svc = Service(Config(data=self.cfg.data, libraries=self.cfg.libraries, port=0))
-        self.assertFalse(svc.settings()["requests"]["downloads"])
-        self.assertTrue(self.svc.settings()["requests"]["downloads"])
+        self.assertIs(svc.settings()["requests"]["fetch"], False)
+        self.assertIs(self.svc.settings()["requests"]["fetch"], True)
+        self.assertEqual(self.svc.settings()["requests"]["downloads"], str(self.dl))
         with self.assertRaises(ValueError):
             svc.find_releases("gb", "Lantern Moth")
         self.assertNotIn("SECRET", json.dumps(self.svc.settings()))
