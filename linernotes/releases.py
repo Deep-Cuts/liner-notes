@@ -141,7 +141,7 @@ ADDON = re.compile(r"(?i)\b(trainer|cheats?|crack(?:fix)?|crack[ ._-]?only|updat
 # holds several games (Sonic Mega Collection): a compilation, still one game to file.
 COMPILATION = re.compile(r"(?i)\b(collection|anthology|compilation|classics)\b")
 COLLECTION = re.compile(r"(?i)\b(pack|romset|rom[ ._-]?set|roms|rompack|complete[ ._-]set|"
-                        r"full[ ._-]set|no[ ._-]?intro|redump|tosec|goodset|\d+[ ._-]?in[ ._-]?1|\d{2,}[ ._-]games)\b")
+                        r"full[ ._-]set|no[ ._-]?intro|redump|tosec|goodset|\d+[ ._-]?in[ ._-]?1|(?<!nintendo[ ._-])(?<!commodore[ ._-])\d{2,}[ ._-]games)\b")
 # Platform words that are also words in game names ("Phantasy Star Genesis", "Switch 'n' Shoot"): read as a
 # platform only after the name has ended, or when a tag or nothing follows.
 AMBIGUOUS = {"genesis", "gen", "switch", "saturn", "jaguar", "lynx", "spectrum", "arcade", "vita", "win",

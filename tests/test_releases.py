@@ -38,6 +38,10 @@ class DescribeTest(unittest.TestCase):
             ("Plants Vs Zombies Replanted Plus 6 Trainer-RazorDOX-FTP", "psp"): (None, "addon"),
             ("Golden Axe 1990 EN - Commodore Amiga", "megadrive"): ("Golden Axe", "other"),
             ("Phantasy Star Genesis Remake", "megadrive"): ("Phantasy Star Genesis Remake", "unknown"),
+            # "64 Games" is the system's name, not a count of games.
+            ("Nintendo 64 Games - Legend of Zelda The - Ocarina of Time USA", "n64"):
+                ("Legend of Zelda The Ocarina of Time", "fits"),
+            ("Nintendo 64 Games Collection 250 Games", "n64"): (None, "collection"),
             ("Gameboy Advanced Pokemon Leaf Green Version U V1 1", "gb"): ("Pokemon Leaf Green Version", "other"),
             ("Gameboy Advanced - Pokemon - Leaf Green Version U V1.1", "gba"): ("Pokemon Leaf Green Version", "fits"),
             ("Pokemon.Crystal.Game.Boy.Color.USA", "gbc"): ("Pokemon Crystal", "fits"),
