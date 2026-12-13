@@ -69,13 +69,13 @@ is on your Knulli handheld.
   [libretro-thumbnails](https://github.com/libretro-thumbnails). Homebrew,
   hacks, bootlegs, games that never came out and, unless you ask for them,
   Japan-only releases are left out, and **Not interested** hides a game for
-  good. With requests on, the cover's Request button starts one and its
-  corner shows how it is going.
+  good. The cover's **Request** button adds it to your requests, and its
+  corner shows how the request is going.
 - **Pages for games you don't have.** A cover on Missing from your shelf
   opens the game's own page, laid out like one in your library: its box, a
   title screen and a snap from libretro-thumbnails, the Wikipedia article,
-  the credits and releases from Wikidata, and **Request** (with requests
-  on), which then says how the request is going. Opening it reads its
+  the credits and releases from Wikidata, and **Request**, which then says
+  how the request is going. Opening it reads its
   history right away, as a library game's page does; the history sync
   itself reads only your library. A game you have on that system opens its
   own page instead.
@@ -86,7 +86,7 @@ is on your Knulli handheld.
   14,000 games for DOS alone. Words can come in any order, and a typo still
   finds the game. A name Wikidata knows opens its page; one only libretro
   knows shows its year, maker and genre, a link to look for it on Wikidata
-  and, with requests on, **Request**. Only names and facts are kept, never
+  and **Request**. Only names and facts are kept, never
   pictures or text.
 - **Rank crests and wax stamps.** A matched game carries a crest from I
   (Footnote) to V (Canon) in its cover's bottom right corner. The rank is
@@ -115,13 +115,16 @@ is on your Knulli handheld.
   to reload. It scans what's on each device, so a game page tells you which
   handheld has it. If the handheld is asleep, the send waits and goes through
   when it's back.
-- **Requests.** Optional: ask for a game you don't have, by name or from the
-  list of every game Wikidata knows for a system. Liner Notes searches your
-  own Prowlarr, you pick the release, your own SABnzbd fetches it, and Liner
+- **Requests.** A list of the games you want: ask for one by name or from
+  any cover of a game you don't have. A request waits until the game turns
+  up in your library, however it gets there; the next library read marks it
+  done (by its Wikidata match, or by name), and sends it on to a handheld if
+  you asked. Optional: with your own Prowlarr and SABnzbd, **Find it**
+  searches Prowlarr, you pick the release, SABnzbd fetches it, and Liner
   Notes files it in the library (named after its No-Intro entry when the DATs
-  know it), then sends it on to a handheld if you asked.
-- **Discord.** Optional: a webhook message when a request is made, arrives
-  or fails, and when a send finishes or fails.
+  know it). A fetch that fails or that you stop leaves the game requested.
+- **Discord.** Optional: a webhook message when a game is requested, fetched,
+  arrives or fails, and when a send finishes or fails.
 
 Matching uses names, years and the system. When it guesses wrong, **Wrong
 game?** shows the candidates from Wikidata and you pin the right one; pins
@@ -315,7 +318,7 @@ right owner.
 | `LINER_NOTES_DATS` | | folder of No-Intro DAT files |
 | `LINER_NOTES_HOSTNAMES` | | names you reach the page by, comma separated, besides an IP address or `localhost` (a `.local` name, or a reverse proxy's) |
 | `LINER_NOTES_OPEN` | | `1` to listen beyond this computer without a password |
-| `LINER_NOTES_PROWLARR` | | Prowlarr's address, for requests |
+| `LINER_NOTES_PROWLARR` | | Prowlarr's address, to fetch requests |
 | `LINER_NOTES_PROWLARR_KEY` | | Prowlarr's API key |
 | `LINER_NOTES_SABNZBD` | | SABnzbd's address |
 | `LINER_NOTES_SABNZBD_KEY` | | SABnzbd's API key |
@@ -367,9 +370,18 @@ one guesser locks everyone out for that minute: let the proxy limit login
 attempts itself. The password travels in the clear over plain HTTP, so put a TLS
 reverse proxy in front if it crosses a network you don't trust.
 
-## Requests (optional)
+## Requests
 
-Requests stay off, and their pages hidden, until the first five request
+Requests need nothing set up. **Request** on a game you don't have, or the
+form on the **Requests** page, puts it on the list, and it stays there until
+the game is in your library or you remove it. Liner Notes looks for each
+requested game after every library read and about once a minute: a library
+game on the same system matched to the same Wikidata item, or with the same
+name, settles the request.
+
+### Fetching requests (optional)
+
+Fetching stays off, and **Find it** hidden, until the first five request
 settings above (both addresses, both keys and the downloads folder) are set.
 Liner Notes ships with no indexer and no download site: it talks only to the
 Prowlarr and SABnzbd you point it at, and what you fetch through them, and
@@ -391,15 +403,17 @@ whether you may, is up to you.
 4. Make the first library writable. Requested games are filed there, in the
    system's folder.
 
-Then open **Requests**, or a system's **Games you don't have**, and choose
-**Request**. Prowlarr's results come back ranked: single games labelled for
+Then choose **Find it** on a requested game, on the Requests page or the
+game's own page. Prowlarr's results come back ranked: single games labelled for
 that system first, collections and other systems marked. Once SABnzbd
 finishes, Liner Notes takes only the game files from the download (never
 programs, scripts, NFOs or leftover archives), copies them into the library
 without ever replacing a file, reads that system folder again, and deletes
 the finished download. When a download holds several games, the Requests page
-asks which one you wanted. The API keys stay on the server: the page never
-sees them, nor Prowlarr's download links.
+asks which one you wanted. A fetch that fails, or that you stop, puts the game
+back on the list with the reason, ready for another **Find it**. Games that
+are folders of files (DOS, PC) can be requested but not fetched. The API keys
+stay on the server: the page never sees them, nor Prowlarr's download links.
 
 ## Knulli devices
 
