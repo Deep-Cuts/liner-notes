@@ -246,7 +246,7 @@ CREATE TABLE IF NOT EXISTS requests (
     indexer TEXT DEFAULT '',
     size INTEGER DEFAULT 0,
     nzo_id TEXT,                     -- SABnzbd's id for the download
-    state TEXT NOT NULL,             -- downloading, importing, choose, done, failed, cancelled
+    state TEXT NOT NULL,             -- wanted, downloading, importing, choose, done (failed, cancelled: before 2026-12-13)
     detail TEXT DEFAULT '',
     progress REAL DEFAULT 0,
     storage TEXT DEFAULT '',         -- the finished folder, as SABnzbd names it

@@ -390,7 +390,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/requests/search":
             return self._json(s.find_releases(str(b.get("system", "")), str(b.get("title", ""))))
         if path == "/api/requests":
-            return self._json(s.request(b))
+            # With a found release's token, fetch it; else put the game on the list.
+            return self._json(s.request(b) if b.get("token") else s.want(b))
         if path == "/api/requests/choose":
             s.choose_file(int(b.get("id", 0)), str(b.get("path", "")))
             return self._json({"ok": True})

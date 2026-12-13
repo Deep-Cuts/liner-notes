@@ -356,7 +356,7 @@ class ServiceTest(unittest.TestCase):
         self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
                                   "storage": "/sab/complete/Lantern Moth (Game Boy)"}
         self.svc.poll_requests()
-        r = self.wait(rid, ("done", "failed"))
+        r = self.wait(rid, ("done", "wanted"))
         self.assertEqual(r["state"], "done", r["detail"])
         self.assertEqual(r["game_key"], "lib/gb/Lantern Moth.gb")
         self.assertTrue((self.lib / "gb" / "Lantern Moth.gb").is_file())
@@ -379,12 +379,12 @@ class ServiceTest(unittest.TestCase):
         (job / "Tin Knight (USA).gb").write_bytes(b"2")
         self.sab.state["nzo1"] = {"where": "history", "status": "Completed", "storage": "/sab/complete/pack"}
         self.svc.poll_requests()
-        r = self.wait(rid, ("choose", "failed"))
+        r = self.wait(rid, ("choose", "wanted"))
         self.assertEqual(r["state"], "choose", r["detail"])
         with self.assertRaises(ValueError):
             self.svc.choose_file(rid, "../../etc/passwd")
         self.svc.choose_file(rid, "Tin Knight (USA).gb")
-        r = self.wait(rid, ("done", "failed"))
+        r = self.wait(rid, ("done", "wanted"))
         self.assertEqual(r["state"], "done", r["detail"])
         self.assertTrue((self.lib / "gb" / "Tin Knight (USA).gb").is_file())
         m = self.svc.store.one("SELECT method FROM matches WHERE key='lib/gb/Tin Knight (USA).gb'")
@@ -395,33 +395,37 @@ class ServiceTest(unittest.TestCase):
         rid = self.ask()
         self.sab.state["nzo1"] = {"where": "history", "status": "Completed", "storage": "/etc"}
         self.svc.poll_requests()
-        r = self.wait(rid, ("done", "failed"))
-        self.assertEqual(r["state"], "failed")
+        r = self.wait(rid, ("done", "wanted"))
+        self.assertEqual(r["state"], "wanted")  # still wanted: the fetch failed, not the request
         self.assertIn("downloads folder", r["detail"])
 
-    def test_failed_and_cancelled(self):
+    def test_failed_and_stopped_fetches_stay_wanted(self):
         rid = self.ask()
         self.sab.state["nzo1"] = {"where": "history", "status": "Failed", "fail": "Out of retention"}
         self.svc.poll_requests()
-        self.assertEqual(self.svc.store.one("SELECT detail FROM requests WHERE id=?", (rid,))["detail"],
-                         "SABnzbd: Out of retention")
-        rid = self.ask("Lantern Moth")
+        r = self.svc.store.one("SELECT state, detail, nzo_id FROM requests WHERE id=?", (rid,))
+        self.assertEqual((r["state"], r["detail"], r["nzo_id"]),
+                         ("wanted", "Last fetch failed: SABnzbd: Out of retention", None))
+        self.assertEqual(self.ask("Lantern Moth"), rid)  # the next fetch is for the same request
         self.svc.cancel_request(rid)
         self.assertEqual(self.sab.deleted, ["nzo2"])
-        self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"], "cancelled")
+        r = self.svc.store.one("SELECT state, detail FROM requests WHERE id=?", (rid,))
+        self.assertEqual((r["state"], r["detail"]), ("wanted", "Fetch stopped"))
+        self.svc.cancel_request(rid)  # and then off the list
+        self.assertIsNone(self.svc.store.one("SELECT 1 AS x FROM requests WHERE id=?", (rid,)))
 
     def test_a_stuck_import_is_picked_up_again_and_can_be_cancelled(self):
         rid = self.ask()
         self.svc.store.run("UPDATE requests SET state='importing', storage='/sab/complete/gone', "
                            "updated_at=0 WHERE id=?", (rid,))
         self.svc._recover_imports()
-        r = self.wait(rid, ("failed",))
+        r = self.wait(rid, ("wanted",))
         self.assertIn("downloads folder", r["detail"])
         rid = self.ask()
         self.svc.store.run("UPDATE requests SET state='importing', updated_at=0 WHERE id=?", (rid,))
         self.svc.cancel_request(rid)
         self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"],
-                         "cancelled")
+                         "wanted")
 
     def test_recovery_runs_while_the_page_keeps_polling(self):
         rid = self.ask()
@@ -430,7 +434,7 @@ class ServiceTest(unittest.TestCase):
         self.svc._last = {"scan": time.time(), "retry": time.time()}
         self.svc._polled = time.time()  # the page has just asked SABnzbd
         self.svc._tick()
-        self.assertEqual(self.wait(rid, ("failed",))["state"], "failed")
+        self.assertEqual(self.wait(rid, ("wanted",))["state"], "wanted")
 
     def test_cancel_is_not_blocked_by_another_requests_job(self):
         rid = self.ask()
@@ -438,7 +442,7 @@ class ServiceTest(unittest.TestCase):
         self.svc.jobs.list = lambda: [{"name": f"import:{rid}2", "state": "running"}]
         self.svc.cancel_request(rid)
         self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"],
-                         "cancelled")
+                         "wanted")
 
     def test_a_game_filed_while_stopped_still_goes_to_its_device(self):
         self.svc.store.set_setting("contact", "ops@example.org")
@@ -455,7 +459,7 @@ class ServiceTest(unittest.TestCase):
         self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
                                   "storage": "/sab/complete/Lantern Moth (Game Boy)"}
         self.svc.poll_requests()
-        r = self.wait(rid, ("done", "failed"))
+        r = self.wait(rid, ("done", "wanted"))
         for _ in range(250):  # the follow-up runs after the request says done
             if sent:
                 break
@@ -477,7 +481,7 @@ class ServiceTest(unittest.TestCase):
         self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
                                   "storage": "/sab/complete/Lantern Moth (Game Boy)"}
         self.svc.poll_requests()
-        self.wait(rid, ("done", "failed"))
+        self.wait(rid, ("done", "wanted"))
         for _ in range(250):  # and stays so once the job has finished
             if not any(j["state"] in ("queued", "running") for j in self.svc.jobs.list()):
                 break
@@ -536,12 +540,108 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.svc.missing_counts(), {"gb": 1})
         self.assertEqual(next(s for s in self.svc.systems_list() if s["id"] == "gb")["missing"], 1)
 
-    def test_off_without_settings(self):
+    def test_fetching_is_off_without_settings(self):
         svc = Service(Config(data=self.cfg.data, libraries=self.cfg.libraries, port=0))
-        self.assertFalse(svc.settings()["requests"]["on"])
+        self.assertFalse(svc.settings()["requests"]["downloads"])
+        self.assertTrue(self.svc.settings()["requests"]["downloads"])
         with self.assertRaises(ValueError):
             svc.find_releases("gb", "Lantern Moth")
         self.assertNotIn("SECRET", json.dumps(self.svc.settings()))
+
+    def test_a_fetch_is_for_the_wanted_request(self):
+        rid = self.svc.want({"system": "gb", "title": "Lantern Moth", "qid": "Q300"})["id"]
+        found = self.svc.find_releases("gb", "Lantern Moth")
+        with self.assertRaises(ValueError):  # a request id that is not waiting
+            self.svc.request({"token": found[0]["token"], "title": "Lantern Moth", "id": rid + 99})
+        self.assertEqual(self.svc.request({"token": found[0]["token"], "title": "Lantern Moth", "id": rid})["id"], rid)
+        r = self.svc.store.one("SELECT state, nzo_id, release, qid FROM requests WHERE id=?", (rid,))
+        self.assertEqual((r["state"], r["nzo_id"], r["qid"]), ("downloading", "nzo1", "Q300"))
+        self.assertEqual(r["release"], "Game Boy - Lantern Moth (World)")
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) AS n FROM requests")["n"], 1)
+        self.assertEqual(self.svc.want({"system": "gb", "title": "Lantern Moth", "qid": "Q300"}),
+                         {"id": rid, "state": "downloading", "already": True})
+        self.assertTrue(self.svc.requests()[0]["fetchable"])
+
+
+class WantTest(unittest.TestCase):
+    """Requests with no Prowlarr or SABnzbd: a list of the games you want."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        make_library(root / "lib")
+        self.root = root
+        self.svc = Service(Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0))
+        library.save(self.svc.store, "lib", root / "lib")
+        self.said = []
+        self.svc.notify = self.said.append
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_game_is_wanted_without_any_downloader(self):
+        out = self.svc.want({"system": "gb", "title": "  Lantern   Moth ", "qid": "Q300"})
+        self.assertEqual(out["state"], "wanted")
+        r = self.svc.requests()[0]
+        self.assertEqual((r["title"], r["state"], r["qid"], r["fetchable"]), ("Lantern Moth", "wanted", "Q300", False))
+        self.assertEqual(self.said, ["Requested **Lantern Moth** (Game Boy)."])
+        again = self.svc.want({"system": "gb", "title": "lantern moth", "qid": "Q300"})
+        self.assertEqual((again["id"], again["already"]), (out["id"], True))
+        self.assertEqual(len(self.svc.requests()), 1)
+        self.assertEqual(self.svc.want({"system": "nes", "title": "Lantern Moth", "qid": "Q300"})["state"], "wanted")
+        for bad in ({"system": "", "title": "X game"}, {"system": "gb", "title": "x"},
+                    {"system": "gb", "title": "Lantern Moth", "qid": "300"}):
+            with self.assertRaises(ValueError):
+                self.svc.want(bad)
+        with self.assertRaises(ValueError):  # fetching needs Prowlarr and SABnzbd
+            self.svc.find_releases("gb", "Lantern Moth")
+        # Folder systems can be wanted, though nothing can fetch them.
+        self.assertEqual(self.svc.want({"system": "dos", "title": "Cave Crawler"})["state"], "wanted")
+        self.assertFalse(next(s for s in self.svc.requestable_systems() if s["id"] == "dos")["fetch"])
+
+    def test_a_game_you_have_is_not_wanted(self):
+        with self.assertRaises(ValueError):
+            self.svc.want({"system": "gb", "title": "The Orbit"})
+
+    def test_wanted_games_are_done_once_they_turn_up(self):
+        by_name = self.svc.want({"system": "gb", "title": "Lantern Moth"})["id"]
+        by_item = self.svc.want({"system": "gb", "title": "Moth of Lanterns", "qid": "Q300"})["id"]
+        other = self.svc.want({"system": "nes", "title": "Lantern Moth"})["id"]
+        self.assertEqual(self.svc.settle_wanted(), 0)
+        (self.root / "lib" / "gb" / "Lantern Moth (USA).gb").write_bytes(b"\0" * 64)
+        library.save(self.svc.store, "lib", self.root / "lib")
+        key = "lib/gb/Lantern Moth (USA).gb"
+        history.pin(self.svc.store, key, "Q300")
+        self.assertEqual(self.svc.settle_wanted(), 2)
+        for rid in (by_name, by_item):
+            r = self.svc.store.one("SELECT state, game_key, detail FROM requests WHERE id=?", (rid,))
+            self.assertEqual((r["state"], r["game_key"], r["detail"]), ("done", key, "Arrived in the library"))
+        self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (other,))["state"], "wanted")
+        self.assertIn("**Lantern Moth** (Game Boy) is in the library.", self.said)
+        self.assertEqual(self.svc.settle_wanted(), 0)
+
+    def test_a_wanted_game_goes_to_its_device_when_it_arrives(self):
+        device = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10"})["id"]
+        self.svc.want({"system": "gb", "title": "Lantern Moth", "device": device})
+        sent = []
+        self.svc.send = lambda key, device_id: sent.append((key, device_id))
+        (self.root / "lib" / "gb" / "Lantern Moth (USA).gb").write_bytes(b"\0" * 64)
+        library.save(self.svc.store, "lib", self.root / "lib")
+        self.svc.settle_wanted()
+        self.assertEqual(sent, [("lib/gb/Lantern Moth (USA).gb", device)])
+
+    def test_name_only_games_show_their_request(self):
+        rid = self.svc.want({"system": "gb", "title": "Lantern Moth"})["id"]
+        games = [{"qid": None, "name": "Lantern Moth", "system": "gb"},
+                 {"qid": None, "name": "Lantern Moth", "system": "nes"}]
+        self.svc._add_request_state(games)
+        self.assertEqual(games[0]["request"], {"id": rid, "state": "wanted", "progress": 0})
+        self.assertIsNone(games[1]["request"])
+
+    def test_removing_a_wanted_game(self):
+        rid = self.svc.want({"system": "gb", "title": "Lantern Moth"})["id"]
+        self.svc.cancel_request(rid)
+        self.assertEqual(self.svc.requests(), [])
 
 
 if __name__ == "__main__":

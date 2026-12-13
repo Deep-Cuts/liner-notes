@@ -166,7 +166,7 @@ class MissingTest(unittest.TestCase):
         st.run("INSERT INTO requests(system, title, qid, state, progress, created_at, updated_at) "
                "VALUES('gb', 'Lantern Moth', 'Q301', 'downloading', 42, 0, 0)")
         card = self.svc.missing("gb")["games"][0]
-        self.assertEqual(card["request"], {"state": "downloading", "progress": 42})
+        self.assertEqual(card["request"], {"id": 1, "state": "downloading", "progress": 42})
         home = self.svc.home()
         self.assertEqual(home["missing"]["total"], 3)
 

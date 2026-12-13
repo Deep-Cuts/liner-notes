@@ -414,8 +414,9 @@ class AppTest(unittest.TestCase):
         st.run(ask, ("nes", "downloading", 40, "Downloading"))
         st.run(ask, ("gb", "choose", 100, "2 games came in that download: pick one."))
         st.run(ask, ("gb", "cancelled", 0, "Cancelled"))  # the last one, but cancelled: it doesn't count
-        self.assertEqual(self.svc.item("nes", "Q100")["request"],
-                         {"state": "downloading", "progress": 40, "detail": "Downloading"})
+        r = self.svc.item("nes", "Q100")["request"]
+        self.assertEqual({k: r[k] for k in ("state", "progress", "detail", "fetchable")},
+                         {"state": "downloading", "progress": 40, "detail": "Downloading", "fetchable": False})
         self.assertEqual(self.svc.item("gb", "Q100")["request"]["state"], "choose")
         self.assertEqual(self.svc.item_request("gb", "Q100")["request"]["state"], "choose")
         self.assertIsNone(self.svc.item_request("snes", "Q100")["request"])
@@ -1330,7 +1331,7 @@ console.log(JSON.stringify(seen));
         # Cards for games you don't have open their page, and keep Request on the hover.
         want = self.piece("function wantCard(")
         self.assertIn('h("a", { href: itemHref(g.system, g.qid) }', want)
-        self.assertIn("findRelease(", want)
+        self.assertIn("wantGame(g)", want)  # Request puts it on the list; Find it fetches later
 
     def test_a_game_you_have_opens_its_own_page_in_place(self):
         i = self.src.index("route(/^\\/item\\/")
@@ -1356,7 +1357,7 @@ const gameSkeleton = () => "skeleton";
 const timers = [];
 globalThis.setTimeout = (fn) => { timers.push(fn); return timers.length; };
 globalThis.clearTimeout = () => {};
-let requestsTimer = null, requestsOn = true, editingNow = false, refreshed = 0;
+let requestsTimer = null, downloadsOn = true, editingNow = false, refreshed = 0;
 const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
 const svg = (x) => x, $ = () => ({ hidden: true }), editing = () => editingNow;
 const refreshInPlace = async () => { refreshed++; }, notInterested = () => "ni", findRelease = () => {};
@@ -1386,6 +1387,29 @@ const note = (box) => log.push([label(box), timers.length, asked.length, refresh
                                       ["Filing into the library", 0, 3, 1]])
 
 
+    def test_a_wanted_game_offers_find_it_only_when_it_can_be_fetched(self):
+        out = self.node("""
+let requestsTimer = null, downloadsOn = true;
+const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
+const svg = (x) => x, editing = () => false, refreshInPlace = async () => {}, notInterested = () => "ni";
+const findRelease = () => {}, watchRequests = () => {}, toast = () => {}, api = async () => ({});
+const busyButton = (attrs, label) => ({ tag: "button", kids: [label] });
+const h = (tag, attrs, ...kids) => ({ tag, attrs, kids, isConnected: true,
+  replaceChildren(...k) { this.kids = k; }, append(...k) { this.kids.push(...k); } });
+const text = (x) => typeof x === "string" ? x : (x.kids || []).flat().map(text).join("");
+""" + self.piece("function requestState(") + self.piece("function itemActions(") + """
+const g = { system: "gb", qid: "Q1", name: "X" };
+const labels = (r) => itemActions({ ...g, request: r }).kids.map(text);
+const out = { none: labels(null), wanted: labels({ id: 4, state: "wanted", detail: "Last fetch failed: gone" }),
+  folder: labels({ id: 4, state: "wanted", fetchable: false }) };
+downloadsOn = false;
+out.off = labels({ id: 4, state: "wanted" });
+console.log(JSON.stringify(out));
+""")
+        self.assertEqual(out, {"none": ["Request", "ni"],
+                               "wanted": ["bRequested", "dFind it", "Remove request", "Last fetch failed: gone"],
+                               "folder": ["bRequested", "Remove request"],
+                               "off": ["bRequested", "Remove request"]})
 class ServerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1561,6 +1585,11 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, json.loads(body)["request"]["progress"]), (200, 30))
         self.assertIsNone(json.loads(self.get("/api/requests/item?system=nes&qid=Q301")[1])["request"])
         self.assertEqual(self.get("/api/requests/item?system=gb&qid=x")[0], 404)
+        # Without a found release's token, a request puts the game on the list: no downloader needed.
+        status, body = self.post("/api/requests", {"system": "gb", "title": "Orbit Relay", "qid": "Q302"})
+        self.assertEqual((status, body["state"]), (200, "wanted"))
+        self.assertEqual(self.post("/api/requests", {"system": "gb", "title": "Orbit Relay"})[1]["already"], True)
+        self.assertEqual(self.post("/api/requests", {"system": "zz", "title": "Orbit Relay"})[0], 400)
 
     def test_media(self):
         key = urllib.parse.quote("lib/gb/Comet Garden (World).gb")

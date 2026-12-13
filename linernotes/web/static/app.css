@@ -636,6 +636,8 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .state.downloading, .state.importing { color: var(--teal); }
 .state.choose { color: var(--accent); }
 .state.cancelled { color: var(--faint); }
+.state.wanted { color: #ecd58e; }
+.list td.acts { white-space: nowrap; } .list td.acts .btn + .btn { margin-left: 6px; }
 .progress { height: 4px; border-radius: 2px; background: var(--line); margin-top: 6px; overflow: hidden; max-width: 220px; }
 .progress i { display: block; height: 100%; background: var(--teal); }
 .warn { color: var(--accent); font-size: 12.5px; }
