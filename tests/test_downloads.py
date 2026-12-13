@@ -550,13 +550,75 @@ class ServiceTest(unittest.TestCase):
     def test_expired_tokens_and_folder_systems(self):
         with self.assertRaises(ValueError):
             self.svc.request({"token": "made-up"})
-        # A folder system's games can be looked for, never fetched: the import takes single files.
-        found = self.svc.find_releases("dos", "Lantern Moth")
-        self.assertEqual({r["fetchable"] for r in found}, {False})
-        self.assertTrue(self.svc.find_releases("gb", "Lantern Moth")[0]["fetchable"])
+        # A folder system whose games are not kept packed can be looked for, never fetched.
+        from unittest import mock
+        with mock.patch.object(library, "PACKED_SYSTEMS", set()):
+            found = self.svc.find_releases("dos", "Lantern Moth")
+            self.assertEqual({r["fetchable"] for r in found}, {False})
+            self.assertTrue(self.svc.find_releases("gb", "Lantern Moth")[0]["fetchable"])
+            with self.assertRaises(ValueError):
+                self.svc.request({"token": found[0]["token"], "title": "Cave Crawler"})
+            self.assertEqual(self.svc.want({"system": "dos", "title": "Cave Crawler"})["fetchable"], False)
+        self.assertTrue(self.svc.find_releases("dos", "Lantern Moth")[0]["fetchable"])  # DOS is packed
+
+    def test_a_dos_game_is_filed_packed(self):
+        found = self.svc.find_releases("dos", "Lantern Moth")  # the fake indexer has one release
+        rid = self.svc.request({"token": found[0]["token"], "title": "Cave Crawler", "qid": "Q500"})["id"]
+        job = self.dl / "DOS.games.Cave.Crawler.1993"
+        game = job / "CAVE"  # a wrapper folder that holds only the game
+        (game / "SAVES").mkdir(parents=True)
+        (game / "DATA").mkdir()
+        (game / "CAVE.EXE").write_bytes(b"MZ" + b"\0" * 100)
+        (game / "DATA" / "LEVEL1.DAT").write_bytes(b"L" * 300)
+        (job / "cave.nfo").write_text("greets")
+        (job / "cave.par2").write_bytes(b"p")
+        (job / "Sample").mkdir()
+        (job / "Sample" / "s.avi").write_bytes(b"v")
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
+                                  "storage": "/sab/complete/DOS.games.Cave.Crawler.1993"}
+        self.svc.poll_requests()
+        r = self.wait(rid, ("done", "wanted"))
+        self.assertEqual(r["state"], "done", r["detail"])
+        self.assertEqual(r["game_key"], "lib/dos/Cave Crawler.zip")
+        self.assertIn("Kept packed: 2 files", r["detail"])
+        import zipfile
+        with zipfile.ZipFile(self.lib / "dos" / "Cave Crawler.zip") as z:
+            self.assertEqual(sorted(z.namelist()), ["CAVE.EXE", "DATA/", "DATA/LEVEL1.DAT", "SAVES/"])
+        self.assertEqual([p.name for p in (self.lib / "dos").iterdir()], ["Cave Crawler.zip"])  # nothing loose
+        m = self.svc.store.one("SELECT qid, method FROM matches WHERE key='lib/dos/Cave Crawler.zip'")
+        self.assertEqual((m["qid"], m["method"]), ("Q500", "pinned"))
+        # On a device it is a folder, and the folder is known as this game.
+        from linernotes import devices
+        d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10"})["id"]
+        self.svc.store.run("INSERT INTO device_files(device_id, system, path, folder) "
+                           "VALUES(?, 'dos', 'Cave Crawler', 'dos')", (d,))
+        devices.link_files(self.svc.store, d)
+        self.assertEqual(self.svc.store.one("SELECT game_key FROM device_files WHERE device_id=?", (d,))
+                         ["game_key"], "lib/dos/Cave Crawler.zip")
+
+    def test_packing_takes_the_game_and_never_overwrites(self):
+        job = self.dl / "job"
+        (job / "Game").mkdir(parents=True)
+        (job / "Game" / "INSTALL.EXE").write_bytes(b"i")
+        (job / "Game" / "GAME.CUE").write_text("FILE x")
+        dest = self.lib / "dos"
+        about = downloads.pack_into(job, dest, "Disc Game")
+        self.assertEqual((about["name"], about["files"], about["image"], about["programs"]),
+                         ("Disc Game.zip", 2, True, True))
+        with self.assertRaises(FileExistsError):
+            downloads.pack_into(job, dest, "Disc Game")
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), ["Disc Game.zip"])  # no temp left
+        empty = self.dl / "empty"
+        empty.mkdir()
+        (empty / "x.nfo").write_text("n")
         with self.assertRaises(ValueError):
-            self.svc.request({"token": found[0]["token"], "title": "Cave Crawler"})
-        self.assertEqual(self.svc.want({"system": "dos", "title": "Cave Crawler"})["fetchable"], False)
+            downloads.pack_into(empty, dest, "Nothing")
+        # A download that is one zip is filed as it came.
+        one = self.dl / "one"
+        one.mkdir()
+        (one / "game.zip").write_bytes(b"PK\x05\x06" + b"\0" * 18)
+        self.assertEqual(downloads.pack_into(one, dest, "Zipped")["name"], "Zipped.zip")
+        self.assertEqual((dest / "Zipped.zip").read_bytes(), (one / "game.zip").read_bytes())
 
     def test_missing_lists_what_the_library_lacks(self):
         history.sync(self.svc.store, FakeWiki(), ["gb"])
@@ -624,9 +686,9 @@ class WantTest(unittest.TestCase):
                 self.svc.want(bad)
         with self.assertRaises(ValueError):  # fetching needs Prowlarr and SABnzbd
             self.svc.find_releases("gb", "Lantern Moth")
-        # Folder systems can be wanted, though nothing can fetch them.
+        # Folder systems can be wanted; DOS games can be fetched too, kept packed.
         self.assertEqual(self.svc.want({"system": "dos", "title": "Cave Crawler"})["state"], "wanted")
-        self.assertFalse(next(s for s in self.svc.requestable_systems() if s["id"] == "dos")["fetch"])
+        self.assertTrue(next(s for s in self.svc.requestable_systems() if s["id"] == "dos")["fetch"])
 
     def test_a_game_you_have_is_not_wanted(self):
         with self.assertRaises(ValueError):

@@ -474,27 +474,110 @@ def _copy_new(src: Path, target: Path, top: Path, made: list[Path]) -> None:
             raise ValueError(f"{src.name} is not inside the download")
         if target.exists() or target.is_symlink():
             raise FileExistsError(f"{target.name} is already in the library")
-        tmp = target.with_name(f"{PART_PREFIX}{secrets.token_hex(4)}-{target.name[:150]}.part")
+        tmp = _part_for(target)
         out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         try:
             with os.fdopen(out, "wb") as w, os.fdopen(os.dup(fd), "rb") as r:
                 shutil.copyfileobj(r, w, 1 << 20)
                 w.flush()
                 os.fsync(w.fileno())
-            try:
-                os.link(tmp, target)  # never replaces: fails if the name is taken
-            except FileExistsError as e:
-                raise FileExistsError(f"{target.name} is already in the library") from e
-            except OSError:
-                # No hard links here (some network shares): rename, checking first.
-                if target.exists() or target.is_symlink():
-                    raise FileExistsError(f"{target.name} is already in the library")
-                os.rename(tmp, target)
+            _put_new(tmp, target)
             made.append(target)
         finally:
             tmp.unlink(missing_ok=True)
     finally:
         os.close(fd)
+
+
+def _part_for(target: Path) -> Path:
+    return target.with_name(f"{PART_PREFIX}{secrets.token_hex(4)}-{target.name[:150]}.part")
+
+
+def _put_new(tmp: Path, target: Path) -> None:
+    """Give the finished temp file `tmp` its name, never replacing a file of that name."""
+    try:
+        os.link(tmp, target)  # never replaces: fails if the name is taken
+    except FileExistsError as e:
+        raise FileExistsError(f"{target.name} is already in the library") from e
+    except OSError:
+        # No hard links here (some network shares): rename, checking first.
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"{target.name} is already in the library")
+        os.rename(tmp, target)
+
+
+# Left over from the download itself, never part of a packed game.
+PACK_SKIP_EXT = {".par2", ".nfo", ".sfv", ".srr", ".srs", ".nzb", ".url", ".md5", ".sha1", ".rar"}
+PACK_SKIP_DIRS = {"sample", "samples", "__macosx"}
+DISC_EXT = {".iso", ".cue", ".bin", ".img", ".ccd", ".mdf", ".mds", ".nrg"}
+PROGRAM_EXT = {".exe", ".com", ".bat"}
+
+
+def _packs(p: Path) -> bool:
+    low = p.name.lower()
+    if p.name.startswith(".") or p.is_symlink():
+        return False
+    if p.is_dir():
+        return low not in PACK_SKIP_DIRS
+    return p.is_file() and os.path.splitext(low)[1] not in PACK_SKIP_EXT and not RAR_PART.search(low)
+
+
+def pack_root(job: Path) -> Path:
+    """The folder that holds the game: past wrapper folders that hold nothing else."""
+    root = job
+    for _ in range(8):
+        kids = [k for k in root.iterdir() if _packs(k)] if root.is_dir() else []
+        if len(kids) != 1 or not kids[0].is_dir():
+            break
+        root = kids[0]
+    return root
+
+
+def pack_into(job: Path, dest: Path, stem: str) -> dict:
+    """File a folder game (a DOS game's tree) from a finished download as one .zip in the system
+    folder `dest`, named `stem`.zip: its files and folders as the game has them, without what the
+    download brought along (par2, nfo, samples). A download that is one .zip is filed as it came.
+    Never overwrites. Returns its name, how many files it holds, and whether it holds a disc image
+    or any program."""
+    import zipfile
+    name = safe_stem(stem, NAME_BYTES - 4) + ".zip"
+    if not _name_ok(name):
+        raise ValueError("That game's name cannot go in the library.")
+    root = pack_root(job)
+    if root.is_file():
+        files, dirs = ([root] if _packs(root) else []), []
+        base = root.parent
+    else:
+        files, dirs, base = [], [], root
+        for dirpath, subdirs, names in os.walk(root, followlinks=False):
+            here = Path(dirpath)
+            subdirs[:] = sorted(d for d in subdirs if _packs(here / d))
+            dirs += [here / d for d in subdirs]
+            files += [here / n for n in sorted(names) if _packs(here / n)]
+    if not files:
+        raise ValueError("No game files came in that download.")
+    exts = {os.path.splitext(f.name.lower())[1] for f in files}
+    about = {"name": name, "files": len(files), "image": bool(exts & DISC_EXT),
+             "programs": bool(exts & PROGRAM_EXT)}
+    dest.mkdir(parents=True, exist_ok=True)
+    _sweep(dest)
+    target = dest / name
+    if len(files) == 1 and files[0].suffix.lower() == ".zip":
+        _copy_new(files[0], target, job.resolve(), [])
+        return about | {"programs": True}
+    if target.exists() or target.is_symlink():
+        raise FileExistsError(f"{name} is already in the library")
+    tmp = _part_for(target)
+    try:
+        with zipfile.ZipFile(tmp, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            for d in dirs:
+                z.write(d, d.relative_to(base).as_posix() + "/")
+            for f in files:
+                z.write(f, f.relative_to(base).as_posix())
+        _put_new(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return about
 
 
 def remove_job(folder: Path, downloads: Path) -> None:

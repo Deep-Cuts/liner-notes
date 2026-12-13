@@ -418,9 +418,12 @@ without ever replacing a file, reads that system folder again, and deletes
 the finished download. When a download holds several games, the Requests page
 asks which one you wanted. A fetch that fails, or that you stop, puts the game
 back on the list with the reason, ready for another **Find it**. Games that
-are folders of files (DOS, PC) can be requested and searched for, to see what
-is out there, but not fetched: their downloads hold programs, which Liner
-Notes never files. The API keys
+are folders of files are different. A fetched MS-DOS game is kept packed:
+its download's folder, without the par2, NFO and sample files, goes into the
+library as one `.zip`, so no program sits loose on the library's share. Sent
+to a device, it arrives unpacked as the game's folder, like any other DOS
+game there. If it holds a disc image or no program, the request says it may
+need installing in DOSBox first. The API keys
 stay on the server: the page never sees them, nor Prowlarr's download links.
 
 ## Knulli devices

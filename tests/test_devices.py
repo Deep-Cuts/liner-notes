@@ -215,6 +215,31 @@ class DeviceTest(unittest.TestCase):
         self.assertEqual(payload["add"]["thumbnail"], "./images/Comet Garden (World)-thumb.png")
         self.assertIn("reloadgames", sp.calls[2][0][-1])
 
+    def test_a_packed_game_arrives_unpacked(self):
+        import zipfile
+        lib = self.root / "lib"
+        (lib / "pc").mkdir(parents=True)
+        with zipfile.ZipFile(lib / "pc" / "Cave Crawler.zip", "w") as z:
+            z.writestr("SAVES/", "")
+            z.writestr("CAVE.EXE", b"MZ" * 50)
+            z.writestr("DATA/LEVEL1.DAT", b"L" * 300)
+            z.writestr("../escape.txt", b"no")  # never outside the game's folder
+        game = {"system": "dos", "folder": "pc", "path": "Cave Crawler.zip", "name": "Cave Crawler",
+                "screenshots": "[]"}
+        self.assertEqual(devices.on_device(game), "Cave Crawler")
+        sp = FakeSP()
+        sent = devices.Knulli(self.keys, sp).send(DEVICE, game, lib)
+        self.assertEqual(sent, 400)
+        self.assertIn("tar -C /userdata/roms/dos -xf -", sp.procs[0].args[-1])
+        tar = tarfile.open(fileobj=io.BytesIO(sp.procs[0].stdin.getvalue()))
+        self.assertEqual(tar.getnames(), ["Cave Crawler", "Cave Crawler/SAVES", "Cave Crawler/CAVE.EXE",
+                                          "Cave Crawler/DATA", "Cave Crawler/DATA/LEVEL1.DAT"])
+        self.assertEqual(tar.extractfile("Cave Crawler/DATA/LEVEL1.DAT").read(), b"L" * 300)
+        self.assertTrue(tar.getmember("Cave Crawler/SAVES").isdir())
+        self.assertIn("/userdata/roms/dos/Cave Crawler", sp.calls[0][0][-1])  # fresh: is the folder there?
+        edit = json.loads(base64.b64decode(sp.calls[1][0][-1].split()[-1].strip("'")))
+        self.assertEqual(edit["add"]["path"], "./Cave Crawler")
+
     def test_send_takes_the_tracks_of_a_cue_sheet(self):
         lib = self.root / "lib"
         (lib / "psx").mkdir(parents=True)

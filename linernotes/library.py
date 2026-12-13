@@ -182,6 +182,10 @@ INDEX_EXT = {".m3u", ".cue", ".gdi", ".ccd"}
 # a folder there is always one game, never a category.
 FOLDER_GAME_SYSTEMS = {"dos", "pc", "windows", "wiiu", "ps3", "switch", "xbox360", "vita",
                        "scummvm", "ports", "steam", "lutris", "flatpak"}
+# Folder systems whose requested games are kept packed, one .zip each, in the library and
+# unpacked on a device as the game's folder: a download of a DOS game is a tree of programs,
+# which never sit loose on the library's share.
+PACKED_SYSTEMS = {"dos"}
 # Folder names that mark a folder as one game wherever it sits ("Game.pc").
 # Any other dot ("Hacks v1.2") is just part of a name.
 GAME_DIR_EXT = {".pc", ".ps3", ".wiiu", ".psvita", ".vita", ".xbox360", ".game", ".dosbox",

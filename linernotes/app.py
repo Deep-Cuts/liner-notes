@@ -1779,7 +1779,7 @@ class Service:
             folder = devices.folder_for(d, g["system"], g["folder"])
             self.store.run("INSERT OR REPLACE INTO device_files(device_id, system, path, size, game_key, folder) "
                            "VALUES(?,?,?,?,?,?)", (d["id"], systems.canonical(folder) or g["system"],
-                                                   g["path"], g["size"], g["key"], folder))
+                                                   devices.on_device(g), g["size"], g["key"], folder))
             self.store.run("UPDATE transfers SET state='done', bytes=?, detail='', updated_at=? WHERE id=?",
                            (sent, time.time(), tid))
             self.notify(f"**{_md(g['name'])}** ({systems.display(g['system'])}) is on **{_md(d['name'])}**.")
@@ -1854,18 +1854,18 @@ class Service:
 
     def requestable_systems(self) -> list[dict]:
         """Every system can be asked for; `fetch` says whether a release can be fetched for it."""
-        return [{"id": s.id, "name": s.name, "year": s.year, "fetch": s.id not in library.FOLDER_GAME_SYSTEMS}
+        return [{"id": s.id, "name": s.name, "year": s.year, "fetch": _files_requests(s.id)}
                 for s in sorted(systems.SYSTEMS, key=lambda s: (s.year, s.name))]
 
     def _fetchable(self, sid: str) -> bool:
-        return self.downloads_on() and sid not in library.FOLDER_GAME_SYSTEMS
+        return self.downloads_on() and _files_requests(sid)
 
     def _request_system(self, sid: str) -> systems.System:
         sysdef = systems.get(sid)
         if not sysdef:
             raise ValueError("Pick a system.")
-        if sysdef.id in library.FOLDER_GAME_SYSTEMS:
-            raise ValueError(f"{sysdef.name} games are folders of files; requests take single games only.")
+        if not _files_requests(sysdef.id):
+            raise ValueError(f"{sysdef.name} games are folders of files; requests can't file one.")
         return sysdef
 
     def find_releases(self, sid: str, title: str) -> list[dict]:
@@ -2139,6 +2139,14 @@ class Service:
             self._fetch_failed(rid, downloads.why_not(
                 r["storage"], self.config.downloads, self.config.sab_downloads))
             return {"failed": True}
+        if r["system"] in library.PACKED_SYSTEMS:
+            try:
+                return self._file_packed(r, folder)
+            except Exception as e:
+                self._fetch_failed(rid, str(e) if isinstance(e, (ValueError, OSError)) else
+                                   f"{type(e).__name__}: {e}")
+                self.notify(f"Could not file **{_md(r['title'])}**: {_md(str(e))}")
+                raise
         try:
             names = downloads.game_files(folder)
             files = []
@@ -2173,9 +2181,9 @@ class Service:
             self.notify(f"Could not file **{_md(r['title'])}**: {_md(str(e))}")
             raise
 
-    def _file(self, r: dict, folder: Path, f: dict, by_hand: bool = False) -> dict:
+    def _system_folder(self, sid: str) -> tuple[str, Path]:
+        """Where a filed game of system `sid` goes: the library folder most of its games are in."""
         lib = self.config.libraries[0]
-        sid = r["system"]
         row = self.store.one("SELECT folder, COUNT(*) n FROM games WHERE library=? AND system=? "
                              "GROUP BY folder ORDER BY n DESC LIMIT 1", (lib.name, sid))
         sys_folder = row["folder"] if row else sid
@@ -2184,21 +2192,44 @@ class Service:
             dest.resolve().relative_to(lib.path.resolve())
         except ValueError as e:
             raise ValueError("The system folder is outside the library.") from e
+        return sys_folder, dest
+
+    def _file_packed(self, r: dict, folder: Path) -> dict:
+        """A folder game (DOS): the download's tree, kept as one .zip that a device gets unpacked."""
+        sys_folder, dest = self._system_folder(r["system"])
+        about = downloads.pack_into(folder, dest, downloads.title_stem(r["title"], folder.name))
+        notes = [f"Kept packed: {about['files']:,} files. A device gets it unpacked."]
+        if about["image"]:
+            notes.append("It holds a disc image, so it may need installing in DOSBox first.")
+        elif not about["programs"]:
+            notes.append("It holds no program to start, so it may not be ready to play.")
+        return self._filed(r, folder, sys_folder, about["name"], " ".join(notes), pin=True)
+
+    def _file(self, r: dict, folder: Path, f: dict, by_hand: bool = False) -> dict:
+        sid = r["system"]
+        sys_folder, dest = self._system_folder(sid)
         # Named after its No-Intro entry, else after the game asked for: a
         # download's own file names are often scene shorthand or scrambled.
         # A file picked by hand from several keeps its own name: it may well
         # be another game than the one asked for.
         stem = f["dat"] or (None if by_hand else downloads.title_stem(r["title"], f["path"]))
         name = downloads.file_into(folder, f["path"], dest, stem=stem)
+        verdict = ("A verified No-Intro dump." if f["dat"] else
+                   "Not in the No-Intro DAT." if self.dats and systems.get(sid).dat else "")
+        return self._filed(r, folder, sys_folder, name, verdict, pin=not by_hand)
+
+    def _filed(self, r: dict, folder: Path, sys_folder: str, name: str, verdict: str, pin: bool) -> dict:
+        """A game is in the library: scan its folder, match and pin it, close the request, tidy the
+        download, and tell people (and its device)."""
+        lib = self.config.libraries[0]
+        sid = r["system"]
         library.save(self.store, lib.name, lib.path, folders=[sys_folder])
         key = f"{lib.name}/{sys_folder}/{name}"
         if not self.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)):
             key = None  # filed, but the scan does not see it as a game on its own
         history.match_system(self.store, sid, only_new=True)
-        if key and r.get("qid") and not by_hand:
+        if key and r.get("qid") and pin:
             history.pin(self.store, key, r["qid"])
-        verdict = ("A verified No-Intro dump." if f["dat"] else
-                   "Not in the No-Intro DAT." if self.dats and systems.get(sid).dat else "")
         if not self.store.run("UPDATE requests SET state='done', detail=?, game_key=?, files='[]', "
                               "updated_at=? WHERE id=? AND state='importing'",
                               (verdict, key, time.time(), r["id"])):
@@ -2962,6 +2993,11 @@ class Service:
         else:
             drained = False
         return drained
+
+
+def _files_requests(sid: str) -> bool:
+    """Whether a fetch can file this system's games: single files, or a folder game kept packed."""
+    return sid not in library.FOLDER_GAME_SYSTEMS or sid in library.PACKED_SYSTEMS
 
 
 def _scope_id(scope: str, system: str | None = None) -> str:

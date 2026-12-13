@@ -28,6 +28,7 @@ import shlex
 import subprocess
 import tarfile
 import threading
+import time
 from pathlib import Path, PurePosixPath
 
 from . import library, systems
@@ -92,6 +93,78 @@ def check_target(device: dict) -> tuple[str, str, int]:
     if not 0 < port < 65536:
         raise DeviceError("the SSH port should be between 1 and 65535")
     return host, user, port
+
+
+def packed(game: dict) -> bool:
+    """A folder game kept as one .zip in the library (library.PACKED_SYSTEMS): a device gets it
+    unpacked, as the folder the game is."""
+    return game.get("system") in library.PACKED_SYSTEMS and str(game.get("path", "")).lower().endswith(".zip")
+
+
+def on_device(game: dict) -> str:
+    """The path a library game takes in its folder on a device: a packed game is its folder."""
+    path = str(game["path"])
+    return path[:-4] if packed(game) else path
+
+
+class _Zipped:
+    """One member of a packed game, sent as a file or folder of the game's folder on the device."""
+
+    def __init__(self, zf, info):
+        self.zf, self.info = zf, info
+
+    def tarinfo(self, arcname: str) -> tarfile.TarInfo:
+        t = tarfile.TarInfo(arcname)
+        t.mtime = int(time.mktime(self.info.date_time + (0, 0, -1)))
+        if self.info.is_dir():
+            t.type, t.mode = tarfile.DIRTYPE, 0o755
+        else:
+            t.size, t.mode = self.info.file_size, 0o644
+        return t
+
+    def open(self):
+        return self.zf.open(self.info)
+
+
+def _unpacked(src: Path, rel: str) -> tuple[object, list]:
+    """The members of a packed game at `src`, as they go under its folder `rel` on a device. A
+    member whose name could leave that folder is skipped."""
+    import zipfile
+    zf = zipfile.ZipFile(src)
+    out: list = []
+    seen = set()
+    for info in zf.infolist():
+        name = info.filename.replace("\\", "/").strip("/")
+        if not name or info.flag_bits & 0x1:  # nothing, or encrypted
+            continue
+        try:
+            inner = safe_rel(name)
+        except DeviceError:
+            continue
+        # A folder a file sits in goes first, whether the zip lists it or not.
+        parts = inner.split("/")
+        for i in range(1, len(parts)):
+            d = "/".join(parts[:i])
+            if d not in seen:
+                seen.add(d)
+                out.append((_Dir(), f"{rel}/{d}"))
+        if info.is_dir():
+            if inner not in seen:
+                seen.add(inner)
+                out.append((_Dir(), f"{rel}/{inner}"))
+        elif inner not in seen:
+            seen.add(inner)
+            out.append((_Zipped(zf, info), f"{rel}/{inner}"))
+    return zf, [(_Dir(), rel)] + out
+
+
+class _Dir:
+    """A folder of a packed game: made on the device, nothing read here."""
+
+    def tarinfo(self, arcname: str) -> tarfile.TarInfo:
+        t = tarfile.TarInfo(arcname)
+        t.type, t.mode, t.mtime = tarfile.DIRTYPE, 0o755, int(time.time())
+        return t
 
 
 def folder_for(device: dict, system_id: str, library_folder: str) -> str:
@@ -307,6 +380,15 @@ class Knulli:
         if not src.exists():
             raise DeviceError("the game's file is missing from the library")
         stem = src.name if src.is_dir() else src.stem
+        zf = None
+        if packed(game) and src.is_file():
+            rel = on_device(game)
+            try:
+                zf, members = _unpacked(src, rel)
+            except (OSError, ValueError) as e:  # zipfile.BadZipFile is a ValueError
+                raise DeviceError(f"the game's archive cannot be read: {e}") from e
+        else:
+            members = None
         art: list[tuple[Path, str]] = []
         shots = json.loads(game.get("screenshots") or "[]")
         if game.get("cover"):
@@ -317,9 +399,14 @@ class Knulli:
             art.append((p, f"images/{stem}-image{p.suffix.lower()}"))
         art = [(p, n) for p, n in art if p.is_file() and _within(root, p)]
 
-        members = _members(root / game["folder"], rel)
-        total = sum(p.stat().st_size for p, _ in members if p.is_file()) + \
-            sum(p.stat().st_size for p, _ in art)
+        if members is None:
+            members = _members(root / game["folder"], rel)
+
+        def size(p) -> int:
+            if isinstance(p, _Zipped):
+                return 0 if p.info.is_dir() else p.info.file_size
+            return p.stat().st_size if isinstance(p, Path) and p.is_file() else 0
+        total = sum(size(p) for p, _ in members) + sum(p.stat().st_size for p, _ in art)
         dest = f"{self.roms(device)}/{folder}"
         # A re-send writes over a copy that may hold saves (a DOS game keeps
         # them in its folder): if this send breaks off, leave that copy be.
@@ -371,11 +458,12 @@ class Knulli:
         try:
             with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.GNU_FORMAT) as tar:
                 for path, arcname in members + [(p, n) for p, n in art]:
-                    info = tar.gettarinfo(str(path), arcname=arcname)
+                    info = path.tarinfo(arcname) if isinstance(path, (_Zipped, _Dir)) else \
+                        tar.gettarinfo(str(path), arcname=arcname)
                     info.uid = info.gid = 0
                     info.uname = info.gname = "root"
                     if info.isfile():
-                        with open(path, "rb") as fh:
+                        with (path.open() if isinstance(path, _Zipped) else open(path, "rb")) as fh:
                             tar.addfile(info, Counter(fh))
                     elif info.isdir():
                         tar.addfile(info)
@@ -417,6 +505,8 @@ class Knulli:
                 proc.stdin.close()
             except OSError:
                 pass
+            if zf is not None:
+                zf.close()
         if stopped:
             proc.kill()
             proc.wait()
@@ -631,6 +721,8 @@ def link_files(store, device_id: int) -> None:
     by = {}
     for g in store.all("SELECT key, system, path FROM games"):
         by.setdefault((g["system"], g["path"]), g["key"])
+        if packed(g):
+            by.setdefault((g["system"], on_device(g)), g["key"])  # unpacked there
         base = g["path"].rsplit("/", 1)[-1]
         by.setdefault((g["system"], base), g["key"])
     updates = []
