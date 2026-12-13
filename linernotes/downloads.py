@@ -229,7 +229,7 @@ def rank(results: list[dict], title: str, sid: str) -> list[dict]:
         labelled = any((" " in w and f" {w} " in f" {joined} ") or w in toks or
                        (len(w) > 6 and w in flat) for w in hints)
         large = bool(limit and size > limit)
-        verdict, says = releases.verdict(about, sid, large=large)
+        verdict, says = releases.verdict(about, sid, large=large, size=size)
         warnings = []
         score = found * 0.6
         if nums - set(toks):
@@ -238,7 +238,7 @@ def rank(results: list[dict], title: str, sid: str) -> list[dict]:
         if verdict == "fits" or (labelled and verdict == "unknown"):
             score += 0.25
         if large:
-            warnings.append(f"Large for one {sysdef.name} game: probably a collection")
+            warnings.append(f"Large for one {sysdef.name} game: another system's, or a collection")
             score -= 0.25
         elif size:
             score += 0.1

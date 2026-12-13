@@ -79,6 +79,20 @@ class RankTest(unittest.TestCase):
         self.assertEqual(downloads.search_words("Pokémon  Green"), "Pokemon Green")
         self.assertEqual(downloads.search_words("Æon Flux’s Œuvre: Straße"), "AEon Flux's OEuvre: Strasse")
 
+    def test_a_name_that_is_far_too_big_or_a_fan_comic(self):
+        found = downloads.rank([
+            result("Super Nintendo - Dragon Quest V - Tenkuu no Hanayome", size=2 << 20),
+            result("Dragon Quest V Hand Of The Heavenly Bride USA NDS-XPA", size=66 << 20),
+            result("3424.-.Dragon.Quest.V.-.Hand.of.the.Heavenly.Bride.multi3.(US)", size=150 << 20),
+            result("同人誌-RIN-モチ-Dragon Slave-ドラゴンクエストV-DL版", size=36 << 20),
+        ], "Dragon Quest V", "snes")
+        self.assertEqual([(r["verdict"], r["about"]["origin"] or r["about"]["host"]) for r in found],
+                         [("fits", "snes"), ("other", "nds"), ("other", "")])
+        self.assertIn("Far bigger than any", found[2]["says"])  # no pack word: not "several SNES games"
+        self.assertEqual(found[1]["about"]["group"], "XPA")
+        self.assertEqual(downloads.rank([result("Super Mario All-Stars Romset", size=300 << 20)],
+                                        "Super Mario All-Stars", "snes")[0]["verdict"], "collection")
+
     def test_sequel_numbers_are_flagged(self):
         found = downloads.rank([result("Game Boy - Iron Owl 2 (USA)")], "Iron Owl 3", "gb")
         self.assertTrue(found[0]["warnings"])

@@ -132,7 +132,8 @@ NOT_GAME = [
     (re.compile(r"(?i)\bS\d{1,2}E\d{1,3}\b|\b(hdtv|web-?dl|webrip|bluray|brrip|dvdrip|x26[45]|h\.?26[45]|"
                 r"hevc|\d{3,4}p)\b"), "film", "a TV episode or a film"),
     (re.compile(r"(?i)\b(ost|soundtrack|flac|mp3|320kbps)\b"), "music", "music"),
-    (re.compile(r"(?i)\b(epub|mobi|pdf|ebook|magazine|cbr|cbz)\b"), "book", "a book or magazine"),
+    (re.compile(r"(?i)\b(epub|mobi|pdf|ebook|magazine|cbr|cbz|doujinshi|artbook)\b|同人誌|画集|設定資料集"), "book",
+     "a book, magazine or fan comic"),
 ]
 ADDON = re.compile(r"(?i)\b(trainer|cheats?|crack(?:fix)?|crack[ ._-]?only|update|patch|dlc|keygen|"
                    r"unlocker|savegame|save[ ._-]?game)\b")
@@ -175,6 +176,10 @@ def describe(title: str, wanted: str = "") -> dict:
         m = GROUP.search(rest)
         if m and re.search(r"[._]", rest[:m.start()]):
             group, rest = m.group(1), rest[:m.start()]
+        else:  # "Dragon Quest V USA NDS-XPA": spaces, but a tag then the group
+            m = re.search(r"\s([^\s-]+)-([A-Za-z0-9_]{2,24})$", rest)
+            if m and _is_tag(m.group(1)):
+                group, rest = m.group(2), rest[:m.start(2) - 1]
     tags = [t.strip() for t in BRACKETS.findall(rest)]
     rest = BRACKETS.sub(" ", rest)
     glossary: dict[str, str] = {}
@@ -356,7 +361,7 @@ def _system_named(text: str) -> str:
 ORDER = {"fits": 0, "unknown": 1, "collection": 2, "package": 3, "other": 4, "addon": 5}
 
 
-def verdict(about: dict, sid: str, large: bool = False) -> tuple[str, str]:
+def verdict(about: dict, sid: str, large: bool = False, size: int = 0) -> tuple[str, str]:
     """What the release is for the system `sid` the game was asked on: fits (one game for it),
     collection, package (its game, wrapped for another system), other (another system's), unknown
     (the name names no system) or addon. With a plain-language sentence."""
@@ -378,6 +383,12 @@ def verdict(about: dict, sid: str, large: bool = False) -> tuple[str, str]:
     runs_on = host or origin
     if runs_on and runs_on != sid:
         return "other", f"For {name_of(runs_on)}, not {want}."
+    if large and about["kind"] != "collection" and not runs_on:
+        # Far past any one game of the system, and not called a pack: most often another system's
+        # release of a game of that name (a DS remake, a PC game).
+        mb = f" ({size / (1 << 20):,.0f} MB)" if size else ""
+        return "other", (f"Far bigger than any {want} game{mb}: most likely another system's, "
+                         "or several games.")
     if about["kind"] == "collection" or large:
         return "collection", (f"Several {want} games in one download. Once it arrives, Liner Notes asks "
                               "which one you wanted.")
