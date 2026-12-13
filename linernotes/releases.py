@@ -69,16 +69,31 @@ PLATFORM_WORDS: dict[str, tuple[str, str]] = {
     "ios": ("ios", "iOS"), "iphone": ("ios", "iPhone"), "ipad": ("ios", "iPad"), "ipa": ("ios", "iOS app package"),
     "blackberry": ("blackberry", "BlackBerry"),
 }
-# Two-word names: ("game", "boy") and the like, read before single words.
-PLATFORM_PAIRS: dict[tuple[str, str], tuple[str, str]] = {
+# Names of two or more words ("Game Boy Advance"), read before single words, longest first.
+PLATFORM_PHRASES: dict[tuple[str, ...], tuple[str, str]] = {
     ("game", "boy"): ("gb", "Game Boy"), ("mega", "drive"): ("megadrive", "Mega Drive"),
+    ("game", "boy", "advance"): ("gba", "Game Boy Advance"), ("game", "boy", "advanced"): ("gba", "Game Boy Advance"),
+    ("gameboy", "advance"): ("gba", "Game Boy Advance"), ("gameboy", "advanced"): ("gba", "Game Boy Advance"),
+    ("game", "boy", "color"): ("gbc", "Game Boy Color"), ("game", "boy", "colour"): ("gbc", "Game Boy Color"),
+    ("gameboy", "color"): ("gbc", "Game Boy Color"), ("gameboy", "colour"): ("gbc", "Game Boy Color"),
+    ("super", "nintendo"): ("snes", "Super Nintendo"), ("super", "famicom"): ("snes", "Super Famicom"),
+    ("nintendo", "64"): ("n64", "Nintendo 64"), ("nintendo", "ds"): ("nds", "Nintendo DS"),
+    ("nintendo", "3ds"): ("3ds", "Nintendo 3DS"), ("nintendo", "switch"): ("switch", "Nintendo Switch"),
+    ("virtual", "boy"): ("virtualboy", "Virtual Boy"), ("sega", "genesis"): ("megadrive", "Sega Genesis"),
     ("master", "system"): ("mastersystem", "Master System"), ("game", "gear"): ("gamegear", "Game Gear"),
     ("sega", "cd"): ("segacd", "Sega CD"), ("mega", "cd"): ("segacd", "Mega-CD"),
-    ("neo", "geo"): ("neogeo", "Neo Geo"), ("pc", "engine"): ("pcengine", "PC Engine"),
+    ("neo", "geo"): ("neogeo", "Neo Geo"), ("neo", "geo", "pocket"): ("ngp", "Neo Geo Pocket"),
+    ("pc", "engine"): ("pcengine", "PC Engine"),
+    ("playstation", "portable"): ("psp", "PlayStation Portable"), ("ps", "vita"): ("vita", "PlayStation Vita"),
+    ("playstation", "1"): ("psx", "PlayStation"), ("playstation", "2"): ("ps2", "PlayStation 2"),
+    ("playstation", "3"): ("ps3", "PlayStation 3"), ("playstation", "4"): ("ps4", "PlayStation 4"),
+    ("atari", "2600"): ("atari2600", "Atari 2600"), ("commodore", "64"): ("c64", "Commodore 64"),
+    ("zx", "spectrum"): ("zxspectrum", "ZX Spectrum"),
     ("virtual", "console"): ("", "Virtual Console"), ("windows", "phone"): ("windowsphone", "Windows Phone"),
     ("xbox", "360"): ("xbox360", "Xbox 360"), ("xbox", "one"): ("xboxone", "Xbox One"),
     ("wii", "u"): ("wiiu", "Wii U"),
 }
+PHRASE_LENGTHS = sorted({len(k) for k in PLATFORM_PHRASES}, reverse=True)
 # Systems that are not in the library's list, for naming them.
 HOSTS = {"nds": "Nintendo DS", "3ds": "Nintendo 3DS", "wii": "Wii", "wiiu": "Wii U", "switch": "Switch",
          "ps3": "PlayStation 3", "ps4": "PlayStation 4", "ps5": "PlayStation 5", "vita": "PlayStation Vita",
@@ -99,7 +114,8 @@ PACKAGES: dict[str, tuple[str, str]] = {
 FORMATS = {
     "iso": "a disc image", "cso": "a compressed PSP disc image", "wbfs": "a Wii disc image",
     "nsp": "a Switch package", "xci": "a Switch cartridge image", "cia": "a 3DS package",
-    "rom": "a ROM file", "jb": "a copy for jailbroken consoles", "rf": "region free", "repack": "repacked, often smaller",
+    "rom": "a ROM file", "unl": "unlicensed: made without the console maker's approval",
+    "jb": "a copy for jailbroken consoles", "rf": "region free", "repack": "repacked, often smaller",
     "proper": "a corrected re-release", "nfofix": "a fixed info file", "dirfix": "a fixed folder name",
 }
 REGIONS = {
@@ -133,6 +149,7 @@ AMBIGUOUS = {"genesis", "gen", "switch", "saturn", "jaguar", "lynx", "spectrum",
 GOODTOOLS = {"!": "a verified good dump", "b": "a bad dump", "h": "a hacked copy", "t": "a copy with a trainer",
              "p": "a pirate copy", "f": "a fixed copy", "a": "an alternate dump", "o": "an overdump",
              "T+Eng": "an English fan translation", "T-Eng": "an English fan translation"}
+VERSION = re.compile(r"(?i)^v\d+(\.\d+)*$")
 YEAR = re.compile(r"^(19[5-9]\d|20[0-4]\d)$")
 GROUP = re.compile(r"-([A-Za-z0-9_]{2,24})$")
 BRACKETS = re.compile(r"[\(\[]([^\)\]]*)[\)\]]")
@@ -182,19 +199,26 @@ def describe(title: str) -> dict:
         if sid:
             (origins if sid not in REHOSTS else hosts).append(sid)
             rest = head.group(2)
-    words = [w for w in SPLIT.split(rest) if w and w != "-"]
+    words = []
+    for w in SPLIT.split(rest):
+        if not w or w == "-":
+            continue
+        if words and w.isdigit() and VERSION.match(words[-1]):  # "V1.1", split at its dot
+            words[-1] += "." + w
+        else:
+            words.append(w)
     i = 0
     while i < len(words):
         w = words[i].strip("-")
         lw = w.lower()
-        pair = (lw, words[i + 1].strip("-").lower()) if i + 1 < len(words) else None
-        if pair in PLATFORM_PAIRS:
-            pid, meaning = PLATFORM_PAIRS[pair]
+        n = _phrase_at(words, i)
+        if n:
+            pid, meaning = PLATFORM_PHRASES[tuple(x.strip("-").lower() for x in words[i:i + n])]
             if pid:
-                platform(pid, f"{w} {words[i + 1]}", meaning)
+                platform(pid, " ".join(words[i:i + n]), meaning)
             else:
                 packages.append(meaning)
-            named, i = True, i + 2
+            named, i = named or bool(name_words), i + n  # a system named before the game's name
             continue
         tagged = True
         if lw in PACKAGES:
@@ -212,7 +236,9 @@ def describe(title: str) -> dict:
             regions.append(REGIONS[lw])
             if lw not in ("usa", "europe", "japan", "world", "korea", "china", "asia"):
                 glossary[w.upper()] = REGIONS[lw]
-        elif w in SHORT_REGIONS and len(w) == 2 and named:
+        elif VERSION.match(w) and name_words:
+            formats.append(f"version {w[1:]}")
+        elif w in SHORT_REGIONS and len(w) <= 2 and (named or (name_words and _tag_follows(words, i))):
             regions.append(SHORT_REGIONS[w])
         elif re.fullmatch(r"(?i)multi\d*", w):
             regions.append("several languages")
@@ -222,7 +248,7 @@ def describe(title: str) -> dict:
         else:
             tagged = False
         if tagged:
-            named = True
+            named = named or bool(name_words)
         elif not named:
             name_words.append(w)
         i += 1
@@ -286,7 +312,15 @@ def describe(title: str) -> dict:
 def _is_tag(word: str) -> bool:
     lw = word.strip("-").lower()
     return (lw in PLATFORM_WORDS or lw in PACKAGES or lw in FORMATS or lw in REGIONS
-            or word in SHORT_REGIONS or bool(YEAR.match(lw)) or bool(re.fullmatch(r"multi\d*", lw)))
+            or word in SHORT_REGIONS or bool(YEAR.match(lw)) or bool(VERSION.match(lw)) or bool(re.fullmatch(r"multi\d*", lw)))
+
+
+def _phrase_at(words: list[str], i: int) -> int:
+    """How many words from `i` make a platform's name of several words, or 0."""
+    for n in PHRASE_LENGTHS:
+        if i + n <= len(words) and tuple(w.strip("-").lower() for w in words[i:i + n]) in PLATFORM_PHRASES:
+            return n
+    return 0
 
 
 def _tag_follows(words: list[str], i: int) -> bool:
@@ -301,8 +335,8 @@ def _system_named(text: str) -> str:
         for n in (s.name, *s.name.split(" / "), s.dat, *(s.dat.split(" - ")[1:] if s.dat else ())):
             if n and re.sub(r"[^a-z0-9]+", "", n.lower()) == key:
                 return s.id
-    for (a, b), (pid, _m) in PLATFORM_PAIRS.items():
-        if pid and key == a + b:
+    for phrase, (pid, _m) in PLATFORM_PHRASES.items():
+        if pid and key == "".join(phrase):
             return pid
     return PLATFORM_WORDS.get(key, ("", ""))[0]
 

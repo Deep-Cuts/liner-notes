@@ -38,6 +38,11 @@ class DescribeTest(unittest.TestCase):
             ("Plants Vs Zombies Replanted Plus 6 Trainer-RazorDOX-FTP", "psp"): (None, "addon"),
             ("Golden Axe 1990 EN - Commodore Amiga", "megadrive"): ("Golden Axe", "other"),
             ("Phantasy Star Genesis Remake", "megadrive"): ("Phantasy Star Genesis Remake", "unknown"),
+            ("Gameboy Advanced Pokemon Leaf Green Version U V1 1", "gb"): ("Pokemon Leaf Green Version", "other"),
+            ("Gameboy Advanced - Pokemon - Leaf Green Version U V1.1", "gba"): ("Pokemon Leaf Green Version", "fits"),
+            ("Pokemon.Crystal.Game.Boy.Color.USA", "gbc"): ("Pokemon Crystal", "fits"),
+            ("Pokemon.Red.Game.Boy.USA", "gb"): ("Pokemon Red", "fits"),
+            ("Super Nintendo Donkey Kong Country USA", "snes"): ("Donkey Kong Country", "fits"),
         }
         for (title, sid), (name, verdict) in cases.items():
             a, v = about(title, sid)
@@ -51,6 +56,11 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(releases.describe("Tetris (World) (Rev 1)")["formats"], ["revision 1"])
         self.assertEqual(releases.describe("Crash.Bandicoot.PSX.PAL.MULTi5-PSXPAL")["regions"],
                          ["PAL (Europe)", "several languages"])
+
+    def test_a_system_named_first_and_a_version(self):
+        a = releases.describe("Gameboy Advanced Pokemon Leaf Green Version U V1 1")
+        self.assertEqual((a["origin"] or a["host"], a["regions"], a["formats"]), ("gba", ["USA"], ["version 1.1"]))
+        self.assertEqual(releases.describe("Mega Man V USA")["name"], "Mega Man V")
 
     def test_films_and_music_are_not_games(self):
         self.assertEqual(releases.describe("Golden.Axe.S01E06.iTALiAN.1080p.WEB.H264-CHEOPE")["kind"], "film")
