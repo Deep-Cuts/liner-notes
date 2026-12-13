@@ -15,7 +15,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-import offline  # noqa: F401  (before any Service: no libretro-database downloads)
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
 from linernotes import app, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
@@ -565,10 +565,13 @@ class AppTest(unittest.TestCase):
     def test_a_page_says_so_while_its_pin_is_read(self):
         key, fake = self.reading_now()
         history.sync(self.svc.store, FakeWiki(), ["gb"])  # nothing left to read
-        fake.go.clear()
-        self.svc.pin(key, "Q100")  # read again at once, as a pin always is
+        # The pin finds nothing stale and ends at once: hold the lane so it is still queued
+        # when the page asks, whatever the machine's speed.
+        hold = threading.Event()
+        self.svc.jobs.submit(app.NOW_LANE, "hold", "Holding the lane", lambda job: hold.wait(5))
+        self.svc.pin(key, "Q100")  # queued to read at once, as a pin always is
         self.assertTrue(self.svc.game(key)["fetching"])  # so the page refreshes when it ends
-        fake.go.set()
+        hold.set()
         wait_for(self.svc, f"pin:{key}")
         self.assertFalse(self.svc.game(key)["fetching"])
 
@@ -651,9 +654,11 @@ class AppTest(unittest.TestCase):
         history.sync(self.svc.store, FakeWiki(), ["gb"])
         self.miss(key)
         self.miss("item:gb/Q200")
+        began = time.time()
         self.svc.refresh("library")
         self.assertEqual(wait_for(self.svc, "refresh:library")["state"], "done")
-        self.assertEqual(self.misses(), ["item:gb/Q200"])
+        # The picture fill the refresh starts records misses of its own as it goes.
+        self.assertEqual(self.misses(before=began), ["item:gb/Q200"])
         self.assertIsNotNone(self.svc.refresh_state()["library"]["at"])
 
     def test_a_refresh_stopped_part_way_carries_on_from_there(self):
