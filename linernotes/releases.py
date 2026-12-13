@@ -259,7 +259,7 @@ def describe(title: str) -> dict:
             glossary[f"[{t}]"] = GOODTOOLS[mark]
             continue
         if re.fullmatch(r"(?i)rev\s*\w+|v\d+(\.\d+)*", t):
-            formats.append(f"revision {re.sub(r'(?i)^rev\s*', '', t)}")
+            formats.append("revision " + re.sub(r"(?i)^rev\s*", "", t))
             continue
         for part in re.split(r"\s*,\s*", t):
             if part.lower() in PLATFORM_WORDS:
