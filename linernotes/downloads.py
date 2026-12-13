@@ -213,7 +213,7 @@ def rank(results: list[dict], title: str, sid: str) -> list[dict]:
         found = sum(1 for t in want if t in toks) / len(want)
         if found < 0.6:
             continue
-        about = releases.describe(r["title"])
+        about = releases.describe(r["title"], wanted=title)
         if about["kind"] in ("film", "music", "book"):
             continue
         size = int(r.get("size") or 0)

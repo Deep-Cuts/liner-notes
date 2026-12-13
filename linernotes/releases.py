@@ -145,6 +145,8 @@ COLLECTION = re.compile(r"(?i)\b(pack|romset|rom[ ._-]?set|roms|rompack|complete
 # platform only after the name has ended, or when a tag or nothing follows.
 AMBIGUOUS = {"genesis", "gen", "switch", "saturn", "jaguar", "lynx", "spectrum", "arcade", "vita", "win",
              "mac", "md", "zx", "famicom", "dreamcast", "amiga", "windows", "linux"}
+# Words a release puts between a leading system and the game ("DOS.games.Daggerfall").
+LEAD_FILLER = {"games", "game", "rom", "roms"}
 # GoodTools marks in brackets: what each says about the dump.
 GOODTOOLS = {"!": "a verified good dump", "b": "a bad dump", "h": "a hacked copy", "t": "a copy with a trainer",
              "p": "a pirate copy", "f": "a fixed copy", "a": "an alternate dump", "o": "an overdump",
@@ -161,10 +163,11 @@ def name_of(platform: str) -> str:
     return s.name if s else HOSTS.get(platform, platform)
 
 
-def describe(title: str) -> dict:
+def describe(title: str, wanted: str = "") -> dict:
     """What a release name says: its game's name and year, the system it was made for (origin) and
     the one it runs on (host), region, kind of download, file format, group, and a glossary of the
-    acronyms read."""
+    acronyms read. `wanted`, the name searched for, keeps a first word that is a system's
+    ("Wii Sports", "NES Remix") in the game's name."""
     raw = str(title or "").strip()
     rest = raw
     group = ""
@@ -199,14 +202,19 @@ def describe(title: str) -> dict:
         if sid:
             (origins if sid not in REHOSTS else hosts).append(sid)
             rest = head.group(2)
+    first = (SPLIT.split(wanted.strip()) or [""])[0].lower()
     words = []
     for w in SPLIT.split(rest):
         if not w or w == "-":
             continue
+        glued = re.match(r"^((?:19[5-9]|20[0-4])\d)([A-Z][a-z].*)$", w)  # "1996Bethesda"
         if words and w.isdigit() and VERSION.match(words[-1]):  # "V1.1", split at its dot
             words[-1] += "." + w
+        elif glued:
+            words += [glued.group(1), glued.group(2)]
         else:
             words.append(w)
+    lead_ok = not words or words[0].lower() != first  # "Wii Sports" asked for: Wii is its name
     i = 0
     while i < len(words):
         w = words[i].strip("-")
@@ -227,8 +235,11 @@ def describe(title: str) -> dict:
             glossary[w.upper()] = what
             if host:
                 hosts.append(host)
-        elif lw in PLATFORM_WORDS and (named or (i > 0 and (lw not in AMBIGUOUS or _tag_follows(words, i)))):
+        elif lw in PLATFORM_WORDS and (named or (i > 0 and (lw not in AMBIGUOUS or _tag_follows(words, i)))
+                                       or (i == 0 and lw not in AMBIGUOUS and len(words) > 1 and lead_ok)):
             platform(PLATFORM_WORDS[lw][0], w, PLATFORM_WORDS[lw][1])
+        elif lw in LEAD_FILLER and not name_words and (origins or hosts):
+            pass  # "DOS.games.Daggerfall": the word after a leading system is not the game's
         elif lw in FORMATS:
             formats.append(FORMATS[lw])
             glossary[w.upper()] = FORMATS[lw]

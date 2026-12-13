@@ -61,6 +61,12 @@ class DescribeTest(unittest.TestCase):
         a = releases.describe("Gameboy Advanced Pokemon Leaf Green Version U V1 1")
         self.assertEqual((a["origin"] or a["host"], a["regions"], a["formats"]), ("gba", ["USA"], ["version 1.1"]))
         self.assertEqual(releases.describe("Mega Man V USA")["name"], "Mega Man V")
+        a = releases.describe("DOS.games.Elder.Scrolls.The.Daggerfall.1996Bethesda.Softworks", "Daggerfall")
+        self.assertEqual((a["name"], a["origin"], a["year"]), ("Elder Scrolls The Daggerfall", "dos", 1996))
+        # A first word that is a system's stays in the name of a game asked for by it.
+        self.assertEqual(releases.describe("Wii Sports USA", "Wii Sports")["name"], "Wii Sports")
+        self.assertEqual(releases.describe("GBA Pokemon Emerald USA", "Pokemon Emerald")["origin"] or
+                         releases.describe("GBA Pokemon Emerald USA", "Pokemon Emerald")["host"], "gba")
 
     def test_films_and_music_are_not_games(self):
         self.assertEqual(releases.describe("Golden.Axe.S01E06.iTALiAN.1080p.WEB.H264-CHEOPE")["kind"], "film")
