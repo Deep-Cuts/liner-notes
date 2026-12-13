@@ -2946,6 +2946,17 @@ class Service:
     def stop(self):
         self._stop.set()
 
+    def close(self, timeout: float = 10) -> bool:
+        """Stop and wait until no work of this service is still writing to its data folder: what a
+        test calls before its temporary folder is removed."""
+        self.stop()
+        drained = self.jobs.drain(timeout)
+        if self._poll_lock.acquire(timeout=timeout):  # a requests poll started by the page
+            self._poll_lock.release()
+        else:
+            drained = False
+        return drained
+
 
 def _scope_id(scope: str, system: str | None = None) -> str:
     """A refresh's name in the setting "refreshed" and the jobs list: "all", "library", "system:nes"."""

@@ -5,7 +5,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 
-import offline  # noqa: F401  (before any Service: no libretro-database downloads)
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
 from linernotes import history, library, names
 from linernotes.app import Service
 from linernotes.config import Config, Library

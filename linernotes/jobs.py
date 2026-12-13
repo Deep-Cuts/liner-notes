@@ -139,6 +139,20 @@ class Runner:
         j.stop.set()
         return True
 
+    def drain(self, timeout: float = 10) -> bool:
+        """Stop every job and wait until none is queued or running: whatever a job writes is
+        written before its owner goes away. False if one is still at it after `timeout` seconds."""
+        with self._lock:
+            for j in self._jobs:
+                if j.state in ("queued", "running"):
+                    j.stop.set()
+        end = time.monotonic() + timeout
+        while self.busy():
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.01)
+        return True
+
     def busy(self, lane: str | None = None) -> bool:
         with self._lock:
             return any(j.state in ("queued", "running") and (lane is None or j.lane == lane)

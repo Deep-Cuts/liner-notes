@@ -11,7 +11,7 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-import offline  # noqa: F401  (before any Service: no libretro-database downloads)
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
 from linernotes import app, art, boxart, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library

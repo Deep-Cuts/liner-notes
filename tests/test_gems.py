@@ -8,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
 from linernotes import app, art, boxart, gems, history, ranking
 from linernotes.app import Service
 from linernotes.config import Config

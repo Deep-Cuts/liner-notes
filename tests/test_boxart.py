@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
 from linernotes import boxart, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library

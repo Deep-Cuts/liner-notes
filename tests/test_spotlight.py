@@ -8,6 +8,7 @@ import urllib.parse
 from unittest import mock
 from pathlib import Path
 
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
 from linernotes import art, boxart, history, library, spotlight
 from linernotes.app import DAY_SHELF, Service
 from linernotes.config import Config, Library

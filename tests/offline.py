@@ -1,10 +1,73 @@
-"""Tests never read libretro-database: every Service a test builds reads an empty file of names.
+"""What every test that builds a Service imports before it does.
 
-names.refresh would otherwise download a system's file from GitHub whenever a test syncs a system
-with a catalogue. A test that wants names sets ``svc.names_fetch`` itself (test_names.rdb)."""
+Tests never use the network, so they pass the same on a desk and on a CI runner whose address
+GitHub rate-limits. Every Service a test builds reads an empty file of names (names.refresh would
+otherwise download libretro-database), finds no libretro picture (an HTTP 404, as for a game
+libretro lacks), and any other request to a host that is not this machine fails at once. A test
+that wants names or pictures sets ``svc.names_fetch``, ``svc.boxart_fetch`` or ``svc.boxart_bytes``
+itself.
+
+A temporary folder is never removed under a Service still writing to it. A job a test started (a
+send, a sync, a read) runs on its own thread and may write after the test's last line; removing
+the folder then fails with "Directory not empty" on a slow machine, as CI's runners are. So every
+Service is remembered, and a TemporaryDirectory's cleanup first closes each Service whose data
+folder is inside it (Service.close: stop, and wait until no job is queued or running)."""
+
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+import weakref
+from pathlib import Path
 
 from linernotes import names
+from linernotes.app import Service
 
 EMPTY = b"RARCHDB\0" + b"\0" * 8 + b"\xc0"
+LOCAL = {"127.0.0.1", "localhost", "::1"}
 
 names.fetch_bytes = lambda url, timeout=None: EMPTY
+
+
+def _not_found(url, timeout=None):
+    raise urllib.error.HTTPError(url, 404, "Not Found (tests are offline)", None, None)
+
+_urlopen = urllib.request.urlopen
+
+
+def _local_only(req, *args, **kwargs):
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    if urllib.parse.urlsplit(url).hostname not in LOCAL:
+        raise urllib.error.URLError(f"tests are offline: {url}")
+    return _urlopen(req, *args, **kwargs)
+
+
+urllib.request.urlopen = _local_only
+
+_services: "weakref.WeakSet[Service]" = weakref.WeakSet()
+_init = Service.__init__
+_cleanup = tempfile.TemporaryDirectory.cleanup
+
+
+def _remembered(self, *args, **kwargs):
+    _init(self, *args, **kwargs)
+    self.boxart_fetch = self.boxart_bytes = _not_found
+    _services.add(self)
+
+
+def _cleanup_after_services(self):
+    root = Path(self.name).resolve()
+    busy = []
+    for svc in list(_services):
+        data = Path(svc.config.data).resolve()
+        if data == root or root in data.parents:
+            if not svc.close():
+                busy += [j["title"] for j in svc.jobs.list() if j["state"] in ("queued", "running")]
+            _services.discard(svc)
+    _cleanup(self)
+    if busy:
+        raise AssertionError(f"Jobs still running when the test ended: {', '.join(busy)}")
+
+
+Service.__init__ = _remembered
+tempfile.TemporaryDirectory.cleanup = _cleanup_after_services
