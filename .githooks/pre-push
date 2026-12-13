@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Before a push: what CI runs (make check and the hero), on Python 3.11, the oldest Liner Notes
+# supports. The desk's Python is newer and takes syntax 3.11 refuses (a backslash inside an
+# f-string's braces broke CI for a day in 2026-12), so the hook checks on 3.11 itself.
+# A push of docs alone skips it, as CI does.
+# Turned on per clone with `git config core.hooksPath .githooks`; needs uv (or python3.11).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+zero=0000000000000000000000000000000000000000
+code=0
+while read -r _local sha _remote base; do
+  [[ $sha == "$zero" ]] && continue
+  if [[ $base == "$zero" ]]; then
+    files=$(git ls-tree -r --name-only "$sha")
+  else
+    files=$(git diff --name-only "$base" "$sha")
+  fi
+  if grep -qvE '(\.md|^LICENSE)$' <<<"$files"; then
+    code=1
+  fi
+done
+if [[ $code == 0 ]]; then
+  echo "pre-push: docs only, nothing to check" >&2
+  exit 0
+fi
+
+py=$(uv python find 3.11 2>/dev/null || command -v python3.11 || true)
+if [[ -z $py ]]; then
+  echo "error: Python 3.11 not found; run uv python install 3.11" >&2
+  exit 1
+fi
+run=()
+command -v lowprio >/dev/null && run=(lowprio)
+echo "pre-push: make check on $("$py" --version)" >&2
+if ! ${run[@]+"${run[@]}"} make check PY="$py" </dev/null; then
+  echo "error: make check failed on Python 3.11; fix it before pushing" >&2
+  exit 1
+fi
+"$py" docs/assets/hero.py
+if ! git diff --quiet docs/assets/hero.svg; then
+  echo "error: docs/assets/hero.svg is out of date; commit the regenerated file" >&2
+  exit 1
+fi

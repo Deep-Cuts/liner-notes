@@ -547,6 +547,13 @@ make check   # tests, byte-compile, and a syntax check of the page script
 make hero    # regenerate docs/assets/hero.svg
 ```
 
+The tests never use the network and wait for a test's background jobs
+before its temporary folder goes (`tests/offline.py`), so they pass the same
+on a slow CI runner. Turn on the pre-push hook once per clone with
+`git config core.hooksPath .githooks`: it runs `make check` and the hero
+check on Python 3.11, the oldest supported, and needs
+[uv](https://docs.astral.sh/uv/) or a `python3.11`.
+
 ## License
 
 [MIT](LICENSE)
