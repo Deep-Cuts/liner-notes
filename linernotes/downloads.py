@@ -23,6 +23,7 @@ import re
 import secrets
 import shutil
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -74,6 +75,19 @@ def check_url(url: str, who: str) -> str:
     if p.username or p.password:
         raise ValueError(f"{who}'s address must not hold a user name or password; its API key is enough.")
     return url
+
+
+# Letters NFKD leaves whole: release names spell them out in plain ASCII.
+SPELLED = str.maketrans({"ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O",
+                         "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "þ": "th", "ð": "d", "’": "'", "‘": "'",
+                         "“": '"', "”": '"', "\u2013": "-", "\u2014": "-", "×": "x"})
+
+
+def search_words(title: str) -> str:
+    """The title as release names spell it: "Pokémon" is "Pokemon" on an indexer, and searching with
+    the accent finds less."""
+    text = unicodedata.normalize("NFKD", " ".join(str(title or "").split()))
+    return "".join(c for c in text if not unicodedata.combining(c)).translate(SPELLED)
 
 
 class Prowlarr:

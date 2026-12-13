@@ -74,6 +74,10 @@ class RankTest(unittest.TestCase):
         self.assertEqual(found[1]["about"]["host"], "wii")
         self.assertIn("Wii", found[1]["says"])
 
+    def test_searches_spell_names_plainly(self):
+        self.assertEqual(downloads.search_words("Pokémon  Green"), "Pokemon Green")
+        self.assertEqual(downloads.search_words("Æon Flux’s Œuvre: Straße"), "AEon Flux's OEuvre: Strasse")
+
     def test_sequel_numbers_are_flagged(self):
         found = downloads.rank([result("Game Boy - Iron Owl 2 (USA)")], "Iron Owl 3", "gb")
         self.assertTrue(found[0]["warnings"])
@@ -298,6 +302,7 @@ class FakeProwlarr:
         self.results = results
 
     def search(self, query):
+        self.query = query
         return self.results
 
 
@@ -456,6 +461,10 @@ class ServiceTest(unittest.TestCase):
         self.svc.cancel_request(rid)
         self.assertEqual(self.svc.store.one("SELECT state FROM requests WHERE id=?", (rid,))["state"],
                          "wanted")
+
+    def test_the_search_drops_accents(self):
+        self.svc.find_releases("gb", "Pokémon Green")
+        self.assertEqual(self.svc.prowlarr.query, "Pokemon Green")
 
     def test_a_game_filed_while_stopped_still_goes_to_its_device(self):
         self.svc.store.set_setting("contact", "ops@example.org")

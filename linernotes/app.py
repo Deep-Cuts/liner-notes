@@ -1874,7 +1874,7 @@ class Service:
         title = " ".join(str(title or "").split())[:120]
         if len(title) < 2:
             raise ValueError("Type the game's name.")
-        results = downloads.rank(self.prowlarr.search(title), title, sysdef.id)
+        results = downloads.rank(self.prowlarr.search(downloads.search_words(title)), title, sysdef.id)
         now = time.time()
         with self._lock:
             for k in [k for k, (exp, _r) in self._found.items() if exp < now]:
