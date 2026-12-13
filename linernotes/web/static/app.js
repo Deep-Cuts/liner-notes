@@ -1959,13 +1959,14 @@ function findRelease({ system, title, qid, devices, id }) {
     const rest = list.filter((r) => !good.includes(r));
     const name = list[0] && list[0].system_name;
     const fits = list.some((r) => r.verdict === "fits");
-    results.replaceChildren(
+    results.replaceChildren(...[
       list[0] && list[0].fetchable === false ? h("p", { class: "muted" }, `${name} games are folders of files, and Liner Notes can't file one from a download yet. These are what's out there; fetch one by hand.`) : null,
       !fits ? h("p", { class: "verdict-none" }, `Nothing here is clearly a ${name} release.`,
         good.length ? " The ones below don't say their system, or hold several games: read them before you take one." : "") : null,
       ...good.map(row),
       rest.length ? h("details", { class: "rel-rest", open: !good.length && raw }, h("summary", {},
-        `${plural(rest.length, "other release")}: for another system, wrapped for one, or not the game`), ...rest.map(row)) : null);
+        `${plural(rest.length, "other release")}: for another system, wrapped for one, or not the game`), ...rest.map(row)) : null,
+    ].filter(Boolean));
   }
   async function load() {
     const mine = ++seq;
