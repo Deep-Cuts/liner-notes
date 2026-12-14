@@ -150,6 +150,8 @@ class SearchTest(unittest.TestCase):
 
         def missing():
             return [g["qid"] for g in self.svc.missing("gb", sort="name")["games"]]
+        self.assertIn("Q305", missing())  # fan translations count unless Settings say not
+        self.svc.update_settings({"fan_translations": False})
         self.assertNotIn("Q305", missing())  # Japanese only
         self.assertIn("Q306", missing())  # a Japanese cartridge in English
         self.assertEqual(self.svc.missing_counts()["gb"], len(missing()))

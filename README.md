@@ -71,7 +71,7 @@ is on your Knulli handheld.
   games that never came out in the language you play in (English unless
   Settings say otherwise), going by the region and language tags of their
   known dumps in libretro-database: a Japanese cartridge tagged "(En)"
-  counts, and Settings can count fan translations too. **Not interested**
+  counts, and so does a fan translation into it unless Settings say not. **Not interested**
   hides a game for good. The cover's **Request** button adds it to your requests, and its
   corner shows how the request is going.
 - **Pages for games you don't have.** A cover on Missing from your shelf

@@ -239,9 +239,9 @@ LANGUAGE_NAMES = {"en": "English", "ja": "Japanese", "fr": "French", "de": "Germ
 
 def readers(store) -> tuple[list[str], bool]:
     """The languages you read (Settings, English unless changed) and whether a fan translation
-    into one of them counts as yours."""
+    into one of them counts as yours (unless Settings say not)."""
     langs = [x for x in (store.setting("languages", ["en"]) or []) if x in LANGUAGE_NAMES] or ["en"]
-    return langs, bool(store.setting("fan_translations", False))
+    return langs, bool(store.setting("fan_translations", True))
 
 
 def unreadable_sql(store, sys_col: str = "c.system", qid_col: str = "c.qid",
