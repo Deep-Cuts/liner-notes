@@ -94,7 +94,7 @@ def behind(store, key: str) -> dict:
             owned = bands._owned(store) if owned is None else owned
             works.append({"label": label, "pairs": [(bands._place(names, owned, q, g["system"]), q) for q in ids]})
     used_tech = techniques.of_article(store, title)
-    built = engines.of_game(store, qid)
+    built = engines.of_game(store, key)
     if made or works or used_tech or built:
         out["making"] = {**(made or {"title": None, "at": None, "quote": ""}), "works": works, "techniques": used_tech,
                          "engines": built}

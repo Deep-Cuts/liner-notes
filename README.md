@@ -76,7 +76,10 @@ press **Send to device** and the game is on your Knulli handheld.
   with it, and how many games Wikipedia lists for it in all. A game was
   built with an engine when its Wikidata item names it, or when its article
   sits in Wikipedia's category for that engine's games; the categories are
-  read once a month in the background, about 35 requests. Most games of the
+  read once a month in the background, about 25 requests. Since both speak
+  of a game on every machine at once, your copy counts only on a machine
+  the engine ran on (the GBA version of a RenderWare game was written
+  anew). Most games of the
   8- and 16-bit years ran on code written for them alone, so an engine
   shows only with three of your games or more. Searching an engine's name
   opens its card.

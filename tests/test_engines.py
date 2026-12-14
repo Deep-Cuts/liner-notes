@@ -45,16 +45,18 @@ class EnginesTest(unittest.TestCase):
         library.save(self.st, "lib", root / "lib")
         self.n = 0
 
-    def game(self, title, year, key=None, engine=None):
-        """A game on your shelf, its Wikidata item naming `engine` (a qid) when given."""
+    def game(self, title, year, key=None, engine=None, system="dos"):
+        """A game on your shelf on `system`, its Wikidata item naming `engine` (a qid) when given."""
         self.n += 1
         qid = f"Q{self.n}"
         if key is None:
-            key = f"lib/gb/G{self.n}.gb"
+            key = f"lib/{system}/G{self.n}"
             self.st.run("""INSERT INTO games(key, library, folder, system, path, name, sort_name, year, added_at, seen_at)
-                           VALUES(?, 'lib', 'gb', 'gb', ?, ?, ?, ?, 0, 0)""", (key, f"G{self.n}.gb", title, title.lower(), year))
+                           VALUES(?, 'lib', ?, ?, ?, ?, ?, ?, 0, 0)""", (key, system, system, f"G{self.n}", title, title.lower(), year))
+        else:
+            self.st.run("UPDATE games SET system = ? WHERE key = ?", (system, key))
         facts = {"facts": {"P408": [{"id": engine}]}} if engine else {}
-        self.st.run("INSERT INTO catalog(system, qid, label, year, links, enwiki) VALUES('gb', ?, ?, ?, 10, ?)", (qid, title, year, title))
+        self.st.run("INSERT INTO catalog(system, qid, label, year, links, enwiki) VALUES(?, ?, ?, ?, 10, ?)", (system, qid, title, year, title))
         self.st.run("INSERT INTO items(qid, label, description, enwiki, facts, fetched_at) VALUES(?, ?, '', ?, ?, 0)",
                     (qid, title, title, json.dumps(facts)))
         self.st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?, ?, 'title', 0)", (key, qid))
@@ -80,10 +82,12 @@ class EnginesTest(unittest.TestCase):
         self.game("Orbit", 1988, key=ORBIT)
         self.game("Third", 1989, engine="Q836102")  # Wikidata names SCUMM; no category lists it
         self.game("Lonely", 1993)
-        engines.read(self.st, FakeClient({"SCUMM games": ["Comet Garden", "Orbit", "Other", "More", "Most"],
+        self.game("Pocket Port", 2002, system="gba")  # a port the engine never ran on
+        self.game("Too Early", 1980)  # before the engine was made
+        engines.read(self.st, FakeClient({"SCUMM games": ["Comet Garden", "Orbit", "Other", "More", "Most", "Pocket Port", "Too Early"],
                                           "Doom engine games": ["Lonely"]}))
         t = engines.told(self.st, "scumm")
-        self.assertEqual((t["count"], t["first"], t["last"], t["known"]), (3, 1988, 1990, 5))
+        self.assertEqual((t["count"], t["first"], t["last"], t["known"]), (3, 1988, 1990, 7))
         self.assertIsNone(engines.told(self.st, "doom"))  # one game: under MIN_GAMES
         self.assertEqual([b["id"] for b in engines.band(self.st, datetime.date(2026, 12, 14))], ["scumm"])
         for q in ("SCUMM", "scumm engine", "Script Creation Utility for Maniac Mansion"):
@@ -96,6 +100,7 @@ class EnginesTest(unittest.TestCase):
         self.assertEqual((p["kind"], p["count"], p["maker"]), ("engine", 3, "Lucasfilm Games"))
         self.assertEqual([(g["name"], g["year"]) for g in p["games"]], [("The Orbit", 1988), ("Third", 1989), ("Comet Garden", 1990)])
         self.assertEqual(self.svc.behind(COMET)["making"]["engines"], [{"id": "scumm", "name": "SCUMM"}])
+        self.assertEqual(engines.of_game(self.st, "lib/gba/G5"), [])
         self.assertIn("engines", [b["id"] for b in self.svc.bands()["bands"]])
 
 
