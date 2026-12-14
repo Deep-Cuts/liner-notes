@@ -228,6 +228,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.badges())
         if path == "/api/systems":
             return self._json(s.systems_list())
+        if path == "/api/year_review":
+            y = q.get("year", "")
+            return self._json(s.year_review(int(y))) if y.isdigit() else self._error(400, "Which year?")
         if path == "/api/machines":
             # The Systems page's stories: the database only.
             return self._json(s.machines_view())

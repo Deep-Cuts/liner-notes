@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
                library, machines, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
-               welcome)
+               welcome, years)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -1190,7 +1190,38 @@ class Service:
         present = {r["system"] for r in self.store.all("SELECT DISTINCT system FROM games")}
         launches = [{"year": s.year, "name": s.name, "id": s.id} for s in systems.SYSTEMS
                     if s.id in present]
-        return {"years": rows, "launches": sorted(launches, key=lambda l: l["year"])}
+        out = {"years": rows, "launches": sorted(launches, key=lambda l: l["year"])}
+        try:  # the years' headlines and the machines on sale (years.py); the list stands without them
+            out.update(self._year_stories())
+        except Exception as e:
+            self.store.log("history", f"The Timeline's year stories could not be told: {e}")
+        return out
+
+    def _year_stories(self) -> dict:
+        """``{stories, machines}`` for the Timeline, made again only when what they read changes."""
+        mark = tuple(tuple((self.store.one(sql) or {}).values()) for sql in (
+            "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM articles WHERE title LIKE '% in video games'",
+            "SELECT COUNT(*) AS n FROM catalog", "SELECT COUNT(*) AS n, MAX(seen_at) AS at FROM games WHERE hidden = 0",
+            "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches", "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM machines"))
+        cached = getattr(self, "_stories_cache", None)
+        if cached and cached[0] == mark:
+            return cached[1]
+        told = {"stories": years.stories(self.store), "machines": years.alive(self.store)}
+        self._stories_cache = (mark, told)
+        return told
+
+    def year_review(self, year: int) -> dict:
+        """A year's page (years.py): its story, calendar, machines and best-known games as cards.
+        The database only."""
+        r = years.review(self.store, int(year))
+        cards = self._band_cards([tuple(p) for p in r["best"]] + [tuple(e["game"]) for e in r["calendar"] if e["game"]])
+        best, rest = cards[:len(r["best"])], iter(cards[len(r["best"]):])
+        cal = [{**{k: v for k, v in e.items() if k != "game"}, "card": next(rest) if e["game"] else None}
+               for e in r["calendar"]]
+        name = {s: {"system": s, "name": systems.display(s), "short": systems.short(s),
+                    "maker": systems.get(s).maker if systems.get(s) else ""}
+                for s in set(r["alive"]) | set(r["launched"]) | set(r["retired"]) | {e["machine"] for e in cal if e["machine"]}}
+        return {**r, "best": best, "calendar": cal, "machines": name}
 
     def year(self, year: int, to: int | None = None) -> dict:
         """The games first released in a year, or in year..to (both included) for a run of quiet years."""
@@ -1688,6 +1719,33 @@ class Service:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("machines", "machines", "Reading about your machines", work)
+
+    def read_years(self):
+        """Read the year articles that are due (years.py), one job in its own lane."""
+        def work(job):
+            client = self.client()
+            job.pause = client.gate.pause
+            with wclient.stop_on(job.stop):
+                try:
+                    return years.read(self.store, client, stop=job.stop,
+                                      progress=lambda m: setattr(job, "progress", m))
+                except (wclient.Unavailable, wclient.Stopped) as e:
+                    return {"stopped": str(e) or type(e).__name__}
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("years", "years", "Reading about the years", work)
+
+    def _read_years_soon(self) -> None:
+        """Start ``read_years`` when a year is due and background reading may run."""
+        if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
+                or not self.contact() or self.paused or self.jobs.busy("years"):
+            return
+        if years.due(self.store):
+            try:
+                self.read_years()
+            except Paused:
+                pass
 
     def _read_machines_soon(self) -> None:
         """Start ``read_machines`` when a machine is due and background reading may run."""
@@ -4041,6 +4099,7 @@ class Service:
         if ready and now - self._last.get("machines", 0) > MACHINES_EVERY:
             self._last["machines"] = now
             self._read_machines_soon()
+            self._read_years_soon()
         if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
             self._last["gems"] = now
             self._warm_gems_soon()
