@@ -7,7 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 import offline  # noqa: F401
-from linernotes import dat, downloads, library, romsets
+from linernotes import clones, dat, downloads, library, romsets
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from test_downloads import FakeSab, result
@@ -29,7 +29,14 @@ GB = {"Tin Knight (USA)": rom("tk-us"), "Tin Knight (Europe)": rom("tk-eu"),
       "Golden Blade (Japan) (En)": rom("gb-jpen"), "Comet Garden (World)": rom("cg"),
       "Lantern Moth (USA) (Proto)": rom("lm-proto"), "Orbit Relay (World)": rom("or"),
       "Moth Classic (USA) (Virtual Console)": rom("mc-vc"), "Moth Classic (Europe)": rom("mc-eu"),
-      "Fortune Wheel (Asia) (Unl)": rom("sachen")}
+      "Fortune Wheel (Asia) (Unl)": rom("sachen"), "Night Patrol (Europe)": rom("np-eu"),
+      "Yoru no Junkai (Japan) (En)": rom("np-jp"), "Star Courier (USA)": rom("sc-us"),
+      "Hoshi Bin (Japan) (En)": rom("sc-jp"), "Pixel Toy (World)": rom("toy"), "Snow Ward (USA)": rom("sw")}
+CLONES = {"variants": [
+    {"group": "Night Patrol", "titles": [{"searchTerm": "Night Patrol"}, {"searchTerm": "Yoru no Junkai"}]},
+    {"group": "Star Courier", "titles": [{"searchTerm": "Hoshi Bin"}, {"searchTerm": "Star Courier"}]},
+    {"group": "Great Bat", "titles": [{"searchTerm": "Great Bat", "filters": [
+        {"conditions": {"matchRegions": ["Japan"]}, "results": {"group": "Great Bat (Japan)"}}]}]}]}
 GBC = {"Color Lantern (USA)": rom("cl")}
 
 
@@ -61,6 +68,37 @@ class RulesTest(unittest.TestCase):
         self.assertIsNone(romsets.pick(hits, "Roms.GoodNES"))
 
 
+class ClonesTest(unittest.TestCase):
+    def test_groups(self):
+        g = clones.Groups(CLONES)
+        self.assertEqual(g.group("Yoru no Junkai (Japan) (En)"), g.group("Night Patrol (Europe)"))
+        self.assertEqual(g.group("Tin Knight (USA)"), "tinknight")
+        self.assertNotEqual(g.group("Great Bat (Japan)"), g.group("Great Bat (USA)"))
+        self.assertEqual(romsets.library_keys(g, "Hoshi Bin (J) [!].gb", "Star Courier: Express"),
+                         {"hoshibin", g.group("Star Courier (USA)"), "starcourierexpress"})
+
+    def test_load_keeps_a_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            urls = []
+
+            def fetch(url):
+                urls.append(url)
+                return b'{"variants": [{"group": "A", "titles": [{"searchTerm": "A"}, {"searchTerm": "B"}]}]}'
+            g = clones.load("NEC - PC Engine - TurboGrafx 16", folder, fetch)
+            self.assertEqual(g.group("B (Japan)"), g.group("A (USA)"))
+            self.assertIn("TurboGrafx-16%20%28No-Intro%29.json", urls[0].replace(")", "%29").replace("(", "%28"))
+            clones.load("NEC - PC Engine - TurboGrafx 16", folder, fetch)
+            self.assertEqual(len(urls), 1)  # the kept copy served
+
+            def down(url):
+                raise OSError("offline")
+            later = time.time() + clones.STALE + 1
+            self.assertEqual(len(clones.load("NEC - PC Engine - TurboGrafx 16", folder, down, now=later)), 2)
+            with self.assertRaises(OSError):
+                clones.load("Sega - 32X", folder, down)  # nothing kept: the merge waits
+
+
 class MergeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -86,12 +124,53 @@ class MergeTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def target(self, sid, have=()):
+    def target(self, sid, have=(), **more):
         dest = self.lib / sid
         dest.mkdir(parents=True, exist_ok=True)
         return romsets.Target(sid=sid, dest=dest, ext=".gb" if sid == "gb" else ".gbc",
                               have_keys=set(have), have_qids=set(), qid_of={},
-                              publisher_of={"fortunewheel": "Sachen"})
+                              publisher_of={"fortunewheel": "Sachen"}, **more)
+
+    def merge(self, targets, folder):
+        scratch = self.root / "scratch"
+        scratch.mkdir(exist_ok=True)
+        return romsets.merge(romsets.BY_ID["gbx"], [folder], targets, self.dats, ["en"], scratch,
+                             lambda s, t: t.write_bytes(s.read_bytes()))
+
+    def test_no_second_copy_of_a_game_under_another_name(self):
+        folder = self.root / "aliases"
+        folder.mkdir()
+        for name in ("Yoru no Junkai (Japan) (En)", "Star Courier (USA)", "Hoshi Bin (Japan) (En)",
+                     "Pixel Toy (World)", "Snow Ward (USA)", "Orbit Relay (World)"):
+            (folder / f"{name}.gb").write_bytes(GB[name])
+        groups = clones.Groups(CLONES)
+        # The library has Night Patrol, filed under its European name, and Snow Ward under the
+        # name a scraper gave it.
+        have = romsets.library_keys(groups, "Night Patrol (Europe).gb", "Night Patrol")
+        have |= romsets.library_keys(groups, "Snow Ward (USA).gb", "Snow Ward: The Long Winter")
+        targets = {"gb": self.target(
+            "gb", have=have, groups=groups,
+            described={"yorunojunkai", "starcourier", "hoshibin", "snowward"},  # not Pixel Toy or Orbit Relay
+            qid_for=lambda name: ("Q9", "") if name.startswith("Orbit Relay") else (None, "")),
+            "gbc": self.target("gbc")}
+        report = self.merge(targets, folder)
+        # One Star Courier (the USA one), no Japanese Night Patrol, no second Snow Ward, no
+        # Pixel Toy (known to nothing: homebrew); Orbit Relay is in Wikidata, so kept.
+        self.assertEqual(sorted(p.name for p in (self.lib / "gb").iterdir()),
+                         ["Orbit Relay (World).gb", "Star Courier (USA).gb"])
+        gb = Counter(report["systems"]["gb"])
+        self.assertEqual((gb["added"], gb["had"], gb["extras"]), (2, 2, 2))
+
+    def test_the_same_wikidata_item_is_one_game(self):
+        folder = self.root / "items"
+        folder.mkdir()
+        for name in ("Star Courier (USA)", "Hoshi Bin (Japan) (En)", "Snow Ward (USA)"):
+            (folder / f"{name}.gb").write_bytes(GB[name])
+        items = {"Star Courier": ("Q1", ""), "Hoshi Bin": ("Q1", ""), "Snow Ward": ("Q2", "homebrew")}
+        targets = {"gb": self.target("gb", qid_for=lambda name: items[name.split(" (")[0]]),
+                   "gbc": self.target("gbc")}
+        self.merge(targets, folder)
+        self.assertEqual([p.name for p in (self.lib / "gb").iterdir()], ["Star Courier (USA).gb"])
 
     def test_a_set_merges_one_copy_of_each_game_you_lack(self):
         targets = {"gb": self.target("gb", have={"cometgarden"}), "gbc": self.target("gbc")}

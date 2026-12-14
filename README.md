@@ -462,8 +462,14 @@ lacked. The merge needs the No-Intro DATs (`LINER_NOTES_DATS`):
 - of a game's versions one is kept: one in your language, an original over
   a re-release, USA, then World, then Europe, then Japan, the latest
   revision; a game in no language you read is left out;
-- a game the library has (by its No-Intro name or its Wikidata item) is
-  left alone, so nothing is replaced and no save loses its ROM;
+- a game the library has is left alone, so nothing is replaced and no save
+  loses its ROM. It is known by its file's title, the name the library shows,
+  any region's title for it (Secret Command, Rambo - First Blood Part II and
+  Ashura are one game) and its Wikidata item; the set's own versions of one
+  game are one game the same way;
+- a dump no name list or Wikidata item knows anything of is taken for
+  homebrew or a utility and left out, as is one Wikidata calls homebrew, a
+  hack, a bootleg, unreleased or an accessory;
 - the kept ROM takes its No-Intro name and the extension its system folder
   uses, and requests for the games it brought are filled.
 
@@ -576,6 +582,12 @@ the pictures, and again a month later or when you refresh. A file GitHub
 refuses is asked for again after a day, then a week, then a month. The dumps
 of one game become one name per system; prototypes, demos, hacks and pirate
 copies are left out.
+
+A set merge reads the system's clone list from
+[Retool's clone lists](https://github.com/unexpectedpanda/retool-clonelists-metadata)
+(BSD 3-Clause), which group a game's titles across regions. It is kept in
+the data folder (`clonelists/`) and read again after a month; a merge waits
+when the list can't be read and none is kept.
 
 This repository holds no ROMs and no game art. Tests use headers built in code,
 one Wikipedia article (Tennis for Two, with attribution in

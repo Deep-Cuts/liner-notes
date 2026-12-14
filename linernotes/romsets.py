@@ -12,8 +12,12 @@ was curated (2026-12-10 and 11):
   (Virtual Console, collections); USA, then World, then Europe, then others, then Japan; the
   latest revision.
 - A game whose versions are in no language you read (Settings) is left out.
-- A game the library has (its No-Intro name, or the same Wikidata item) is left alone: nothing is
-  replaced, so a save beside a ROM is never orphaned.
+- A game the library has is left alone: by its title, by any region's title for it (Retool's
+  clone lists, clones.py), or by the same Wikidata item. Nothing is replaced, so a save beside a
+  ROM is never orphaned. The set's own versions of one game are one game the same way.
+- A dump no name list or catalogue knows anything of (no year, maker or Wikidata item) is taken
+  for homebrew or a utility and left out, as is one Wikidata calls homebrew, a hack, a bootleg,
+  unreleased or an accessory.
 - The kept ROM takes its No-Intro name and the extension the library's folder uses.
 
 What the set brought is then deleted: the extracted archives, the download, its leftovers.
@@ -28,10 +32,10 @@ import subprocess
 import tempfile
 import zipfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import cartridge, names, systems
+from . import cartridge, clones, names, systems
 
 
 @dataclass(frozen=True)
@@ -195,10 +199,26 @@ class Target:
     sid: str
     dest: Path
     ext: str
-    have_keys: set
+    have_keys: set        # library_keys() of every game in the library's folder
     have_qids: set
     qid_of: dict          # names.name_key -> Wikidata item, from the name lists
     publisher_of: dict    # names.name_key -> publisher
+    groups: clones.Groups = field(default_factory=clones.Groups)
+    described: set | None = None  # name_keys the name lists know a year or maker of; None: unknown
+    qid_for: object = None  # No-Intro name -> (Wikidata item or None, its kind), from the catalogue
+
+
+def library_keys(groups: clones.Groups, file_name: str, shown: str = "") -> set[str]:
+    """The keys a library game is known by: its file's title, the game it is a version of, and
+    the name the library shows (a scraper's, "ESWAT: City Under Siege")."""
+    stem = file_name.rsplit("/", 1)[-1]
+    if "." in stem and not stem.startswith("."):
+        stem = stem.rsplit(".", 1)[0]
+    keys = {clones.title_key(stem), groups.group(stem)}
+    if shown:
+        keys |= {names.name_key(shown), groups.group(shown)}
+    keys.discard("")
+    return keys
 
 
 def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, yours: list[str],
@@ -227,8 +247,9 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             sid, name = hit
             t = targets[sid]
             title = names.parse_name(name)
-            game = names.name_key(title) if title else ""
-            if not game or extra(name, t.publisher_of.get(game, "")):
+            key = names.name_key(title) if title else ""
+            game = t.groups.group(name) if key else ""
+            if not game or extra(name, t.publisher_of.get(key, "")):
                 count[sid]["extras"] += 1
                 continue
             official, _ = names.languages(name)
@@ -250,21 +271,32 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             staged.write_bytes(data)
             best[(sid, game)] = (r, name, staged)
         added: list[str] = []
-        for (sid, game), (_r, name, staged) in sorted(best.items(), key=lambda kv: kv[1][1].lower()):
+        # Best version first, so that of two picks that prove one game the better is kept.
+        for (sid, game), (_r, name, staged) in sorted(best.items(), key=lambda kv: kv[1][0]):
             t = targets[sid]
             if not (names.languages(name)[0] & set(yours)):
                 count[sid]["language"] += 1
                 continue
-            if game in t.have_keys or (t.qid_of.get(game) and t.qid_of[game] in t.have_qids):
+            key = names.name_key(names.parse_name(name) or name)
+            qid, kind = t.qid_for(name) if t.qid_for else (None, "")
+            qid = qid or t.qid_of.get(key)
+            if game in t.have_keys or key in t.have_keys or (qid and qid in t.have_qids):
                 count[sid]["had"] += 1
+                continue
+            if kind or (t.described is not None and key not in t.described and not qid):
+                count[sid]["extras"] += 1  # homebrew, a utility, a bootleg
                 continue
             try:
                 put(staged, t.dest / f"{name}{t.ext}")
             except FileExistsError:
                 count[sid]["had"] += 1
                 continue
+            t.have_keys.update({game, key})
+            if qid:
+                t.have_qids.add(qid)
             count[sid]["added"] += 1
             added.append(f"{name}{t.ext}")
+        added.sort(key=str.lower)
         return {"systems": {sid: dict(c) for sid, c in count.items()}, "unverified": unverified, "added": added}
     finally:
         shutil.rmtree(staging, ignore_errors=True)

@@ -19,8 +19,8 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, boxart, cartridge, dat, devices, downloads, gems, history, library, names, ranking,
-               romsets, screen, spotlight, systems, welcome)
+from . import (art, boxart, cartridge, clones, dat, devices, downloads, gems, history, library, match, names,
+               ranking, romsets, screen, spotlight, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -80,6 +80,7 @@ class Service:
         self.boxart_fetch = boxart.fetch_json
         self.boxart_bytes = boxart.fetch_bytes
         self.names_fetch = names.fetch_bytes  # libretro-database's files, through the same gate
+        self.clones_fetch = names.fetch_bytes  # Retool's clone lists, for set merges
         self._owned_keys_cache: tuple = (None, set())
         self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
                                   on_change=lambda state: self.store.set_setting("github_gate", state))
@@ -2451,6 +2452,21 @@ class Service:
     def _queue_merge(self, set_id: str):
         return self.jobs.submit("library", f"set:{set_id}", "Merging a ROM set", lambda job: self._merge_set(set_id))
 
+    def _catalog_qid(self, sid: str):
+        """No-Intro name -> (Wikidata item or None, its catalogue kind), as the library's games
+        are matched (history.match_system)."""
+        cat = history.load_catalog(self.store, sid)
+        if not cat:
+            return None
+        index = match.Index(cat)
+        kinds = {r["qid"]: r["kind"] or "" for r in self.store.all(
+            "SELECT qid, kind FROM catalog WHERE system=?", (sid,))}
+
+        def qid_for(name: str) -> tuple[str | None, str]:
+            best, _ = index.match({"name": names.parse_name(name) or name, "path": name, "year": None})
+            return (best["qid"], kinds.get(best["qid"], "")) if best else (None, "")
+        return qid_for
+
     def _merge_set(self, set_id: str) -> dict:
         """Merge a downloaded set into the library (romsets.merge), then delete what came."""
         rs = romsets.BY_ID[set_id]
@@ -2473,16 +2489,23 @@ class Service:
                 exts = collections.Counter(os.path.splitext(r["path"])[1].lower() for r in rows
                                            if os.path.splitext(r["path"])[1])
                 ext = exts.most_common(1)[0][0] if exts else romsets.DEFAULT_EXT.get(sid, ".bin")
-                known = self.store.all("SELECT key, qid, publisher FROM known_names WHERE system=? AND source='libretro'",
-                                       (sid,))
+                known = self.store.all("SELECT key, qid, year, developer, publisher FROM known_names "
+                                       "WHERE system=? AND source='libretro'", (sid,))
+                groups = clones.load(systems.get(sid).dat, self.config.data / "clonelists", self.clones_fetch)
+                have = set()
+                for r in rows:
+                    have |= romsets.library_keys(groups, r["path"], r["name"] or "")
                 targets[sid] = romsets.Target(
-                    sid=sid, dest=dest, ext=ext,
-                    have_keys={names.name_key(r["name"]) for r in rows},
+                    sid=sid, dest=dest, ext=ext, have_keys=have,
                     have_qids={r["qid"] for r in self.store.all(
                         "SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key=m.key "
                         "WHERE g.system=? AND m.qid IS NOT NULL", (sid,))},
                     qid_of={r["key"]: r["qid"] for r in known if r["qid"]},
-                    publisher_of={r["key"]: r["publisher"] or "" for r in known})
+                    publisher_of={r["key"]: r["publisher"] or "" for r in known},
+                    groups=groups,
+                    described={r["key"] for r in known if r["year"] or r["developer"] or r["publisher"]}
+                    if known else None,
+                    qid_for=self._catalog_qid(sid))
                 dest.mkdir(parents=True, exist_ok=True)
             scratch = self.config.downloads / ".liner-sets"
             scratch.mkdir(exist_ok=True)
@@ -2519,7 +2542,7 @@ class Service:
             tot.update(c)
         detail = (f"Added {tot['added']:,} games; {tot['had']:,} you had; "
                   f"{tot['language']:,} not in your language; "
-                  f"{tot['extras'] + report['unverified']:,} other versions, hacks, prototypes and "
+                  f"{tot['extras'] + report['unverified']:,} other versions, hacks, prototypes, homebrew and "
                   "unverified dumps left out. The download was deleted.")
         try:
             self.settle_wanted()  # the requests it filled, before it reads as merged

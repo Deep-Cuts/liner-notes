@@ -3,7 +3,7 @@
 Tests never use the network, so they pass the same on a desk and on a CI runner whose address
 GitHub rate-limits. Every Service a test builds reads an empty file of names (names.refresh would
 otherwise download libretro-database), finds no libretro picture (an HTTP 404, as for a game
-libretro lacks), and any other request to a host that is not this machine fails at once. A test
+libretro lacks) and no clone list, and any other request to a host that is not this machine fails at once. A test
 that wants names or pictures sets ``svc.names_fetch``, ``svc.boxart_fetch`` or ``svc.boxart_bytes``
 itself.
 
@@ -51,7 +51,7 @@ _cleanup = tempfile.TemporaryDirectory.cleanup
 
 def _remembered(self, *args, **kwargs):
     _init(self, *args, **kwargs)
-    self.boxart_fetch = self.boxart_bytes = _not_found
+    self.boxart_fetch = self.boxart_bytes = self.clones_fetch = _not_found
     _services.add(self)
 
 
