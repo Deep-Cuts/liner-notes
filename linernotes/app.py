@@ -3870,6 +3870,7 @@ class Service:
             roots = self.writable_libraries()
             report = {"games": 0, "written": 0, "pictures": 0, "matched": 0, "stopped": "", "error": ""}
             client = self.igdb_client()
+            igdb.forget_old_names(self.store)
             games = gamelists.todo(self.store, client is not None, set(roots))
             if client is not None:
                 want = gamelists.to_match(self.store, games)

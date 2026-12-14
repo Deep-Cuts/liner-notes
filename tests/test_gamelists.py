@@ -100,6 +100,41 @@ class NamesTest(unittest.TestCase):
         self.assertEqual(igdb.best("The Lion King", listed, (33,))[0], 3)  # IGDB may add a word
 
 
+    def test_computer_game_names_need_every_word(self):
+        # Wrong matches the first rules made in a real library (ZX Spectrum, Amiga and DOS names).
+        wrong = [("Quake I", "Starquake"), ("Red Fred", "Red Heat"), ("Asteroids", "Blasteroids"),
+                 ("chaos", "Chase"), ("Bstone", "Brimstone"), ("Grand Prix", "TT Grand Prix"),
+                 ("Cobra Mission", "Mission Cobra"), ("Championship Baseball", "Championship Basketball"),
+                 ("Break Out", "Factory Breakout"), ("Super League", "European Superleague"),
+                 ("ZX Man", "Pac-Man ZX Arcade"), ("Night Fighter", "Final Fight")]
+        for title, name in wrong:
+            with self.subTest(title=title):
+                listed = [{"id": 1, "names": [name], "platforms": [26]}]
+                self.assertIsNone(igdb.best(igdb.title_of(title), listed, (26,))[0])
+        right = [("Bulls Eye", "Bullseye"), ("Tintin - Prisoners of the Sun (Europe)",
+                                             "The Adventures of Tintin: Prisoners of the Sun"),
+                 ("Yogi Bear - Cartoon Capers (USA)", "Yogi Bear's Cartoon Capers"),
+                 ("Total Soccer 2002 (Europe)", "Steven Gerrard's Total Soccer 2002"),
+                 ("Mega Man II (USA)", "Mega Man 2"), ("Adventure Island II (USA)",
+                                                       "Adventure Island II: Aliens in Paradise"),
+                 ("Magical Quest Starring Mickey & Minnie (USA)",
+                  "Disney's Magical Quest Starring Mickey & Minnie")]
+        for title, name in right:
+            with self.subTest(title=title):
+                listed = [{"id": 1, "names": [name], "platforms": [26]}]
+                self.assertEqual(igdb.best(igdb.title_of(title), listed, (26,))[0], 1)
+
+    def test_name_matches_are_made_again_when_the_rules_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d) / "db.sqlite")
+            for key, how in (("a", "name"), ("b", "wikidata")):
+                store.run("INSERT INTO igdb(key, game, how, score, data, tried_at) VALUES(?, 5, ?, 1, '{}', 0)",
+                          (key, how))
+            self.assertEqual(igdb.forget_old_names(store), 1)
+            self.assertEqual([r["key"] for r in store.all("SELECT key FROM igdb")], ["b"])
+            self.assertEqual(igdb.forget_old_names(store), 0)
+
+
 class ClientTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

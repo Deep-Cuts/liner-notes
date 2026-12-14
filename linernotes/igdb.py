@@ -15,9 +15,15 @@ Which IGDB game a library game is:
    is read 500 games a request, once a month per platform, and kept in the data
    folder (``igdb/platform-<id>.json``). A name is a match only when every word of
    it is in IGDB's name or one of its other names, none swapped for another
-   (Yellow for Blue, Dogz for Catz), and the sequel numbers agree; IGDB may add a
-   couple of words ("Disney's Aladdin"). These rules come from romart, the
-   scraper that filled the author's library before Liner Notes did it itself.
+   (Yellow for Blue, Dogz for Catz), and the sequel numbers agree. IGDB may add a
+   couple of words only to a title of three words or more, a subtitle after a
+   colon, or an owner ("Disney's The Lion King"); a one-word title must be IGDB's
+   name exactly. These rules began in romart, the scraper that filled the
+   author's library before Liner Notes did it itself, and were made stricter for
+   computer games, whose library names are often short folder names (CHUCKIE) or
+   generic type-in titles (Bingo, Grand Prix) that a looser rule gave another
+   game's pictures and history. When the rules change (``RULES``), name matches
+   are made again.
 
 A game with no match is looked for again after a month, or once its Wikidata
 item has been read again.
@@ -58,6 +64,7 @@ SLUGS_PER_REQUEST = 100
 PAGE = 500  # IGDB's most per request
 LIST_DAYS = 30  # a platform's list of games is read again after this
 AGAIN_DAYS = 30  # a game with no match is looked for again after this
+RULES = 2  # the name rules' version: name matches made under older ones are made again
 MIN_SCORE = 0.82  # romart's threshold for a name match
 FIELDS = ("name,slug,summary,first_release_date,cover.image_id,screenshots.image_id,genres.name,"
           "involved_companies.company.name,involved_companies.developer,involved_companies.publisher")
@@ -268,21 +275,93 @@ def numbers(normed: str) -> set[str]:
     return out | {str(ROMAN[t]) for t in normed.split() if t in ROMAN and t != "i"}
 
 
-def words_missing(t: str, n: str) -> list[str]:
-    """Words of `t` with no counterpart in `n`: IGDB may add words, never swap one."""
-    flat, cand = n.replace(" ", ""), n.split()
-    return [w for w in t.split() if w not in STOP and w not in ROMAN and not w.isdigit()
-            and not (len(w) >= 4 and w in flat)
-            and not any(difflib.SequenceMatcher(None, w, c).ratio() >= 0.8 for c in cand)]
+FUZZ = 0.9  # two spellings of one long word ("colour", "color"): baseball/basketball is 0.89
+OWNER = re.compile(r"^(?:\S+\s+){0,2}\S+['’]s\s+(.+)$")  # "Disney's The Lion King", "Steven Gerrard's ..."
+
+
+def _significant(w: str) -> bool:
+    return w not in STOP and w not in ROMAN and not w.isdigit()
+
+
+def align(t: str, n: str) -> tuple[list[str], list[str], int, bool]:
+    """Pair each word of normalized title `t` with a word of its own in IGDB's `n`: the same
+    word, its plural, two or three words run together on either side ("duck tales",
+    "ducktales"), or a long word spelled a little differently. Small words and numbers are
+    left out (``numbers`` compares those). Returns the words of `t` with no partner, the
+    significant words `n` adds, how many significant words `t` has, and whether they sit in
+    `n` in the same order, side by side."""
+    tw, nw = t.split(), n.split()
+    used = [False] * len(nw)
+    missing: list[str] = []
+    spans: list[tuple[int, int]] = []
+    units = 0
+    i = 0
+    while i < len(tw):
+        hit = None
+        for k in (3, 2):
+            if i + k <= len(tw):
+                joined = "".join(tw[i:i + k])
+                hit = next(((j, j) for j, c in enumerate(nw) if not used[j] and c == joined), None)
+                if hit:
+                    i += k
+                    break
+        if not hit:
+            w = tw[i]
+            i += 1
+            if not _significant(w):
+                continue
+            hit = next(((j, j) for j, c in enumerate(nw)
+                        if not used[j] and (c == w or c == w + "s" or w == c + "s")), None)
+            for k in (2, 3):
+                if hit:
+                    break
+                hit = next(((j, j + k - 1) for j in range(len(nw) - k + 1)
+                            if not any(used[j:j + k]) and "".join(nw[j:j + k]) == w), None)
+            if not hit and len(w) >= 5:
+                hit = next(((j, j) for j, c in enumerate(nw) if not used[j] and len(c) >= 5
+                            and difflib.SequenceMatcher(None, w, c).ratio() >= FUZZ), None)
+            if not hit:
+                missing.append(w)
+                units += 1
+                continue
+        units += 1
+        for x in range(hit[0], hit[1] + 1):
+            used[x] = True
+        spans.append(hit)
+    rank, r = [], 0
+    for c in nw:
+        rank.append(r)
+        r += _significant(c)
+    run = all(rank[b[0]] == rank[a[1]] + 1 for a, b in zip(spans, spans[1:]))
+    added = [c for c, u in zip(nw, used) if not u and _significant(c)]
+    return missing, added, units, run
+
+
+def canon(normed: str) -> str:
+    """A normalized name with its spaces gone and Roman numbers as digits: 'bulls eye' is 'bullseye'."""
+    return "".join(str(ROMAN[w]) if w in ROMAN and w != "i" else w for w in normed.split())
 
 
 def name_score(t: str, n: str) -> float:
+    """How well IGDB's normalized name `n` fits the normalized title `t`. A one-word title
+    must be IGDB's name exactly: library names of computer games are often short folder
+    names (CHUCKIE, Bstone) or generic type-in titles (Bingo, Defender), and a near one-word
+    name is nearly always another game. A longer title must have every word in IGDB's name,
+    none swapped for another (Yellow for Blue, baseball for basketball), with the same sequel
+    numbers. IGDB may add up to two words only to a title of three words or more that it
+    keeps in order and together ("Adventures of Tintin: Prisoners of the Sun"): added to two
+    words it is another game too often (Grand Prix, TT Grand Prix)."""
     s = similar(t, n)
-    if numbers(t) != numbers(n) or words_missing(t, n):
+    if canon(t) == canon(n):
+        return 1.0
+    if numbers(t) != numbers(n):
         return s - 0.3
-    # Every word is there and none swapped: a couple of added words is the same game.
-    significant = [w for w in t.split() if w not in STOP]
-    return max(s, 0.84) if len(words_missing(n, t)) <= 2 and len(significant) >= 2 else s
+    missing, added, units, run = align(t, n)
+    if missing or units < 2:
+        return s - 0.3
+    if not added:
+        return s
+    return max(s, 0.84) if run and units >= 3 and len(added) <= 2 else s - 0.3
 
 
 def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
@@ -292,8 +371,11 @@ def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
     if not t or not names:
         return 0.0
     best = max(name_score(t, norm(n)) for n in names)
-    if ":" not in title:  # 'Adventure Island II' is IGDB's 'Adventure Island II: Aliens in Paradise'
-        best = max([best] + [name_score(t, norm(n.split(":")[0])) - 0.04 for n in names if ":" in n])
+    # 'Adventure Island II' is IGDB's 'Adventure Island II: Aliens in Paradise', and
+    # 'The Lion King' its "Disney's The Lion King".
+    shorter = [n.split(":")[0] for n in names if ":" in n and ":" not in title]
+    shorter += [m.group(1) for n in names for m in [OWNER.match(n)] if m]
+    best = max([best] + [name_score(t, norm(n)) - 0.04 for n in shorter])
     on = set(game.get("platforms") or [])
     if platforms and platforms[0] in on:
         best += 0.03
@@ -313,6 +395,15 @@ def best(title: str, games: list[dict], platforms: tuple[int, ...]) -> tuple[int
 
 
 # -- matching library games -----------------------------------------------------------------
+
+def forget_old_names(store) -> int:
+    """Drop the name matches made under older rules, so they are made again. Returns how many."""
+    if store.setting("igdb_rules") == RULES:
+        return 0
+    gone = store.run("DELETE FROM igdb WHERE how = 'name'")
+    store.set_setting("igdb_rules", RULES)
+    return gone
+
 
 def slug_of(facts_json: str | None) -> str:
     """The IGDB slug a Wikidata item names (P5794), from ``items.facts``."""
