@@ -46,6 +46,7 @@ CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
 DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
 FORGET_WAITS = 30.0  # how long forgetting pictures waits for a stopped hidden gems round to end
+STORIES_EVERY = 600  # the Timeline's year stories are kept this long while a sync changes what they read
 MACHINES_EVERY = 3600  # how often the schedule looks for machines due a reading (machines.py)
 GEMS_EVERY = 600  # how often the schedule looks for hidden gems to search for or warm (gems.py)
 NAMES_EVERY = 3600  # how often the schedule looks for game names due a reading (names.py)
@@ -1198,16 +1199,17 @@ class Service:
         return out
 
     def _year_stories(self) -> dict:
-        """``{stories, machines}`` for the Timeline, made again only when what they read changes."""
+        """``{stories, machines}`` for the Timeline, made again only when what they read changes,
+        and while a sync keeps changing it, at most every STORIES_EVERY."""
         mark = tuple(tuple((self.store.one(sql) or {}).values()) for sql in (
             "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM articles WHERE title LIKE '% in video games'",
             "SELECT COUNT(*) AS n FROM catalog", "SELECT COUNT(*) AS n, MAX(seen_at) AS at FROM games WHERE hidden = 0",
             "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches", "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM machines"))
         cached = getattr(self, "_stories_cache", None)
-        if cached and cached[0] == mark:
+        if cached and (cached[0] == mark or time.time() - cached[2] < STORIES_EVERY):
             return cached[1]
         told = {"stories": years.stories(self.store), "machines": years.alive(self.store)}
-        self._stories_cache = (mark, told)
+        self._stories_cache = (mark, told, time.time())
         return told
 
     def year_review(self, year: int) -> dict:

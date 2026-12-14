@@ -145,27 +145,34 @@ def _owned(store) -> set[str]:
                                            WHERE g.hidden = 0 AND m.qid IS NOT NULL""")}
 
 
-def best(store, year: int, n: int = BEST, owned: set[str] | None = None) -> list[tuple[str, str]]:
+def _here(store) -> set[tuple[str, str]]:
+    """(system, qid) for every matched game on your shelf."""
+    return {(r["system"], r["qid"]) for r in store.all("""SELECT DISTINCT g.system, m.qid FROM matches m JOIN games g ON g.key = m.key
+                                                         WHERE g.hidden = 0 AND m.qid IS NOT NULL""")}
+
+
+def best(store, year: int, n: int = BEST, owned: set[str] | None = None,
+         here: set[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
     """The year's best-known games on your systems, by how many Wikipedias write about them, each
-    once, on a system you have it on when you do: ``[(system, qid)]``."""
-    owned = _owned(store) if owned is None else owned
+    once, on a system you have it on when you do: ``[(system, qid)]``. `here` is ``_here``, passed
+    in when one caller asks for many years."""
+    here = _here(store) if here is None else here
     shelf = _shelf_systems(store)
     if not shelf:
         return []
     marks = ",".join("?" * len(shelf))
-    rows = store.all(f"""SELECT c.system, c.qid, c.links, c.label,
-                                EXISTS (SELECT 1 FROM matches m JOIN games g ON g.key = m.key
-                                        WHERE m.qid = c.qid AND g.system = c.system AND g.hidden = 0) AS here
-                         FROM catalog c WHERE c.year = ? AND COALESCE(c.kind, '') = '' AND c.system IN ({marks})
-                         ORDER BY c.links DESC, here DESC LIMIT ?""", (year, *shelf, n * 6))
+    rows = store.all(f"""SELECT c.system, c.qid, c.links FROM catalog c
+                         WHERE c.year = ? AND COALESCE(c.kind, '') = '' AND c.system IN ({marks})
+                         ORDER BY c.links DESC LIMIT ?""", (year, *shelf, n * 6))
+    rows.sort(key=lambda r: (-(r["links"] or 0), (r["system"], r["qid"]) not in here))
     out: dict[str, tuple] = {}  # qid -> (system, qid, yours there); best known first
     for r in rows:
-        q = r["qid"]
+        q, mine = r["qid"], (r["system"], r["qid"]) in here
         if q in out:
-            if r["here"] and not out[q][2]:
+            if mine and not out[q][2]:
                 out[q] = (r["system"], q, True)  # the same game, on a system you have it on
         elif len(out) < n:
-            out[q] = (r["system"], q, bool(r["here"]))
+            out[q] = (r["system"], q, mine)
     return [(s, q) for s, q, _ in out.values()]
 
 
@@ -193,7 +200,7 @@ def _games_by_title(store, titles: list[str]) -> dict[str, dict]:
     for i in range(0, len(titles), 300):
         chunk = titles[i:i + 300]
         rows = store.all(f"""SELECT c.enwiki, c.system, c.qid, c.links FROM catalog c
-                             WHERE c.enwiki IN ({",".join("?" * len(chunk))}) AND c.system IN ({",".join("?" * len(shelf))})
+                             WHERE c.enwiki IN ({",".join("?" * len(chunk))}) AND +c.system IN ({",".join("?" * len(shelf))})
                              AND COALESCE(c.kind, '') = '' ORDER BY c.links DESC""", (*chunk, *shelf))
         for r in rows:
             out.setdefault(r["enwiki"], r)
@@ -296,8 +303,9 @@ def stories(store) -> dict[int, dict]:
     summaries = _summaries(store)
     sold = {s: m["sold"] for s, m in summaries.items()}
     out = {}
+    here = _here(store)
     for y in shelf_years(store):
-        top = best(store, y, 3, owned)
+        top = best(store, y, 3, owned, here)
         head = headline(store, y, summaries, top)
         picked = _pick(_told(store, y, owned, sold), STORY_EVENTS)
         story = " ".join(_sentence(e) for e in picked) or _launch_story(y, summaries, launched(store, y, summaries))

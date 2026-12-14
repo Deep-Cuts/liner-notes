@@ -83,6 +83,9 @@ CREATE TABLE IF NOT EXISTS catalog (
 );
 -- The best known first, for the spotlight's archive (spotlight.archive_games).
 CREATE INDEX IF NOT EXISTS catalog_links ON catalog(links, qid);
+-- A year's best-known games, and the games a year's article names (years.py).
+CREATE INDEX IF NOT EXISTS catalog_year ON catalog(year, links);
+CREATE INDEX IF NOT EXISTS catalog_enwiki ON catalog(enwiki);
 -- A cover from libretro-thumbnails for a catalogue game (boxart.py).
 CREATE TABLE IF NOT EXISTS boxart (
     system TEXT NOT NULL,
