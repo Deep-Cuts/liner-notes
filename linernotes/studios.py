@@ -193,9 +193,22 @@ def lines(store, f: dict) -> str:
     return " ".join(out)
 
 
-def _moves(store, qid: str, mine: list[dict], made: dict[str, list[dict]], shelf: list[dict]) -> list[dict]:
+def _family(store, qid: str, f: dict) -> set[str]:
+    """The studio, what it grew out of and became, its owners, and the studios that it owns or that
+    share an owner with it: moving among these is not leaving (Sega's Sonic Team is Sega)."""
+    owners = {o["id"] for o in f.get("owners") or []}
+    out = {qid, *(f.get("grew_from") or []), *(f.get("became") or []), *owners}
+    for r in store.all("SELECT qid, facts FROM studios"):
+        theirs = {o["id"] for o in json.loads(r["facts"] or "{}").get("owners") or []}
+        if qid in theirs or owners & theirs:
+            out.add(r["qid"])
+    return out
+
+
+def _moves(store, qid: str, mine: list[dict], shelf: list[dict], family: set[str]) -> list[dict]:
     """Where the studio's people went: each person credited on its games of yours who later made a
-    game of yours at another studio, ``[{qid, name, to, to_name, year}]``, the most credited first."""
+    game of yours at a studio outside its `family`, ``[{qid, name, to, to_name, year}]``, the most
+    credited first."""
     here: dict[str, list[int]] = {}
     for g in mine:
         for prop, _ in bands.PEOPLE:
@@ -206,7 +219,7 @@ def _moves(store, qid: str, mine: list[dict], made: dict[str, list[dict]], shelf
     later: dict[str, tuple[int, str]] = {}
     for g in shelf:
         devs = bands._ids(g["facts"], "P178")
-        if not devs or qid in devs or not g["year"]:
+        if not devs or family & set(devs) or not g["year"]:
             continue
         for prop, _ in bands.PEOPLE:
             for p in bands._ids(g["facts"], prop):
@@ -241,12 +254,13 @@ def told(store, qid: str, shelf: list[dict] | None = None) -> dict | None:
     if len(mine) < MIN_GAMES:
         return None
     f = json.loads(row["facts"] or "{}")
-    links = []
+    links, linked = [], set()
     for role, ids in (("Grew out of", f.get("grew_from") or []), ("Became", f.get("became") or []),
                       ("Owned by", [o["id"] for o in f.get("owners") or []][:OWNERS_SHOWN])):
         for q in ids:
             n = _name(store, q)
-            if n:
+            if n and q not in linked:
+                linked.add(q)
                 links.append({"role": role, "name": n, "count": len(made.get(q) or [])})
     names = bands._Names(store)
     picked = _spread(mine, SHOWN)
@@ -254,7 +268,7 @@ def told(store, qid: str, shelf: list[dict] | None = None) -> dict | None:
     owned = bands._owned(store)
     years = [g["year"] for g in mine if g["year"]]
     return {"qid": qid, "name": row["label"], "title": row["enwiki"], "founded": f.get("founded"), "closed": f.get("closed"),
-            "count": len(mine), "text": lines(store, f), "links": links, "moves": _moves(store, qid, mine, made, shelf),
+            "count": len(mine), "text": lines(store, f), "links": links, "moves": _moves(store, qid, mine, shelf, _family(store, qid, f)),
             "first": min(years) if years else None, "last": max(years) if years else None,
             "games": [(bands._place(names, owned, g["qid"]), g["qid"]) for g in picked],
             "years": [g["year"] for g in picked]}

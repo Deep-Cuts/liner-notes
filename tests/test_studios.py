@@ -94,6 +94,7 @@ class StudiosTest(unittest.TestCase):
         for t, y in (("Snake Rattle", 1990), ("Battletoads", 1991), ("Donkey Kong Country", 1994)):
             self.game(t, y, "Q101", people=["Q900"], key=COMET if t == "Donkey Kong Country" else None)
         self.game("One-off", 1990, "Q102")  # one game: not read
+        self.game("Team Game", 1996, "Q103", people=["Q900"])  # a team U.S. Gold owns, as it owns Ultimate
 
     def test_reading_reduces_each_studio_and_names_what_it_points_at(self):
         self.shelf()
@@ -121,9 +122,17 @@ class StudiosTest(unittest.TestCase):
         self.assertEqual([(l["role"], l["name"], l["count"]) for l in rare["links"]],
                          [("Grew out of", "Ultimate Play the Game", 3), ("Owned by", "Microsoft", 0), ("Owned by", "Nintendo", 0)])
         ultimate = studios.told(self.st, "Q100")
-        self.assertEqual(ultimate["moves"], [{"qid": "Q900", "name": "David Wise", "to": "Q101", "to_name": "Rare", "year": 1990}])
+        # Rare is what Ultimate became, so going there is not leaving; nor is a team with the same owner.
+        self.assertEqual(ultimate["moves"], [])
+        self.st.run("UPDATE studios SET facts = json_set(facts, '$.became', json('[]')) WHERE qid = 'Q100'")
+        self.assertEqual(studios.told(self.st, "Q100")["moves"],
+                         [{"qid": "Q900", "name": "David Wise", "to": "Q101", "to_name": "Rare", "year": 1990}])
         self.assertEqual(rare["moves"], [])  # nobody left Rare for another studio of yours
         self.assertEqual(sorted(b["qid"] for b in studios.band(self.st, datetime.date(2026, 12, 14))), ["Q100", "Q101"])
+        self.st.run("INSERT INTO studios(qid, label, facts, fetched_at) VALUES('Q103', 'Team', ?, 0)",
+                    (json.dumps({"owners": [{"id": "Q400", "start": None, "end": None}]}),))
+        self.assertEqual(studios._family(self.st, "Q100", json.loads(self.st.one("SELECT facts FROM studios WHERE qid = 'Q100'")["facts"])),
+                         {"Q100", "Q400", "Q103"})
         self.assertEqual(studios.find(self.st, "rare"), "Q101")
         self.assertEqual(studios.find(self.st, "Ultimate: Play the Game"), "Q100")
         self.assertIsNone(studios.find(self.st, "Ultimate"))  # names a studio exactly or not at all
