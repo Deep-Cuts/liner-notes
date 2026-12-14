@@ -458,6 +458,11 @@ def canon(store, day: datetime.date, missing: tuple[str, str, list] = (CANON_FRO
             for p in spotlight.draw(pool, _seed("canon", day))[:CANDIDATES]]
 
 
+def studios(store, day: datetime.date) -> list[dict]:
+    from . import studios as s  # it draws with this module's helpers
+    return s.band(store, day)
+
+
 def engines(store, day: datetime.date) -> list[dict]:
     from . import engines as e  # it draws with this module's helpers
     return e.band(store, day)
@@ -469,4 +474,5 @@ def techniques(store, day: datetime.date) -> list[dict]:
 
 
 BANDS = {"lineage": lineage, "people": people, "launch": launch_day, "world": world, "cartridge": cartridge,
-         "flops": flops, "canon": canon, "techniques": techniques, "engines": engines}
+         "flops": flops, "canon": canon, "techniques": techniques, "engines": engines,
+         "studios": studios}

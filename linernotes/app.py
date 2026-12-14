@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
+               engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, ranking, romsets, screen, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -1243,15 +1243,17 @@ class Service:
     def person(self, q: str) -> dict:
         """The person a search names (fits.py), their games as cards; their article is read now
         when it was never read, and ``reading`` says so, so the page can ask again. A search that
-        names a technique (techniques.py) or an engine (engines.py) gets its card instead, ``kind``
-        "technique" or "engine"."""
+        names a technique (techniques.py), an engine (engines.py) or a studio (studios.py) gets its
+        card instead, ``kind`` "technique", "engine" or "studio"."""
         tid = techniques.find(q)
         t = techniques.told(self.store, tid) if tid else None
         kind = "technique"
         if not t:
             eid = engines.find(q)
             t, kind = (engines.told(self.store, eid) if eid else None), "engine"
-        if t:  # a technique or an engine, not a person: How they did it's card or Built with's
+        if not t and (sid := studios.find(self.store, q)):
+            t, kind = studios.told(self.store, sid), "studio"
+        if t:  # a technique, an engine or a studio, not a person
             years = t.pop("years")
             return {**t, "kind": kind, "games": [{**c, "year": y or c.get("year")}
                                                  for c, y in zip(self._band_cards(t["games"]), years)]}
@@ -1813,6 +1815,33 @@ class Service:
         if engines.due(self.store):
             try:
                 self.read_engines()
+            except Paused:
+                pass
+
+    def read_studios(self):
+        """Read the studios' Wikidata items that are due (studios.py), one job in its own lane."""
+        def work(job):
+            client = self.client()
+            job.pause = client.gate.pause
+            with wclient.stop_on(job.stop):
+                try:
+                    return studios.read(self.store, client, stop=job.stop,
+                                        progress=lambda m: setattr(job, "progress", m))
+                except (wclient.Unavailable, wclient.Stopped) as e:
+                    return {"stopped": str(e) or type(e).__name__}
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("studios", "studios", "Reading about the studios", work)
+
+    def _read_studios_soon(self) -> None:
+        """Start ``read_studios`` when a studio is due and background reading may run."""
+        if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
+                or not self.contact() or self.paused or self.jobs.busy("studios"):
+            return
+        if studios.due(self.store):
+            try:
+                self.read_studios()
             except Paused:
                 pass
 
@@ -3738,7 +3767,8 @@ class Service:
                 "SELECT COUNT(*) AS n FROM not_interested",
                 "SELECT COUNT(*) AS n FROM catalog",
                 "SELECT COUNT(*) AS n FROM cartridge",
-                "SELECT COUNT(*) AS n FROM article_tags")))
+                "SELECT COUNT(*) AS n FROM article_tags",
+                "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM studios")))
         cached = getattr(self, "_bands_cache", None)
         if not cached or cached[0] != mark:
             drawn = {}
@@ -4199,6 +4229,7 @@ class Service:
             self._read_machines_soon()
             self._read_years_soon()
             self._read_engines_soon()
+            self._read_studios_soon()
             self._index_techniques()
         if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
             self._last["gems"] = now

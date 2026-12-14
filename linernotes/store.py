@@ -212,6 +212,15 @@ CREATE INDEX IF NOT EXISTS article_tags_tag ON article_tags(tag);
 -- A game's article from its title (techniques.py).
 CREATE INDEX IF NOT EXISTS items_enwiki ON items(enwiki);
 
+-- Each studio that made games of yours as its Wikidata item tells its lineage (studios.py).
+CREATE TABLE IF NOT EXISTS studios (
+    qid TEXT PRIMARY KEY,
+    label TEXT,
+    enwiki TEXT,
+    facts TEXT DEFAULT '{}',         -- founded, closed, founders, place, owners, grew_from, became
+    fetched_at REAL NOT NULL
+);
+
 -- Each machine on the shelf as Wikidata and its Wikipedia article describe it (machines.py).
 CREATE TABLE IF NOT EXISTS machines (
     system TEXT PRIMARY KEY,
