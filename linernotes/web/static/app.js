@@ -1264,7 +1264,7 @@ route(/^\/search$/, async (_m, params) => {
       h("p", {}, "Type a game, a person or a company in the box above."));
   }
   const all = await api("/api/systems");
-  return browse({ title: `Search: ${q}`, q, notes: all.reduce((n, s) => n + s.notes, 0), params });
+  return h("div", {}, personFor(q), browse({ title: `Search: ${q}`, q, notes: all.reduce((n, s) => n + s.notes, 0), params }));
 });
 
 const STAMPS = [["infamous", "Infamous"], ["remake", "Remake"], ["port", "Port"], ["import", "Import"], ["cult", "Cult classic"]];
@@ -1581,6 +1581,41 @@ function whereItFits(key) {
     el.replaceChildren(h("div", { class: "fit-head" }, h("h2", { class: "sec" }, "Where it fits"),
       h("span", {}, "What Liner Notes already knows, one step out from this game")), h("div", { class: "fit-tiles" }, tiles));
   }).catch(() => {});
+  return el;
+}
+
+// The person a search names: who they are, then their games on your shelf along a line from the
+// first to the last. An engineer gets The engineers' band for them.
+function personCard(p) {
+  if (p.kind === "engineer") {
+    return storyBand({ id: "engineers", items: [{ ...p, games: p.machines.reduce((n, m) => n + (m.mine ? m.games : 0), 0) }] }, MACHINE_STORY);
+  }
+  const games = p.games, n = Math.min(games.length, 9);
+  const shown = Array.from({ length: n }, (_, i) => games[Math.round((i * (games.length - 1)) / Math.max(1, n - 1))]);
+  const verb = ROLE_VERB[p.role] || "made";
+  const line = h("div", { class: "person-line" }, h("i", { class: "person-axis", "aria-hidden": "true" }),
+    [...new Set(shown)].map((g, i, all) => h("a", { class: `person-game ${i % 2 ? "lo" : "hi"}`, href: cardHref(g) || null,
+      style: `left:${(all.length > 1 ? 6 + (88 * i) / (all.length - 1) : 50).toFixed(1)}%` },
+      h("em", {}, g.year || ""), cardCover(g) ? h("img", { src: cardCover(g), alt: "", loading: "lazy", decoding: "async" }) : h("span", { class: "bare-cover" }, g.name),
+      h("b", {}, g.name))));
+  return h("section", { class: "story-band person-band", "aria-label": p.name },
+    h("div", { class: "feature-glow", "aria-hidden": "true" }),
+    h("div", { class: "feature-text" }, h("div", { class: "monogram", "aria-hidden": "true" }, initials(p.name)),
+      h("div", { class: "feature-kicker" }, h("span", {}, p.role), " ", p.first && p.last && p.last > p.first ? `${p.first} to ${p.last}` : p.first || ""),
+      h("h2", { class: "feature-title" }, `${p.name} ${verb} ${countWord(p.count)} of your games`),
+      h("p", { class: "feature-story" }, p.lead || (p.reading ? "Reading about them…" : `${Cap(countWord(p.count))} of your games credit ${p.name}.`)),
+      p.title ? h("div", { class: "feature-actions" }, h("a", { class: "btn ghost", href: `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, "_"))}`, target: "_blank", rel: "noopener" },
+        svg(ICON.ext), h("span", {}, "Wikipedia"))) : null),
+    h("div", { class: "story-media" }, line));
+}
+function personFor(q) {
+  const el = h("div", { class: "person-slot" });
+  const load = (again) => api(`/api/person?q=${encodeURIComponent(q)}`).then((p) => {
+    if (!p || !p.name) return;
+    el.replaceChildren(personCard(p));
+    if (p.reading && again) setTimeout(() => { if (el.isConnected) load(again - 1); }, 6000);
+  }).catch(() => {});
+  load(3);
   return el;
 }
 

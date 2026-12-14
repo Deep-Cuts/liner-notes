@@ -142,7 +142,10 @@ press **Send to device** and the game is on your Knulli handheld.
   knows shows its year, maker and genre, a link to look for it on Wikidata
   and **Request**. Games in a language you don't play in come last, marked
   "Japanese only" or "Japanese only: English fan translation". Only names and facts are kept, never
-  pictures or text.
+  pictures or text. A search that names someone credited on your games
+  (Koji Kondo, Hideo Kojima) or one of the hardware engineers opens with
+  their card: who they are, from the lead of their Wikipedia article, and
+  their games on your shelf along a line from the first to the last.
 - **Rank crests and wax stamps.** A matched game carries a crest from I
   (Footnote) to V (Canon) in its cover's bottom right corner. The rank is
   its place among the other games on the same system, by how many Wikipedias
