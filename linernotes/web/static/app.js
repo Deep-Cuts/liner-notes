@@ -1594,7 +1594,7 @@ function personCard(p) {
   const verb = ROLE_VERB[p.role] || "made";
   const line = h("div", { class: "person-line" }, h("i", { class: "person-axis", "aria-hidden": "true" }),
     [...new Set(shown)].map((g, i, all) => h("a", { class: `person-game ${i % 2 ? "lo" : "hi"}`, href: cardHref(g) || null,
-      style: `left:${(all.length > 1 ? 6 + (88 * i) / (all.length - 1) : 50).toFixed(1)}%` },
+      style: `--x:${(all.length > 1 ? (100 * i) / (all.length - 1) : 50).toFixed(1)}%` },
       h("em", {}, g.year || ""), cardCover(g) ? h("img", { src: cardCover(g), alt: "", loading: "lazy", decoding: "async" }) : h("span", { class: "bare-cover" }, g.name),
       h("b", {}, g.name))));
   return h("section", { class: "story-band person-band", "aria-label": p.name },

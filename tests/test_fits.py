@@ -92,7 +92,7 @@ class FitsTest(unittest.TestCase):
         p = self.svc.person("koji kondo")
         self.assertEqual((p["name"], p["role"], p["count"], p["first"], p["last"]), ("Koji Kondo", "Composer", 2, 1989, 1992))
         self.assertEqual(p["lead"], "Koji Kondo is a Japanese composer. He wrote music.")
-        self.assertEqual([g["qid"] for g in p["games"]], ["Q3", "Q1"])
+        self.assertEqual([(g["qid"], g["year"]) for g in p["games"]], [("Q3", 1989), ("Q1", 1992)])  # the credited year
         self.assertNotIn("reading", p)
         self.assertEqual(self.svc.person("koji"), {})  # two people of that name: none is meant
         self.assertEqual(self.svc.person("kon"), {})  # too short to name anyone

@@ -1183,7 +1183,7 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .person-band .monogram { margin: 0 0 16px; }
 .person-line { position: relative; height: 400px; min-width: 760px; }
 .person-axis { position: absolute; left: 0; right: 0; top: 198px; height: 2px; background: rgba(255,255,255,.3); }
-.person-game { position: absolute; width: 112px; transform: translateX(-50%); display: grid; justify-items: center; gap: 6px; text-align: center;
+.person-game { position: absolute; width: 112px; transform: translateX(-50%); left: clamp(56px, var(--x, 50%), calc(100% - 56px)); display: grid; justify-items: center; gap: 6px; text-align: center;
                color: inherit; text-decoration: none; }
 .person-game.hi { bottom: 214px; }
 .person-game.lo { top: 214px; }

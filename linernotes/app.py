@@ -1239,7 +1239,8 @@ class Service:
         if not p:
             return {}
         if p["kind"] == "credit":
-            p["games"] = self._band_cards([tuple(x) for x in p["games"]])
+            cards = self._band_cards([tuple(x) for x in p["games"]])
+            p["games"] = [{**c, "year": y or c.get("year")} for c, y in zip(cards, p.pop("years"))]  # the year it came out
         title = p.get("title")
         if title and not p["lead"] and self.contact() \
                 and not self.store.one("SELECT 1 AS x FROM articles WHERE title = ?", (title,)) \

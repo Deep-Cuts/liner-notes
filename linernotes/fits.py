@@ -131,7 +131,8 @@ def person(store, q: str) -> dict | None:
     """The person a search names, when it names one: a hardware engineer of the hand-kept list, or
     someone credited on your games whose name holds every word of the search, exactly that name
     when several do. ``{kind: "engineer"|"credit", qid, name, role, title, lead, games: [(system,
-    qid)], count, first, last}`` (an engineer's ``machines`` instead of games), or None."""
+    qid)], years (each game's, first release), count, first, last}`` (an engineer's ``machines``
+    instead of games and years), or None."""
     words = _words(q)
     if len("".join(words)) < NAME_MIN:
         return None
@@ -163,5 +164,6 @@ def person(store, q: str) -> dict | None:
     years = [x["year"] for x in games if x["year"]]
     return {"kind": "credit", "qid": r["qid"], "name": r["label"], "role": role, "title": r["enwiki"],
             "lead": machines._lead(store, r["enwiki"]) if r["enwiki"] else "",
-            "games": [(bands._place(names, owned, x["qid"]), x["qid"]) for x in games], "count": len(games),
+            "games": [(bands._place(names, owned, x["qid"]), x["qid"]) for x in games], "years": [x["year"] for x in games],
+            "count": len(games),
             "first": min(years) if years else None, "last": max(years) if years else None}
