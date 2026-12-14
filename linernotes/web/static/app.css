@@ -625,21 +625,47 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
                   column-gap: 14px; row-gap: 0; align-items: start; padding: 16px 16px 20px; border-radius: 6px; }
   .feature-band.no-cover { grid-template-columns: minmax(0, 1fr); grid-template-areas: "tv" "ki" "ti" "st" "qu" "cr" "ac" "at"; }
   .feature-band::after { background: linear-gradient(to bottom, rgba(16,14,11,.25) 0%, rgba(16,14,11,.85) 45%, #100e0b 75%); }
-  .feature-media, .feature-text { display: contents; }
-  .feature-tv { grid-area: tv; justify-self: center; margin-bottom: 16px; }
-  .feature-sleeve { grid-area: sl; width: 64px; align-self: start; margin-bottom: 14px; box-shadow: 0 4px 12px rgba(0,0,0,.5); }
-  .feature-kicker { grid-area: ki; align-self: end; }
-  .feature-title { grid-area: ti; font-size: 24px; margin: 4px 0 14px; align-self: start; }
-  .feature-story { grid-area: st; --story-lines: 3; }
-  .feature-quote { grid-area: qu; }
-  .feature-credits { grid-area: cr; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
-  .feature-actions { grid-area: ac; }
-  .feature-actions .btn.primary { flex: 1; justify-content: center; }
-  .feature-again span, .feature-req span { display: none; }
-  .feature-attrib { grid-area: at; }
+  .feature-band .feature-media, .feature-band .feature-text { display: contents; }
+  .feature-band .feature-tv { grid-area: tv; justify-self: center; margin-bottom: 16px; }
+  .feature-band .feature-sleeve { grid-area: sl; width: 64px; align-self: start; margin-bottom: 14px; box-shadow: 0 4px 12px rgba(0,0,0,.5); }
+  .feature-band .feature-kicker { grid-area: ki; align-self: end; }
+  .feature-band .feature-title { grid-area: ti; font-size: 24px; margin: 4px 0 14px; align-self: start; }
+  .feature-band .feature-story { grid-area: st; --story-lines: 3; }
+  .feature-band .feature-quote { grid-area: qu; }
+  .feature-band .feature-credits { grid-area: cr; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+  .feature-band .feature-actions { grid-area: ac; }
+  .feature-band .feature-actions .btn.primary { flex: 1; justify-content: center; }
+  .feature-band .feature-again span, .feature-band .feature-req span { display: none; }
+  .feature-band .feature-attrib { grid-area: at; }
   .feature-band--spot { margin: 0 0 26px; }
   .feature-band--spot .feature-title { font-size: 28px; }
   .feature-band--spot .feature-story { font-size: 16px; --story-lines: 4; }
+}
+
+/* -- story bands (bands.py) -------------------------------------------------------------- */
+/* A feature band's look (glow, dark ground, serif title) with the subject's games beside the story. */
+.story-band { --title: 34px; --story-lines: 3; position: relative; display: grid; grid-template-columns: minmax(280px, 440px) minmax(0, 1fr);
+              gap: 40px; align-items: center; padding: 28px 34px; border-radius: 8px; overflow: hidden; isolation: isolate;
+              background: #100e0b; margin: 0 0 30px; }
+.story-band::after { content: ""; position: absolute; inset: 0; z-index: -1;
+                     background: linear-gradient(to right, #100e0b 0%, rgba(16,14,11,.84) 40%, rgba(16,14,11,.5) 100%); }
+.story-band .feature-text { max-width: 440px; }
+.story-media { min-width: 0; overflow-x: auto; scrollbar-width: thin; padding: 6px 4px 4px; }
+.story-media .card { width: 150px; flex: none; }
+.story-media .card.on .art img { outline: 3px solid var(--accent); outline-offset: 3px; }
+.story-chain { display: flex; align-items: flex-start; width: max-content; margin-inline: auto; }
+.story-chain .card.on { width: 176px; }
+.story-link { flex: none; align-self: center; width: 34px; height: 2px; margin: 0 8px 70px; background: rgba(255,255,255,.3); position: relative; }
+.story-link::after { content: ""; position: absolute; right: -2px; top: -5px; border: 6px solid transparent; border-left: 8px solid rgba(255,255,255,.5); }
+.card.bare .art { align-items: stretch; }
+.bare-cover { flex: 1; display: grid; place-items: center; padding: 12px; text-align: center; border: 1px dashed var(--line2);
+              border-radius: var(--sleeve); color: var(--dim); font: 600 15px/1.3 var(--serif); }
+@media (max-width: 820px) {
+  .story-band { grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px 16px 20px; border-radius: 6px; --title: 24px; }
+  .story-media { margin: 0 -16px; padding-inline: 16px; }
+  .story-chain { margin-inline: 0; }
+  .story-media .card { width: 120px; }
+  .story-chain .card.on { width: 140px; }
 }
 
 /* -- small screens ---------------------------------------------------------------------- */

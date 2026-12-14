@@ -19,8 +19,8 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, boxart, cartridge, clones, dat, devices, downloads, gems, history, library, match, names,
-               needs, ranking, romsets, screen, spotlight, systems, welcome)
+from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gems, history, library, match,
+               names, needs, ranking, romsets, screen, spotlight, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -3281,6 +3281,46 @@ class Service:
         else:
             self.store.run("DELETE FROM not_interested WHERE qid=?", (qid,))
         return {"ok": True}
+
+    # -- story bands (bands.py) -----------------------------------------------------------------
+
+    def bands(self, now: float | None = None) -> dict:
+        """Discover's story bands (bands.py): ``{bands: [{id, items}]}``, only those with something
+        to tell, each subject's games turned into the cards Discover shows. A band that fails is
+        left out and logged; Discover never waits on one. The database only, never the network."""
+        day = history.today_window(now)[0]
+        out = []
+        for bid, choose in bands.BANDS.items():
+            try:
+                items = choose(self.store, day)
+                for it in items:
+                    it["games"] = self._band_cards(it["games"])
+            except Exception as e:  # one band's trouble must not take Discover's others with it
+                self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
+                continue
+            if items:
+                out.append({"id": bid, "items": items})
+        return {"bands": out}
+
+    def _band_cards(self, pairs: list) -> list[dict]:
+        """Cards for (system, qid) pairs, in order: your copy on that system (a library card, with
+        ``qid``), else the catalogue's game there (a want card, with its request), else a bare
+        ``{qid, name, year}`` for a game no catalogue of yours lists."""
+        out: list[dict] = []
+        for system, qid in pairs:
+            row = self.store.one(self.CARD_SQL + " AND m.qid = ? AND g.system = ? ORDER BY g.sort_name LIMIT 1",
+                                 (qid, system)) if system else None
+            if row:
+                out.append({**self._cards([row])[0], "qid": qid})
+                continue
+            cat = self.store.one("SELECT * FROM catalog WHERE system = ? AND qid = ?", (system, qid)) if system else None
+            if cat:
+                out.append(self._want_cards([{**cat, "systems": [system]}])[0])
+                continue
+            label = (self.store.one("SELECT label FROM items WHERE qid = ?", (qid,))
+                     or self.store.one("SELECT label FROM labels WHERE qid = ?", (qid,)) or {}).get("label")
+            out.append({"qid": qid, "name": label or qid, "year": None, "bare": True})
+        return out
 
     # -- hidden gems (gems.py) -----------------------------------------------------------------
 

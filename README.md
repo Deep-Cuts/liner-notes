@@ -68,6 +68,12 @@ is on your Knulli handheld.
   again. Canon (rank V) is left out, since those games are hardly hidden. A
   few are read ahead in the background, so the band never waits, and it
   isn't there at all until one is ready.
+- **Story bands.** Between the shelves, more bands in the manner of
+  On this day, each telling one piece of history at a time from what
+  Liner Notes has already read, stable for the day, with **Another**:
+  - *Lineage*: where a game of yours sits in its series, the games before
+    and after it along Wikidata's follows and followed by, yours marked and
+    the rest one click from a request.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

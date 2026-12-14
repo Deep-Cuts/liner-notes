@@ -478,15 +478,25 @@ route(/^\/$/, async () => {
   if (day) wrap.append(day);
   wrap.append(requested);
   put(by.devices);
+  // The story bands, each in its place between the shelves once /api/bands answers.
+  const slot = (id) => { const box = h("div", { "data-band": id }); wrap.append(box); return box; };
+  slot("lineage");
   if (d.missing && d.missing.games.length) wrap.append(shelf("Missing from your shelf", d.missing.games,
     { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: "Each system's best-known games that you don't have yet, in turn", make: wantCard }));
+  slot("canon");
   if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
+  slot("launch");
   // Hidden gems come after the systems once some are ready; until then there is nothing here at all.
   const gemsBox = h("div", {});
   wrap.append(gemsBox);
   api("/api/gems").then((g) => gemsBox.replaceChildren(...hiddenGems(g.gems))).catch(() => {});
+  slot("people");
   put(by.rich);
+  slot("world");
   put(by.random);
+  slot("cartridge");
+  slot("flops");
+  api("/api/bands").then((r) => { for (const b of r.bands) { const box = $(`[data-band="${b.id}"]`, wrap); if (box && STORY[b.id]) box.replaceChildren(storyBand(b)); } }).catch(() => {});
   const show = async () => {
     const rows = (await api("/api/requests")).filter((r) => r.state !== "cancelled").slice(0, 12);
     requested.replaceChildren(...(rows.length ? [shelf("Recent requests", rows, { link: "#/requests", all: "All requests", make: reqCard, row: "reqs" })] : []));
@@ -687,6 +697,70 @@ function spotBody(el, sp, g, another) {
   const [wall, side] = wideParts(el, g, g.cover ? spotCover(g) : "", (g.shots || []).map((n) => spotShot(g, n)));
   return [h("div", { class: "feature-glow", "aria-hidden": "true" }), text, wall, pics, side];
 }
+
+// -- story bands ---------------------------------------------------------------------------------
+// One subject at a time from bands.py: a few lines of story on the left, the games it is about on the
+// right as Discover's own cards (yours, or one you don't have with Request). The server sends the day's
+// subject and a few more, so "Another" needs nothing from it. STORY says how each band tells its subject.
+const ORDINAL = ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth"];
+const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const countWord = (n) => COUNT[n] || n.toLocaleString();
+const cardHref = (g) => (g.key ? gameHref(g.key) : g.bare ? null : itemHref(g.system, g.qid));
+const cardCover = (g) => (g.key ? (g.cover || g.fill ? media(g) : "") : g.box ? boxSrc(g) : "");
+function storyCard(g, on = false) {
+  const el = g.bare
+    ? h("div", { class: "card bare" }, h("div", { class: "art" }, h("div", { class: "bare-cover" }, g.name)),
+        h("div", { class: "t" }, g.name), g.year ? h("div", { class: "s" }, g.year) : null)
+    : dayCard(g);
+  el.classList.toggle("on", on);
+  return el;
+}
+
+function storyBand(b) {
+  const band = h("div", { class: `story-band story-${b.id}` });
+  let at = 0;
+  const show = (again) => {
+    const it = b.items[at], v = STORY[b.id].tell(it);
+    const glow = it.games.map(cardCover).find(Boolean);
+    if (glow) band.style.setProperty("--glow", `url("${glow}")`);
+    else band.style.removeProperty("--glow");
+    band.replaceChildren(
+      h("div", { class: "feature-glow", "aria-hidden": "true" }),
+      h("div", { class: "feature-text" },
+        h("div", { class: "feature-kicker" }, h("span", {}, v.kicker[0]), " ", v.kicker[1] || ""),
+        h("h3", { class: "feature-title" }, v.href ? h("a", { href: v.href }, v.title) : v.title),
+        v.text ? h("p", { class: "feature-story" }, v.text) : null,
+        v.quote ? h("blockquote", { class: "feature-quote" }, h("p", {}, v.quote)) : null,
+        v.facts || null,
+        h("div", { class: "feature-actions" },
+          v.href ? h("a", { class: "btn primary", href: v.href }, svg(ICON.disc), h("span", {}, v.action || "Read the liner notes")) : null,
+          b.items.length > 1 ? h("button", { class: "btn ghost feature-again", type: "button", title: STORY[b.id].again || "Another",
+            "aria-label": STORY[b.id].again || "Another", onclick: () => { at = (at + 1) % b.items.length; show(true); } },
+          svg(ICON.shuffle), h("span", {}, "Another")) : null)),
+      h("div", { class: "story-media" }, v.media));
+    if (again) { const x = $(".feature-again", band); if (x) x.focus(); }
+  };
+  show(false);
+  return h("section", { class: "shelf story", "aria-label": STORY[b.id].name },
+    h("div", { class: "shelf-head" }, h("h2", {}, STORY[b.id].name), h("span", { class: "sub" }, STORY[b.id].sub)), band);
+}
+
+const STORY = {
+  lineage: {
+    name: "Lineage", sub: "Where a game sits in its series", again: "Another series",
+    tell: (it) => {
+      const f = it.games[it.position - 1];
+      const mine = it.owned === it.count ? "All of them are on your shelf." : `${countWord(it.owned)[0].toUpperCase()}${countWord(it.owned).slice(1)} of them ${it.owned === 1 ? "is" : "are"} on your shelf.`;
+      return {
+        kicker: ["Where it sits", it.series], href: cardHref(f),
+        title: `${f.name} is the ${ORDINAL[it.position] || `no. ${it.position}`} of ${countWord(it.count)}`,
+        text: `Each game here follows the one before it, as Wikidata records the line. ${mine}`,
+        media: h("div", { class: "story-chain" }, it.games.map((g, i) => [
+          i ? h("i", { class: "story-link", "aria-hidden": "true" }) : null, storyCard(g, i === it.position - 1)])),
+      };
+    },
+  },
+};
 
 // -- the wide forms of a feature band --------------------------------------------------------------
 // On a band 1400 pixels and wider (a container query on .feature-room) a game with two screens or more
