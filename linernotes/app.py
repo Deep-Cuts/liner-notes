@@ -53,7 +53,8 @@ SPOT_CREDITS = 4  # credits under the spotlight's story
 SLEEVE_CREDITS = 5  # credits in the wide spotlight's side panel
 SPOT_STORY = 1600  # characters of the article's lead the wide spotlight may set in columns
 SPOT_PLACES = 4
-CARTRIDGE_ROUND = 300  # cartridge headers read per background round  # regions in the wide spotlight's release dates
+CARTRIDGE_ROUND = 300  # cartridge headers read per background round
+BANDS_CARDS_FOR = 300  # seconds the story bands' cards are kept while nothing they show changes  # regions in the wide spotlight's release dates
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
 # on this day, the spotlight's warm-up after setup, the picture fill, writing into the library and the
@@ -1636,27 +1637,30 @@ class Service:
         return out
 
     def read_cartridges(self, limit: int = CARTRIDGE_ROUND):
-        """Read the headers of up to `limit` cartridges no one has opened yet, for Inside the
-        cartridge (bands.py), which reads only the cartridge table. One job in its own lane; a file
-        that won't read is remembered as read, with no facts."""
+        """Read the headers of the cartridges no one has opened yet, `limit` at a time until none is
+        left, for Inside the cartridge (bands.py), which reads only the cartridge table. One job in
+        its own lane; a file that won't read is remembered as read, with no facts."""
         heads = [s.id for s in systems.SYSTEMS if s.header]
 
         def work(job):
             marks = ",".join("?" * len(heads))
-            rows = self.store.all(f"""SELECT g.* FROM games g LEFT JOIN cartridge c ON c.key = g.key
-                                      WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks})
-                                      ORDER BY g.system, g.sort_name LIMIT ?""", (*heads, limit))
             done = 0
-            for g in rows:
-                if job.stop.is_set():
+            while not job.stop.is_set():  # a round at a time until every header is read
+                rows = self.store.all(f"""SELECT g.* FROM games g LEFT JOIN cartridge c ON c.key = g.key
+                                          WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks})
+                                          ORDER BY g.system, g.sort_name LIMIT ?""", (*heads, limit))
+                if not rows:
                     break
-                job.progress = f"{done} of {len(rows)}"
-                try:
-                    self._cartridge_facts(g)
-                except OSError as e:
-                    self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, ?)",
-                                   (g["key"], json.dumps({"facts": [], "note": str(e)})))
-                done += 1
+                for g in rows:
+                    if job.stop.is_set():
+                        break
+                    job.progress = f"{done:,} read"
+                    try:
+                        self._cartridge_facts(g)
+                    except OSError as e:
+                        self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, ?)",
+                                       (g["key"], json.dumps({"facts": [], "note": str(e)})))
+                    done += 1
             return {"read": done}
         with self._background:
             if self._paused:
@@ -3378,6 +3382,14 @@ class Service:
                 except Exception as e:  # one band's trouble must not take Discover's others with it
                     self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
             cached = self._bands_cache = (mark, drawn)
+        # The cards too are kept, while the subjects, the requests and the last few minutes hold
+        # (a picture fetched meanwhile shows on the next): some two hundred cards cost seconds.
+        told_mark = (mark, tuple((self.store.one("SELECT COUNT(*) AS n, MAX(updated_at) AS at FROM requests") or {}).values()),
+                     int(time.time() // BANDS_CARDS_FOR))
+        told = getattr(self, "_bands_told", None)
+        if told and told[0] == told_mark:
+            self._read_cartridges_soon()
+            return told[1]
         out = []
         for bid, items in cached[1].items():
             try:
@@ -3387,6 +3399,7 @@ class Service:
                 continue
             if told:
                 out.append({"id": bid, "items": told})
+        self._bands_told = (told_mark, {"bands": out})
         self._read_cartridges_soon()
         return {"bands": out}
 

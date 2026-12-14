@@ -673,7 +673,7 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .world-mark em { font-style: normal; font-size: 13px; color: var(--dim); }
 .world-lane:last-child .world-mark em { color: var(--text); font-weight: 600; }
 .cart-board { width: 100%; max-width: 860px; margin-left: auto; }
-.cart-board svg { display: block; width: 100%; height: auto; }
+.cart-board svg { display: block; width: 100%; height: auto; stroke: none; }  /* not the icons' outline */
 .cart-board text { font-family: inherit; }
 .cart-board .b-main { fill: var(--text); font-weight: 600; font-size: 17px; }
 .cart-board .b-sub { fill: var(--faint); font-size: 14px; }
@@ -696,6 +696,11 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
   .story-chain, .story-row { margin-inline: 0; }
   .story-media .card { width: 120px; }
   .story-chain .card.on, .story-solo .card { width: 140px; }
+  .world { min-width: 520px; }
+  .world-lane { grid-template-columns: 104px minmax(0, 1fr) 24px; min-height: 82px; }
+  .world-months { left: 104px; right: 24px; }
+  .world-track { height: 70px; }
+  .world-mark img { height: 58px; }
 }
 
 /* -- small screens ---------------------------------------------------------------------- */

@@ -816,7 +816,9 @@ function cartBoard(b) {
     ${parts.join("")}</svg>`;
   return el;
 }
-const aWord = (t) => (/^[aeiou]/i.test(t) && !/^(one|uni)/i.test(t) ? "an" : "a");
+// "an SA-1", "a DSP": a name in capitals is read out letter by letter.
+const aWord = (t) => (/^(?:8|11|18)\b|^8\d/.test(t) ? "an" : /^[A-Z0-9]{2,}|^[A-Z]-/.test(t) ? (/^[AEFHILMNORSX8]/.test(t) ? "an" : "a")
+  : /^[aeiou]/i.test(t) && !/^(one|uni)/i.test(t) ? "an" : "a");
 const STORY = {
   canon: {
     name: "Canon you're missing", sub: "Each system's best-known games that aren't on your shelf", again: "Another system",
@@ -868,7 +870,7 @@ const STORY = {
     tell: (it) => {
       const g = it.games[0], last = it.lanes[it.lanes.length - 1];
       return {
-        kicker: ["Around the world", [g.year, g.system_name].filter(Boolean).join(" · ")], href: cardHref(g),
+        kicker: ["Around the world", [it.lanes[0].date.slice(0, 4), g.system_name].filter(Boolean).join(" · ")], href: cardHref(g),
         title: `${andList(last.place.split(", "))} waited ${it.gap.toLocaleString()} days for ${g.name}`,
         text: `Released in ${andList(it.lanes.map((l) => `${andList(l.place.split(", "))} on ${fmtDate(l.date)}`))}.`,
         media: worldLanes(it, g),
