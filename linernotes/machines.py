@@ -264,13 +264,13 @@ def _machines(store) -> dict[str, dict]:
         except ValueError:
             facts, box = {}, []
         out[r["system"]] = {"facts": facts, "infobox": [tuple(x) for x in box if len(x) == 2], "enwiki": r["enwiki"]}
-    # A successor counted with its forebear (the Game Boy Color in the Game Boy's 118.69 million)
-    # carries the same figure: it stays with the forebear only.
-    platform = {x.platforms[0]: x.id for x in systems.SYSTEMS if x.platforms}
-    for m in out.values():
-        sold = m["facts"].get("sold")
-        if sold and any((out.get(platform.get(q)) or {}).get("facts", {}).get("sold") == sold
-                        for q in m["facts"].get("follows", [])):
+    # A later machine counted with an earlier one of its maker (the Game Boy Color in the Game Boy's
+    # 118.69 million) carries the same figure: it stays with the earlier machine only.
+    for sid, m in out.items():
+        sold, s = m["facts"].get("sold"), systems.get(sid)
+        if sold and s and any(o != sid and systems.get(o) and systems.get(o).maker == s.maker
+                              and systems.get(o).year < s.year and x["facts"].get("sold") == sold
+                              for o, x in out.items()):
             m["facts"] = {k: v for k, v in m["facts"].items() if k != "sold"}
     return out
 
