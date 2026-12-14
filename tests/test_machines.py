@@ -199,6 +199,14 @@ class MachinesTest(unittest.TestCase):
         self.assertEqual([h["part"] for h in s["hood"]], ["cpu", "memory"])
         self.assertIsNone(self.svc.machine("nonesuch"))
 
+    def test_a_life_with_no_end_on_record_ends_with_its_catalogue_not_its_homebrew(self):
+        rows = [(f"Q{i}", 1990 + i % 4) for i in range(60)] + [("Q900", 2021)]
+        self.st.many("INSERT INTO catalog(system, qid, label, year, links) VALUES('gb', ?, ?, ?, 1)",
+                     [(q, q, y) for q, y in rows])
+        s = self.svc.machine("gb")
+        self.assertEqual(s["end"], 1993)
+        self.assertEqual(s["life"][-1]["year"], 1994)  # the year after its end, and no further
+
     def test_hood_stays_empty_without_a_cpu_or_memory(self):
         self.machine("gb", infobox=[("Display", "LCD")])
         self.assertEqual(machines.hood(self.st, "gb"), [])

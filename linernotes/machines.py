@@ -23,6 +23,7 @@ from . import bands, history, spotlight, systems
 from .wiki import client as wclient
 
 REFRESH = 30 * 86400  # a machine's item and article are read again after this long
+LIFE_SHARE = 0.97  # the share of a catalogue that marks the end of a machine's life when none is known
 LANES_ALONE = "Other makers"  # makers with one machine share a lane in the Family tree
 USD = "Q4917"
 
@@ -170,10 +171,12 @@ def shelf_systems(store) -> list[str]:
 
 
 def due(store, now: float | None = None) -> list[str]:
-    """The systems on your shelf whose machine was never read, or not for REFRESH."""
+    """The machines on your shelf (not the arcade, which is no one machine) never read, or not for
+    REFRESH."""
     now = time.time() if now is None else now
     read = {r["system"]: r["fetched_at"] for r in store.all("SELECT system, fetched_at FROM machines")}
-    return [s for s in shelf_systems(store) if systems.get(s).platforms and now - read.get(s, 0) > REFRESH]
+    return [s for s in shelf_systems(store) if systems.get(s).platforms and systems.get(s).kind != "arcade"
+            and now - read.get(s, 0) > REFRESH]
 
 
 def _read_one(store, client, sid: str) -> None:
@@ -292,6 +295,19 @@ def _usd(text: str) -> float | None:
     return float(m.group(1).replace(",", "")) if m else None
 
 
+def _catalogue_end(store, sid: str) -> int | None:
+    """The year by which LIFE_SHARE of the catalogue's games had come out: the end of a machine's
+    life when no source says when it was made last, without the stray homebrew of later years."""
+    rows = store.all("""SELECT year, COUNT(*) AS n FROM catalog WHERE system = ? AND COALESCE(kind, '') = ''
+                        AND year IS NOT NULL GROUP BY year ORDER BY year""", (sid,))
+    total, seen = sum(r["n"] for r in rows), 0
+    for r in rows:
+        seen += r["n"]
+        if seen >= total * LIFE_SHARE:
+            return min(r["year"], datetime.date.today().year)
+    return None
+
+
 def summary(store, sid: str, m: dict | None = None, labels: dict | None = None) -> dict:
     """One machine as the bands show it: ``{system, name, short, maker, kind, start, end, sold,
     price, cpu, follows, followed}``. Wikidata first, the article's infobox where Wikidata has
@@ -302,8 +318,7 @@ def summary(store, sid: str, m: dict | None = None, labels: dict | None = None) 
     labels = labels if labels is not None else _labels(store, [q for k in ("maker", "cpu") for q in f.get(k, [])])
     end = int(f["ended"][:4]) if f.get("ended") else _year(_box(m, "Discontinued"))
     if not end:
-        last = store.one("SELECT MAX(year) AS y FROM catalog WHERE system = ? AND COALESCE(kind, '') = ''", (sid,))
-        end = min((last or {}).get("y") or s.year, datetime.date.today().year)
+        end = _catalogue_end(store, sid) or s.year
     platform = {q: x.id for x in systems.SYSTEMS for q in x.platforms[:1]}
     chip = next((c["members"][sid] for c in CHIPS if sid in c["members"]), "")
     return {"system": sid, "name": s.name, "short": systems.short(sid), "maker": s.maker, "kind": s.kind,
@@ -415,9 +430,10 @@ def rivals(store, day: datetime.date) -> list[dict]:
 
 # -- a system's page --------------------------------------------------------------------------
 
-def life(store, sid: str) -> list[dict]:
-    """The machine's life: for each year from its first catalogue game to its last, the games the
-    catalogue lists and those of them on your shelf: ``[{year, games, mine}]``."""
+def life(store, sid: str, until: int | None = None) -> list[dict]:
+    """The machine's life: for each year from its first catalogue game (or the year before its
+    launch) to its last, or to the year after `until`, the end of its life, the games the catalogue
+    lists and those of them on your shelf: ``[{year, games, mine}]``."""
     rows = store.all("""SELECT c.year, COUNT(*) AS games,
                                SUM(CASE WHEN c.qid IN (SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
                                                        WHERE g.hidden = 0 AND g.system = ?) THEN 1 ELSE 0 END) AS mine
@@ -429,6 +445,8 @@ def life(store, sid: str) -> list[dict]:
     first = max(rows[0]["year"], (s.year - 1) if s else rows[0]["year"])
     by = {r["year"]: r for r in rows}
     last = max(r["year"] for r in rows)
+    if until:
+        last = min(last, until + 1)
     return [{"year": y, "games": (by.get(y) or {}).get("games", 0), "mine": (by.get(y) or {}).get("mine", 0)}
             for y in range(first, last + 1)]
 
@@ -504,8 +522,8 @@ def sleeve(store, sid: str) -> dict | None:
         return None
     m = _machines(store).get(sid)
     launch = bands.LAUNCHES.get(sid)
-    return {**summary(store, sid, m), "lead": _lead(store, m["enwiki"]) if m and m.get("enwiki") else "",
+    told = summary(store, sid, m)
+    return {**told, "lead": _lead(store, m["enwiki"]) if m and m.get("enwiki") else "",
             "read": bool(m), "launch": {"date": launch[0], "place": launch[1]} if launch else None,
-            "designers": designers(sid), "life": life(store, sid), "carts": carts(store, sid),
-            "hood": hood(store, sid),
-            "names": {x: systems.display(x) for x in summary(store, sid, m)["follows"] + summary(store, sid, m)["followed"]}}
+            "designers": designers(sid), "life": life(store, sid, told["end"]), "carts": carts(store, sid),
+            "hood": hood(store, sid), "names": {x: systems.display(x) for x in told["follows"] + told["followed"]}}
