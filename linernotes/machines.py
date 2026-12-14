@@ -23,6 +23,7 @@ from . import bands, history, spotlight, systems
 from .wiki import client as wclient
 
 REFRESH = 30 * 86400  # a machine's item and article are read again after this long
+READER = 2  # what the reader keeps; a machine read by an older reader is read again
 LIFE_SHARE = 0.97  # the share of a catalogue that marks the end of a machine's life when none is known
 LANES_ALONE = "Other makers"  # makers with one machine share a lane in the Family tree
 USD = "Q4917"
@@ -154,9 +155,15 @@ def facts_of(ent: dict) -> dict:
     sold = [(st.get("rank") == "preferred", q[0]) for st in claims.get("P2664", []) if (q := _quantity(st))]
     if sold:
         out["sold"] = max(sold)[1]
-    usd = [q[0] for st in claims.get("P2284", []) if (q := _quantity(st)) and q[1] == USD]
+    # The launch price: the dollar price dated earliest (later ones are price cuts), else the first.
+    usd = []
+    for n, st in enumerate(claims.get("P2284", [])):
+        q = _quantity(st)
+        if q and q[1] == USD and st.get("rank") != "deprecated":
+            when = [wikidata._time(x.get("datavalue", {}).get("value")) for x in (st.get("qualifiers") or {}).get("P585", [])]
+            usd.append((min([w for w in when if w] or ["9999"]), n, q[0]))
     if usd:
-        out["price"] = min(usd)
+        out["price"] = min(usd)[2]
     ends = [wikidata._time(st.get("mainsnak", {}).get("datavalue", {}).get("value")) for st in claims.get("P2669", [])]
     ends = [e for e in ends if e]
     if ends:
@@ -174,7 +181,8 @@ def due(store, now: float | None = None) -> list[str]:
     """The machines on your shelf (not the arcade, which is no one machine) never read, or not for
     REFRESH."""
     now = time.time() if now is None else now
-    read = {r["system"]: r["fetched_at"] for r in store.all("SELECT system, fetched_at FROM machines")}
+    read = {r["system"]: r["fetched_at"] for r in store.all(
+        "SELECT system, fetched_at FROM machines WHERE json_extract(facts, '$.reader') = ?", (READER,))}
     return [s for s in shelf_systems(store) if systems.get(s).platforms and systems.get(s).kind != "arcade"
             and now - read.get(s, 0) > REFRESH]
 
@@ -184,7 +192,7 @@ def _read_one(store, client, sid: str) -> None:
     qid = systems.get(sid).platforms[0]
     ent = wikidata.entities(client, [qid]).get(qid) or {}
     facts = facts_of(ent)
-    refs = sorted({q for v in facts.values() if isinstance(v, list) for q in v})
+    refs = sorted({q for v in facts.values() if isinstance(v, list) for q in v})  # the names it points at
     if refs:
         now = time.time()
         labels = wikidata.entities(client, refs, props="labels|sitelinks")
@@ -198,7 +206,8 @@ def _read_one(store, client, sid: str) -> None:
         history.save_article(store, title, doc)
         box = doc.get("infobox") or []
     store.run("""INSERT OR REPLACE INTO machines(system, qid, enwiki, facts, infobox, fetched_at)
-                 VALUES(?,?,?,?,?,?)""", (sid, qid, title, json.dumps(facts), json.dumps(box, ensure_ascii=False), time.time()))
+                 VALUES(?,?,?,?,?,?)""", (sid, qid, title, json.dumps({**facts, "reader": READER}),
+                                          json.dumps(box, ensure_ascii=False), time.time()))
 
 
 def read(store, client, stop=None, progress=None) -> dict:
@@ -255,6 +264,14 @@ def _machines(store) -> dict[str, dict]:
         except ValueError:
             facts, box = {}, []
         out[r["system"]] = {"facts": facts, "infobox": [tuple(x) for x in box if len(x) == 2], "enwiki": r["enwiki"]}
+    # A successor counted with its forebear (the Game Boy Color in the Game Boy's 118.69 million)
+    # carries the same figure: it stays with the forebear only.
+    platform = {x.platforms[0]: x.id for x in systems.SYSTEMS if x.platforms}
+    for m in out.values():
+        sold = m["facts"].get("sold")
+        if sold and any((out.get(platform.get(q)) or {}).get("facts", {}).get("sold") == sold
+                        for q in m["facts"].get("follows", [])):
+            m["facts"] = {k: v for k, v in m["facts"].items() if k != "sold"}
     return out
 
 
@@ -364,6 +381,8 @@ def _lead(store, title: str) -> str:
     from . import gems
     a = store.one("SELECT lead FROM articles WHERE title = ?", (title,))
     parts = gems.sentences(gems._plain((a or {}).get("lead") or ""))
+    if parts:  # "Gunpei Yokoi (Japanese: ...; 10 September 1941 - ...) was": the name, then the story
+        parts[0] = re.sub(r"\s*\([^()]*\)", "", parts[0])
     return " ".join(parts[:2])[:420]
 
 

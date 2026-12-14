@@ -51,7 +51,9 @@ class InfoboxTest(unittest.TestCase):
         ent = {"claims": {
             "P176": [claim({"id": "Q8093"})], "P880": [claim({"id": "Q1"}), claim({"id": "Q2"}, "deprecated")],
             "P2664": [qty(200000000), {**qty(118690000), "rank": "preferred"}],
-            "P2284": [qty(12500, "Q8146"), qty(89.99, "Q4917")],
+            "P2284": [qty(12500, "Q8146"),
+                      {**qty(49.95, "Q4917"), "qualifiers": {"P585": [{"datavalue": {"value": {"time": "+2001-12-00T00:00:00Z", "precision": 10}}}]}},
+                      {**qty(89.99, "Q4917"), "qualifiers": {"P585": [{"datavalue": {"value": {"time": "+1989-07-31T00:00:00Z", "precision": 11}}}]}}],
             "P2669": [claim({"time": "+2003-03-31T00:00:00Z", "precision": 11}),
                       claim({"time": "+2001-00-00T00:00:00Z", "precision": 9})],
             "P156": [claim({"id": "Q186437"})]}}
@@ -161,6 +163,20 @@ class MachinesTest(unittest.TestCase):
         self.assertEqual(chip["id"], "6502")  # the Z80 runs one machine of yours: no story
         self.assertEqual([m["system"] for m in chip["machines"]], ["c64", "nes", "snes"])  # by year
         self.assertEqual(chip["games"], 10)
+
+    def test_a_successor_counted_with_its_forebear_keeps_no_figure_of_its_own(self):
+        self.add("gbc")
+        self.machine("gb", {"sold": 118690000})
+        self.machine("gbc", {"sold": 118690000, "follows": ["Q186437"]})
+        rows = {m["system"]: m for l in self.svc.machines_view()["tree"]["lanes"] for m in l["machines"]}
+        self.assertEqual((rows["gb"]["sold"], rows["gbc"]["sold"]), (118690000, None))
+
+    def test_an_engineer_reads_without_the_parentheses_after_their_name(self):
+        self.add("c64")
+        self.st.run("INSERT INTO articles(title, lead, fetched_at, checked_at) VALUES('Bob Yannes', "
+                    "'<p>Robert Yannes (born 1957) is an American engineer. He designed the SID. He founded Ensoniq.</p>', 0, 0)")
+        bob = next(e for e in self.svc.machines_view(time.mktime(DAY.timetuple()))["engineers"] if e["name"] == "Bob Yannes")
+        self.assertEqual(bob["lead"], "Robert Yannes is an American engineer. He designed the SID.")
 
     def test_rivals_need_two_machines_with_sales(self):
         self.add("megadrive", 4)
