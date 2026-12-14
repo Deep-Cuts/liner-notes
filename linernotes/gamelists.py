@@ -39,6 +39,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -402,13 +403,22 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
             return 0
         ET.indent(tree, space="\t")
         tmp = gl.with_name(gl.name + ".part")
-        with open(tmp, "wb") as f:
-            f.write(b'<?xml version="1.0"?>\n')  # as scrapers write it
-            tree.write(f, encoding="utf-8", xml_declaration=False)
-            f.write(b"\n")
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, gl)
+        try:
+            with open(tmp, "wb") as f:
+                f.write(b'<?xml version="1.0"?>\n')  # as scrapers write it
+                tree.write(f, encoding="utf-8", xml_declaration=False)
+                f.write(b"\n")
+            if mode is not None and stat.S_IMODE(tmp.stat().st_mode) != mode:
+                try:
+                    os.chmod(tmp, mode)
+                except PermissionError:
+                    # A ZFS dataset with aclmode=restricted (TrueNAS) refuses chmod: there the
+                    # folder's inherited ACL, not the mode, decides who may read the new file.
+                    pass
+            os.replace(tmp, gl)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         return changed
 
 

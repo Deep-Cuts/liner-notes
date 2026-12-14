@@ -4,6 +4,7 @@ import stat
 import tempfile
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -254,6 +255,23 @@ class WriteTest(unittest.TestCase):
         kept = self.entries()["./Kept (USA).gb"]
         self.assertEqual(kept.findtext("image"), "./images/Kept (USA)-screenshot.png")
         self.assertEqual(kept.findtext("thumbnail"), "./images/Kept (USA)-boxart.png")
+
+    def test_a_folder_that_refuses_chmod_still_gets_its_gamelist(self):
+        # rime's library is a ZFS dataset with aclmode=restricted: chmod fails with EPERM there.
+        gl = self.gb / "gamelist.xml"
+        os.chmod(gl, 0o600)
+        real = os.chmod
+
+        def refuse(path, mode, *a, **kw):
+            if str(path).endswith(".part"):
+                raise PermissionError(1, "Operation not permitted", str(path))
+            return real(path, mode, *a, **kw)
+
+        fill = gamelists.Fill(path="x.gb", name="x", fields={"desc": "y"})
+        with unittest.mock.patch("os.chmod", refuse):
+            self.assertEqual(gamelists.apply(self.gb, [fill]), 1)
+        self.assertEqual(self.entries()["./x.gb"].findtext("desc"), "y")
+        self.assertFalse((self.gb / "gamelist.xml.part").exists())
 
     def test_a_broken_gamelist_is_left_alone(self):
         (self.gb / "gamelist.xml").write_text("<gameList><game>")
