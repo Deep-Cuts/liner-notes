@@ -1532,6 +1532,58 @@ function yearReview(r, games) {
     h("div", { class: "year-best" }, r.best.map((g) => storyCard(g)))) : null].filter(Boolean);
 }
 
+// Where it fits: a game's series, people, cartridge part and machine, one tile each.
+const ROLE_VERB = { Composer: "scored", Director: "directed", Designer: "designed", Producer: "produced", Programmer: "programmed" };
+const initials = (name) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
+function fitTile(kicker, sub, title, ...kids) {
+  return h("div", { class: "fit-tile" }, h("div", { class: "feature-kicker" }, h("span", {}, kicker), " ", sub || ""),
+    h("h3", {}, title), ...kids);
+}
+function whereItFits(key) {
+  const el = h("section", { class: "fit", "aria-label": "Where it fits" });
+  api(`/api/fit?key=${encodeURIComponent(key)}`).then((f) => {
+    const tiles = [];
+    if (f.series) {
+      const s = f.series, n = s.games.length;
+      tiles.push(fitTile("In the series", s.name, `${Cap(ORDINAL[s.at + 1] || `number ${s.at + 1}`)} of ${countWord(n)}${s.owned > 1 ? `, ${countWord(s.owned)} on your shelf` : ""}`,
+        h("div", { class: "fit-chain" }, s.games.map((g, i) => [i ? h("i", { class: "story-link", "aria-hidden": "true" }) : null, storyCard(g, i === s.at)]))));
+    }
+    if (f.people) {
+      const top = f.people[0];
+      tiles.push(fitTile("The people", plural(f.people.length, "credit"),
+        top.games > 1 ? `Its ${top.role.toLowerCase()} ${ROLE_VERB[top.role] || "made"} ${countWord(top.games)} of your games` : "Who made it",
+        h("ul", { class: "fit-people" }, f.people.map((p) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(p.name)),
+          h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(p.name)}` }, p.name),
+            h("span", {}, [p.role, p.games > 1 ? `${plural(p.games, "game")} of yours` : null,
+              p.first ? `from ${p.first.name}${p.first.year ? ` in ${p.first.year}` : ""}` : null].filter(Boolean).join(" · "))))))));
+    }
+    if (f.chip) {
+      const c = f.chip, short = f.machine ? f.machine.short : "";
+      const what = c.kind === "battery" ? "a battery to keep its saves" : c.kind === "mapper" ? `the ${c.name} mapper` : `${aWord(c.name)} ${c.name}`;
+      tiles.push(fitTile(c.kind === "chip" ? "On the same chip" : "Inside the cartridge", c.name,
+        c.count > 1 ? `One of ${c.count.toLocaleString()} ${short} carts of yours with ${what}` : `Your only ${short} cart with ${what}`,
+        h("div", { class: "fit-board" }, h("div", { class: "ic" }, c.name),
+          c.examples.length ? h("div", { class: "fit-others" }, c.examples.map((x) => h("span", {}, x)),
+            c.count - 1 > c.examples.length ? h("a", { href: sysHref(c.system) }, `+${(c.count - 1 - c.examples.length).toLocaleString()} more`) : null) : null)));
+    }
+    if (f.machine) {
+      const m = f.machine, life = m.life || [];
+      const peak = Math.max(1, ...life.map((y) => y.games)), nth = m.year ? m.year - m.start + 1 : 0;
+      tiles.push(fitTile("Its machine", m.name,
+        nth >= 1 && m.year <= m.end ? `Year ${numberWord(nth)} of the ${m.short}'s life` : `On the ${m.name}`,
+        life.length > 1 ? h("a", { class: "fit-life", href: sysHref(m.system), "aria-label": `The ${m.name}'s games by year` },
+          life.map((y, i) => h("div", { class: y.year === m.year ? "on" : "", style: `height:${((100 * y.games) / peak).toFixed(0)}%`, title: `${y.year}: ${plural(y.games, "game")}` },
+            y.year === m.year || life.length <= 12 || ((i === 0 || i === life.length - 1) && Math.abs(y.year - m.year) > 2)
+              ? h("span", {}, `'${String(y.year).slice(2)}`) : null))) : null,
+        h("p", {}, [m.end > m.start ? `${m.start} to ${m.end}` : m.start, m.cpu, m.sold ? `${millions(m.sold)} sold` : null].filter(Boolean).join(" · "))));
+    }
+    if (!tiles.length) return;
+    el.replaceChildren(h("div", { class: "fit-head" }, h("h2", { class: "sec" }, "Where it fits"),
+      h("span", {}, "What Liner Notes already knows, one step out from this game")), h("div", { class: "fit-tiles" }, tiles));
+  }).catch(() => {});
+  return el;
+}
+
 // -- game ------------------------------------------------------------------------------------------
 // The page opens like an album: title and actions on top, then the box and the game's screen side by side.
 route(/^\/game\/(.+)$/, async ([key]) => {
@@ -1626,7 +1678,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
 
   return h("div", { class: "game" }, top,
     h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
-    gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
+    whereItFits(g.key), gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
 
 // The crest and stamp under the title, with why: "Ranked IV (Essential) for NES: top 12% by Wikimedia

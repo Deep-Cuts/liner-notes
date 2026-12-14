@@ -44,7 +44,11 @@ press **Send to device** and the game is on your Knulli handheld.
   directors, programmers, composers, engine, series, what it was based on,
   what came before and after, and release dates per region and platform.
   Links in the article that point to another game in your library open that
-  game's page instead.
+  game's page instead. Under it, **Where it fits** looks one step out from
+  the game with what Liner Notes already knows: its place in its series, the
+  people who made it and how many of your other games they worked on, the
+  part its cartridge header names and the other carts of yours that carry
+  it, and the year of its machine's life it came out in.
 - **Discover.** Shelves of covers in the manner of Seerr: what you added
   recently, your latest requests, what's on your handhelds, the games
   released on this day, a tile per system, and the games with the longest
