@@ -3289,17 +3289,34 @@ class Service:
         to tell, each subject's games turned into the cards Discover shows. A band that fails is
         left out and logged; Discover never waits on one. The database only, never the network."""
         day = history.today_window(now)[0]
+        # The subjects are drawn once a day, and again when what they read changes (a sync, a scan, a
+        # rerank); their cards are made fresh each time, so a request's progress shows at once.
+        mark = (day.isoformat(), tuple(bands.BANDS), tuple(
+            tuple((self.store.one(sql) or {}).values()) for sql in (
+                "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM items",
+                "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches",
+                "SELECT COUNT(*) AS n, MAX(added_at) AS at FROM games WHERE hidden = 0",
+                "SELECT COUNT(*) AS n, SUM(rank) AS at FROM ranks",
+                "SELECT COUNT(*) AS n FROM not_interested",
+                "SELECT COUNT(*) AS n FROM catalog")))
+        cached = getattr(self, "_bands_cache", None)
+        if not cached or cached[0] != mark:
+            drawn = {}
+            for bid, choose in bands.BANDS.items():
+                try:
+                    drawn[bid] = choose(self.store, day)
+                except Exception as e:  # one band's trouble must not take Discover's others with it
+                    self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
+            cached = self._bands_cache = (mark, drawn)
         out = []
-        for bid, choose in bands.BANDS.items():
+        for bid, items in cached[1].items():
             try:
-                items = choose(self.store, day)
-                for it in items:
-                    it["games"] = self._band_cards(it["games"])
-            except Exception as e:  # one band's trouble must not take Discover's others with it
+                told = [{**it, "games": self._band_cards(it["games"])} for it in items]
+            except Exception as e:
                 self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
                 continue
-            if items:
-                out.append({"id": bid, "items": items})
+            if told:
+                out.append({"id": bid, "items": told})
         return {"bands": out}
 
     def _band_cards(self, pairs: list) -> list[dict]:

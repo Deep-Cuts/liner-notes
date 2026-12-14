@@ -745,7 +745,19 @@ function storyBand(b) {
     h("div", { class: "shelf-head" }, h("h2", {}, STORY[b.id].name), h("span", { class: "sub" }, STORY[b.id].sub)), band);
 }
 
+const span = (a, b) => (a && b && a !== b ? `${a} to ${b}` : a || b || "");
 const STORY = {
+  people: {
+    name: "The people behind", sub: "The composers, directors and designers on your shelf", again: "Another person",
+    tell: (it) => ({
+      kicker: ["The people behind", it.role], title: it.name, href: `#/search?q=${encodeURIComponent(it.name)}`,
+      action: "Search their games",
+      text: `${it.role} on ${countWord(it.total)} games Liner Notes knows${it.first ? `, ${span(it.first, it.last)}` : ""}. `
+        + `${it.owned === it.total ? "Every one" : `${countWord(it.owned)[0].toUpperCase()}${countWord(it.owned).slice(1)} of them`} `
+        + `${it.owned === 1 ? "is" : "are"} on your shelf.`,
+      media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
+    }),
+  },
   lineage: {
     name: "Lineage", sub: "Where a game sits in its series", again: "Another series",
     tell: (it) => {

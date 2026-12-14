@@ -74,6 +74,9 @@ is on your Knulli handheld.
   - *Lineage*: where a game of yours sits in its series, the games before
     and after it along Wikidata's follows and followed by, yours marked and
     the rest one click from a request.
+  - *The people behind*: a composer, director, designer, producer or
+    programmer credited on three or more of your games, with every game
+    Liner Notes knows them for, yours first.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

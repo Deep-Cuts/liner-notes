@@ -153,4 +153,48 @@ def _chain(names: _Names, qid: str) -> list[str]:
     return before[::-1] + [qid] + after
 
 
-BANDS = {"lineage": lineage}
+# -- The people behind ---------------------------------------------------------------------
+
+PEOPLE = (("P86", "Composer"), ("P57", "Director"), ("P287", "Designer"), ("P162", "Producer"), ("P943", "Programmer"))
+PERSON_MIN = 3  # games of theirs you have, for a person to get the band
+PERSON_GAMES = 8  # games shown per person
+
+
+def people(store, day: datetime.date) -> list[dict]:
+    """One person at a time with the games Liner Notes knows them for: a composer, director,
+    designer, producer or programmer credited on PERSON_MIN games you have or more. Their games
+    are those whose stored credits name them, yours first, then by year. Each subject:
+    ``{qid, name, role, games: [(system, qid)], owned, total, first, last}``."""
+    owned = _owned(store)
+    likes = " OR ".join("facts LIKE ?" for _ in PEOPLE)
+    credited: dict[str, dict[str, set[str]]] = {}  # person -> game -> roles
+    for r in store.all(f"SELECT qid, facts FROM items WHERE {likes}", [f'%"{p}"%' for p, _ in PEOPLE]):
+        facts = _facts(r["facts"])
+        for prop, role in PEOPLE:
+            for pid in _ids(facts, prop):
+                credited.setdefault(pid, {}).setdefault(r["qid"], set()).add(role)
+    pool = []
+    for pid, games in credited.items():
+        mine = [q for q in games if q in owned]
+        if len(mine) >= PERSON_MIN:
+            pool.append({"qid": pid, "links": len(mine) * 10 + len(games), "games": games})
+    if not pool:
+        return []
+    names = _Names(store)
+    out = []
+    for p in spotlight.draw(pool, _seed("people", day))[:CANDIDATES]:
+        games = p["games"]
+        names.load([p["qid"], *games])
+        roles = [role for rs in games.values() for role in rs]
+        role = max(dict.fromkeys(roles), key=roles.count)  # the role they hold most, the first such
+        order = sorted(games, key=lambda q: (q not in owned, names.year(q) or 9999, names.label(q)))
+        shown = order[:PERSON_GAMES]
+        years = [y for y in (names.year(q) for q in games) if y]
+        out.append({"qid": p["qid"], "name": names.label(p["qid"]), "role": role,
+                    "games": [(_place(names, owned, q), q) for q in shown],
+                    "owned": sum(1 for q in games if q in owned), "total": len(games),
+                    "first": min(years) if years else None, "last": max(years) if years else None})
+    return out
+
+
+BANDS = {"lineage": lineage, "people": people}

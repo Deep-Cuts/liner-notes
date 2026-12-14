@@ -76,6 +76,25 @@ class BandsTest(unittest.TestCase):
         first = self.band("lineage")["items"]
         self.assertEqual(self.band("lineage")["items"], first)
 
+    # -- The people behind ----------------------------------------------------------------------
+
+    def test_people_need_three_of_their_games_on_your_shelf(self):
+        keys = [r["key"] for r in self.st.all("SELECT key FROM games WHERE hidden = 0 ORDER BY key")]
+        self.assertGreaterEqual(len(keys), 3)
+        for n, key in enumerate(keys[:3]):
+            self.item(f"Q{n + 1}", f"Game {n + 1}", {"P86": [{"id": "Q50"}], "P57": [{"id": "Q51"}] if n else []},
+                      year=1990 + n)
+            self.own(key, f"Q{n + 1}")
+        self.item("Q4", "Not Yours", {"P86": [{"id": "Q50"}]}, year=1980)
+        self.st.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q50', 'A Composer', NULL, 0)")
+        items = self.band("people")["items"]
+        self.assertEqual(len(items), 1)  # the director has two of yours: not enough
+        it = items[0]
+        self.assertEqual((it["name"], it["role"], it["owned"], it["total"], it["first"], it["last"]),
+                         ("A Composer", "Composer", 3, 4, 1980, 1992))
+        self.assertEqual([c["qid"] for c in it["games"]], ["Q1", "Q2", "Q3", "Q4"])  # yours first, by year
+        self.assertTrue(all("key" in c for c in it["games"][:3]))
+
     def test_a_band_that_fails_is_left_out_and_logged(self):
         def broken(store, day):
             raise RuntimeError("boom")
