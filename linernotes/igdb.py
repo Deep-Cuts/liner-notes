@@ -1,0 +1,417 @@
+"""Box art and screenshots from IGDB, for games in the library that have none. Optional.
+
+IGDB (igdb.com, run by Twitch) has a box and several screenshots for most
+commercial games, retro ones included, where libretro-thumbnails has one title
+screen and one snap and misses many. It needs a Twitch developer app: its client
+id and secret, given during setup, on Settings, or as ``LINER_NOTES_IGDB_ID`` and
+``LINER_NOTES_IGDB_SECRET``. Without them nothing here runs, and the library
+still gets libretro's pictures (gamelists.py).
+
+Which IGDB game a library game is:
+
+1. its Wikidata item's IGDB id (P5794, a slug such as ``super-mario-land``), read
+   with its credits: up to 100 of them in one request;
+2. else its name, against every IGDB game on the system's platforms. That list
+   is read 500 games a request, once a month per platform, and kept in the data
+   folder (``igdb/platform-<id>.json``). A name is a match only when every word of
+   it is in IGDB's name or one of its other names, none swapped for another
+   (Yellow for Blue, Dogz for Catz), and the sequel numbers agree; IGDB may add a
+   couple of words ("Disney's Aladdin"). These rules come from romart, the
+   scraper that filled the author's library before Liner Notes did it itself.
+
+A game with no match is looked for again after a month, or once its Wikidata
+item has been read again.
+
+IGDB allows four requests a second; Liner Notes sends at most three. Pictures
+come from images.igdb.com: the box at ``t_cover_big_2x`` (528 x 748), screenshots as
+they were uploaded (``t_original``): the sizes IGDB makes itself crop to 16:9 and
+smooth the pixels, and a screenshot taken from the game is usually small. One
+over ``MAX_BYTES``, or in a format a handheld can't show, comes at ``t_1080p``
+instead, which keeps its shape.
+"""
+
+from __future__ import annotations
+
+import difflib
+import http.client
+import json
+import re
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+from . import __version__
+
+API = "https://api.igdb.com/v4"
+TOKEN = "https://id.twitch.tv/oauth2/token"
+IMAGES = "https://images.igdb.com/igdb/image/upload"
+AGENT = f"LinerNotes/{__version__} (+https://github.com/NathanielInman/liner-notes)"
+GAP = 0.35  # seconds between API requests: IGDB allows 4 a second
+IMAGE_GAP = 0.25  # and between pictures
+TIMEOUT = 30
+MAX_BYTES = 6 * 1024 * 1024  # a screenshot over this comes at t_1080p instead
+SLUGS_PER_REQUEST = 100
+PAGE = 500  # IGDB's most per request
+LIST_DAYS = 30  # a platform's list of games is read again after this
+AGAIN_DAYS = 30  # a game with no match is looked for again after this
+MIN_SCORE = 0.82  # romart's threshold for a name match
+FIELDS = ("name,slug,summary,first_release_date,cover.image_id,screenshots.image_id,genres.name,"
+          "involved_companies.company.name,involved_companies.developer,involved_companies.publisher")
+LIST_FIELDS = "name,alternative_names.name,platforms"
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+# IGDB's platform ids for each system, its own first, then those its games also came out on
+# (a Game Boy cartridge is listed under the Game Boy Color too). Checked against IGDB's
+# platforms endpoint, 2026-12-14. Game & Watch and the SAM Coupé have none.
+PLATFORMS: dict[str, tuple[int, ...]] = {
+    "nes": (18, 99), "fds": (51, 99), "snes": (19, 58), "n64": (4,), "gb": (33, 22), "gbc": (22, 33),
+    "gba": (24,), "virtualboy": (87,), "gamecube": (21,), "megadrive": (29,), "mastersystem": (64,),
+    "gamegear": (35,), "sg1000": (84,), "sega32x": (30,), "segacd": (78,), "saturn": (32,),
+    "dreamcast": (23,), "psx": (7,), "ps2": (8,), "psp": (38,), "pcengine": (86, 150),
+    "atari2600": (59,), "atari5200": (66,), "atari7800": (60,), "lynx": (61,), "jaguar": (62,),
+    "atari800": (65,), "atarist": (63,), "colecovision": (68,), "intellivision": (67,),
+    "vectrex": (70,), "odyssey2": (133,), "ngp": (119, 120), "ngpc": (120, 119),
+    "wonderswan": (57, 123), "wonderswancolor": (123, 57), "neogeo": (80, 79, 52), "arcade": (52, 79),
+    "zxspectrum": (26,), "c64": (15,), "amiga": (16,), "amstradcpc": (25,), "msx": (27, 53),
+    "apple2": (75,), "coco": (151,), "dragon": (153,), "dos": (13,), "macintosh": (14,), "pdp1": (95,),
+}
+
+
+class NotSet(Exception):
+    """No client id and secret: IGDB is not asked."""
+
+
+class Refused(Exception):
+    """Twitch or IGDB turned the keys down. Said once; asked again only when the keys change."""
+
+
+def post(url: str, body: bytes, headers: dict, timeout: float = TIMEOUT) -> bytes:
+    req = urllib.request.Request(url, body, {"User-Agent": AGENT, **headers})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def get(url: str, timeout: float = TIMEOUT) -> bytes:
+    """A picture, whole: refused past MAX_BYTES (``TooLarge``) or cut short."""
+    req = urllib.request.Request(url, headers={"User-Agent": AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(MAX_BYTES + 1)
+        length = r.headers.get("Content-Length")
+    if len(data) > MAX_BYTES:
+        raise TooLarge(url)
+    if length and length.isdigit() and len(data) < int(length):
+        raise ConnectionError(f"got {len(data)} of {length} bytes")
+    return data
+
+
+class TooLarge(ValueError):
+    pass
+
+
+def transient(e: BaseException) -> bool:
+    """A failure that passes: the network, a timeout, IGDB having a bad minute."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code >= 500 or e.code in (408, 429)
+    return isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+
+
+class Client:
+    """IGDB's API with one app's keys, one request at a time and at most three a second.
+
+    The token Twitch gives (about 60 days) is kept in the setting ``igdb_token`` with the client id
+    it is for, so a restart doesn't ask for another. A 401 drops it and asks once more."""
+
+    def __init__(self, store, client_id: str, secret: str, post=post, sleep=time.sleep, clock=time.time):
+        self.store, self.client_id, self.secret = store, client_id, secret
+        self.post, self.sleep, self.clock = post, sleep, clock
+        self._lock = threading.Lock()
+        self._last = 0.0
+
+    def token(self, fresh: bool = False) -> str:
+        kept = self.store.setting("igdb_token")
+        if not fresh and isinstance(kept, dict) and kept.get("for") == self.client_id \
+                and kept.get("expires", 0) > self.clock() + 3600 and kept.get("token"):
+            return kept["token"]
+        body = urllib.parse.urlencode({"client_id": self.client_id, "client_secret": self.secret,
+                                       "grant_type": "client_credentials"}).encode()
+        try:
+            got = json.loads(self.post(TOKEN, body, {"Content-Type": "application/x-www-form-urlencoded"}))
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 403):
+                raise Refused("Twitch did not accept the IGDB client id and secret.") from e
+            raise
+        if not got.get("access_token"):
+            raise Refused("Twitch gave no token for the IGDB client id and secret.")
+        self.store.set_setting("igdb_token", {"for": self.client_id, "token": got["access_token"],
+                                              "expires": self.clock() + float(got.get("expires_in") or 0)})
+        return got["access_token"]
+
+    def query(self, endpoint: str, text: str) -> list[dict]:
+        """One Apicalypse query. Waits its turn; a 429 waits and tries again, up to four times."""
+        fresh = False
+        for attempt in range(5):
+            with self._lock:
+                wait = GAP - (self.clock() - self._last)
+                if wait > 0:
+                    self.sleep(wait)
+                self._last = self.clock()
+                headers = {"Client-ID": self.client_id, "Authorization": f"Bearer {self.token(fresh)}",
+                           "Content-Type": "text/plain"}
+                try:
+                    return json.loads(self.post(f"{API}/{endpoint}", text.encode(), headers))
+                except urllib.error.HTTPError as e:
+                    if e.code == 401 and not fresh:
+                        fresh = True
+                        continue
+                    if e.code in (401, 403):
+                        raise Refused("IGDB refused the token Twitch gave for these keys.") from e
+                    if e.code == 429 and attempt < 4:
+                        self.sleep(1 + attempt)
+                        continue
+                    raise
+        raise urllib.error.URLError("IGDB kept asking to slow down")
+
+    # -- games --------------------------------------------------------------------------
+
+    def by_slugs(self, slugs: list[str]) -> dict[str, dict]:
+        """IGDB's games for these slugs (Wikidata's P5794): {slug: game}. Unknown slugs are left out."""
+        slugs = sorted({s for s in slugs if s and SLUG_RE.match(s)})
+        out: dict[str, dict] = {}
+        for i in range(0, len(slugs), SLUGS_PER_REQUEST):
+            batch = slugs[i:i + SLUGS_PER_REQUEST]
+            listed = ",".join(f'"{s}"' for s in batch)
+            for g in self.query("games", f"fields {FIELDS}; where slug = ({listed}); limit {PAGE};"):
+                if g.get("slug"):
+                    out[g["slug"]] = g
+        return out
+
+    def by_ids(self, ids: list[int]) -> dict[int, dict]:
+        ids = sorted({int(i) for i in ids})
+        out: dict[int, dict] = {}
+        for i in range(0, len(ids), PAGE):
+            listed = ",".join(map(str, ids[i:i + PAGE]))
+            for g in self.query("games", f"fields {FIELDS}; where id = ({listed}); limit {PAGE};"):
+                out[g["id"]] = g
+        return out
+
+    def platform_list(self, data: Path, platform: int, stop=None) -> list[dict]:
+        """Every IGDB game on one platform, with its other names: read once a month, kept in the data
+        folder. Raises when a page fails; a list read part way is not kept."""
+        path = Path(data) / "igdb" / f"platform-{platform}.json"
+        try:
+            kept = json.loads(path.read_text())
+            if kept.get("at", 0) > self.clock() - LIST_DAYS * 86400:
+                return kept["games"]
+        except (OSError, ValueError, KeyError):
+            pass
+        games: list[dict] = []
+        while True:
+            if stop is not None and stop.is_set():
+                raise Stopped()
+            page = self.query("games", f"fields {LIST_FIELDS}; where platforms = ({platform}); "
+                                       f"sort id asc; limit {PAGE}; offset {len(games)};")
+            games += [{"id": g["id"], "names": [g.get("name") or ""] +
+                       [a.get("name") or "" for a in g.get("alternative_names") or []],
+                       "platforms": g.get("platforms") or []} for g in page]
+            if len(page) < PAGE:
+                break
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".part")
+        tmp.write_text(json.dumps({"at": self.clock(), "games": games}))
+        tmp.replace(path)
+        return games
+
+
+class Stopped(Exception):
+    pass
+
+
+# -- names (romart's rules) -----------------------------------------------------------------
+
+ARTICLE = re.compile(r"^(.*), (The|A|An|Les|La|Le|Die|Der|Das)$", re.I)
+ROMAN = {"i": 1, "ii": 2, "iii": 3, "iv": 4, "v": 5, "vi": 6, "vii": 7, "viii": 8, "ix": 9, "x": 10}
+STOP = {"of", "the", "and", "in", "to", "a", "an", "vs", "de", "no", "on", "for"}
+
+
+def title_of(name: str) -> str:
+    """A library name as IGDB would write it: tags gone, "Title, The" turned round, " - " as ": ".
+    'Addams Family, The - Pugsley's Hunt (USA)' -> "The Addams Family: Pugsley's Hunt"."""
+    stem = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", name).strip()
+    stem = re.sub(r"\s+v\d+\.\d+$", "", stem)  # TOSEC "v1.003"
+    parts = [p.strip() for p in stem.split(" - ")]
+    parts = [(lambda m: f"{m.group(2)} {m.group(1)}" if m else p)(ARTICLE.match(p)) for p in parts]
+    return ": ".join(p for p in parts if p)
+
+
+def norm(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    s = s.lower().replace("&", " and ").replace("'", "")
+    s = re.sub(r"\bbros\b", "brothers", s)
+    s = re.sub(r"\b(the|a|an)\b", " ", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    return " ".join(s.split())
+
+
+def similar(a: str, b: str) -> float:
+    """Ratio on normalized names, also with the spaces taken out ('Duck Tales' is 'DuckTales')."""
+    return max(difflib.SequenceMatcher(None, a, b).ratio(),
+               difflib.SequenceMatcher(None, a.replace(" ", ""), b.replace(" ", "")).ratio())
+
+
+def numbers(normed: str) -> set[str]:
+    """Sequel numbers in a normalized name: {'2'} for 'mega man ii' and 'mega man 2'."""
+    out = {str(int(d)) for d in re.findall(r"\d+", normed)}
+    return out | {str(ROMAN[t]) for t in normed.split() if t in ROMAN and t != "i"}
+
+
+def words_missing(t: str, n: str) -> list[str]:
+    """Words of `t` with no counterpart in `n`: IGDB may add words, never swap one."""
+    flat, cand = n.replace(" ", ""), n.split()
+    return [w for w in t.split() if w not in STOP and w not in ROMAN and not w.isdigit()
+            and not (len(w) >= 4 and w in flat)
+            and not any(difflib.SequenceMatcher(None, w, c).ratio() >= 0.8 for c in cand)]
+
+
+def name_score(t: str, n: str) -> float:
+    s = similar(t, n)
+    if numbers(t) != numbers(n) or words_missing(t, n):
+        return s - 0.3
+    # Every word is there and none swapped: a couple of added words is the same game.
+    significant = [w for w in t.split() if w not in STOP]
+    return max(s, 0.84) if len(words_missing(n, t)) <= 2 and len(significant) >= 2 else s
+
+
+def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
+    """How well a platform list entry (``{names, platforms}``) fits a library title."""
+    t = norm(title)
+    names = [n for n in game.get("names") or [] if n]
+    if not t or not names:
+        return 0.0
+    best = max(name_score(t, norm(n)) for n in names)
+    if ":" not in title:  # 'Adventure Island II' is IGDB's 'Adventure Island II: Aliens in Paradise'
+        best = max([best] + [name_score(t, norm(n.split(":")[0])) - 0.04 for n in names if ":" in n])
+    on = set(game.get("platforms") or [])
+    if platforms and platforms[0] in on:
+        best += 0.03
+    elif not on & set(platforms):
+        best -= 0.2
+    return best
+
+
+def best(title: str, games: list[dict], platforms: tuple[int, ...]) -> tuple[int | None, float]:
+    """The IGDB id that fits the title best, and its score; None under MIN_SCORE."""
+    top, top_score = None, 0.0
+    for g in games:
+        s = score(title, g, platforms)
+        if s > top_score:
+            top, top_score = g["id"], s
+    return (top, round(top_score, 3)) if top_score >= MIN_SCORE else (None, round(top_score, 3))
+
+
+# -- matching library games -----------------------------------------------------------------
+
+def slug_of(facts_json: str | None) -> str:
+    """The IGDB slug a Wikidata item names (P5794), from ``items.facts``."""
+    try:
+        return (json.loads(facts_json or "{}").get("identifiers") or {}).get("P5794") or ""
+    except ValueError:
+        return ""
+
+
+def due(row: dict | None, item_at: float | None, now: float) -> bool:
+    """Whether a library game should be matched (again): never tried, or no match found a month ago,
+    or before its Wikidata item was last read (it may name an IGDB id now)."""
+    if not row:
+        return True
+    if row["game"] is not None:
+        return False
+    return row["tried_at"] < now - AGAIN_DAYS * 86400 or (item_at or 0) > row["tried_at"]
+
+
+def match(store, client: Client, data: Path, games: list[dict], stop=None, progress=None) -> dict:
+    """Find the IGDB game for each of `games` (rows with key, system, name, facts, item_at) and keep
+    it in the ``igdb`` table: by Wikidata's IGDB id first, then by name on the system's platforms.
+    Returns counts. Raises what the client raises (``Refused``, a failure that passes); what was
+    found before that is kept."""
+    now = time.time()
+    report = {"games": len(games), "wikidata": 0, "name": 0, "none": 0}
+    slugs = {g["key"]: slug_of(g.get("facts")) for g in games}
+    found = client.by_slugs([s for s in slugs.values() if s]) if any(slugs.values()) else {}
+    rest = []
+    for g in games:
+        hit = found.get(slugs[g["key"]])
+        if hit:
+            _keep(store, g["key"], hit, "wikidata", 1.0, now)
+            report["wikidata"] += 1
+        else:
+            rest.append(g)
+    by_system: dict[str, list[dict]] = {}
+    for g in rest:
+        by_system.setdefault(g["system"], []).append(g)
+    for n, (system, group) in enumerate(sorted(by_system.items()), 1):
+        platforms = PLATFORMS.get(system)
+        if not platforms:
+            for g in group:
+                _keep(store, g["key"], None, "name", 0.0, now)
+                report["none"] += 1
+            continue
+        if progress:
+            progress(f"Looking for {len(group)} games on IGDB ({system}, {n} of {len(by_system)} systems)")
+        listed: list[dict] = []
+        for p in platforms:
+            listed += client.platform_list(data, p, stop)
+        picks: dict[str, tuple[int | None, float]] = {}
+        for g in group:
+            if stop is not None and stop.is_set():
+                raise Stopped()
+            picks[g["key"]] = best(title_of(g["name"]), listed, platforms)
+        full = client.by_ids([i for i, _s in picks.values() if i])
+        for g in group:
+            gid, s = picks[g["key"]]
+            hit = full.get(gid) if gid else None
+            _keep(store, g["key"], hit, "name", s, now)
+            report["name" if hit else "none"] += 1
+    return report
+
+
+def _keep(store, key: str, game: dict | None, how: str, score_: float, now: float) -> None:
+    store.run("INSERT OR REPLACE INTO igdb(key, game, how, score, data, tried_at) VALUES(?,?,?,?,?,?)",
+              (key, game["id"] if game else None, how, score_, json.dumps(game or {}), now))
+
+
+# -- what a game brings ---------------------------------------------------------------------
+
+def cover_url(image_id: str) -> str:
+    return f"{IMAGES}/t_cover_big_2x/{image_id}.jpg"
+
+
+def shot_urls(image_id: str) -> list[str]:
+    """A screenshot as uploaded, then one IGDB has resized without cropping."""
+    return [f"{IMAGES}/t_original/{image_id}.jpg", f"{IMAGES}/t_1080p/{image_id}.jpg"]
+
+
+def kind_of(data: bytes) -> str:
+    """'.png' or '.jpg' for a picture a handheld can show; '' for anything else (GIF, WebP)."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    return ""
+
+
+def facts(game: dict) -> dict:
+    """What IGDB says of a game, for a gamelist that has none of it: summary, developer, publisher,
+    genre and first release (YYYY-MM-DD)."""
+    comps = game.get("involved_companies") or []
+    named = lambda flag: ", ".join(dict.fromkeys(  # noqa: E731
+        c["company"]["name"] for c in comps if c.get(flag) and (c.get("company") or {}).get("name")))
+    out = {"summary": (game.get("summary") or "").strip(), "developer": named("developer"),
+           "publisher": named("publisher"),
+           "genre": ", ".join(g["name"] for g in game.get("genres") or [] if g.get("name")), "released": ""}
+    if isinstance(game.get("first_release_date"), (int, float)):
+        out["released"] = time.strftime("%Y-%m-%d", time.gmtime(game["first_release_date"]))
+    return out
