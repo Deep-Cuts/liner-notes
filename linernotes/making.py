@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import bands, gems, sounds
+from . import bands, gems, sounds, techniques
 
 MAKING = re.compile(r"^(development|production|creation|conception|background|making|design)\b", re.I)
 ART = re.compile(r"\b(art|artwork|graphics|visuals?|art direction|character design|animation)\b", re.I)
@@ -69,7 +69,7 @@ def _article(store, qid: str) -> tuple[str | None, list[dict]]:
 
 def behind(store, key: str) -> dict:
     """``{making, art, music}`` for the game `key`, each left out when there is nothing to tell.
-    making: ``{title, at, quote, works: [{label, pairs: [(system, qid)]}]}``; art: ``{title, at,
+    making: ``{title, at, quote, works: [{label, pairs: [(system, qid)]}], techniques: [{id, name}]}``; art: ``{title, at,
     quote}``; music: ``{composers: [{qid, name, games}], title, at, quote, chip}``, chip the
     system's sound chip (sounds.py) as ``{name, system, line}`` (name None for a machine with
     none) or None."""
@@ -78,7 +78,7 @@ def behind(store, key: str) -> dict:
     if not g or not g["qid"]:
         return {}
     qid = g["qid"]
-    _, sections = _article(store, qid)
+    title, sections = _article(store, qid)
     names = bands._Names(store)
     names.load([qid])
     facts = names.facts(qid)
@@ -93,8 +93,9 @@ def behind(store, key: str) -> dict:
             names.load(ids)
             owned = bands._owned(store) if owned is None else owned
             works.append({"label": label, "pairs": [(bands._place(names, owned, q, g["system"]), q) for q in ids]})
-    if made or works:
-        out["making"] = {**(made or {"title": None, "at": None, "quote": ""}), "works": works}
+    used_tech = techniques.of_article(store, title)
+    if made or works or used_tech:
+        out["making"] = {**(made or {"title": None, "at": None, "quote": ""}), "works": works, "techniques": used_tech}
 
     used = {made["at"]} if made else set()
     art = _section(sections, ART, used, avoid=MUSIC)

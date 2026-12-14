@@ -202,6 +202,16 @@ CREATE TABLE IF NOT EXISTS cartridge (
     facts TEXT DEFAULT '{}'
 );
 
+-- What a stored article names that a page tells by: "technique:mode7" (techniques.py).
+CREATE TABLE IF NOT EXISTS article_tags (
+    title TEXT NOT NULL,             -- the article, in articles
+    tag TEXT NOT NULL,
+    PRIMARY KEY (title, tag)
+);
+CREATE INDEX IF NOT EXISTS article_tags_tag ON article_tags(tag);
+-- A game's article from its title (techniques.py).
+CREATE INDEX IF NOT EXISTS items_enwiki ON items(enwiki);
+
 -- Each machine on the shelf as Wikidata and its Wikipedia article describe it (machines.py).
 CREATE TABLE IF NOT EXISTS machines (
     system TEXT PRIMARY KEY,

@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               fits, library, machines, making, screens, sounds, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
+               fits, library, machines, making, screens, sounds, techniques, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -1242,7 +1242,14 @@ class Service:
 
     def person(self, q: str) -> dict:
         """The person a search names (fits.py), their games as cards; their article is read now
-        when it was never read, and ``reading`` says so, so the page can ask again."""
+        when it was never read, and ``reading`` says so, so the page can ask again. A search that
+        names a technique (techniques.py) gets its card instead, ``kind`` "technique"."""
+        tid = techniques.find(q)
+        t = techniques.told(self.store, tid) if tid else None
+        if t:  # a technique, not a person: How they did it's card
+            years = t.pop("years")
+            return {**t, "kind": "technique", "games": [{**c, "year": y or c.get("year")}
+                                                        for c, y in zip(self._band_cards(t["games"]), years)]}
         p = fits.person(self.store, (q or "")[:120])
         if not p:
             return {}
@@ -1776,6 +1783,14 @@ class Service:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("years", "years", "Reading about the years", work)
+
+    def _index_techniques(self) -> None:
+        """Bring the techniques' index (techniques.py) up to the articles read since its last pass.
+        The database only; a failure waits for the next pass."""
+        try:
+            techniques.index(self.store)
+        except Exception as e:
+            self.store.log("history", f"The techniques could not be indexed: {type(e).__name__}: {e}")
 
     def _read_years_soon(self) -> None:
         """Start ``read_years`` when a year is due and background reading may run."""
@@ -3690,7 +3705,8 @@ class Service:
                 "SELECT COUNT(*) AS n, SUM(rank) AS at FROM ranks",
                 "SELECT COUNT(*) AS n FROM not_interested",
                 "SELECT COUNT(*) AS n FROM catalog",
-                "SELECT COUNT(*) AS n FROM cartridge")))
+                "SELECT COUNT(*) AS n FROM cartridge",
+                "SELECT COUNT(*) AS n FROM article_tags")))
         cached = getattr(self, "_bands_cache", None)
         if not cached or cached[0] != mark:
             drawn = {}
@@ -4150,6 +4166,7 @@ class Service:
             self._last["machines"] = now
             self._read_machines_soon()
             self._read_years_soon()
+            self._index_techniques()
         if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
             self._last["gems"] = now
             self._warm_gems_soon()
