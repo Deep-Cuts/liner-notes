@@ -330,8 +330,7 @@ class Store:
                 db.execute("UPDATE catalog_state SET reread = 1")
                 db.execute("ALTER TABLE catalog ADD COLUMN released TEXT DEFAULT ''")
             if "langs" not in {r[1] for r in db.execute("PRAGMA table_info(known_names)")}:
-                # Read every system's names again at the next sync, once, for their languages.
-                db.execute("UPDATE known_state SET fetched_at = 0")
+                # Their languages come from reading the names again (names.settle).
                 db.execute("ALTER TABLE known_names ADD COLUMN langs TEXT DEFAULT ''")
                 db.execute("ALTER TABLE known_names ADD COLUMN fan_langs TEXT DEFAULT ''")
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}

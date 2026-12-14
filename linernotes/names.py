@@ -209,14 +209,17 @@ def languages(name: str) -> tuple[set[str], set[str]]:
     if fan or HACK_RE.search(name):
         return set(), fan
     named, regional = set(), set()
+    # A language list on a dump GoodTools flags (a bad dump, an alternate, one patched: "[b2]") may
+    # be its patch's: "Clock Tower (Japan) (En,Ja)[b2]". Its region still says where it was sold.
+    flagged = any(t != "!" for t in re.findall(r"\[([^\]]*)\]", name))
     for tag in TAGS_RE.findall(name):
         if name[name.find(tag) - 1] != "(":
             continue  # [brackets] are GoodTools flags, not regions
         parts = [p.strip() for p in re.split(r"[,+]|\s-\s", tag) if p.strip()]
         if parts and all(re.fullmatch(r"[A-Z][a-z]", p) and p.lower() in LANG_CODES for p in parts):
-            named |= {p.lower() for p in parts}  # No-Intro's "(En,Fr,De)"
+            named |= set() if flagged else {p.lower() for p in parts}  # No-Intro's "(En,Fr,De)"
         elif parts and all(re.fullmatch(r"[a-z]{2}(-[a-z]{2})*", p) for p in parts):
-            named |= {c for p in parts for c in p.split("-") if c in LANG_CODES}  # TOSEC's "(en-de)"
+            named |= set() if flagged else {c for p in parts for c in p.split("-") if c in LANG_CODES}  # TOSEC's "(en-de)"
         else:
             for p in parts:
                 low = p.lower()
@@ -346,6 +349,17 @@ def collapse(recs) -> list[dict]:
 
 
 # -- reading and keeping --------------------------------------------------------------------------
+
+# Raised when what is read from the dumps' names changes, so every system's are read again once.
+READING = 2
+
+
+def settle(store) -> None:
+    """Read every system's names again at the next pass when they were read by an older READING."""
+    if int(store.setting("names_reading", 1) or 1) < READING:
+        store.run("UPDATE known_state SET fetched_at = 0")
+        store.set_setting("names_reading", READING)
+
 
 def _due(state: dict | None, since: float | None = None, now: float | None = None) -> bool:
     now = time.time() if now is None else now

@@ -66,6 +66,7 @@ class Service:
         self.config = config
         self.store = store or Store(config.db)
         welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
+        names.settle(self.store)  # names read by an older reading of their tags are read again
         self.jobs = Runner(self.store)
         self.keys = devices.Keys(config.data)
         self.knulli = knulli or devices.Knulli(self.keys)

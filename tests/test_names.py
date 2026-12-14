@@ -90,6 +90,7 @@ class ReadTest(unittest.TestCase):
                            ("Sonic (Europe) (En,Fr,De)", ({"en", "fr", "de"}, set())),
                            ("Tin Knight (1990)(Acme)(de)", ({"de"}, set())),
                            ("Zelda (UE) [!]", ({"en"}, set())),
+                           ("Clock Tower (Japan) (En,Ja)[b2]", ({"ja"}, set())),  # the patch's languages
                            ("Orbit Relay", (set(), set()))):
             self.assertEqual(names.languages(name), want, name)
 
@@ -170,6 +171,16 @@ class SearchTest(unittest.TestCase):
         self.assertIn("Q305", missing())
         with self.assertRaises(ValueError):
             self.svc.update_settings({"languages": ["xx"]})
+
+    def test_a_new_reading_reads_them_again_once(self):
+        self.svc.refresh_names(["gb"])
+        self.assertFalse(names.due(self.svc.store, "gb"))
+        self.svc.store.set_setting("names_reading", 1)
+        names.settle(self.svc.store)
+        self.assertTrue(names.due(self.svc.store, "gb"))
+        self.svc.refresh_names(["gb"])
+        names.settle(self.svc.store)
+        self.assertFalse(names.due(self.svc.store, "gb"))
 
     def test_a_typo_still_finds_it(self):
         self.svc.refresh_names(["gb"])
