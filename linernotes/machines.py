@@ -519,6 +519,14 @@ def _tidy(text: str) -> str:
     and about ninety characters."""
     text = re.sub(r"\s*\((?:equivalent|est\.|approx)[^)]*\)", "", text)
     parts = [p.strip() for p in text.split(";") if p.strip()]
+    model = re.compile(r"^(?:Original|Launch|Initial|First|Standard|Model \w+|[A-Z][\w/-]* model)\s*:\s*")
+    if parts and model.match(parts[0]):  # "Original: X; Pocket/Light: Y": the machine as it launched
+        kept = [model.sub("", parts[0])]
+        for p in parts[1:]:
+            if re.match(r"^[A-Z][\w /&-]{1,24}:\s", p):
+                break
+            kept.append(p)
+        parts = kept
     out = "; ".join(parts[:3])
     return out if len(out) <= 90 else out[:88].rsplit(" ", 1)[0] + "…"
 

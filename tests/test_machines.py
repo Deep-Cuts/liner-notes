@@ -224,6 +224,12 @@ class MachinesTest(unittest.TestCase):
         self.assertEqual(s["end"], 1993)
         self.assertEqual(s["life"][-1]["year"], 1994)  # the year after its end, and no further
 
+    def test_hood_keeps_the_machine_as_it_launched(self):
+        self.machine("gb", infobox=[("CPU", "Original: Nintendo DMG-CPU (Sharp LR35902); Pocket/Light: Nintendo CPU MGB"),
+                                    ("Display", "Original: STN LCD; 160 × 144 px; Pocket/Light: FSTN LCD")])
+        self.assertEqual([h["text"] for h in machines.hood(self.st, "gb")],
+                         ["Nintendo DMG-CPU (Sharp LR35902)", "STN LCD; 160 × 144 px"])
+
     def test_hood_stays_empty_without_a_cpu_or_memory(self):
         self.machine("gb", infobox=[("Display", "LCD")])
         self.assertEqual(machines.hood(self.st, "gb"), [])

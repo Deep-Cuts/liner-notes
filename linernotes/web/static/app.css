@@ -967,6 +967,7 @@ a.slot:hover { border-color: var(--dim); }
 /* -- machines (machines.py): the Systems page's stories and the top of a system's page ------- */
 .story-chips { --story-lines: 6; }
 .story-engineers { --story-lines: 5; }
+.story-rivals { --story-lines: 7; }
 .story-engineers .feature-glow { background: radial-gradient(circle at 72% 40%, #d8742a, transparent 60%); filter: blur(30px); }
 .story-chips .feature-glow { background: radial-gradient(circle at 72% 45%, #3aa88a, transparent 60%); filter: blur(30px); }
 .story-rivals .feature-glow { background: radial-gradient(circle at 72% 40%, #e8453c, transparent 60%); filter: blur(30px); }

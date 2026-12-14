@@ -1119,8 +1119,8 @@ const MACHINE_STORY = {
         : `The ${a.name} outsold the ${b.name} by ${millions(a.sold - b.sold)}`;
       const priced = it.machines.filter((m) => m.price);
       const text = [`${it.name}, ${it.years}: ${andList(it.machines.map((m) => `the ${m.name}`))}.`,
-        priced.length >= 2 ? `At launch in the United States, ${andList(priced.map((m) => `the ${m.short} cost ${dollars(m.price)}`))}.` : "",
-        `Your shelf keeps ${andList(it.machines.map((m) => `${m.games.toLocaleString()} for the ${m.short}`))}.`].filter(Boolean).join(" ");
+        priced.length >= 2 ? `At launch in the United States, ${andList(priced.map((m) => `the ${m.name} cost ${dollars(m.price)}`))}.` : "",
+        `Your shelf keeps ${andList(it.machines.map((m) => `${m.games.toLocaleString()} ${m.name} games`))}.`].filter(Boolean).join(" ");
       return {
         kicker: ["Rivals", `${it.name}, ${it.years}`], title, text,
         media: h("div", { class: "race" }, it.machines.map((m) => h("div", { class: "race-row" },
