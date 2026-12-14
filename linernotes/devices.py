@@ -371,36 +371,7 @@ class Knulli:
     def send(self, device: dict, game: dict, root: Path, progress=None, stop=None) -> int:
         """Stream `game` (a games row) to the device. Returns bytes sent."""
         folder = folder_for(device, game["system"], game["folder"])
-        rel = safe_rel(game["path"])
-        src = (root / game["folder"] / rel)
-        try:
-            src.resolve().relative_to(root.resolve())
-        except ValueError as e:
-            raise DeviceError("the game is outside its library") from e
-        if not src.exists():
-            raise DeviceError("the game's file is missing from the library")
-        stem = src.name if src.is_dir() else src.stem
-        zf = None
-        if packed(game) and src.is_file():
-            rel = on_device(game)
-            try:
-                zf, members = _unpacked(src, rel)
-            except (OSError, ValueError) as e:  # zipfile.BadZipFile is a ValueError
-                raise DeviceError(f"the game's archive cannot be read: {e}") from e
-        else:
-            members = None
-        art: list[tuple[Path, str]] = []
-        shots = json.loads(game.get("screenshots") or "[]")
-        if game.get("cover"):
-            p = root / game["cover"]
-            art.append((p, f"images/{stem}-thumb{p.suffix.lower()}"))
-        if shots:
-            p = root / shots[0]
-            art.append((p, f"images/{stem}-image{p.suffix.lower()}"))
-        art = [(p, n) for p, n in art if p.is_file() and _within(root, p)]
-
-        if members is None:
-            members = _members(root / game["folder"], rel)
+        rel, stem, members, art, zf = contents(game, root)
 
         def size(p) -> int:
             if isinstance(p, _Zipped):
@@ -526,16 +497,7 @@ class Knulli:
             raise DeviceError(err.splitlines()[-1] if err else
                               f"the copy broke off: {broke}" if broke else f"tar exit {rc}")
 
-        entry = {
-            "path": "./" + rel, "name": game.get("name") or stem,
-            "desc": game.get("description") or "", "developer": game.get("developer") or "",
-            "publisher": game.get("publisher") or "", "genre": game.get("genre") or "",
-            "players": game.get("players") or "",
-            "releasedate": _es_date(game.get("released") or ""),
-        }
-        for _p, n in art:
-            entry["thumbnail" if "-thumb" in n else "image"] = "./" + n
-        entry = {k: XML_UNSAFE.sub("", v) for k, v in entry.items()}
+        entry = gamelist_entry(game, rel, stem, art)
         try:
             self.gamelist(device, folder, add=entry)
         except DeviceError:
@@ -650,6 +612,55 @@ tmp = path + '.tmp'
 tree.write(tmp, encoding='utf-8', xml_declaration=True)
 os.replace(tmp, path)
 """
+
+
+def contents(game: dict, root: Path) -> tuple[str, str, list, list, object]:
+    """What sending `game` (a games row) from the library at `root` writes, relative to its system
+    folder on a device: (its path there, the name its pictures are filed under, the game's files,
+    its pictures, and the archive the files are read from when it is unpacked on the way, or None).
+    Close that archive when done."""
+    rel = safe_rel(game["path"])
+    src = (root / game["folder"] / rel)
+    try:
+        src.resolve().relative_to(root.resolve())
+    except ValueError as e:
+        raise DeviceError("the game is outside its library") from e
+    if not src.exists():
+        raise DeviceError("the game's file is missing from the library")
+    stem = src.name if src.is_dir() else src.stem
+    zf = None
+    if packed(game) and src.is_file():
+        rel = on_device(game)
+        try:
+            zf, members = _unpacked(src, rel)
+        except (OSError, ValueError) as e:  # zipfile.BadZipFile is a ValueError
+            raise DeviceError(f"the game's archive cannot be read: {e}") from e
+    else:
+        members = _members(root / game["folder"], rel)
+    art: list[tuple[Path, str]] = []
+    shots = json.loads(game.get("screenshots") or "[]")
+    if game.get("cover"):
+        p = root / game["cover"]
+        art.append((p, f"images/{stem}-thumb{p.suffix.lower()}"))
+    if shots:
+        p = root / shots[0]
+        art.append((p, f"images/{stem}-image{p.suffix.lower()}"))
+    art = [(p, n) for p, n in art if p.is_file() and _within(root, p)]
+    return rel, stem, members, art, zf
+
+
+def gamelist_entry(game: dict, rel: str, stem: str, art: list) -> dict:
+    """The game's entry in its folder's gamelist.xml, as EmulationStation reads it."""
+    entry = {
+        "path": "./" + rel, "name": game.get("name") or stem,
+        "desc": game.get("description") or "", "developer": game.get("developer") or "",
+        "publisher": game.get("publisher") or "", "genre": game.get("genre") or "",
+        "players": game.get("players") or "",
+        "releasedate": _es_date(game.get("released") or ""),
+    }
+    for _p, n in art:
+        entry["thumbnail" if "-thumb" in n else "image"] = "./" + n
+    return {k: XML_UNSAFE.sub("", v) for k, v in entry.items()}
 
 
 def _es_date(released: str) -> str:
