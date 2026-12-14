@@ -818,18 +818,12 @@ class Service:
         system = pics["system"]
         year = int(g["released"][:4]) if (g.get("released") or "")[:4].isdigit() else g.get("year")
         name = (item or {}).get("label") or g["label"]
-        facts, releases, _ = self._credits(item, system)
-        rank = self.store.one("SELECT rank, stamp FROM ranks WHERE system=? AND qid=?", (system, g["qid"])) or {}
+        wide, facts = self._wide(item, system, g["qid"], name, g["article"]["lead"])
         out = {"qid": g["qid"], "name": name, "year": year,
                "system": system, "system_name": systems.display(system), "short": systems.short(system),
                "key": pics.get("key"), "shots": pics["shots"],
                "lead": _first_sentences(_lead_text(g["article"]["lead"]), 3),
-               "story": _lead_paragraphs(g["article"]["lead"]),
-               "credits": self._spot_credits(facts, year, name),
-               "sleeve": self._sleeve_credits(facts, name),
-               "releases": _first_per_place(releases),
-               **{k: v for k, v in self._rank_fields({**rank, "qid": g["qid"]}).items()
-                  if k in ("rank", "rank_label", "stamp", "stamp_label")},
+               "credits": self._spot_credits(facts, year, name), **wide,
                "article": {"title": g["article"]["title"], "url": wikipedia.page_url(g["article"]["title"]),
                            "revision_url": wikipedia.revision_url(g["article"]["title"], g["article"]["revid"])}}
         if pics.get("key"):
@@ -846,6 +840,18 @@ class Service:
     # The credits the spotlight names, in this order, at most SPOT_CREDITS of them: (property, label).
     SPOT_PROPS = (("P178", "Studio"), ("P86", "Music"), ("P941", "Inspired by"), ("P179", "Series"),
                   ("P144", "Remake of"))
+
+    def _wide(self, item: dict | None, system: str, qid: str, name: str, lead: str) -> tuple[dict, list[dict]]:
+        """What a feature band adds on a wide screen (its Gatefold and Booklet forms): the lead's
+        paragraphs (``story``), the makers in sleeve order (``sleeve``), the first release in each
+        region (``releases``) and the game's crest and stamp on `system`. With the item's facts,
+        for the band's own credits."""
+        facts, releases, _ = self._credits(item, system)
+        rank = self.store.one("SELECT rank, stamp FROM ranks WHERE system=? AND qid=?", (system, qid)) or {}
+        crest = {k: v for k, v in self._rank_fields({**rank, "qid": qid}).items()
+                 if k in ("rank", "rank_label", "stamp", "stamp_label")}
+        return {"story": _lead_paragraphs(lead), "sleeve": self._sleeve_credits(facts, name),
+                "releases": _first_per_place(releases), **crest}, facts
 
     # The Gatefold's side panel: the people and companies behind the game, first value of each, in
     # this order, at most SLEEVE_CREDITS of them.
@@ -3305,6 +3311,7 @@ class Service:
         q = urllib.parse.quote
         item = f"system={q(r['system'])}&qid={q(r['qid'])}"
         cover = shot = ""
+        shots: list[str] = []  # every screen, gameplay first, for the wide band's wall
         if key:  # your copy's pictures, the scraper's or those art.py fetched for it, as its page shows them
             g = self.store.one("SELECT cover, screenshots FROM games WHERE key=?", (key,)) or {}
             fetched = any(str(p).startswith("own-") for p in pics.values())
@@ -3315,16 +3322,34 @@ class Service:
             cover = mine + which if which else ""
             which = {"library": "0", "own-snap": "snap", "own-title": "title"}.get(pics["shot"])
             shot = mine + which if which else ""
+            if pics["shot"] == "library":
+                have = [str(i) for i, rel in enumerate(json.loads(g.get("screenshots") or "[]")) if rel]
+                shots = [mine + i for i in have[1:] + have[:1]]  # the first is usually the title screen
         if pics["cover"] == "box":
             cover = f"/media/box?{item}&v={self._box_tag(r['box'])}"
         if pics["shot"] in art.ITEM_KINDS:
             tag = _art(*art.files(self.store, art.item_key(r["system"], r["qid"])), era=self._era)
             shot = f"/media/item?{item}&i={pics['shot']}&v={tag}"
+        if not shots and shot:  # fetched screens: the snap, then the title screen, those on disk
+            own = (pics["shot"] or "").startswith("own-")
+            have = self._fetched_kinds(key if own else art.item_key(r["system"], r["qid"]))
+            base = shot.rsplit("&i=", 1)[0] + "&i=" if own else shot.split("&i=")[0] + "&i="
+            tail = "" if own else shot[shot.index("&v="):]
+            shots = [base + k + tail for k in ("snap", "title") if k in have] or [shot]
+        name = r["label"]
+        wide, _ = self._wide(self.store.one("SELECT * FROM items WHERE qid=?", (r["qid"],)),
+                             r["system"], r["qid"], name, a["lead"])
         return {"qid": r["qid"], "system": r["system"], "system_name": systems.display(r["system"]),
-                "short": systems.short(r["system"]), "name": r["label"], "year": r["year"], "key": key,
-                "cover": cover, "shot": shot, "story": gems.story(a["lead"], why), "why": why,
+                "short": systems.short(r["system"]), "name": name, "year": r["year"], "key": key,
+                "cover": cover, "shot": shot, "shots": shots, **wide,
+                "lead": gems.story(a["lead"], why), "why": why,
                 "wiki": a["title"], "wiki_url": wikipedia.revision_url(a["title"], a["revid"]),
                 "title": r["title"]}  # the gem's own key, which "Another" marks shown
+
+    def _fetched_kinds(self, key: str) -> set[str]:
+        """The kinds of fetched picture on disk for an art key."""
+        return {r["kind"] for r in self.store.all("SELECT kind, file FROM art WHERE key=? AND file IS NOT NULL", (key,))
+                if (self.config.data / "art" / r["file"]).is_file()}
 
     def warm_gems(self):
         """The hidden gems' background work (gems.py): the monthly search when it is due, then a few

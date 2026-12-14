@@ -512,14 +512,17 @@ function hiddenGems(gems) {
     if (glow) band.style.setProperty("--glow", `url("${glow}")`);
     else band.style.removeProperty("--glow");
     band.classList.toggle("no-cover", !g.cover);
+    const [wall, side] = wideParts(band, g, g.cover, g.shots && g.shots.length ? g.shots : g.shot ? [g.shot] : []);
     band.replaceChildren(
       h("div", { class: "feature-glow", "aria-hidden": "true" }),
       h("div", { class: "feature-text" },
         h("div", { class: "feature-kicker" }, h("span", {}, g.key ? "On your shelf" : "Cult classic"), " ",
           [g.year, g.system_name].filter(Boolean).join(" · ")),
         h("h3", { class: "feature-title" }, h("a", { href }, g.name)),
-        g.story ? h("p", { class: "feature-story" }, g.story) : null,
+        g.lead ? h("p", { class: "feature-story" }, g.lead) : null,
+        wideColumns(g),
         g.why ? h("blockquote", { class: "feature-quote" }, h("p", {}, g.why)) : null,
+        wideAlbum(g),
         h("div", { class: "feature-actions" },
           h("a", { class: "btn primary", href }, svg(ICON.disc), h("span", {}, "Read the liner notes")),
           gems.length > 1 ? h("button", { class: "btn ghost feature-again", type: "button", title: "Another hidden gem", "aria-label": "Another hidden gem", onclick: () => {
@@ -528,9 +531,11 @@ function hiddenGems(gems) {
             api("/api/gems/seen", { title: gems[at].title }).catch(() => {});
           } }, svg(ICON.shuffle), h("span", {}, "Another")) : null),
         h("div", { class: "feature-attrib" }, "From Wikipedia's ", h("a", { href: g.wiki_url, target: "_blank", rel: "noopener" }, g.wiki), " · CC BY-SA 4.0")),
+      wall,
       h("div", { class: "feature-media" },
         g.cover ? h("img", { class: "feature-sleeve", src: g.cover, alt: "", decoding: "async" }) : null,
-        g.shot ? h("div", { class: "feature-tv" }, featureShot(g.shot)) : null));
+        g.shot ? h("div", { class: "feature-tv" }, featureShot(g.shot)) : null),
+      side);
     if (again) { const b = $(".feature-again", band); if (b) b.focus(); }
     // The next one's pictures load now, so "Another" shows it whole at once.
     const next = gems[(at + 1) % gems.length];
@@ -539,7 +544,7 @@ function hiddenGems(gems) {
   show(false);
   return [h("section", { class: "shelf gems", "aria-label": "Hidden gems" },
     h("div", { class: "shelf-head" }, h("h2", {}, "Hidden gems"), h("span", { class: "sub" }, "Cult classics that never made the canon")),
-    band)];
+    featureRoom(band))];
 }
 
 // A screen shown whole, never cropped: its own size or a whole-number enlargement (the CSS works it out
@@ -597,7 +602,7 @@ const CC_BY_SA = "https://creativecommons.org/licenses/by-sa/4.0/";
 // Narrower, it is the band above. Both forms are in the page; the CSS shows one.
 function spotlight(sp, onShow = () => {}) {
   const el = h("section", { class: "feature-band feature-band--spot", "aria-label": sp.kind === "today" ? "A game released on this day" : "A game from the archive" });
-  const room = h("div", { class: "feature-room" }, el);
+  const room = featureRoom(el);
   let at = 0;
   const show = (i, again) => {
     at = (i + sp.games.length) % sp.games.length;
@@ -613,11 +618,6 @@ function spotlight(sp, onShow = () => {}) {
 function spotBody(el, sp, g, another) {
   el.style.removeProperty("--glow");
   const glow = (src) => el.style.setProperty("--glow", `url("${src}")`);
-  const story = g.story || [], sleeve = g.sleeve || [], releases = g.releases || [];
-  const shotsHere = g.shots || [];
-  el.classList.toggle("gatefold", shotsHere.length >= 2);
-  el.classList.toggle("booklet", shotsHere.length < 2);
-  el.classList.toggle("has-columns", story.length > 0);
   const rs = !g.key ? requestState(g.request) : null;
   const request = !g.key && !rs
     ? h("button", { class: "btn feature-req", type: "button", title: `Request ${g.name}`, "aria-label": `Request ${g.name}`,
@@ -636,11 +636,10 @@ function spotBody(el, sp, g, another) {
       [g.year, g.system_name].filter(Boolean).join(" · ")),
     h("h2", { class: "feature-title" }, h("a", { href: spotHref(g) }, g.name)),
     g.lead ? h("p", { class: "feature-story" }, g.lead) : null,
-    story.length ? h("div", { class: "feature-columns" }, story.map((t) => h("p", {}, t))) : null,
+    wideColumns(g),
     g.credits.length ? h("dl", { class: "feature-credits" }, g.credits.map((c) => h("div", {},
       h("dt", {}, c.label), h("dd", {}, c.work ? h("i", {}, c.text) : c.text, c.year ? ` (${c.year})` : null)))) : null,
-    sleeve.length ? h("p", { class: "feature-album" }, sleeve.map((c, n) => [n ? " · " : null,
-      `${ALBUM[c.label] || c.label} `, h("b", {}, c.text)])) : null,
+    wideAlbum(g),
     h("div", { class: "feature-actions" },
       h("a", { class: "btn primary", href: spotHref(g) }, svg(ICON.disc), h("span", {}, "Read the liner notes")),
       request,
@@ -685,18 +684,31 @@ function spotBody(el, sp, g, another) {
     glow(spotCover(g));
   }
 
-  // The Gatefold's middle and side. The wall holds the cover and every screen, as many whole ones as
-  // fit on one line (the rest wrap out of sight); they load only once the wide form shows them.
+  const [wall, side] = wideParts(el, g, g.cover ? spotCover(g) : "", (g.shots || []).map((n) => spotShot(g, n)));
+  return [h("div", { class: "feature-glow", "aria-hidden": "true" }), text, wall, pics, side];
+}
+
+// -- the wide forms of a feature band --------------------------------------------------------------
+// On a band 1400 pixels and wider (a container query on .feature-room) a game with two screens or more
+// is a Gatefold (its story, a wall of its screens, its makers and release dates down the side), and one
+// with fewer a Booklet (its cover large, the article's opening in columns). The parts are in the page at
+// every width; the CSS shows them. `g` carries story, sleeve, releases and the crest (Service._wide).
+function wideParts(el, g, coverSrc, shotSrcs) {
+  el.classList.toggle("gatefold", shotSrcs.length >= 2);
+  el.classList.toggle("booklet", shotSrcs.length < 2);
+  el.classList.toggle("has-columns", (g.story || []).length > 0);
+  // The wall holds the cover and every screen, as many whole ones as fit on one line (the rest wrap out
+  // of sight); they load only once the wide form shows them. The screens share one height: a large
+  // capture (not native pixels) is held to the height the first native screen came out at, so a 640 by
+  // 480 grab doesn't tower over its 320 by 240 neighbours.
   const wall = h("div", { class: "feature-wall" });
-  if (g.cover) {
-    const sl = h("img", { class: "feature-sleeve", src: spotCover(g), alt: "", decoding: "async", loading: "lazy" });
+  if (coverSrc) {
+    const sl = h("img", { class: "feature-sleeve", src: coverSrc, alt: "", decoding: "async", loading: "lazy" });
     sl.addEventListener("error", () => sl.remove());
     wall.append(sl);
   }
-  // Screens on the wall share one height: a large capture (not native pixels) is held to the height
-  // the first native screen came out at, so a 640 by 480 grab doesn't tower over its 320 by 240 neighbours.
-  shotsHere.forEach((n, i) => {
-    const img = featureShot(spotShot(g, n), () => img.remove());
+  shotSrcs.forEach((src, i) => {
+    const img = featureShot(src, () => img.remove());
     img.loading = "lazy";
     img.alt = `${g.name}, picture ${i + 1}`;
     img.addEventListener("load", () => requestAnimationFrame(() => {
@@ -705,6 +717,7 @@ function spotBody(el, sp, g, another) {
     }));
     wall.append(img);
   });
+  const sleeve = g.sleeve || [], releases = g.releases || [];
   const side = h("aside", { class: "feature-side" },
     g.rank ? h("div", { class: "feature-rank" },
       h("img", { src: `/static/badges/rank-${g.rank}.png`, alt: "", decoding: "async", loading: "lazy" }),
@@ -712,8 +725,13 @@ function spotBody(el, sp, g, another) {
     sleeve.length ? h("dl", { class: "feature-sleeve-credits" }, sleeve.map((c) => h("div", {}, h("dt", {}, c.label), h("dd", {}, c.text)))) : null,
     releases.length ? h("div", { class: "feature-releases" }, releaseLanes(releases)) : null);
   el.classList.toggle("no-side", !side.children.length);
-  return [h("div", { class: "feature-glow", "aria-hidden": "true" }), text, wall, pics, side];
+  return [wall, side];
 }
+const wideColumns = (g) => (g.story || []).length ? h("div", { class: "feature-columns" }, g.story.map((t) => h("p", {}, t))) : null;
+const wideAlbum = (g) => (g.sleeve || []).length ? h("p", { class: "feature-album" }, g.sleeve.map((c, n) => [n ? " · " : null,
+  `${ALBUM[c.label] || c.label} `, h("b", {}, c.text)])) : null;
+// A feature band in its room: the container the wide forms measure.
+const featureRoom = (band) => h("div", { class: "feature-room" }, band);
 
 // How a record sleeve says who did what: "Music by", "Directed by".
 const ALBUM = { Studio: "Made at", Director: "Directed by", Designer: "Designed by", Producer: "Produced by",

@@ -635,9 +635,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(out), 3)  # three warmed ahead
         g = out[0]
         self.assertEqual(g["why"], "It gained a cult following.")
-        self.assertEqual(g["story"], f"{g['wiki']} is a 1995 game.")  # the why isn't told twice
+        self.assertEqual(g["lead"], f"{g['wiki']} is a 1995 game.")  # the why isn't told twice
         self.assertTrue(g["cover"].startswith(f"/media/box?system=snes&qid={g['qid']}&v="))
         self.assertTrue(g["shot"].startswith(f"/media/item?system=snes&qid={g['qid']}&i=snap&v="))
+        self.assertEqual(g["shots"], [g["shot"]])  # the wall: the fetched screens on disk, the snap first
         self.assertIsNone(g["key"])
         self.assertTrue(g["wiki_url"].endswith("oldid=77"))
         self.assertTrue(self.svc.item_picture("snes", g["qid"], "snap"))  # served from disk, as the URL asks
@@ -660,6 +661,8 @@ class ServiceTest(unittest.TestCase):
         q = __import__("urllib.parse").parse.quote(key, safe="")
         self.assertTrue(g["cover"].startswith(f"/media?key={q}&v=") and g["cover"].endswith("&i=box"))
         self.assertTrue(g["shot"].endswith("&i=snap"))
+        self.assertEqual(g["shots"], [g["shot"]])  # the wide band's wall: only the snap is on disk
+        self.assertEqual(g["story"], ["A game. It has a cult following."])  # the Booklet's columns
         self.assertEqual(self.svc.media(key, "snap"), self.cfg.data / "art" / "snes/snap/mine.png")
         self.assertEqual((g["wiki"], g["title"]), ("Wild Guns (game)", "Wild Guns"))
         self.store.run("UPDATE gems SET shown = NULL")

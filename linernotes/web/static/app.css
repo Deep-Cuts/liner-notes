@@ -588,6 +588,10 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
                 column-gap: 20px; row-gap: 800px; max-height: 340px; overflow: hidden; min-width: 0; }
 .feature-wall .feature-shot { --shot-max-w: 100cqw; --shot-max-h: 340px; }
 .feature-wall .feature-shot:not(.lowres) { --shot-max-h: var(--wall-h, 340px); }
+.feature-band--gem .feature-wall { max-height: 290px; }
+.feature-band--gem .feature-wall .feature-shot { --shot-max-h: 290px; }
+.feature-band--gem .feature-wall .feature-shot:not(.lowres) { --shot-max-h: var(--wall-h, 290px); }
+.feature-band--gem .feature-wall .feature-sleeve { height: 240px; }
 .feature-wall .feature-sleeve { width: auto; height: 280px; }
 .feature-side { flex-direction: column; justify-content: center; gap: 18px; align-self: stretch;
                 border-left: 1px solid rgba(255,255,255,.12); padding-left: 26px; }
