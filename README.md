@@ -663,15 +663,30 @@ screen). A device with no model gets no marks.
 **What suits it** on a device lists, system by system, the games that play
 fine or awkwardly on it, their size, and how many are left out and why.
 
-### Filling a card
+### Storage and filling a card
 
 Sending a hundred gigabytes over a handheld's Wi-Fi takes most of a day. A
 handheld with two card slots (the RG40XXV and most of the H700 family) can keep
 Knulli on the first card and the games on the second, and the second card can
 be filled in a computer. Its top folder is what Knulli calls `/userdata`.
-`linernotes card` writes everything that suits a device, as a tar, in that
-layout: `roms/<folder>/` with each game, its box art and screenshot and a
-`gamelist.xml`, and the library's BIOS folder as `bios/`.
+
+The **Storage** page shows the library as the home copy and every card you've
+named as an SD card in a crate: its name, size, what it's for and how full it
+was when last seen. A card is independent of any handheld; the one it is
+*filled for* only decides what belongs on it (everything that suits that
+handheld, nothing that won't play there). Cards are never searched for.
+
+**Fill a card** works in Chrome and Edge on a desktop. Put the card in your
+computer's reader and pick its top folder. Liner Notes knows a card by a small
+label file it writes there, `.liner-notes-card` (it asks first), reads what is
+on the card, and copies straight from the library only what is missing or
+changed: each game with its box art and screenshot, each folder's
+`gamelist.xml`, and the library's BIOS folder as `bios/`. Games on the card
+that are no longer in the library are left alone. Chrome remembers the card,
+so the next fill is one click to allow.
+
+Firefox and Safari can't write to a folder. For them, and for a first fill of
+a hundred gigabytes, `linernotes card` writes the same files as a tar:
 
 ```sh
 # see what would go on it

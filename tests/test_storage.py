@@ -1,0 +1,113 @@
+import json
+import unittest
+from pathlib import Path
+
+import offline  # noqa: F401
+import test_needs
+from linernotes import library, storage
+
+
+class StorageTest(unittest.TestCase):
+    """A library of six games, a one-stick handheld (three of them suit it) and its cards."""
+
+    setUp = test_needs.ServiceTest.setUp
+    tearDown = test_needs.ServiceTest.tearDown
+
+    def card(self, **kw):
+        return self.svc.save_card({"name": "Blue 128", "hue": 214, "capacity": 128_000_000_000,
+                                   "device_id": self.dev, **kw})
+
+    def test_a_new_card_gets_an_id_and_a_label_to_write(self):
+        c = self.card()
+        self.assertRegex(c["id"], r"^[0-9a-f]{16}$")
+        label = json.loads(c["label"])
+        self.assertEqual((label["id"], label["name"], label["hue"]), (c["id"], "Blue 128", 214))
+        self.assertEqual(storage.read_label(c["label"])["id"], c["id"])
+        s = self.svc.storage()
+        self.assertEqual([(x["name"], x["device"]) for x in s["cards"]], [("Blue 128", "Vee")])
+        self.assertEqual(s["library"]["games"], 6)
+        self.assertEqual(s["library"]["systems"][0]["bytes"] >= 100, True)
+        with self.assertRaises(ValueError):
+            self.svc.save_card({"name": ""})
+        with self.assertRaises(ValueError):
+            self.svc.save_card({"name": "Again", "id": c["id"]})
+
+    def test_a_label_from_another_install_keeps_its_id(self):
+        c = self.svc.save_card({"name": "Red 64", "id": "00112233aabbccdd"})
+        self.assertEqual((c["id"], c["device_id"], c["plan"]), ("00112233aabbccdd", None, None))
+        with self.assertRaises(ValueError):
+            storage.read_label("{\"name\": \"no id\"}")
+
+    def test_an_empty_card_needs_everything_and_only_that_is_served(self):
+        c = self.card()
+        r = self.svc.read_card(c["id"], {"files": [], "where": "Desktop"})
+        self.assertEqual(r["plan"]["missing"]["count"], 3)
+        paths = {p for p, _ in r["copy"]}
+        self.assertTrue({"bios/coleco.rom", "roms/nes/Comet Garden (World).nes", "roms/mame/sf2.zip",
+                         "roms/nes/images/Comet Garden (World)-thumb.png", "roms/nes/gamelist.xml"} <= paths, paths)
+        self.assertNotIn("roms/nes/Duck Hunt (World).nes", paths)
+        self.assertEqual((r["seen_by"], r["seen_where"]), ("browser", "Desktop"))
+        e = self.svc.card_source(c["id"], "roms/nes/Comet Garden (World).nes")
+        with e.open() as fh:
+            self.assertEqual(fh.read(), b"\0" * 100)
+        with self.assertRaises(KeyError):
+            self.svc.card_source(c["id"], "roms/nes/Duck Hunt (World).nes")
+        with self.assertRaises(KeyError):
+            self.svc.card_source(c["id"], "../lib/nes/Duck Hunt (World).nes")
+
+    def test_a_filled_card_matches_its_plan_in_the_drawer(self):
+        c = self.card()
+        r = self.svc.read_card(c["id"], {"files": [], "where": "Desktop"})
+        done = self.svc.card_filled(c["id"], {"copied": [p for p, _ in r["copy"]], "failed": ["roms/mame/sf2.zip"],
+                                              "where": "Desktop"})
+        self.assertEqual(done["plan"]["missing"]["count"], 1)
+        self.assertEqual(done["plan"]["missing"]["items"][0]["system"], "Arcade")
+        self.assertIsNotNone(done["filled_at"])
+        tracks = {t["folder"]: t for t in done["tracks"]}
+        self.assertEqual((tracks["nes"]["games"], tracks["mame"]["add"]), (1, 1))
+        with self.assertRaises(ValueError):
+            self.svc.card_filled(c["id"], {"copied": []})  # a fill starts with a read
+
+    def test_a_changed_file_is_outdated_and_a_stranger_is_gone(self):
+        c = self.card()
+        r = self.svc.read_card(c["id"], {"files": [], "where": "Desktop"})
+        files = [[p, n] for p, n in r["copy"]]
+        files = [[p, 7 if p.endswith("sf2.zip") else n] for p, n in files]
+        files += [["roms/nes/Old Prototype (Proto).nes", 40], ["roms/nes/images/Old Prototype (Proto)-thumb.png", 3],
+                  ["roms/ports/Doom.sh", 5], ["system/batocera.conf", 9]]
+        r = self.svc.read_card(c["id"], {"files": files, "where": "Desktop"})
+        p = r["plan"]
+        self.assertEqual((p["missing"]["count"], p["outdated"]["count"]), (0, 1))
+        self.assertEqual([g["name"] for g in p["gone"]["items"]], ["Old Prototype (Proto).nes"])
+        self.assertEqual([x for x, _ in r["copy"]], ["roms/mame/sf2.zip"])
+        self.assertEqual(self.svc.storage()["cards"][0]["games"], 4)
+
+    def test_a_card_for_nothing_is_kept_track_of(self):
+        c = self.svc.save_card({"name": "Grey 32"})
+        r = self.svc.read_card(c["id"], {"files": [["roms/gb/Tetris (World).gb", 32768], ["/etc/passwd", 1],
+                                                     ["roms/../../x", 1]], "where": "Laptop"})
+        self.assertIsNone(r["plan"])
+        self.assertNotIn("copy", r)
+        self.assertEqual([(t["name"], t["games"]) for t in r["tracks"]], [("Game Boy", 1)])
+        self.assertEqual(r["used"], 32768)
+
+    def test_forgetting_a_card_or_its_device(self):
+        c = self.card()
+        self.svc.delete_device(self.dev)
+        self.assertIsNone(self.svc.card(c["id"])["device_id"])
+        self.svc.forget_card(c["id"])
+        with self.assertRaises(KeyError):
+            self.svc.card(c["id"])
+
+    def test_a_rescan_drops_the_kept_manifest(self):
+        c = self.card()
+        self.svc.read_card(c["id"], {"files": [], "where": "Desktop"})
+        lib = Path(self.tmp.name) / "lib"
+        (lib / "nes" / "Bonus Round (World).nes").write_bytes(b"\1" * 10)
+        library.save(self.svc.store, "lib", lib)
+        self.svc.manifests.forget()
+        self.assertEqual(self.svc.card(c["id"])["plan"]["missing"]["count"], 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

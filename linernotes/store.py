@@ -342,6 +342,31 @@ CREATE TABLE IF NOT EXISTS known_state (
     linked_at REAL DEFAULT 0         -- when the names were last joined to the catalogue
 );
 
+-- Storage cards (storage.py): known by the id in the label file Liner Notes writes on each.
+CREATE TABLE IF NOT EXISTS cards (
+    id TEXT PRIMARY KEY,             -- from the card's .liner-notes-card
+    name TEXT NOT NULL,
+    hue INTEGER DEFAULT 214,         -- its colour on the page
+    capacity INTEGER DEFAULT 0,      -- bytes, as printed on the card
+    device_id INTEGER,               -- filled for: the device whose profile decides its plan
+    seen_at REAL,                    -- when it was last read, and through what
+    seen_by TEXT DEFAULT '',         -- browser or server
+    seen_where TEXT DEFAULT '',      -- the browser's name, or the handheld it sat in
+    filled_at REAL,
+    filled_where TEXT DEFAULT '',
+    games INTEGER DEFAULT 0,         -- as of the last read or fill
+    missing INTEGER DEFAULT 0,
+    gone INTEGER DEFAULT 0,
+    created_at REAL
+);
+-- What was on a card when last read or filled, relative to its top folder.
+CREATE TABLE IF NOT EXISTS card_files (
+    card TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER,
+    PRIMARY KEY (card, path)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT

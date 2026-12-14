@@ -1,6 +1,8 @@
 # Storage media: cards, the library and where games live
 
-Settled with the owner on 2026-12-14. Not built yet; the UI waits on mocks.
+Settled with the owner on 2026-12-14. Built the same day as `storage.py` and the Storage page, in the
+"crate" look the owner picked from three mocks: the library as the home copy, cards as SD cards
+with a paper label, a card's page laid out like a game's, and a reader that fills a card.
 
 ## Devices and storage are two things
 
@@ -52,7 +54,10 @@ the server. Chrome can remember the folder so the next fill is one click to allo
 Safari can't do this; for them, and for a first fill of a hundred gigabytes, `linernotes card`
 still writes a card as a tar.
 
-## Open
+## Still open
 
-- The UI: a storage page, a card's page, the fill flow, and how devices read as capabilities.
-- A download endpoint for game files, for the browser to copy from.
+- Reading a card's label over SSH when you Look at games on a handheld, so "seen in the RG40XXV"
+  is kept too, with the CID serial a native slot shows.
+- A handheld's own page in the same booklet layout (what it is, what suits it, the cards seen in it
+  or filled for it), in place of its panel on the Devices page.
+- Removing games no longer in the library from a card, when asked.

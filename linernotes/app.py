@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               library, match, names, needs, ranking, romsets, screen, spotlight, systems, welcome)
+               library, match, names, needs, ranking, romsets, screen, spotlight, storage, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -91,6 +91,8 @@ class Service:
         self.names_fetch = names.fetch_bytes  # libretro-database's files, through the same gate
         self.clones_fetch = names.fetch_bytes  # Retool's clone lists, for set merges
         self.needs_fetch = None  # MAME's machine list, from GitHub (needs.py); tests swap in a fake
+        self.manifests = storage.Manifests(self)  # what belongs on a card filled for each device
+        self._fills: dict[str, dict] = {}  # a card being filled from a browser: what it was told to copy
         self.igdb_post = igdb.post  # IGDB's API and Twitch's tokens (igdb.py); tests swap in fakes
         self.igdb_get = igdb.get  # and IGDB's pictures
         self._owned_keys_cache: tuple = (None, set())
@@ -298,6 +300,7 @@ class Service:
                     history.match_system(self.store, sid, only_new=True)
             self.rerank()
             self.settle_wanted()
+            self.manifests.forget()
             return report
         return self.jobs.submit("library", "scan", "Reading the library", work)
 
@@ -1852,12 +1855,158 @@ class Service:
                 "systems": sorted(per.values(), key=lambda s: s["name"]), "games": games_out,
                 "bytes": sum(g["size"] for g in games_out)}
 
+    # -- storage: the library and the cards -----------------------------------------------
+
+    def storage(self) -> dict:
+        """The Storage page: the library as the home copy, and every card as last seen."""
+        names = {d["id"]: d["name"] for d in self.store.all("SELECT id, name FROM devices")}
+        cards = [self._card_out(c, names) for c in self.store.all("SELECT * FROM cards ORDER BY name")]
+        return {"library": storage.library_view(self), "cards": cards,
+                "devices": [{"id": i, "name": n} for i, n in sorted(names.items(), key=lambda x: x[1])]}
+
+    def _card_out(self, c: dict, names: dict) -> dict:
+        used = self.store.one("SELECT COALESCE(SUM(size), 0) b, COUNT(*) n FROM card_files WHERE card=?", (c["id"],))
+        return {**c, "used": used["b"], "files": used["n"], "device": names.get(c["device_id"], "")
+                if c["device_id"] else ""}
+
+    def _card(self, card_id: str) -> dict:
+        c = self.store.one("SELECT * FROM cards WHERE id=?", (storage.check_id(card_id),))
+        if not c:
+            raise KeyError(card_id)
+        return c
+
+    def _card_files(self, card_id: str) -> dict[str, int]:
+        return {r["path"]: r["size"] for r in self.store.all("SELECT path, size FROM card_files WHERE card=?",
+                                                              (card_id,))}
+
+    def card(self, card_id: str) -> dict:
+        """A card's page: what is on it as last seen and, when it is filled for a device, how that
+        compares with its plan now."""
+        c = self._card(card_id)
+        names = {d["id"]: d["name"] for d in self.store.all("SELECT id, name FROM devices")}
+        out = self._card_out(c, names)
+        files = self._card_files(c["id"])
+        out["label"] = storage.label(c)
+        out["devices"] = [{"id": i, "name": n} for i, n in sorted(names.items(), key=lambda x: x[1])]
+        m = self.manifests.get(c["device_id"]) if c["device_id"] in names else None
+        out["plan"] = self._compare(c, m, files, read=False) if m else None
+        if out["plan"]:
+            out["plan"].pop("_copy")
+        out["tracks"] = storage.tracks(files, m)
+        return out
+
+    def _compare(self, c: dict, m, files: dict, read: bool) -> dict:
+        d = storage.diff(m, files, read)
+        games = len(m.games) - len(d["missing"]) + len(d["gone"])
+        self.store.run("UPDATE cards SET games=?, missing=?, gone=? WHERE id=?",
+                       (games, len(d["missing"]), len(d["gone"]), c["id"]))
+
+        def some(items):
+            return {"count": len(items), "bytes": sum(i["bytes"] for i in items), "items": items[:40]}
+
+        def named(keys):
+            return some([{"name": m.games[k]["name"], "system": systems.display(m.games[k]["system"]),
+                          "bytes": m.games[k]["size"]} for k in keys])
+        left = [{"name": s["name"], "games": s["left_out"], "why": s["why"][0]["reason"] if s["why"] else ""}
+                for s in m.plan["systems"] if s["left_out"]]
+        left.sort(key=lambda s: -s["games"])
+        return {"games": len(m.games), "bytes": sum(e.size for e in m.files.values()),
+                "missing": named(d["missing"]), "outdated": named(d["outdated"]),
+                "gone": some([{"name": g["name"], "system": systems.display(g["system"]), "bytes": g["bytes"]}
+                              for g in d["gone"]]),
+                "left_out": left, "copy_bytes": d["bytes"], "copy_files": len(d["copy"]), "_copy": d["copy"]}
+
+    def save_card(self, body: dict, card_id: str | None = None) -> dict:
+        """Name a card, or change its name, colour, size or what it is filled for. A new card gets
+        its id here; the page writes the label file with it."""
+        old = self._card(card_id) if card_id else None
+        name = str(body.get("name", old["name"] if old else "") or "").strip()[:40]
+        if not name:
+            raise ValueError("A card needs a name, the one on its label.")
+        hue = storage._hue(body.get("hue", old["hue"] if old else 214))
+        capacity = storage._capacity(body.get("capacity", old["capacity"] if old else 0))
+        device = body.get("device_id", old["device_id"] if old else None)
+        if device not in (None, ""):
+            device = int(device)
+            self._device(device)
+        else:
+            device = None
+        if old:
+            self.store.run("UPDATE cards SET name=?, hue=?, capacity=?, device_id=? WHERE id=?",
+                           (name, hue, capacity, device, old["id"]))
+            return self.card(old["id"])
+        new = storage.check_id(body["id"]) if body.get("id") else storage.new_id()
+        if self.store.one("SELECT id FROM cards WHERE id=?", (new,)):
+            raise ValueError("A card with that label is already known.")
+        self.store.run("INSERT INTO cards(id, name, hue, capacity, device_id, created_at) VALUES(?,?,?,?,?,?)",
+                       (new, name, hue, capacity, device, time.time()))
+        return self.card(new)
+
+    def forget_card(self, card_id: str) -> None:
+        """Forget a card here. Nothing on the card is touched."""
+        c = self._card(card_id)
+        self.store.run("DELETE FROM card_files WHERE card=?", (c["id"],))
+        self.store.run("DELETE FROM cards WHERE id=?", (c["id"],))
+        self._fills.pop(c["id"], None)
+
+    def read_card(self, card_id: str, body: dict) -> dict:
+        """A browser has read a card: keep what is on it and say what filling it would copy."""
+        c = self._card(card_id)
+        files = storage.clean_files(body.get("files"))
+        where = str(body.get("where") or "a browser").strip()[:40]
+        self._keep_files(c["id"], files)
+        self.store.run("UPDATE cards SET seen_at=?, seen_by='browser', seen_where=? WHERE id=?",
+                       (time.time(), where, c["id"]))
+        c = self._card(c["id"])
+        out = self.card(c["id"]) if not c["device_id"] else None
+        if c["device_id"]:
+            m = self.manifests.get(c["device_id"], fresh=True)
+            plan = self._compare(c, m, files, read=True)
+            self._fills[c["id"]] = {"device": c["device_id"], "copy": set(plan["_copy"])}
+            out = self.card(c["id"])
+            out["plan"] = plan
+            out["copy"] = [[p, m.files[p].size] for p in plan.pop("_copy")]
+            out["folders"] = {f: systems.display(sid) for f, sid in m.folders.items()}
+        return out
+
+    def _keep_files(self, card_id: str, files: dict[str, int]) -> None:
+        with self.store._write_lock, self.store.connect() as db:
+            db.execute("DELETE FROM card_files WHERE card=?", (card_id,))
+            db.executemany("INSERT INTO card_files(card, path, size) VALUES(?,?,?)",
+                           [(card_id, p, n) for p, n in files.items()])
+
+    def card_source(self, card_id: str, path: str):
+        """The file a browser filling `card_id` copies to `path`: only one its last read asked for."""
+        fill = self._fills.get(storage.check_id(card_id))
+        if not fill or path not in fill["copy"]:
+            raise KeyError(path)
+        return self.manifests.get(fill["device"], any_age=True).files[path]
+
+    def card_filled(self, card_id: str, body: dict) -> dict:
+        """A browser has finished filling a card (or stopped): what it copied is on the card now."""
+        c = self._card(card_id)
+        fill = self._fills.pop(c["id"], None)
+        if not fill:
+            raise ValueError("Read the card again before saying it is filled.")
+        failed = set(p for p in (body.get("failed") or []) if isinstance(p, str))
+        done = set(p for p in (body.get("copied") or []) if isinstance(p, str)) & fill["copy"]
+        m = self.manifests.get(fill["device"], any_age=True)
+        files = self._card_files(c["id"])
+        files.update({p: m.files[p].size for p in done - failed if p in m.files})
+        self._keep_files(c["id"], files)
+        where = str(body.get("where") or "a browser").strip()[:40]
+        self.store.run("UPDATE cards SET filled_at=?, filled_where=?, seen_at=?, seen_by='browser', seen_where=? "
+                       "WHERE id=?", (time.time(), where, time.time(), where, c["id"]))
+        self._compare(c, m, files, read=False)
+        return self.card(c["id"])
+
     def delete_device(self, device_id: int) -> None:
         old = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
         if old:
             self.knulli.disconnect(old)
         self.store.run("DELETE FROM device_files WHERE device_id=?", (device_id,))
         self.store.run("DELETE FROM transfers WHERE device_id=?", (device_id,))
+        self.store.run("UPDATE cards SET device_id=NULL WHERE device_id=?", (device_id,))
         self.store.run("DELETE FROM devices WHERE id=?", (device_id,))
 
     def _device(self, device_id: int) -> dict:

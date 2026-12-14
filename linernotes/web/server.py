@@ -37,6 +37,9 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src '
        "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
        "form-action 'self'")
 MAX_BODY = 64 * 1024
+# A card's file list, posted by the page that reads it: a full card is a hundred thousand files.
+CARD_BODY = 48 * 1024 * 1024
+BIG_BODIES = {"/api/cards/read", "/api/cards/filled"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -107,12 +110,12 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _body(self) -> dict:
+    def _body(self, limit: int = MAX_BODY) -> dict:
         raw_n = (self.headers.get("Content-Length") or "").strip()
         if not raw_n.isdigit():
             raise ValueError("a write needs a Content-Length")
         n = int(raw_n)
-        if n > MAX_BODY:
+        if n > limit:
             raise ValueError("request too large")
         raw = self.rfile.read(n) if n else b"{}"
         data = json.loads(raw.decode() or "{}")
@@ -178,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         self._active(url.path)
         try:
-            body = self._body()
+            body = self._body(CARD_BODY if url.path in BIG_BODIES else MAX_BODY)
             self.route_post(url.path, body)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -273,6 +276,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/devices/plan":
             skip = tuple(x for x in q.get("skip", "").split(",") if x)
             return self._json(s.device_plan(int(q.get("id", "0") or 0), skip))
+        if path == "/api/storage":
+            return self._json(s.storage())
+        if path == "/api/card":
+            return self._json(s.card(q.get("id", "")))
+        if path == "/api/cards/file":
+            return self._card_file(s.card_source(q.get("id", ""), q.get("path", "")))
         if path == "/api/transfers":
             return self._json(s.transfers())
         if path == "/api/requests":
@@ -320,6 +329,18 @@ class Handler(BaseHTTPRequestHandler):
         with open(p, "rb") as f:
             while chunk := f.read(65536):
                 self.wfile.write(chunk)
+
+    def _card_file(self, entry):
+        """One file for a browser filling a card, streamed from the library as it is read."""
+        with entry.open() as fh:
+            self._headers(200, "application/octet-stream", entry.size, {"Cache-Control": "no-store"})
+            left = entry.size
+            while left > 0:
+                chunk = fh.read(min(1 << 20, left))
+                if not chunk:
+                    raise OSError("the file got shorter while it was read")
+                self.wfile.write(chunk)
+                left -= len(chunk)
 
     def _static(self, path: str):
         if path in ("", "/") or not path.startswith("/static/"):
@@ -374,6 +395,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.pin(str(b.get("key", "")), b.get("qid")))
         if path == "/api/stamp":
             return self._json(s.set_stamp(str(b.get("key", "")), b.get("stamp")))
+        if path == "/api/cards":
+            return self._json(s.save_card(b, b.get("card") or None))
+        if path == "/api/cards/forget":
+            s.forget_card(str(b.get("id") or ""))
+            return self._json({"ok": True})
+        if path == "/api/cards/read":
+            return self._json(s.read_card(str(b.get("id") or ""), b))
+        if path == "/api/cards/filled":
+            return self._json(s.card_filled(str(b.get("id") or ""), b))
         if path == "/api/needs":
             return self._json(s.set_need(str(b.get("key", "")), str(b.get("need", "")), b.get("level")))
         if path == "/api/devices":

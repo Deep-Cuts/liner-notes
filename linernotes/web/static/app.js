@@ -2527,6 +2527,535 @@ async function planModal(d) {
     h("pre", { class: "key" }, `python3 -m linernotes card ${d.id} | tar -x -C /path/to/card`));
 }
 
+// -- storage ----------------------------------------------------------------------------------------
+// Where games sit (storage.py): the library at home, and the cards you've named, each drawn as an SD
+// card with a paper label. A card is read only when you ask: Fill a card, in Chrome or Edge, reads it
+// through the File System Access API and copies straight from the library what it lacks.
+const CARD_HUES = [214, 6, 140, 35, 280, 50, 330, 180];
+const CARD_SIZES = [8, 16, 32, 64, 128, 256, 512, 1000];
+const LABEL_FILE = ".liner-notes-card";
+// Sizes as printed on cards and disks: a thousand, not 1,024.
+const fmtSize = (n) => (n >= 1e12 ? `${(n / 1e12).toFixed(1)} TB` : n >= 1e9 ? `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)} GB`
+  : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round((n || 0) / 1e3))} KB`);
+const capLabel = (n) => (!n ? "" : n >= 1e12 ? `${+(n / 1e12).toFixed(1)} TB` : `${Math.round(n / 1e9)} GB`);
+const capBig = (n) => (!n ? "" : n >= 1e12 ? `${+(n / 1e12).toFixed(1)}T` : String(Math.round(n / 1e9)));
+const sdHref = (c) => `#/storage/card/${c.id}`;
+const dayWord = (t) => {
+  const d = new Date(t * 1000), now = new Date();
+  const days = Math.round((new Date(now.toDateString()) - new Date(d.toDateString())) / 864e5);
+  return days === 0 ? `today at ${fmtClock(t)}` : days === 1 ? "yesterday"
+    : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: days > 300 ? "numeric" : undefined });
+};
+const seenLine = (c) => (!c.seen_at ? "Not read yet" : c.seen_by === "browser"
+  ? `Seen through a browser on ${c.seen_where}, ${dayWord(c.seen_at)}` : `Seen in ${c.seen_where} (over SSH), ${dayWord(c.seen_at)}`);
+
+// The card itself: a label with its name, size and what it's for, and a gauge of how full it is
+// (amber for what the next fill adds).
+function sdCard(c, { add = 0, blank = false } = {}) {
+  const pct = (n) => Math.min(100, (100 * n) / c.capacity).toFixed(1);
+  const gauge = c.capacity ? h("div", { class: "gauge", title: `${fmtSize(c.used || 0)} of ${capLabel(c.capacity)} used` },
+    h("i", { style: `width:${pct(c.used || 0)}%` }), add ? h("b", { style: `width:${pct(add)}%` }) : null) : null;
+  return h("div", { class: "sdw", style: `--h:${c.hue ?? 40}` },
+    h("div", { class: `sd${blank ? " blank" : ""}`, role: "img", "aria-label": blank ? "A card with no label" : `${c.name}, ${capLabel(c.capacity) || "SD card"}` },
+      h("div", { class: "pins" }, Array.from({ length: 8 }, () => h("i"))), h("div", { class: "grip" }),
+      h("div", { class: "stk" }, blank ? h("div", { class: "nm" }, "no label") : [
+        h("div", { class: "nm" }, c.name),
+        h("div", { class: "cap" }, [capLabel(c.capacity), c.device].filter(Boolean).join(" · ")),
+        h("div", { class: "big" }, capBig(c.capacity)), gauge])));
+}
+
+const CARD_ICON = '<path d="M7 3h8l4 4v14H7z"/><path d="M9.5 3v3M12 3v3M14.5 3v3"/>';
+const HOME_ICON = '<path d="M4 11 12 4l8 7v9h-5v-6H9v6H4z"/>';
+
+route(/^\/storage$/, async () => {
+  const s = await api("/api/storage");
+  document.title = "Storage · Liner Notes";
+  const lib = s.library;
+  const top = lib.systems.slice(0, 36);
+  const most = (top[0] && top[0].bytes) || 1;
+  const home = h("section", { class: "home" },
+    h("div", {}, h("span", { class: "pill-s" }, svg(HOME_ICON), "At home"),
+      h("h2", {}, "The library"),
+      h("p", { class: "muted", style: "margin:6px 0 0" }, "The home copy every card holds a part of, chosen by what the card is for."),
+      h("div", { class: "stats" },
+        h("div", {}, h("b", {}, lib.games.toLocaleString()), h("span", {}, "games")),
+        h("div", {}, h("b", {}, fmtSize(lib.bytes)), h("span", {}, "in all")),
+        h("div", {}, h("b", {}, lib.systems.length), h("span", {}, "systems")),
+        lib.disk ? h("div", {}, h("b", {}, fmtSize(lib.free)), h("span", {}, "free where it sits")) : null)),
+    h("div", {},
+      h("div", { class: "spines", role: "img", "aria-label": `Systems by size: ${top.slice(0, 5).map((x) => `${x.name} ${fmtSize(x.bytes)}`).join(", ")}` },
+        top.map((x) => h("i", { style: `--h:${hueOf(x.id)};flex-grow:${Math.max(x.bytes, most / 250)};height:${(28 + 72 * Math.sqrt(x.bytes / most)).toFixed(1)}%`,
+          title: `${x.name}: ${fmtSize(x.bytes)}` }))),
+      h("div", { class: "spine-key" }, top.slice(0, 6).map((x) => h("span", { style: `--h:${hueOf(x.id)}` }, `${x.name} ${fmtSize(x.bytes)}`)))));
+  const objs = s.cards.map((c) => h("a", { class: "obj", href: sdHref(c) }, sdCard(c),
+    h("span", { class: "t" }, c.name),
+    h("span", { class: "s" }, c.device_id
+      ? ["Filled for ", h("b", {}, c.device), c.seen_at ? (c.missing ? ` · ${c.missing.toLocaleString()} to add` : " · up to date") : ""]
+      : "Filled for nothing yet", h("br"), seenLine(c))));
+  return h("div", {},
+    h("h1", { class: "page-title" }, "Storage"),
+    h("p", { class: "lede" }, "Where your games sit: the library at home, and every card you've named. A card is read only when you ask, so each shows how it was when last seen."),
+    home,
+    h("div", { class: "shelf-head" }, h("h2", {}, "The crate"),
+      h("span", { class: "sub" }, s.cards.length ? `${plural(s.cards.length, "card")} · as last seen` : "No cards yet"),
+      h("a", { class: "all", href: "#/storage/fill" }, "Fill a card", svg(ICON.next))),
+    h("div", { class: "crate" }, objs,
+      h("a", { class: "slot", href: "#/storage/fill" }, svg(ICON.plus), h("b", {}, s.cards.length ? "Another card?" : "Your first card"),
+        "Put it in this computer's reader and fill it from here.")),
+    h("p", { class: "note", style: "margin-top:26px;max-width:80ch" }, "Cards are never searched for. A card is read when you fill it here in Chrome or Edge. A handheld has no games of its own: it plays whatever card is in it."));
+});
+
+// A card's page: the card as the cover, its plan as a tally, what's on it as a track listing.
+route(/^\/storage\/card\/([0-9a-f]{8,32})$/, async ([id]) => {
+  const c = await api(`/api/card?id=${id}`);
+  document.title = `${c.name} · Liner Notes`;
+  const p = c.plan;
+  const free = c.capacity ? Math.max(0, c.capacity - c.used) : 0;
+  const top = h("div", { class: "game-top", style: `--tint:hsl(${c.hue} 40% 13%)` }, h("div", { class: "game-band" },
+    h("div", { class: "card-top" }, sdCard(c, { add: p ? p.missing.bytes : 0 }),
+      h("div", { class: "game-title", style: "margin:0" }, h("div", { class: "copy" },
+        h("div", { class: "pill-s", style: "margin-bottom:10px" }, "SD card"),
+        h("h1", {}, c.name),
+        h("div", { class: "game-meta" }, h("div", {}, [capLabel(c.capacity), c.files ? `${c.games.toLocaleString()} games` : "",
+          c.files ? `${fmtSize(c.used)} used` : "", c.capacity && c.files ? `${fmtSize(free)} free` : ""].filter(Boolean).map((t) => h("span", {}, t)))),
+        h("p", { class: "muted", style: "margin:12px 0 0;max-width:62ch" },
+          c.device_id ? ["Filled for the ", h("a", { class: "local", href: "#/devices" }, c.device), ". "] : "Filled for nothing yet. ",
+          `${seenLine(c)}.`),
+        h("div", { class: "actions row", style: "margin-top:16px" },
+          h("a", { class: "btn primary", href: "#/storage/fill" }, svg(ICON.down), "Fill from this browser"),
+          h("button", { class: "btn", onclick: () => editCard(c) }, c.device_id ? "Change what it's for" : "Choose what it's for"),
+          h("button", { class: "btn ghost", onclick: () => editCard(c) }, "Rename")))))));
+  const notes = h("div", { class: "notes" });
+  if (p) {
+    const fits = c.files ? `${c.name} holds ${(p.games - p.missing.count).toLocaleString()} of the ${p.games.toLocaleString()} games that suit the ${c.device}.`
+      : `${p.games.toLocaleString()} games suit the ${c.device}, ${fmtSize(p.bytes)} in all. Nothing has been read from ${c.name} yet.`;
+    const left = p.left_out.reduce((n, s) => n + s.games, 0);
+    const mini = (title, items, more, line) => (items.length ? h("div", {}, h("h3", {}, title),
+      h("ul", { class: "mini-list" }, items.slice(0, 5).map(line), more > 5 ? h("li", { class: "faint" }, `and ${(more - 5).toLocaleString()} more`) : null)) : null);
+    notes.append(h("h2", { class: "sec" }, "Against its plan"),
+      h("p", { class: "summary" }, fits, c.files && p.missing.count ? ` ${plural(p.missing.count, "game")} would come on with the next fill.` : "",
+        p.gone.count ? ` ${plural(p.gone.count, "game")} on it ${p.gone.count === 1 ? "is" : "are"} no longer in the library.` : ""),
+      h("div", { class: "tally" },
+        h("div", { class: p.missing.count ? "miss" : "zero" }, h("b", {}, p.missing.count.toLocaleString()), h("span", {}, "to add"), h("small", {}, fmtSize(p.missing.bytes))),
+        h("div", { class: p.gone.count ? "gone" : "zero" }, h("b", {}, p.gone.count.toLocaleString()), h("span", {}, "no longer in the library"), h("small", {}, p.gone.count ? fmtSize(p.gone.bytes) : "on the card, gone from home")),
+        h("div", { class: "left" }, h("b", {}, left.toLocaleString()), h("span", {}, "left out"), h("small", {}, `won't play on the ${c.device}`))),
+      h("div", { class: "lists" },
+        mini("To add", p.missing.items, p.missing.count, (g) => h("li", {}, h("span", {}, g.name), h("small", {}, g.system))),
+        mini("No longer in the library", p.gone.items, p.gone.count, (g) => h("li", {}, h("span", {}, g.name), h("small", {}, g.system))),
+        mini("Left out, won't play there", p.left_out, p.left_out.length, (s) => h("li", {}, h("span", {}, h("b", {}, s.games.toLocaleString()), ` ${s.name}`), h("small", {}, s.why)))));
+  } else {
+    notes.append(h("h2", { class: "sec" }, "What it's for"),
+      h("p", { class: "summary" }, `Say which handheld ${c.name} is for, and Liner Notes fills it with the games that suit that handheld and leaves out what won't play there. The card can still go in any handheld.`),
+      h("button", { class: "btn primary", onclick: () => editCard(c) }, "Choose what it's for"));
+  }
+  if (c.tracks.length) {
+    notes.append(h("h2", { class: "sec", style: "margin-top:34px" }, "On the card"),
+      h("ol", { class: "tracks" }, c.tracks.map((t) => h("li", {}, h("span", {}, t.name), h("span", { class: "d" }),
+        h("small", {}, `${t.games.toLocaleString()} · ${fmtSize(t.bytes)}`, t.add ? [" · ", h("span", { class: "plus" }, `+${t.add.toLocaleString()}`)] : "")))),
+      h("p", { class: "note" }, `As read ${c.seen_at ? dayWord(c.seen_at) : ""}.${p && p.missing.count ? " Amber is what the next fill adds." : ""}`));
+  }
+  const side = h("aside", { class: "side" },
+    h("div", { class: "panel" }, h("h3", {}, "The card"), h("dl", { class: "facts" },
+      c.capacity ? [h("dt", {}, "Size"), h("dd", {}, capLabel(c.capacity))] : null,
+      h("dt", {}, "Used"), h("dd", {}, c.files ? fmtSize(c.used) : "Not read yet"),
+      c.capacity && c.files ? [h("dt", {}, "Free"), h("dd", {}, `about ${fmtSize(free)}`)] : null,
+      h("dt", {}, "Last filled"), h("dd", {}, c.filled_at ? `${dayWord(c.filled_at)}, from ${c.filled_where}` : "Not from here yet"))),
+    h("div", { class: "panel" }, h("h3", {}, "Last seen"), h("p", { style: "margin:0;font:16px/1.45 var(--serif)" }, `${seenLine(c)}.`),
+      c.seen_by === "browser" ? h("p", { class: "note", style: "margin:6px 0 0" }, "Seen through a browser, so the server never tries to reach it. Fill it from a browser again to bring this up to date.") : null),
+    c.device_id ? h("div", { class: "panel" }, h("h3", {}, "Filled for"),
+      h("a", { class: "minicard", href: "#/devices" }, h("span", { class: "ico" }, svg(ICON.handheld)), h("span", {}, h("b", {}, c.device), h("small", {}, "decides what belongs on it"))),
+      h("p", { class: "note", style: "margin:10px 0 0" }, "What it's for decides the plan. The card can still go in any handheld.")) : null,
+    h("div", { class: "panel" }, h("h3", {}, "How it's known"), h("dl", { class: "facts" },
+      h("dt", {}, "Label"), h("dd", {}, h("code", {}, `${LABEL_FILE} · ${c.id.slice(0, 8)}`)))),
+    h("div", { class: "panel" }, h("button", { class: "btn small ghost danger", onclick: async () => {
+      if (!confirm(`Forget ${c.name}? Nothing on the card is touched.`)) return;
+      await api("/api/cards/forget", { id: c.id }); location.hash = "#/storage";
+    } }, "Forget this card"), h("p", { class: "note" }, "Nothing on the card is touched.")));
+  return h("div", {}, top, h("div", { class: "game-body" }, notes, side));
+});
+
+// Name, colour, size and what it's for: the same fields name a new card and change a known one.
+function cardFields(c, devices) {
+  const sizes = c.capacity && !CARD_SIZES.includes(Math.round(c.capacity / 1e9)) ? [...CARD_SIZES, Math.round(c.capacity / 1e9)].sort((a, b) => a - b) : CARD_SIZES;
+  return [
+    h("label", { class: "field" }, "Its name", h("input", { class: "text", name: "name", required: true, maxlength: 40, value: c.name || "", placeholder: "Blue 128" })),
+    h("label", { class: "field" }, "Its size", h("select", { name: "capacity" },
+      h("option", { value: "0", selected: !c.capacity }, "Not sure"),
+      sizes.map((g) => h("option", { value: String(g * 1e9), selected: Math.round((c.capacity || 0) / 1e9) === g }, g >= 1000 ? `${g / 1000} TB` : `${g} GB`)))),
+    h("fieldset", { class: "field", style: "grid-column:1/-1;border:0;padding:0;margin:0" }, h("legend", {}, "Its colour"),
+      h("div", { class: "swatches" }, CARD_HUES.map((hue, i) => h("label", { style: `--h:${hue}`, title: `Colour ${i + 1}` },
+        h("input", { type: "radio", name: "hue", value: String(hue), checked: (c.hue ?? CARD_HUES[0]) === hue, "aria-label": `Colour ${i + 1}` }))))),
+    h("label", { class: "field", style: "grid-column:1/-1" }, "What it's for", h("select", { name: "device_id" },
+      devices.map((d) => h("option", { value: String(d.id), selected: c.device_id === d.id }, d.name)),
+      h("option", { value: "", selected: !c.device_id }, "Nothing yet: just keep track of it"))),
+  ];
+}
+const cardData = (form) => {
+  const d = Object.fromEntries(new FormData(form));
+  return { name: d.name.trim(), capacity: +d.capacity || 0, hue: +(d.hue ?? CARD_HUES[0]), device_id: d.device_id ? +d.device_id : null };
+};
+
+function editCard(c) {
+  const form = h("form", { class: "form-grid", onsubmit: async (e) => {
+    e.preventDefault();
+    try { await api("/api/cards", { card: c.id, ...cardData(form) }); close(); toast("Saved"); render({ quiet: true }); }
+    catch (err) { toast(err.message); }
+  } }, cardFields(c, c.devices),
+    h("p", { class: "note", style: "grid-column:1/-1;margin:0" }, "The label on the card takes the new name the next time you fill it."),
+    h("div", { class: "row", style: "grid-column:1/-1" }, h("button", { class: "btn primary" }, "Save")));
+  const close = modal(h("h2", {}, c.name), form);
+}
+
+// -- filling a card from this browser -----------------------------------------------------------------
+// One fill at a time, kept here so leaving the page doesn't stop it: the page draws whatever state it's in.
+const FILL = { state: "start" };
+const canFill = () => typeof window.showDirectoryPicker === "function";
+function browserName() {
+  const ua = navigator.userAgent;
+  const guess = /Windows/.test(ua) ? "Windows PC" : /Mac OS/.test(ua) ? "Mac" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux desktop" : "this computer";
+  try { return localStorage.getItem("liner-notes.browser") || guess; } catch (e) { return guess; }
+}
+// The last card picked, so Chrome can hand it back with one click to allow.
+function lastCard(value) {
+  return new Promise((ok) => {
+    const r = indexedDB.open("liner-notes", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("handles");
+    r.onerror = () => ok(null);
+    r.onsuccess = () => {
+      const tx = r.result.transaction("handles", value === undefined ? "readonly" : "readwrite");
+      const req = value === undefined ? tx.objectStore("handles").get("card") : tx.objectStore("handles").put(value, "card");
+      tx.oncomplete = () => ok(value === undefined ? req.result || null : value);
+      tx.onerror = () => ok(null);
+    };
+  });
+}
+
+async function readLabel(dir) {
+  try {
+    const f = await (await dir.getFileHandle(LABEL_FILE)).getFile();
+    const d = JSON.parse(await f.text());
+    return d && typeof d.id === "string" && /^[0-9a-f]{8,32}$/.test(d.id) ? d : null;
+  } catch (e) { return null; }
+}
+
+async function writeLabel(dir, text) {
+  const w = await (await dir.getFileHandle(LABEL_FILE, { create: true })).createWritable();
+  await w.write(text);
+  await w.close();
+}
+
+// Every file under the card's roms and bios folders, with its size: a full card is a hundred thousand.
+async function listCard(dir, tick) {
+  const handles = [];
+  async function walk(d, prefix) {
+    const subs = [];
+    for await (const [name, x] of d.entries()) {
+      if (name.startsWith(".")) continue;
+      if (x.kind === "directory") subs.push([name, x]); else handles.push([prefix + name, x]);
+    }
+    tick(handles.length);
+    for (const [name, x] of subs) await walk(x, `${prefix}${name}/`);
+  }
+  for (const top of ["roms", "bios"]) {
+    let d = null;
+    try { d = await dir.getDirectoryHandle(top); } catch (e) { continue; }
+    await walk(d, `${top}/`);
+  }
+  const out = new Array(handles.length);
+  let next = 0, done = 0;
+  await Promise.all(Array.from({ length: 24 }, async () => {
+    while (next < handles.length) {
+      const i = next++;
+      try { out[i] = [handles[i][0], (await handles[i][1].getFile()).size]; } catch (e) { out[i] = null; }
+      if (++done % 500 === 0) tick(handles.length, done);
+    }
+  }));
+  return out.filter(Boolean);
+}
+
+// While copying, only the gauge and the progress are drawn again, so the Stop button stays put under the pointer.
+const fillPaint = () => {
+  const prog = $("#fillprog");
+  if (FILL.state === "copying" && prog) {
+    const parts = copyingParts();
+    $("#fillwell").replaceChildren(parts.card);
+    prog.replaceChildren(...parts.prog);
+    return;
+  }
+  const box = $("#fillbox");
+  if (box) box.replaceChildren(fillView());
+};
+function fillSet(changes) { Object.assign(FILL, changes); fillPaint(); }
+function fillFail(e) { fillSet({ state: FILL.card ? "ready" : "start", error: e.message || String(e) }); }
+
+async function pickCard() {
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: "liner-notes-card", mode: "readwrite" }); }
+  catch (e) { if (e.name !== "AbortError") fillFail(e); return; }
+  openCard(dir);
+}
+
+async function againCard(last) {
+  try {
+    if ((await last.dir.requestPermission({ mode: "readwrite" })) !== "granted") return;
+    openCard(last.dir);
+  } catch (e) { fillSet({ error: `${last.name} isn't in this computer's reader now, or it moved: pick it.` }); }
+}
+
+async function openCard(dir) {
+  if (dir.name === "roms" || dir.name === "bios") return fillSet({ error: `That's the card's ${dir.name} folder. Pick the folder that holds it, the card's top folder.` });
+  fillSet({ state: "reading", dir, card: null, label: null, files: null, plan: null, copy: [], error: "", count: 0, sized: 0 });
+  try {
+    const label = await readLabel(dir);
+    const files = await listCard(dir, (count, sized = 0) => fillSet({ count, sized }));
+    FILL.files = files;
+    if (!label) return fillSet({ state: "new", label: null });
+    let card;
+    try { card = await api(`/api/card?id=${label.id}`); }
+    catch (e) { card = await api("/api/cards", { id: label.id, name: label.name || "A card", hue: label.hue, capacity: label.capacity || 0 }); }
+    await lastCard({ dir, id: card.id, name: card.name });
+    await sendRead(card.id, label);
+  } catch (e) { fillSet({ state: "start", error: e.message }); }
+}
+
+async function sendRead(id, label = FILL.label) {
+  fillSet({ state: "comparing", label });
+  const r = await api("/api/cards/read", { id, files: FILL.files, where: browserName() });
+  fillSet({ state: "ready", card: r, plan: r.plan, copy: r.copy || [], folders: r.folders || {} });
+}
+
+async function labelCard(form) {
+  const data = cardData(form);
+  if (!data.name) return toast("Give it a name");
+  const card = await api("/api/cards", data);
+  await writeLabel(FILL.dir, card.label);
+  await lastCard({ dir: FILL.dir, id: card.id, name: card.name });
+  await sendRead(card.id, JSON.parse(card.label));
+}
+
+// Copy what the read said is missing or changed: the BIOS first, then each system's games, each
+// folder's gamelist last, so the handheld never lists a game that isn't there yet.
+async function fillCard() {
+  const c = FILL.card;
+  const rank = (p) => (p.startsWith("bios/") ? 0 : p.endsWith("/gamelist.xml") ? 2 : 1);
+  const list = [...FILL.copy].sort((a, b) => rank(a[0]) - rank(b[0]) || (a[0] < b[0] ? -1 : 1));
+  const per = {};
+  for (const [p, n] of list) {
+    const f = p.startsWith("roms/") ? p.split("/")[1] : "bios";
+    const x = per[f] || (per[f] = { name: f === "bios" ? "BIOS" : FILL.folders[f] || f, total: 0, done: 0, files: 0, left: 0 });
+    x.total += n; x.files++; x.left++;
+  }
+  fillSet({ state: "copying", list, per, done: 0, bytes: 0, total: list.reduce((n, x) => n + x[1], 0), copied: [], failed: [], stop: false, started: Date.now(), now: "" });
+  if (c.label && JSON.stringify(FILL.label || {}) !== JSON.stringify(JSON.parse(c.label))) {
+    try { await writeLabel(FILL.dir, c.label); } catch (e) { /* the label is a nicety; the games matter */ }
+  }
+  const dirs = new Map([["", FILL.dir]]);
+  const dirFor = async (path) => {
+    if (dirs.has(path)) return dirs.get(path);
+    const i = path.lastIndexOf("/");
+    const parent = await dirFor(i < 0 ? "" : path.slice(0, i));
+    const d = await parent.getDirectoryHandle(path.slice(i + 1), { create: true });
+    dirs.set(path, d);
+    return d;
+  };
+  const guard = (e) => { e.preventDefault(); e.returnValue = ""; };
+  addEventListener("beforeunload", guard);
+  const paint = setInterval(fillPaint, 400);
+  let next = 0, full = false;
+  await Promise.all(Array.from({ length: 3 }, async () => {
+    while (next < list.length && !FILL.stop && !full) {
+      const [path, size] = list[next++];
+      const f = path.startsWith("roms/") ? path.split("/")[1] : "bios";
+      FILL.now = path;
+      try {
+        const i = path.lastIndexOf("/");
+        const d = await dirFor(path.slice(0, i));
+        const res = await fetch(`/api/cards/file?id=${c.id}&path=${encodeURIComponent(path)}`, { headers: { "X-Poll": "1" } });
+        if (!res.ok) throw new Error(`${res.status}`);
+        const w = await (await d.getFileHandle(path.slice(i + 1), { create: true })).createWritable();
+        await res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) { FILL.bytes += chunk.byteLength; per[f].done += chunk.byteLength; ctl.enqueue(chunk); } })).pipeTo(w);
+        FILL.copied.push(path);
+      } catch (e) {
+        FILL.failed.push(path);
+        if (e.name === "QuotaExceededError") full = true;
+      }
+      per[f].left--;
+      FILL.done++;
+    }
+  }));
+  clearInterval(paint);
+  removeEventListener("beforeunload", guard);
+  try {
+    const card = await api("/api/cards/filled", { id: c.id, copied: FILL.copied, failed: FILL.failed, where: browserName() });
+    fillSet({ state: "done", card, full, secs: Math.round((Date.now() - FILL.started) / 1000) });
+  } catch (e) { fillSet({ state: "done", card: c, full, error: e.message, secs: Math.round((Date.now() - FILL.started) / 1000) }); }
+}
+
+route(/^\/storage\/fill$/, async () => {
+  document.title = "Fill a card · Liner Notes";
+  if (!canFill()) FILL.state = "unsupported";
+  else if (["done", "unsupported"].includes(FILL.state)) FILL.state = "start";
+  if (FILL.state === "start") FILL.last = await lastCard();
+  if (FILL.state === "start" || FILL.state === "new") FILL.devices = (await api("/api/storage")).devices;
+  return h("div", {},
+    h("h1", { class: "page-title" }, "Fill a card"),
+    h("p", { class: "lede" }, "Put a card in this computer's reader. Liner Notes copies straight from the library to it, only what is missing or changed."),
+    h("div", { id: "fillbox" }, fillView()));
+});
+
+function fillView() {
+  const st = FILL.state;
+  const c = FILL.card;
+  const empty = (text, dim = false) => h("div", { class: "slot", style: dim ? "opacity:.5" : "" }, text);
+  const well = (card) => h("div", { class: "well" }, card, h("div", { class: "mouth" }), h("p", { class: "note", style: "margin-top:10px" }, "This computer's card reader"));
+  const err = FILL.error ? h("p", { class: "warnline", role: "alert" }, FILL.error) : null;
+  const named = h("p", { class: "note", style: "margin-top:18px" }, "Nothing is written until you say so. This browser is ", h("b", {}, browserName()), " ",
+    h("button", { class: "linkish", type: "button", onclick: () => {
+      const v = prompt("What should Liner Notes call this browser?", browserName());
+      if (v && v.trim()) { try { localStorage.setItem("liner-notes.browser", v.trim().slice(0, 40)); } catch (e) { /* kept for this visit only */ } fillPaint(); }
+    } }, "rename"));
+  if (st === "unsupported") {
+    const cmd = "docker exec liner-notes python3 -m linernotes card DEVICE_ID | tar -x -C /path/to/card";
+    const pre = h("pre", { class: "key" }, cmd);
+    return h("div", { class: "reader" }, well(empty("Not in this browser", true)), h("div", {},
+      h("h2", {}, "This browser can't fill a card"),
+      h("p", {}, "Firefox and Safari don't let a page write to a folder. Chrome and Edge on a desktop do."),
+      h("p", { class: "muted" }, "Or write the card where Liner Notes runs, the quicker way for a first fill of a hundred gigabytes too. DEVICE_ID is the handheld's number on the Devices page:"),
+      pre, h("button", { class: "btn small", onclick: () => copyText(cmd, pre) }, "Copy the command")));
+  }
+  if (st === "start") {
+    return h("div", { class: "reader" }, well(empty("Nothing picked yet")), h("div", {},
+      h("h2", {}, "Which card?"),
+      h("p", { style: "margin:0 0 14px" }, "Pick the card's top folder, the one Knulli calls ", h("code", {}, "/userdata"), " with ", h("code", {}, "roms"),
+        " and ", h("code", {}, "bios"), " in it. Liner Notes reads its label to know which card it is."),
+      err,
+      h("div", { class: "row" }, h("button", { class: "btn primary", onclick: pickCard }, svg(CARD_ICON), "Pick the card"),
+        FILL.last ? h("button", { class: "btn", onclick: () => againCard(FILL.last) }, `${FILL.last.name} again`) : null),
+      named));
+  }
+  if (st === "reading" || st === "comparing") {
+    const line = st === "comparing" ? "Comparing it with its plan…" : FILL.sized ? `Measuring ${FILL.sized.toLocaleString()} of ${FILL.count.toLocaleString()} files…`
+      : `Reading the card: ${FILL.count.toLocaleString()} files so far…`;
+    return h("div", { class: "reader", "aria-busy": "true" }, well(empty(FILL.dir ? FILL.dir.name : "")), h("div", {},
+      h("h2", {}, "Reading the card"), h("p", { class: "muted", role: "status" }, line),
+      FILL.sized ? h("div", { class: "fillbar" }, h("i", { style: `width:${(100 * FILL.sized / Math.max(1, FILL.count)).toFixed(1)}%` })) : null));
+  }
+  if (st === "new") {
+    const games = new Set(FILL.files.filter(([p]) => /^roms\/[^/]+\/[^/]+$/.test(p) && !/gamelist\.xml$/.test(p)).map(([p]) => p.split("/")[1]));
+    const used = FILL.files.reduce((n, x) => n + x[1], 0);
+    const draft = { name: "", hue: CARD_HUES[2], capacity: 0, device_id: (FILL.devices[0] || {}).id };
+    const form = h("form", { class: "form-grid", style: "margin:16px 0 6px", onsubmit: async (e) => {
+      e.preventDefault();
+      const b = $("button.primary", form);
+      b.disabled = true;
+      try { await labelCard(form); } catch (er) { b.disabled = false; toast(er.message); }
+    } }, cardFields(draft, FILL.devices),
+      h("p", { class: "note", style: "grid-column:1/-1;margin:0" }, "Naming it writes one small file, ", h("code", {}, LABEL_FILE),
+        ", at the top of the card. Nothing else changes. After that any browser knows it."),
+      h("div", { class: "row", style: "grid-column:1/-1" }, h("button", { class: "btn primary" }, "Write the label"),
+        h("button", { class: "btn ghost", type: "button", onclick: () => fillSet({ state: "start", dir: null, files: null }) }, "Not this card")));
+    return h("div", { class: "reader" }, well(sdCard({ hue: 40 }, { blank: true })), h("div", {},
+      h("span", { class: "seal new" }, "Not seen before"),
+      h("h2", {}, "This card has no label"),
+      h("p", { style: "margin:0 0 6px" }, `${FILL.dir.name}: `, FILL.files.length
+        ? `${plural(FILL.files.length, "file")} in ${plural(games.size, "system folder")}, ${fmtSize(used)}.` : "no roms or bios folder on it yet."),
+      err, form));
+  }
+  if (st === "ready") {
+    const p = FILL.plan;
+    if (!p) {
+      const form = h("form", { class: "form-grid", style: "margin:14px 0 0", onsubmit: async (e) => {
+        e.preventDefault();
+        const id = new FormData(form).get("device_id");
+        if (!id) return toast("Choose a handheld to fill it for");
+        try { await api("/api/cards", { card: c.id, device_id: +id }); await sendRead(c.id); } catch (er) { toast(er.message); }
+      } }, h("label", { class: "field", style: "grid-column:1/-1" }, "What it's for", h("select", { name: "device_id" },
+        (c.devices || []).map((d) => h("option", { value: String(d.id) }, d.name)))),
+        h("div", { class: "row", style: "grid-column:1/-1" }, h("button", { class: "btn primary" }, "Fill it for that"),
+          h("a", { class: "btn ghost", href: sdHref(c) }, "Open the card instead")));
+      return h("div", { class: "reader" }, well(sdCard(c)), h("div", {},
+        h("span", { class: "seal" }, "Known by its label"), h("h2", {}, c.name),
+        h("p", { class: "muted" }, `${plural(c.games || 0, "game")} on it, ${fmtSize(c.used)}. It isn't filled for a handheld yet: say which one, and Liner Notes fills it with what suits it.`),
+        (c.devices || []).length ? form : h("p", {}, "Add your handheld on the ", h("a", { class: "local", href: "#/devices" }, "Devices"), " page first."), err));
+    }
+    const left = p.left_out.reduce((n, s) => n + s.games, 0);
+    const free = c.capacity ? c.capacity - c.used : null;
+    const after = free === null ? null : free - p.copy_bytes;
+    const items = [
+      p.missing.count ? h("li", {}, `Copy ${plural(p.missing.count, "game")} it doesn't have`, h("small", {}, fmtSize(p.missing.bytes))) : null,
+      p.outdated.count ? h("li", {}, `Replace ${p.outdated.count.toLocaleString()} with newer files or pictures`, h("small", {}, fmtSize(p.outdated.bytes))) : null,
+      p.gone.count ? h("li", {}, `Leave ${p.gone.count.toLocaleString()} that ${p.gone.count === 1 ? "is" : "are"} gone from the library`, h("small", {}, fmtSize(p.gone.bytes))) : null,
+      left ? h("li", { class: "faint" }, `Pass over ${left.toLocaleString()} that won't play on the ${c.device}`) : null,
+    ].filter(Boolean);
+    return h("div", { class: "reader" }, well(sdCard(c, { add: p.copy_bytes })), h("div", {},
+      h("span", { class: "seal" }, "Known by its label"),
+      h("h2", {}, c.name),
+      h("p", { class: "muted", style: "margin:0 0 6px" }, [`Filled for the ${c.device}`, c.filled_at ? `last filled ${dayWord(c.filled_at)}` : "",
+        free !== null ? `about ${fmtSize(Math.max(0, free))} free` : ""].filter(Boolean).join(" · ")),
+      items.length ? h("ul", { class: "notes-list" }, items) : null,
+      err,
+      p.copy_files ? h("div", { class: "row", style: "margin-top:18px" },
+        h("button", { class: "btn primary", onclick: fillCard }, `Fill it: ${fmtSize(p.copy_bytes)}`),
+        h("a", { class: "btn ghost", href: sdHref(c) }, "Open the card instead"))
+        : h("div", { class: "row", style: "margin-top:18px" }, h("span", { class: "seal done" }, "Matches its plan"), h("a", { class: "btn ghost", href: sdHref(c) }, "Open the card")),
+      after !== null && p.copy_files ? h("p", { class: after < 0 ? "warnline" : "note", style: "margin-top:10px" },
+        after < 0 ? `That's ${fmtSize(-after)} more than the card has free. It fills until it's full; choose a smaller plan on the Devices page to fit it all.`
+          : `About ${fmtSize(after)} free after.`) : null));
+  }
+  if (st === "copying") {
+    const parts = copyingParts();
+    const stop = h("button", { class: "btn", style: "margin-top:6px", disabled: FILL.stop, onclick: () => {
+      FILL.stop = true; stop.disabled = true; stop.textContent = "Stopping after the files in hand…";
+    } }, FILL.stop ? "Stopping after the files in hand…" : "Stop after the files in hand");
+    return h("div", { class: "reader" }, h("div", { class: "well" }, h("div", { id: "fillwell" }, parts.card), h("div", { class: "mouth" }),
+      h("p", { class: "note", style: "margin-top:10px" }, "This computer's card reader")),
+      h("div", {}, h("h2", {}, `Filling ${c.name}`), h("div", { id: "fillprog" }, parts.prog),
+        h("p", { class: "note" }, "Keep this tab open; other tabs are fine."), stop));
+  }
+  if (st === "done") {
+    const p = c.plan;
+    const ok = !FILL.failed.length && !FILL.stop && !FILL.full;
+    const time = FILL.secs < 90 ? `${FILL.secs} seconds` : FILL.secs < 5400 ? `${Math.round(FILL.secs / 60)} minutes` : `${(FILL.secs / 3600).toFixed(1)} hours`;
+    return h("div", { class: "reader" }, well(sdCard(c)), h("div", {},
+      h("span", { class: `seal ${ok ? "done" : "new"}` }, ok ? "Filled today" : FILL.stop ? "Stopped" : "Partly filled"),
+      h("h2", {}, ok && p && !p.missing.count ? `${c.name} matches its plan` : `${c.name} is ${ok ? "filled" : "partly filled"}`),
+      h("p", { style: "margin:0 0 10px" }, `Copied ${plural(FILL.copied.length, "file")}, ${fmtSize(FILL.bytes)} in ${time}. It now holds ${plural(c.games || 0, "game")}`,
+        c.capacity ? ` with about ${fmtSize(Math.max(0, c.capacity - c.used))} free.` : "."),
+      FILL.full ? h("p", { class: "warnline" }, "The card ran out of room. Choose a smaller plan on the Devices page, or a bigger card.") : null,
+      FILL.failed.length ? h("p", { class: "warnline" }, `${plural(FILL.failed.length, "file")} couldn't be copied. Fill it again to try them once more.`) : null,
+      err,
+      h("p", { class: "muted", style: "margin:0 0 14px" }, p && p.gone.count ? `${plural(p.gone.count, "game")} no longer in the library ${p.gone.count === 1 ? "is" : "are"} still on it. ` : "",
+        "Eject the card in your computer before you take it out."),
+      h("div", { class: "row" }, h("a", { class: "btn primary", href: sdHref(c) }, `Open ${c.name}`), h("a", { class: "btn ghost", href: "#/storage" }, "Back to the crate"))));
+  }
+  return h("div", {});
+}
+
+function copyingParts() {
+  const c = FILL.card;
+  const secs = (Date.now() - FILL.started) / 1000;
+  const rate = FILL.bytes / Math.max(1, secs);
+  const left = rate > 0 ? (FILL.total - FILL.bytes) / rate : 0;
+  const eta = !FILL.bytes ? "" : left < 90 ? ` · about ${Math.max(1, Math.round(left))} s left` : left < 5400 ? ` · about ${Math.round(left / 60)} min left` : ` · about ${(left / 3600).toFixed(1)} h left`;
+  const pct = 100 * FILL.bytes / Math.max(1, FILL.total);
+  return {
+    card: sdCard({ ...c, used: (c.used || 0) + FILL.bytes }, { add: Math.max(0, FILL.total - FILL.bytes) }),
+    prog: [
+      h("div", { class: "row", style: "margin:10px 0 6px" }, h("b", {}, `${FILL.done.toLocaleString()} of ${plural(FILL.list.length, "file")}`), h("span", { class: "spacer" }),
+        h("span", { class: "muted" }, `${fmtSize(FILL.bytes)} of ${fmtSize(FILL.total)}${eta}`)),
+      h("div", { class: "fillbar", role: "progressbar", "aria-label": "Copied", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(pct)) },
+        h("i", { style: `width:${pct.toFixed(1)}%` })),
+      h("ul", { class: "sysprog" }, Object.values(FILL.per).map((x) => {
+        const done = !x.left, now = !done && x.done > 0;
+        return h("li", { class: done ? "" : now ? "now" : "wait" }, done ? svg(ICON.check) : h("span", { class: "dot" }), x.name,
+          h("small", {}, done ? fmtSize(x.total) : `${fmtSize(x.done)} of ${fmtSize(x.total)}`));
+      })),
+      h("p", { class: "note", style: "margin-top:14px" }, "Now: ", h("code", {}, FILL.now || "…")),
+      FILL.failed.length ? h("p", { class: "note" }, `${plural(FILL.failed.length, "file")} couldn't be copied so far.`) : null,
+    ].filter(Boolean),
+  };
+}
+
 // -- welcome -----------------------------------------------------------------------------------------
 // The first run, one question a screen in a narrow reading column: welcome, the contact, which systems
 // first, which pictures, IGDB's keys (optional), and why it is slow. Next saves a screen's answer at once;
