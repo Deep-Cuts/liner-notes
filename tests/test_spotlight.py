@@ -239,11 +239,13 @@ class SpotlightTest(unittest.TestCase):
                  "P577": [{"date": "1992-12-12", "places": ["Q20"], "platform": gb},
                           {"date": "1993-02-10", "places": ["Q21"], "platform": gb},
                           {"date": "1993-01-01", "places": ["Q22"], "platform": nes},  # another system: left out
+                          {"date": "1993-02-10", "places": ["Q24"], "platform": gb},  # the same day: one line
                           {"date": "1993-06-24", "places": ["Q23", "Q21"], "platform": gb}]}
         st.run("UPDATE items SET facts = ? WHERE qid = 'Q1'", (json.dumps({"facts": facts}),))
         st.many("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES(?,?,NULL,0)",
                 [("Q10", "Studio One"), ("Q11", "A Director"), ("Q12", "A Composer"), ("Q13", "Kart Day"),
-                 ("Q20", "Japan"), ("Q21", "North America"), ("Q22", "Brazil"), ("Q23", "Europe")])
+                 ("Q20", "Japan"), ("Q21", "North America"), ("Q22", "Brazil"), ("Q23", "Europe"),
+                 ("Q24", "United States")])
         st.run("UPDATE articles SET lead = ? WHERE title = 'Kart Day'",
                ("<p>Kart Day is a <b>game</b>.</p><p>It sold &amp; sold.</p><p></p>",))
         st.run("INSERT INTO ranks(system, qid, rank, score, stamp) VALUES('gb', 'Q1', 4, 1.0, 'import')")
@@ -253,7 +255,7 @@ class SpotlightTest(unittest.TestCase):
                                        {"label": "Director", "text": "A Director"},
                                        {"label": "Music", "text": "A Composer"}])  # the series is the game's name
         self.assertEqual(g["releases"], [{"date": "1992-12-12", "place": "Japan"},
-                                         {"date": "1993-02-10", "place": "North America"},
+                                         {"date": "1993-02-10", "place": "North America, United States"},
                                          {"date": "1993-06-24", "place": "Europe"}])
         self.assertEqual((g["rank"], g["stamp"]), (4, "import"))
         self.assertTrue(g["rank_label"] and g["stamp_label"])

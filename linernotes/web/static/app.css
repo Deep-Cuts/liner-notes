@@ -587,6 +587,7 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .feature-wall { flex-wrap: wrap; justify-content: center; align-items: flex-end; align-content: flex-start;
                 column-gap: 20px; row-gap: 800px; max-height: 340px; overflow: hidden; min-width: 0; }
 .feature-wall .feature-shot { --shot-max-w: 100cqw; --shot-max-h: 340px; }
+.feature-wall .feature-shot:not(.lowres) { --shot-max-h: var(--wall-h, 340px); }
 .feature-wall .feature-sleeve { width: auto; height: 280px; }
 .feature-side { flex-direction: column; justify-content: center; gap: 18px; align-self: stretch;
                 border-left: 1px solid rgba(255,255,255,.12); padding-left: 26px; }
@@ -596,11 +597,12 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .feature-sleeve-credits { display: grid; gap: 10px; margin: 0; }
 .feature-sleeve-credits dt { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
 .feature-sleeve-credits dd { margin: 2px 0 0; color: var(--text); font-size: 14px; }
-.feature-releases { display: grid; gap: 6px; }
+.feature-releases { display: grid; grid-template-columns: minmax(0, 92px) minmax(0, 1fr) auto; gap: 6px 8px; align-items: center; }
+.feature-releases h3 { grid-column: 1 / -1; }
 .feature-releases h3 { margin: 0 0 2px; font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
-.feature-lane { display: grid; grid-template-columns: minmax(0, 92px) minmax(0, 1fr) auto; gap: 8px; align-items: center;
-                font-size: 12.5px; color: var(--dim); }
-.feature-lane .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.feature-lane { display: contents; font-size: 12.5px; color: var(--dim); }
+.feature-lane .when { font-size: 12.5px; color: var(--dim); text-align: right; }
+.feature-lane .where { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .feature-lane .track { height: 6px; }
 .feature-lane .track i { display: block; height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--accent2)); }
 .feature-columns { column-width: 30ch; column-gap: 36px; column-rule: 1px solid rgba(255,255,255,.12); column-fill: auto;

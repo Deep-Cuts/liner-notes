@@ -24,6 +24,8 @@ def main(argv=None) -> int:
     card.add_argument("device", type=int, help="the device's id, as on the Devices page")
     card.add_argument("--skip", default="", help="system ids to leave out, separated by commas")
     card.add_argument("--plan", action="store_true", help="only say what would go on it, as JSON")
+    card.add_argument("--lists-only", action="store_true",
+                      help="only the gamelists and BIOS, for a card whose games are on it already")
     args = ap.parse_args(argv)
 
     cfg = config.load()
@@ -64,7 +66,7 @@ def _card(svc: Service, args) -> int:
         print("This writes a tar: pipe it into tar -x -C <the card>.", file=sys.stderr)
         return 2
     report = card.write(svc, args.device, sys.stdout.buffer, skip,
-                        log=lambda m: print(m, file=sys.stderr, flush=True))
+                        log=lambda m: print(m, file=sys.stderr, flush=True), files=not args.lists_only)
     print(f"Wrote {report['games']:,} games ({report['bytes'] / 1e9:.1f} GB) in {report['folders']} "
           f"folders" + (f"; {len(report['failed'])} could not be read" if report["failed"] else ""),
           file=sys.stderr)

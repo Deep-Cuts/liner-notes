@@ -276,6 +276,29 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("<path>./Comet Garden (World).nes</path>", gl)
         self.assertIn("<thumbnail>./images/Comet Garden (World)-thumb.png</thumbnail>", gl)
 
+    def test_a_hard_linked_picture_goes_on_the_card_as_a_file(self):
+        lib = Path(self.tmp.name) / "lib" / "nes"
+        (lib / "Duck Hunt (World).nes").unlink()  # no game twice: link a picture across two games
+        (lib / "images" / "Comet Garden (World)-image.png").hardlink_to(lib / "images" / "Comet Garden (World)-thumb.png")
+        library.save(self.svc.store, "lib", lib.parent)
+        out = io.BytesIO()
+        card.write(self.svc, self.dev, out)
+        out.seek(0)
+        with tarfile.open(fileobj=out) as tar:
+            pics = [m for m in tar.getmembers() if m.name.startswith("roms/nes/images/")]
+        self.assertTrue(pics and all(m.isfile() for m in pics), [(m.name, m.type) for m in pics])
+
+    def test_a_card_can_be_only_its_lists(self):
+        out = io.BytesIO()
+        report = card.write(self.svc, self.dev, out, files=False)
+        self.assertEqual(report["games"], 3)
+        out.seek(0)
+        with tarfile.open(fileobj=out) as tar:
+            names = set(tar.getnames())
+        self.assertIn("roms/nes/gamelist.xml", names)
+        self.assertIn("bios/coleco.rom", names)
+        self.assertNotIn("roms/nes/Comet Garden (World).nes", names)
+
     def test_the_reading_runs_as_a_job(self):
         self.svc.needs_fetch = mame_fetch()
         job = self.svc.read_needs(["mame"])

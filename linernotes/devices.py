@@ -427,7 +427,9 @@ class Knulli:
                 return b
 
         try:
-            with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.GNU_FORMAT) as tar:
+            # A hard-linked picture goes as a file: Knulli's exFAT card can't hold a link.
+            with tarfile.open(fileobj=proc.stdin, mode="w|", format=tarfile.GNU_FORMAT,
+                              dereference=True) as tar:
                 for path, arcname in members + [(p, n) for p, n in art]:
                     info = path.tarinfo(arcname) if isinstance(path, (_Zipped, _Dir)) else \
                         tar.gettarinfo(str(path), arcname=arcname)

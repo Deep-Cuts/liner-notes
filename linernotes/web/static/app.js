@@ -693,12 +693,18 @@ function spotBody(el, sp, g, another) {
     sl.addEventListener("error", () => sl.remove());
     wall.append(sl);
   }
-  for (const n of shotsHere) {
+  // Screens on the wall share one height: a large capture (not native pixels) is held to the height
+  // the first native screen came out at, so a 640 by 480 grab doesn't tower over its 320 by 240 neighbours.
+  shotsHere.forEach((n, i) => {
     const img = featureShot(spotShot(g, n), () => img.remove());
     img.loading = "lazy";
-    img.alt = `${g.name}, picture ${wall.children.length + 1}`;
+    img.alt = `${g.name}, picture ${i + 1}`;
+    img.addEventListener("load", () => requestAnimationFrame(() => {
+      if (img.classList.contains("lowres") && !wall.style.getPropertyValue("--wall-h") && img.offsetHeight)
+        wall.style.setProperty("--wall-h", `${img.offsetHeight}px`);
+    }));
     wall.append(img);
-  }
+  });
   const side = h("aside", { class: "feature-side" },
     g.rank ? h("div", { class: "feature-rank" },
       h("img", { src: `/static/badges/rank-${g.rank}.png`, alt: "", decoding: "async", loading: "lazy" }),
@@ -721,7 +727,7 @@ function releaseLanes(rs) {
   return [h("h3", {}, "Released"), ...rs.map((r) => {
     const late = Math.round((day(r.date) - first) / 864e5);
     return h("div", { class: "feature-lane" },
-      h("span", { class: "where" }, r.place),
+      h("span", { class: "where", title: r.place }, r.place),
       h("span", { class: "track" }, h("i", { style: `margin-left:${(75 * (day(r.date) - first) / span).toFixed(1)}%` })),
       h("span", { class: "when", title: fmtDate(r.date) }, late && rs[0].date.length >= 10 && r.date.length >= 10 ? `+${late} days` : fmtDate(r.date)));
   })];

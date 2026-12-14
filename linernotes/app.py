@@ -3650,15 +3650,19 @@ def _lead_paragraphs(html_text: str, limit: int = SPOT_STORY) -> list[str]:
 
 
 def _first_per_place(releases: list[dict], n: int = SPOT_PLACES) -> list[dict]:
-    """The first release date in each place, earliest first, at most `n`: ``[{date, place}]``.
-    Releases on the game's own system count when Wikidata names any, else all of them. A release
-    that names no place counts as one place, "Released"."""
+    """The first release date in each place, earliest first, at most `n` dates: ``[{date, place}]``.
+    Places that got it the same day share one line ("United States, North America"). Releases on
+    the game's own system count when Wikidata names any, else all of them. A release that names
+    no place counts as one place, "Released"."""
     mine = [r for r in releases if r["here"]] or releases
     seen: dict[str, str] = {}
     for r in sorted(mine, key=lambda r: r["date"]):
         for place in r["places"] or ["Released"]:
             seen.setdefault(place, r["date"])
-    return [{"date": d, "place": p} for p, d in sorted(seen.items(), key=lambda x: x[1])][:n]
+    days: dict[str, list[str]] = {}
+    for place, date in sorted(seen.items(), key=lambda x: x[1]):
+        days.setdefault(date, []).append(place)
+    return [{"date": d, "place": ", ".join(ps)} for d, ps in days.items()][:n]
 
 
 def _blurb(lead: str | None, description: str | None) -> str:

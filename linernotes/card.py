@@ -44,9 +44,10 @@ def gamelist(entries: list[dict]) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
-def write(svc, device_id: int, out, skip: tuple[str, ...] = (), log=None) -> dict:
+def write(svc, device_id: int, out, skip: tuple[str, ...] = (), log=None, files: bool = True) -> dict:
     """Write the card for `device_id` to the binary stream `out` as a tar. Returns what was written.
-    A game whose files can't be read is skipped and said in `log`; the rest go on."""
+    A game whose files can't be read is skipped and said in `log`; the rest go on. Without `files`,
+    only the gamelists and the BIOS folder: for a card whose games are already on it."""
     log = log or (lambda _m: None)
     plan = svc.device_plan(device_id, skip)
     keys = {g["key"]: g for g in plan["games"]}
@@ -54,7 +55,9 @@ def write(svc, device_id: int, out, skip: tuple[str, ...] = (), log=None) -> dic
     lists: dict[str, list[dict]] = {}
     written, failed, total = 0, [], 0
     made: set[str] = set()
-    with tarfile.open(fileobj=out, mode="w|", format=tarfile.GNU_FORMAT) as tar:
+    # dereference: a file hard-linked in the library (a scraper's picture shared by clones) goes in
+    # whole each time, since the card's exFAT has no hard links to unpack it as.
+    with tarfile.open(fileobj=out, mode="w|", format=tarfile.GNU_FORMAT, dereference=True) as tar:
         def folder(path: str) -> None:
             parts = path.split("/")
             for i in range(1, len(parts) + 1):
@@ -92,7 +95,7 @@ def write(svc, device_id: int, out, skip: tuple[str, ...] = (), log=None) -> dic
                 continue
             try:
                 folder(f"{base}/images" if art else base)
-                for path, arc in members + art:
+                for path, arc in (members + art) if files else []:
                     arcname = f"{base}/{arc}"
                     if isinstance(path, (devices._Zipped, devices._Dir)):
                         info = path.tarinfo(arcname)
