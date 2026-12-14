@@ -49,6 +49,11 @@ press **Send to device** and the game is on your Knulli handheld.
   people who made it and how many of your other games they worked on, the
   part its cartridge header names and the other carts of yours that carry
   it, and the year of its machine's life it came out in.
+  Then **Behind the game**: the opening of the article's Development
+  section with the works the game was inspired by or based on, its art
+  when the article has a section on it, and its music (the composers, with
+  how many of your games each scored, and the opening of the Music or
+  Soundtrack section). Each opens the full section below.
 - **Discover.** Shelves of covers in the manner of Seerr: what you added
   recently, your latest requests, what's on your handhelds, the games
   released on this day, a tile per system, and the games with the longest

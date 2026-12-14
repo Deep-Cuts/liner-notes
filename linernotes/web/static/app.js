@@ -1583,6 +1583,44 @@ function whereItFits(key) {
   return el;
 }
 
+// Behind the game: how it was made, its art and its music, each opening a section of the article
+// below (making.py). Quotes are Wikipedia's, signed as such.
+function behindQuote(sec) {
+  const go = sec.at != null ? () => { const el = document.getElementById(`s${sec.at}`); if (el) el.scrollIntoView({ behavior: smooth() }); } : null;
+  return [h("blockquote", { class: "behind-quote" }, h("p", {}, sec.quote)),
+    h("div", { class: "behind-from" }, "From Wikipedia's article",
+      go ? h("button", { class: "btn small ghost", type: "button", onclick: go }, `Read all of ${sec.title}`) : null)];
+}
+function behindGame(key) {
+  const el = h("section", { class: "behind", "aria-label": "Behind the game" });
+  api(`/api/behind?key=${encodeURIComponent(key)}`).then((b) => {
+    const cards = [];
+    if (b.making) {
+      const m = b.making;
+      cards.push(h("div", { class: "behind-card making" },
+        h("div", { class: "feature-kicker" }, h("span", {}, "The making of"), " ", m.title || ""),
+        m.quote ? behindQuote(m) : null,
+        m.works.map((w) => h("div", { class: "behind-works" }, h("small", {}, w.label),
+          h("div", { class: "behind-row" }, w.games.map((g) => storyCard(g)))))));
+    }
+    if (b.art) cards.push(h("div", { class: "behind-card art" },
+      h("div", { class: "feature-kicker" }, h("span", {}, "Its art"), " ", b.art.title), behindQuote(b.art)));
+    if (b.music) {
+      const mu = b.music;
+      cards.push(h("div", { class: "behind-card music" },
+        h("div", { class: "feature-kicker" }, h("span", {}, "The music"), " ", mu.title || ""),
+        mu.composers.length ? h("ul", { class: "fit-people" }, mu.composers.map((p) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(p.name)),
+          h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(p.name)}` }, p.name),
+            h("span", {}, p.games > 1 ? `Scored ${countWord(p.games)} of your games` : "Composer"))))) : null,
+        mu.quote ? behindQuote(mu) : null));
+    }
+    if (!cards.length) return;
+    el.replaceChildren(h("div", { class: "fit-head" }, h("h2", { class: "sec" }, "Behind the game"),
+      h("span", {}, "How it was made and how it sounds, from its article and credits")), h("div", { class: "behind-cards" }, cards));
+  }).catch(() => {});
+  return el;
+}
+
 // The person a search names: who they are, then their games on your shelf along a line from the
 // first to the last. An engineer gets The engineers' band for them.
 function personCard(p) {
@@ -1710,7 +1748,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   if (g.transfers.length) side.append(panel("Sent to devices",
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
-  return h("div", { class: "game" }, top, whereItFits(g.key),
+  return h("div", { class: "game" }, top, whereItFits(g.key), behindGame(g.key),
     h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
     gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
