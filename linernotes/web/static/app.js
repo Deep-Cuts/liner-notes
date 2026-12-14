@@ -679,14 +679,19 @@ route(/^\/systems$/, async () => {
   const list = await api("/api/systems");
   return h("div", {},
     h("h1", { class: "page-title" }, "Systems"),
-    h("p", { class: "lede" }, "Every machine on your shelf, oldest first, with how much of its history Liner Notes has found."),
+    h("p", { class: "lede" }, "Every machine on your shelf, oldest first, with how much of its catalogue you have."),
     list.length ? null : h("div", { class: "empty" }, h("h2", {}, "No systems yet"),
       h("p", {}, "Once the library has been read, each system folder shows up here. ", h("a", { href: "#/settings" }, "Read the library"))),
     h("div", { class: "systems" }, list.map((s) => h("a", { class: "sys", href: `#/system/${encodeURIComponent(s.id)}` },
       s.year ? h("span", { class: "y" }, s.year) : null,
       h("h3", {}, s.name),
       h("div", { class: "m" }, [s.maker, plural(s.games, "game")].filter(Boolean).join(" · ")),
-      h("div", { class: "meter", title: `${s.notes} with notes` }, h("i", { style: `width:${s.games ? Math.round(100 * s.notes / s.games) : 0}%` })),
+      // How much of the system's catalogue is on the shelf: the games here against those plus the
+      // ones still missing. A system whose catalogue isn't read has nothing to measure against.
+      typeof s.missing === "number" ? h("div", { class: "meter", role: "img",
+        "aria-label": `${s.games.toLocaleString()} of ${(s.games + s.missing).toLocaleString()} games`,
+        title: `${s.games.toLocaleString()} of ${(s.games + s.missing).toLocaleString()} games` },
+        h("i", { style: `width:${(100 * s.games / Math.max(1, s.games + s.missing)).toFixed(1)}%` })) : null,
       h("div", { class: "m" }, `${s.notes.toLocaleString()} with liner notes`),
       typeof s.missing === "number" && s.missing
         ? h("div", { class: "m find" }, `${s.missing.toLocaleString()} you don't have`) : null))));
