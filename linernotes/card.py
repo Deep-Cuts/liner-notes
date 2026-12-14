@@ -70,9 +70,9 @@ def write(svc, device_id: int, out, skip: tuple[str, ...] = (), log=None, files:
                 src = lib.path / name
                 if src.is_dir():
                     folder("bios")
-                    for dirpath, dirs, files in os.walk(src):
+                    for dirpath, dirs, found in os.walk(src):
                         dirs.sort()
-                        for f in sorted(files):
+                        for f in sorted(found):
                             full = Path(dirpath) / f
                             if full.is_symlink():
                                 continue
