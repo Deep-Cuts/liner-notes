@@ -818,6 +818,19 @@ function cartBoard(b) {
 }
 const aWord = (t) => (/^[aeiou]/i.test(t) && !/^(one|uni)/i.test(t) ? "an" : "a");
 const STORY = {
+  canon: {
+    name: "Canon you're missing", sub: "Each system's best-known games that aren't on your shelf", again: "Another system",
+    tell: (it) => {
+      const name = it.games[0].system_name, n = it.missing, have = it.canon - it.missing;
+      return {
+        kicker: ["Canon you're missing", name], href: `#/system/${encodeURIComponent(it.system)}/missing`, action: "See what's missing",
+        title: `${Cap(countWord(n))} of the ${name}'s canon ${n === 1 ? "is" : "are"} not on your shelf`,
+        text: `Rank V on the ${name}, by how many Wikipedias write about each game: ${countWord(it.canon)} games, `
+          + `${have ? `${countWord(have)} of them yours` : "none of them yours yet"}. Request one and it goes to your handheld when it arrives.`,
+        media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
+      };
+    },
+  },
   flops: {
     name: "Famous flops", sub: "The games history remembers for the wrong reasons", again: "Another flop",
     tell: (it) => {

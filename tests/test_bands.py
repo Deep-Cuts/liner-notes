@@ -207,6 +207,24 @@ class BandsTest(unittest.TestCase):
         self.assertEqual((it[0]["quote"], it[0]["opening"]),
                          ("It is considered one of the worst games ever made.", "Comet Garden is a 1990 puzzle game."))
 
+    # -- Canon you're missing ---------------------------------------------------------------------
+
+    def test_canon_youre_missing_takes_rank_v_games_on_your_systems_you_have_nowhere(self):
+        for q, label, links in (("Q1", "Comet Garden", 90), ("Q2", "Big One", 80), ("Q3", "Big Two", 70),
+                                ("Q4", "Passed On", 60), ("Q5", "Small One", 5)):
+            self.item(q, label, links=links)
+        self.item("Q6", "Not Your System", system="nes", links=99)
+        self.own(COMET, "Q1")
+        rank = "INSERT INTO ranks(system, qid, score, rank) VALUES(?, ?, ?, ?)"
+        self.st.many(rank, [("gb", "Q1", 0.99, 5), ("gb", "Q2", 0.9, 5), ("gb", "Q3", 0.95, 5), ("gb", "Q4", 0.97, 5),
+                            ("gb", "Q5", 0.1, 1), ("nes", "Q6", 0.99, 5)])
+        self.st.run("INSERT INTO not_interested(qid, at) VALUES('Q4', 0)")
+        it = self.band("canon")["items"]
+        self.assertEqual([x["system"] for x in it], ["gb"])
+        self.assertEqual([g["qid"] for g in it[0]["games"]], ["Q3", "Q2"])  # best first; yours and passed on left out
+        self.assertEqual((it[0]["missing"], it[0]["canon"]), (2, 4))
+        self.assertTrue(all(not g.get("key") for g in it[0]["games"]))
+
     def test_a_band_that_fails_is_left_out_and_logged(self):
         def broken(store, day):
             raise RuntimeError("boom")

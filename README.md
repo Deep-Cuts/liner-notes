@@ -89,6 +89,8 @@ is on your Knulli handheld.
     time, for the systems Liner Notes reads headers of.
   - *Famous flops*: a game with the Infamous stamp, with the sentence from
     its article that says why, the Reception section before the rest.
+  - *Canon you're missing*: one of your systems at a time, with its rank V
+    games that are on your server on no system, each with Request.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

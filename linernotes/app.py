@@ -3340,7 +3340,8 @@ class Service:
         day = history.today_window(now)[0]
         # The subjects are drawn once a day, and again when what they read changes (a sync, a scan, a
         # rerank); their cards are made fresh each time, so a request's progress shows at once.
-        mark = (day.isoformat(), tuple(bands.BANDS), tuple(
+        context = {"canon": {"missing": (self.MISSING_FROM, *self._missing_where())}}  # what counts as missing follows the settings
+        mark = (day.isoformat(), tuple(bands.BANDS), repr(context), tuple(
             tuple((self.store.one(sql) or {}).values()) for sql in (
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM items",
                 "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches",
@@ -3354,7 +3355,7 @@ class Service:
             drawn = {}
             for bid, choose in bands.BANDS.items():
                 try:
-                    drawn[bid] = choose(self.store, day)
+                    drawn[bid] = choose(self.store, day, **context.get(bid, {}))
                 except Exception as e:  # one band's trouble must not take Discover's others with it
                     self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
             cached = self._bands_cache = (mark, drawn)

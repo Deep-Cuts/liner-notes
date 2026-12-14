@@ -425,5 +425,38 @@ def flops(store, day: datetime.date) -> list[dict]:
     return out
 
 
+# -- Canon you're missing ----------------------------------------------------------------------
+
+CANON_GAMES = 8  # canon games shown per system
+
+
+CANON_FROM = "FROM catalog c LEFT JOIN ranks rk ON rk.system = c.system AND rk.qid = c.qid"
+
+
+def canon(store, day: datetime.date, missing: tuple[str, str, list] = (CANON_FROM, "1 = 1", [])) -> list[dict]:
+    """One system of yours at a time with its rank V (Canon) games you have on no system, best
+    first: `missing` is the service's own test of a missing game (Service.MISSING_FROM and
+    _missing_where, on ``catalog c`` and ``ranks rk``), so passed-on games and those in languages you don't read stay out. Systems are
+    drawn by how much of their canon is missing. Each subject: ``{system, games: [(system, qid)],
+    missing, canon}``: the canon games missing there and all of its canon."""
+    source, where, args = missing
+    mine = [r["system"] for r in store.all("SELECT DISTINCT system FROM games WHERE hidden = 0")]
+    if not mine:
+        return []
+    marks = ",".join("?" * len(mine))
+    rows = store.all(f"""SELECT c.system, c.qid {source}
+                         WHERE rk.rank = 5 AND c.system IN ({marks}) AND {where}
+                         ORDER BY rk.score DESC, c.links DESC, c.qid""", [*mine, *args])
+    by: dict[str, list[str]] = {}
+    for r in rows:
+        by.setdefault(r["system"], []).append(r["qid"])
+    whole = {r["system"]: r["n"] for r in store.all(
+        f"SELECT system, COUNT(*) AS n FROM ranks WHERE rank = 5 AND system IN ({marks}) GROUP BY system", mine)}
+    pool = [{"qid": sid, "links": len(qs)} for sid, qs in by.items()]
+    return [{"system": p["qid"], "games": [(p["qid"], q) for q in by[p["qid"]][:CANON_GAMES]],
+             "missing": len(by[p["qid"]]), "canon": whole.get(p["qid"], len(by[p["qid"]]))}
+            for p in spotlight.draw(pool, _seed("canon", day))[:CANDIDATES]]
+
+
 BANDS = {"lineage": lineage, "people": people, "launch": launch_day, "world": world, "cartridge": cartridge,
-         "flops": flops}
+         "flops": flops, "canon": canon}
