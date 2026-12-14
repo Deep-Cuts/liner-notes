@@ -114,6 +114,33 @@ class BandsTest(unittest.TestCase):
         self.assertEqual([c["qid"] for c in it["games"]], ["Q2", "Q1", "Q3"])  # launch games best known first, then yours
         self.assertEqual(bands._anniversary(local_date("2000-01-01"), local_date("2026-12-30")), 2)
 
+    # -- Around the world -------------------------------------------------------------------------
+
+    def test_around_the_world_takes_games_whose_regions_are_far_apart(self):
+        jp, na, eu = {"places": ["Q17"]}, {"places": ["Q49"]}, {"places": ["Q46"]}
+        self.st.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q17', 'Japan', NULL, 0), "
+                    "('Q49', 'North America', NULL, 0), ('Q46', 'Europe', NULL, 0)")
+        gb = "Q186437"
+        self.item("Q1", "Comet Garden", {"P577": [  # its Game Boy dates count; the later port's don't
+            {"date": "1990-03-01", "platform": gb, **jp}, {"date": "1990-08-01", "platform": gb, **na},
+            {"date": "1990-08-01", "platform": gb, **eu}, {"date": "1999-01-01", "platform": "Q8", **eu}]})
+        self.item("Q2", "The Orbit", {"P577": [{"date": "1991-01-10", **jp}, {"date": "1991-02-01", **na}]})
+        self.item("Q3", "Unknown Lands", {"P577": [{"date": "1992-01-01", **jp},
+                                                    {"date": "1994-01-01", "places": ["Q999"]},  # no name for it
+                                                    {"date": "1992", **eu}]})  # known only to the year
+        others = [r["key"] for r in self.st.all("SELECT key FROM games WHERE hidden = 0 AND key != ? ORDER BY key", (COMET,))]
+        self.own(COMET, "Q1")
+        self.own(others[0], "Q2")
+        self.own(others[1], "Q3")
+        self.assertEqual(len(self.svc.store.all("SELECT DISTINCT qid FROM matches WHERE qid IN ('Q1','Q2','Q3')")), 3)
+        b = self.band("world")
+        self.assertEqual([it["qid"] for it in b["items"]], ["Q1"])
+        it = b["items"][0]
+        self.assertEqual(it["lanes"], [{"date": "1990-03-01", "place": "Japan"},
+                                       {"date": "1990-08-01", "place": "Europe, North America"}])
+        self.assertEqual(it["gap"], 153)
+        self.assertEqual(it["games"][0]["name"], "Comet Garden")
+
     def test_a_band_that_fails_is_left_out_and_logged(self):
         def broken(store, day):
             raise RuntimeError("boom")

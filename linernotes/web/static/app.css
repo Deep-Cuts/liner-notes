@@ -656,6 +656,22 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .story-row { display: flex; gap: 18px; align-items: flex-start; width: max-content; margin-left: auto; }
 .story-sep { flex: none; align-self: center; width: 90px; margin: 0 4px 60px; padding-left: 18px; border-left: 1px solid var(--line2);
              color: var(--faint); font-size: 13px; line-height: 1.35; }
+.world { position: relative; min-width: 620px; padding-top: 26px; }
+.world-months { position: absolute; top: 0; left: 150px; right: 40px; height: 100%; pointer-events: none; }
+.world-months span { position: absolute; top: 0; height: 100%; padding-left: 5px; border-left: 1px solid rgba(255,255,255,.08);
+                     color: var(--faint); font-size: 12px; white-space: nowrap; }
+.world-lane { display: grid; grid-template-columns: 150px minmax(0, 1fr) 40px; align-items: center; min-height: 96px; }
+.world-lane + .world-lane { border-top: 1px solid rgba(255,255,255,.06); }
+.world-lane b { font-weight: 600; font-size: 15px; padding-right: 12px; overflow: hidden; text-overflow: ellipsis; }
+.world-track { position: relative; height: 84px; }
+.world-mark { position: absolute; top: 6px; display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; white-space: nowrap; }
+.world-mark::before { content: ""; position: absolute; left: -1px; top: -6px; bottom: -6px; width: 2px; background: var(--accent); }
+.world-mark.flip { flex-direction: row-reverse; }
+.world-mark.flip::before { left: auto; right: -1px; }
+.world-mark.flip img { margin: 0 6px 0 0; }
+.world-mark img { height: 72px; width: auto; max-width: 64px; object-fit: contain; border-radius: 2px; box-shadow: 0 4px 14px rgba(0,0,0,.5); margin-left: 6px; }
+.world-mark em { font-style: normal; font-size: 13px; color: var(--dim); }
+.world-lane:last-child .world-mark em { color: var(--text); font-weight: 600; }
 .story-chain { display: flex; align-items: flex-start; width: max-content; margin-inline: auto; }
 .story-chain .card.on { width: 176px; }
 .story-link { flex: none; align-self: center; width: 34px; height: 2px; margin: 0 8px 70px; background: rgba(255,255,255,.3); position: relative; }

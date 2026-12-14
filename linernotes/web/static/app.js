@@ -747,7 +747,47 @@ function storyBand(b) {
 
 const span = (a, b) => (a && b && a !== b ? `${a} to ${b}` : a || b || "");
 const Cap = (t) => t[0].toUpperCase() + t.slice(1);
+const isoDay = (s) => { const [y, m, d] = s.split("-"); return Date.UTC(+y, +m - 1, +d); };
+const andList = (xs) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+// A game's regions as lanes on one calendar: months along the top (years when the wait ran past a
+// year and a half), and in each lane the cover set on the day the game reached that place.
+function worldLanes(it, g) {
+  const t0 = new Date(isoDay(it.lanes[0].date)), t1 = new Date(isoDay(it.lanes[it.lanes.length - 1].date));
+  const long = it.gap > 540;
+  const d0 = long ? Date.UTC(t0.getUTCFullYear(), 0, 1) : Date.UTC(t0.getUTCFullYear(), t0.getUTCMonth(), 1);
+  const d1 = long ? Date.UTC(t1.getUTCFullYear() + 1, 0, 1) : Date.UTC(t1.getUTCFullYear(), t1.getUTCMonth() + 1, 1);
+  const frac = (d) => (d - d0) / (d1 - d0), pc = (d) => `${(100 * frac(d)).toFixed(2)}%`;
+  // A mark in the calendar's last third hangs its cover and words to the left of its day.
+  const at = (d) => (frac(d) > 0.62 ? `right:${(100 - 100 * frac(d)).toFixed(2)}%` : `left:${pc(d)}`);
+  const ticks = [];
+  for (let y = new Date(d0).getUTCFullYear(), m = new Date(d0).getUTCMonth(); Date.UTC(y, m, 1) < d1; long ? y++ : m++) {
+    const at = new Date(Date.UTC(y, m, 1)), mo = at.getUTCMonth();
+    ticks.push(h("span", { style: `left:${pc(at.getTime())}` }, long ? String(at.getUTCFullYear())
+      : at.toLocaleDateString(undefined, { month: "short", timeZone: "UTC", ...(mo === 0 || !ticks.length ? { year: "numeric" } : {}) })));
+  }
+  const src = cardCover(g), start = isoDay(it.lanes[0].date);
+  return h("div", { class: "world" }, h("div", { class: "world-months" }, ticks),
+    it.lanes.map((l, i) => {
+      const late = Math.round((isoDay(l.date) - start) / 864e5);
+      return h("div", { class: "world-lane" }, h("b", { title: l.place }, l.place),
+        h("div", { class: "world-track" }, h("a", { class: `world-mark${frac(isoDay(l.date)) > 0.62 ? " flip" : ""}`, href: cardHref(g), style: at(isoDay(l.date)), title: fmtDate(l.date) },
+          src ? h("img", { src, alt: "", decoding: "async", loading: "lazy" }) : null,
+          h("em", {}, i ? `${late.toLocaleString()} days later` : "Day one"))));
+    }));
+}
 const STORY = {
+  world: {
+    name: "Around the world", sub: "How long a game took to reach each region", again: "Another game",
+    tell: (it) => {
+      const g = it.games[0], last = it.lanes[it.lanes.length - 1];
+      return {
+        kicker: ["Around the world", [g.year, g.system_name].filter(Boolean).join(" · ")], href: cardHref(g),
+        title: `${andList(last.place.split(", "))} waited ${it.gap.toLocaleString()} days for ${g.name}`,
+        text: `Released in ${andList(it.lanes.map((l) => `${andList(l.place.split(", "))} on ${fmtDate(l.date)}`))}.`,
+        media: worldLanes(it, g),
+      };
+    },
+  },
   launch: {
     name: "Launch day", sub: "The games each system came out with", again: "Another system",
     tell: (it) => {

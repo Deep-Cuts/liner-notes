@@ -80,6 +80,9 @@ is on your Knulli handheld.
   - *Launch day*: the games a system you own came out with on its first
     day, and the ones from its first year on your shelf, closest
     anniversary first.
+  - *Around the world*: how long one of your games took to reach each
+    region, as lanes on one calendar, from games whose first and last
+    release are four months apart or more.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

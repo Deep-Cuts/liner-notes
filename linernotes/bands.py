@@ -15,7 +15,7 @@ from __future__ import annotations
 import datetime
 import json
 
-from . import ranking, spotlight
+from . import ranking, spotlight, systems
 
 CANDIDATES = 5  # subjects sent per band: the day's, and four for "Another"
 CHAIN_REACH = 3  # games walked each way from the featured one along follows / followed by
@@ -267,4 +267,58 @@ def launch_day(store, day: datetime.date) -> list[dict]:
     return out
 
 
-BANDS = {"lineage": lineage, "people": people, "launch": launch_day}
+# -- Around the world -------------------------------------------------------------------------
+
+WORLD_GAP = 120  # days between a game's first and last region, for it to make the band
+WORLD_LANES = 5  # regions (dates) shown per game
+
+
+def _lanes(names: _Names, facts: dict, system: str) -> list[dict]:
+    """A game's first day in each place, earliest first: ``[{date, place}]``, places reached on the
+    same day sharing a lane. Releases on `system` when Wikidata names any there, else all of them;
+    only dates known to the day, and only places Liner Notes has a name for."""
+    rels = [v for v in facts.get("P577", []) if isinstance(v, dict) and len(v.get("date") or "") == 10 and v.get("places")]
+    here = set(systems.get(system).platforms) if systems.get(system) else set()
+    rels = [v for v in rels if v.get("platform") in here] or rels
+    names.load(p for v in rels for p in v["places"])
+    first: dict[str, str] = {}
+    for v in sorted(rels, key=lambda v: v["date"]):
+        for p in v["places"]:
+            label = names.label(p)
+            if label != p:
+                first.setdefault(label, v["date"])
+    days: dict[str, list[str]] = {}
+    for place, date in sorted(first.items(), key=lambda x: (x[1], x[0])):
+        days.setdefault(date, []).append(place)
+    return [{"date": d, "place": ", ".join(ps)} for d, ps in days.items()]
+
+
+def _gap(a: str, b: str) -> int:
+    return (datetime.date.fromisoformat(b) - datetime.date.fromisoformat(a)).days
+
+
+def world(store, day: datetime.date) -> list[dict]:
+    """How long a game you have took to reach each region: games whose first and last regions are
+    WORLD_GAP days apart or more, drawn by fame. Each subject: ``{qid, system, games: [(system,
+    qid)], lanes: [{date, place}], gap}``, ``gap`` the days from its first lane to its last."""
+    rows = store.all("""
+        SELECT m.qid, MIN(g.system) AS system, i.facts, MAX(COALESCE(c.links, 0)) AS links
+        FROM matches m JOIN games g ON g.key = m.key JOIN items i ON i.qid = m.qid
+        LEFT JOIN catalog c ON c.qid = m.qid AND c.system = g.system
+        WHERE g.hidden = 0 AND i.facts LIKE '%"places"%'
+        GROUP BY m.qid ORDER BY links DESC LIMIT ?""", (POOL,))
+    names = _Names(store)
+    out = []
+    for r in spotlight.draw(rows, _seed("world", day)):
+        lanes = _lanes(names, _facts(r["facts"]), r["system"])
+        if len(lanes) < 2 or _gap(lanes[0]["date"], lanes[-1]["date"]) < WORLD_GAP:
+            continue
+        lanes = lanes[:WORLD_LANES - 1] + lanes[-1:] if len(lanes) > WORLD_LANES else lanes
+        out.append({"qid": r["qid"], "system": r["system"], "games": [(r["system"], r["qid"])],
+                    "lanes": lanes, "gap": _gap(lanes[0]["date"], lanes[-1]["date"])})
+        if len(out) >= CANDIDATES:
+            break
+    return out
+
+
+BANDS = {"lineage": lineage, "people": people, "launch": launch_day, "world": world}
