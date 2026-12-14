@@ -1554,7 +1554,7 @@ function whereItFits(key) {
         h("ul", { class: "fit-people" }, f.people.map((p) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(p.name)),
           h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(p.name)}` }, p.name),
             h("span", {}, [p.role, p.games > 1 ? `${plural(p.games, "game")} of yours` : null,
-              p.first ? `from ${p.first.name}${p.first.year ? ` in ${p.first.year}` : ""}` : null].filter(Boolean).join(" · "))))))));
+              p.best ? `also ${p.best}` : null].filter(Boolean).join(" · "))))))));
     }
     if (f.chip) {
       const c = f.chip, short = f.machine ? f.machine.short : "";
@@ -1710,9 +1710,9 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   if (g.transfers.length) side.append(panel("Sent to devices",
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
-  return h("div", { class: "game" }, top,
+  return h("div", { class: "game" }, top, whereItFits(g.key),
     h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
-    whereItFits(g.key), gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
+    gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
 
 // The crest and stamp under the title, with why: "Ranked IV (Essential) for NES: top 12% by Wikimedia
