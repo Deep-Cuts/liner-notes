@@ -119,6 +119,11 @@ press **Send to device** and the game is on your Knulli handheld.
   year, yours in amber. Under it, *Under the hood* draws the board its
   infobox lists, and *What the carts carried* adds up the parts your
   cartridges' headers name (coprocessors, batteries, clocks, mappers).
+  *How it sounded* draws the machine's sound chip, a lane for each kind of
+  voice it had (pulse, triangle, noise, samples, FM) with its waveform, says
+  why its music sounds the way it does, and names the composers credited on
+  your games for it. The chips are a list kept by hand, from the SID and
+  the 2A03 to the PlayStation's SPU; a game's music card names its chip.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

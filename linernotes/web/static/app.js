@@ -1201,6 +1201,47 @@ function machineHood(m) {
       m.hood.map((p) => h("div", { class: `ic board-${p.part}` }, h("small", {}, HOOD_NAMES[p.part] || p.label), h("b", {}, p.text)))));
 }
 
+// How it sounded: the machine's sound chip, one lane per kind of voice with its waveform drawn
+// across it, and the composers credited on your games for the system (sounds.py).
+const VOICE = { pulse: "Pulse", square: "Square", triangle: "Triangle", noise: "Noise", sample: "Samples", fm: "FM",
+  wave: "Drawn wave", beeper: "Beeper", software: "Software", cd: "CD audio", filter: "Filter" };
+function wavePath(kind) {
+  const W = 240, mid = 20, pts = [];
+  const at = (n, f) => { for (let i = 0; i <= n; i++) { const x = (W * i) / n; pts.push([x, f(x, i)]); } };
+  const steps = (period, duty) => { let d = ""; for (let x = 0; x < W; x += period) d += `L${x},8 L${Math.min(W, x + period * duty)},8 L${Math.min(W, x + period * duty)},32 L${Math.min(W, x + period)},32 `; return `M0,32 ${d}`; };
+  if (kind === "pulse") return steps(30, 0.25);
+  if (kind === "square") return steps(30, 0.5);
+  if (kind === "beeper") return steps(24, 0.12);
+  if (kind === "triangle") at(16, (x, i) => (i % 2 ? 8 : 32));
+  else if (kind === "noise") at(48, (x, i) => mid + 13 * Math.sin(i * 12.9898 + i * i * 0.37) * Math.cos(i * 4.1));
+  else if (kind === "fm") at(120, (x) => mid - 12 * Math.sin(x / 7 + 2.4 * Math.sin(x / 5)));
+  else if (kind === "wave") at(32, (x) => mid - Math.round(4 * (Math.sin(x / 12) + 0.5 * Math.sin(x / 5))) * 3);
+  else if (kind === "filter") at(60, (x) => (x < 130 ? 12 : 12 + ((x - 130) / 110) ** 1.6 * 22));
+  else if (kind === "cd") at(120, (x) => mid - 7 * Math.sin(x / 6) - 4 * Math.sin(x / 2.3) - 2 * Math.sin(x / 1.1));
+  else at(80, (x) => mid - 6 * Math.sin(x / 5) - 5 * Math.sin(x / 2.1 + 1) * Math.sin(x / 31)); // sample, software
+  if (kind === "wave") return pts.map(([x, y], i) => `${i ? "H" : "M0,"}${i ? `${x.toFixed(1)} V${y}` : y}`).join(" ");
+  return pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+}
+function machineSound(m) {
+  const c = m.sound;
+  if (!c) return null;
+  const total = c.voices.reduce((n, v) => n + (v.kind === "filter" || v.kind === "cd" ? 0 : v.count), 0);
+  return h("section", { class: "story-band machine-panel sound-band", "aria-label": "How it sounded" },
+    h("div", { class: "feature-text" },
+      h("div", { class: "feature-kicker" }, h("span", {}, "How it sounded"), " ", [c.maker, c.year].filter(Boolean).join(", ")),
+      h("h2", { class: "feature-title" }, c.name),
+      h("p", { class: "feature-story" }, c.text),
+      c.writers.length ? h("div", { class: "sound-writers" }, h("small", {}, `Who wrote for it, on your ${m.short} games`),
+        h("ul", { class: "fit-people" }, c.writers.filter((w) => w.name).map((w) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(w.name)),
+          h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(w.name)}` }, w.name), h("span", {}, plural(w.games, "game"))))))) : null),
+    h("div", { class: "voices", role: "img", "aria-label": `${c.name}: ${c.voices.map((v) => `${v.count} ${VOICE[v.kind] || v.kind}`).join(", ")}` },
+      total > 1 ? h("p", { class: "voices-total" }, h("b", {}, numberWord(total)), total === 1 ? " voice" : " voices at once") : null,
+      c.voices.map((v) => h("div", { class: `voice voice-${v.kind}` },
+        h("div", { class: "voice-name" }, h("b", {}, VOICE[v.kind] || v.kind), v.count > 1 ? h("em", {}, `×${v.count}`) : null),
+        h("div", { class: "voice-wave", html: `<svg viewBox="0 0 240 40" preserveAspectRatio="none" aria-hidden="true"><path d="${wavePath(v.kind)}"/></svg>` }),
+        h("p", {}, v.text)))));
+}
+
 // -- systems ------------------------------------------------------------------------------------
 route(/^\/systems$/, async () => {
   // The stories come from the database alone; a page without them still lists every system.
@@ -1238,7 +1279,7 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   if (!m || !m.name) return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
   // The machine's sleeve on top, then its board and its carts side by side, then the games.
   const panels = [machineHood(m), machineCarts(m)].filter(Boolean);
-  return h("div", {}, machineSleeve(sys, m),
+  return h("div", {}, machineSleeve(sys, m), machineSound(m),
     panels.length ? h("div", { class: `machine-pair${panels.length === 1 ? " one" : ""}` }, panels) : null,
     browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" }));
 });
@@ -1612,6 +1653,8 @@ function behindGame(key) {
         mu.composers.length ? h("ul", { class: "fit-people" }, mu.composers.map((p) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(p.name)),
           h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(p.name)}` }, p.name),
             h("span", {}, p.games > 1 ? `Scored ${countWord(p.games)} of your games` : "Composer"))))) : null,
+        mu.chip ? h("a", { class: "behind-chip", href: sysHref(mu.chip.system) }, h("span", { class: "ic" }, mu.chip.name),
+          h("span", {}, `The ${mu.chip.maker} sound chip it was written for`)) : null,
         mu.quote ? behindQuote(mu) : null));
     }
     if (!cards.length) return;
