@@ -249,16 +249,18 @@ def carry_over(folder: Path, old: str, new: str) -> None:
             if img.name.startswith(so + "-") and not (images / (sn + img.name[len(so):])).exists():
                 img.rename(images / (sn + img.name[len(so):]))
     gl = folder / "gamelist.xml"
-    if gl.is_file():
-        text = gl.read_text(encoding="utf-8")
-        was = text
-        for apos in (False, True):
-            text = text.replace(f"<path>./{_xml(old, apos)}</path>", f"<path>./{_xml(new)}</path>")
-            text = text.replace(f"./images/{_xml(so, apos)}-", f"./images/{_xml(sn)}-")
-        if text != was:
-            tmp = gl.with_name(gl.name + ".part")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, gl)
+    from .gamelists import LOCK  # the writer of pictures and history may be at this gamelist too
+    with LOCK:
+        if gl.is_file():
+            text = gl.read_text(encoding="utf-8")
+            was = text
+            for apos in (False, True):
+                text = text.replace(f"<path>./{_xml(old, apos)}</path>", f"<path>./{_xml(new)}</path>")
+                text = text.replace(f"./images/{_xml(so, apos)}-", f"./images/{_xml(sn)}-")
+            if text != was:
+                tmp = gl.with_name(gl.name + ".part")
+                tmp.write_text(text, encoding="utf-8")
+                os.replace(tmp, gl)
 
 
 def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, yours: list[str],

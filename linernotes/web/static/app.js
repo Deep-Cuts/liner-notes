@@ -2527,14 +2527,16 @@ async function planModal(d) {
 
 // -- welcome -----------------------------------------------------------------------------------------
 // The first run, one question a screen in a narrow reading column: welcome, the contact, which systems
-// first, which pictures, and why it is slow. Next saves a screen's answer at once; Skip leaves it as it
-// was; Back and the browser's Back return. The contact screen is left out when the server sets one
-// (LINER_NOTES_CONTACT). Only the last screen marks setup done; until then Discover offers to finish.
+// first, which pictures, IGDB's keys (optional), and why it is slow. Next saves a screen's answer at once;
+// Skip leaves it as it was; Back and the browser's Back return. The contact screen is left out when the
+// server sets one (LINER_NOTES_CONTACT), the IGDB screen when the server gives its keys. Only the last
+// screen marks setup done; until then Discover offers to finish.
 route(/^\/welcome(?:\/(\d+))?$/, async ([n]) => {
   const w = await api("/api/welcome");
   document.title = "Setting up · Liner Notes";
-  const steps = [welcomeHello, welcomeContact, welcomeSystems, welcomePictures, welcomePace]
-    .filter((step) => step !== welcomeContact || !w.contact_from_server);
+  const steps = [welcomeHello, welcomeContact, welcomeSystems, welcomePictures, welcomeIgdb, welcomePace]
+    .filter((step) => (step !== welcomeContact || !w.contact_from_server)
+      && (step !== welcomeIgdb || !(w.igdb && w.igdb.from_server)));
   // The router hands over a missing step as "undefined".
   const at = Math.min(Math.max(/^\d+$/.test(n) ? +n : 1, 1), steps.length) - 1;
   return welcomeScreen(w, steps, at);
@@ -2625,7 +2627,9 @@ function welcomeHello(w) {
         : `Liner Notes has read your library: ${plural(c.games, "game")} on ${plural(c.systems, "system")}.`,
         " Next it can find each game's Wikipedia article and its credits, and pictures of its box and screens where your library has none."),
       para("That takes a few questions now and a little patience after. You can change your answers later, or run this setup again, from Settings."),
-      h("p", { class: "note" }, "Liner Notes never changes your library. What it fetches is kept in its own data folder."),
+      h("p", { class: "note" }, w.writable
+        ? "Liner Notes adds to your library only what it lacks: pictures and history in its gamelists, for games that have none. It never replaces what is there."
+        : "Liner Notes can't write to your library, so it keeps what it fetches in its own data folder."),
     ],
   };
 }
@@ -2686,10 +2690,51 @@ function welcomePictures(w) {
       h("h2", { class: "sec" }, "Pictures"),
       para("From libretro-thumbnails, the collection RetroArch uses, and only where your library has none of its own:"),
       h("div", { class: "picks" }, picks.map(({ label, box }) => h("label", { class: "pick" }, box, h("span", {}, label)))),
-      h("p", { class: "note" }, "Pictures your scraper saved always come first, and Liner Notes never writes into your library. What it fetches is kept in its data folder. These choices are for games in your library: the covers Discover shows for games you don't have, and the pictures on their pages, come either way."),
+      h("p", { class: "note" }, "Pictures your scraper saved always come first. What Liner Notes fetches is kept in its data folder", w.writable ? ", and copied into your library for games that have no pictures, so a handheld shows them too" : "", ". These choices are for games in your library: the covers Discover shows for games you don't have, and the pictures on their pages, come either way."),
     ],
     save: async () => {
       await api("/api/settings", { picture_kinds: picks.filter((p) => p.box.checked).map((p) => p.k) });
+      return true;
+    },
+  };
+}
+
+const TWITCH_CONSOLE = "https://dev.twitch.tv/console/apps";
+
+// IGDB's keys inputs, for setup and Settings: the secret is never sent back to the page.
+function igdbFields(ig) {
+  const id = h("input", { class: "text", type: "text", autocomplete: "off", spellcheck: "false",
+    placeholder: ig.on ? `Saved (${ig.client_id}): paste new keys to replace them` : "Client ID", style: "width:100%" });
+  const secret = h("input", { class: "text", type: "password", autocomplete: "off", placeholder: ig.on ? "Saved" : "Client Secret", style: "width:100%" });
+  return { id, secret,
+    body: [h("label", { class: "field" }, "Client ID", id), h("label", { class: "field" }, "Client Secret", secret)] };
+}
+
+function welcomeIgdb(w) {
+  const ig = w.igdb || {};
+  const f = igdbFields(ig);
+  return {
+    title: "More pictures (optional)",
+    body: [
+      h("p", { class: "lede" }, "Box art and screenshots from IGDB, for the games that have none."),
+      para("libretro-thumbnails has a title screen and a snap for most games, and nothing at all for many. IGDB, the game database Twitch runs, has the box and several screenshots for most commercial games, old ones included. With it, the games your scraper left bare get real pictures on their pages",
+        w.writable ? " and, since Liner Notes writes them into your library, on your handheld too." : "."),
+      para("It takes a free Twitch developer account. At ",
+        h("a", { href: TWITCH_CONSOLE, target: "_blank", rel: "noopener noreferrer" }, "dev.twitch.tv/console"),
+        ", register an application (any name, OAuth redirect http://localhost, category Application Integration), then copy its Client ID and make a new Client Secret."),
+      f.body,
+      h("p", { class: "note" }, "IGDB is free for personal, non-commercial use. Liner Notes asks it at most three times a second and fetches each picture once. The keys stay on the server: the page never shows the secret again. You can add, change or remove them on Settings."),
+    ],
+    skip: "Not now",
+    save: async () => {
+      if (!f.id.value.trim() && !f.secret.value.trim()) {
+        if (ig.on) return true;
+        toast("Paste both keys, or choose Not now.");
+        f.id.focus();
+        return false;
+      }
+      await api("/api/settings", { igdb_id: f.id.value, igdb_secret: f.secret.value });
+      toast("IGDB is set up");
       return true;
     },
   };
@@ -2859,7 +2904,7 @@ function readingPanel(s, r, save) {
       h("div", { class: "choices" }, firstBoxes)] : null,
     h("h3", { class: "sub" }, "Pictures where your library has none"),
     h("div", { class: "row" }, kindBoxes),
-    h("p", { class: "note" }, "A picture comes when a page first shows it, and title screens and snaps also slowly in the background. They are kept in the data folder, never written into the library, whose own pictures always win. These choices are for your own games: the covers Discover shows for games you don't have, and the pictures on their pages, come either way, when a page shows them or, for games that came out on this day, in the background."),
+    h("p", { class: "note" }, "A picture comes when a page first shows it, and title screens and snaps also slowly in the background. They are kept in the data folder, and copied into the library for games that have none while writing into the library is on (under Library); the library's own pictures always win. These choices are for your own games: the covers Discover shows for games you don't have, and the pictures on their pages, come either way, when a page shows them or, for games that came out on this day, in the background."),
     h("div", { class: "row", style: "margin-top:12px" }, runSetupAgain(),
       h("span", { class: "note" }, "The first questions again (your contact, these systems, these pictures), with your answers so far.")),
     forget ? h("div", { class: "row", style: "margin-top:12px" }, forget,
@@ -2886,20 +2931,54 @@ route(/^\/settings$/, async () => {
     return h("label", { class: "toggle" }, box, sy.name);
   });
   const save = async (body, msg) => { try { await api("/api/settings", body); toast(msg || "Saved"); } catch (e) { toast(e.message); } };
+  const writes = h("input", { type: "checkbox", checked: s.write_library });
+  writes.addEventListener("change", () => save({ write_library: writes.checked },
+    writes.checked ? "Writing pictures and history into the library" : "The library is left as it is"));
+  const anyWritable = Object.values(s.writable || {}).some(Boolean);
+  const ig = s.igdb || {};
+  const igf = igdbFields(ig);
+  const igdbPanel = h("div", { class: "panel" },
+    h("h2", {}, "IGDB"),
+    h("p", { class: "muted" }, "Optional. Box art and several screenshots from IGDB for games your library and libretro-thumbnails have none for, matched by the IGDB id Wikidata gives each game, else by name.",
+      anyWritable && s.write_library ? " They are written into the library with the rest." : ""),
+    ig.from_server ? h("p", { class: "note" }, `On: the server gives the keys (client id ${ig.client_id}). ${Number(ig.matched).toLocaleString()} games matched so far.`)
+      : [
+        ig.on ? h("p", { class: "note" }, ig.refused ? "Twitch refused the saved keys. Paste new ones." : `On, with client id ${ig.client_id}. ${Number(ig.matched).toLocaleString()} games matched so far.`)
+          : h("p", { class: "note" }, "Off. It takes a free Twitch developer app: register one at ",
+            h("a", { href: TWITCH_CONSOLE, target: "_blank", rel: "noopener noreferrer" }, "dev.twitch.tv/console"),
+            " (OAuth redirect http://localhost, category Application Integration), then paste its Client ID and a new Client Secret here."),
+        igf.body,
+        h("div", { class: "row", style: "margin-top:12px" },
+          h("span", { class: "spacer" }),
+          ig.on ? busyButton({ class: "btn ghost" }, "Remove the keys", async () => {
+            await api("/api/settings", { igdb_id: "", igdb_secret: "" });
+            toast("IGDB is off");
+            render({ quiet: true });
+          }) : null,
+          busyButton({ class: "btn" }, "Save", async () => {
+            await api("/api/settings", { igdb_id: igf.id.value, igdb_secret: igf.secret.value });
+            toast("IGDB is set up");
+            render({ quiet: true });
+          }))]);
   return h("div", {},
     h("h1", { class: "page-title" }, "Settings"),
     h("div", { class: "settings" },
       readingPanel(s, r, save),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
-        h("p", { class: "muted" }, s.requests.fetch ? "Liner Notes writes here only to file a requested game, always into the first library below, and never replaces a file." : "Read-only. Liner Notes never changes files in the library."),
-        s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path))),
+        h("p", { class: "muted" }, "Liner Notes adds to the library only what it lacks, and never replaces a file or a field that is there.",
+          s.requests.fetch ? " Requested games are filed into the first library below." : ""),
+        s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path),
+          (s.writable || {})[l.name] ? null : h("span", { class: "muted" }, " (read-only: nothing is written here)"))),
+        anyWritable ? h("label", { class: "toggle" }, writes, "Write pictures and history into the library") : null,
+        anyWritable ? h("p", { class: "note" }, "For games whose gamelist has none: the box and screenshots (from IGDB when it is set up, else libretro-thumbnails), the lead of the Wikipedia article as the description, and the developer, publisher, genre and release day from Wikidata. A handheld then shows them too, whether the game reaches it by Send to device or on a card. Nothing already there is replaced.") : null,
         s.dats ? h("p", { class: "note" }, "No-Intro DATs: ", h("code", {}, s.dats)) : null,
         h("div", { class: "row", style: "margin-top:12px" },
           h("label", { class: "field" }, "Read it again every (hours, 0 = never)", hours),
           h("span", { class: "spacer" }),
           h("button", { class: "btn", onclick: () => save({ auto_library_hours: +hours.value }) }, "Save"),
           h("button", { class: "btn primary", onclick: async () => { await api("/api/scan", {}); toast("Reading the library"); pollJobs(true); } }, svg(ICON.scan), "Read now"))),
+      igdbPanel,
       h("div", { class: "panel" },
         h("h2", {}, "Games you don't have"),
         h("p", { class: "muted" }, "Discover suggests games from Wikidata's list for each of your systems. Their covers come from the same place as the pictures under Reading and pictures."),

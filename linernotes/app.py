@@ -19,8 +19,8 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gems, history, library, match,
-               names, needs, ranking, romsets, screen, spotlight, systems, welcome)
+from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
+               library, match, names, needs, ranking, romsets, screen, spotlight, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -35,6 +35,8 @@ OPEN_REQUEST = ("wanted", *FETCHING)
 FACT_ORDER = list(wikidata.FACTS)
 ART_EVERY = 3600  # how often the schedule looks for pictures to fill in the background
 ART_FIRST = 600  # and how long after a start it first looks
+WRITE_EVERY = 600  # how often the schedule looks for pictures and history to write into the library
+WRITE_FIRST = 300  # and how long after a start it first looks
 PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
 NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
@@ -54,10 +56,11 @@ SPOT_PLACES = 4
 CARTRIDGE_ROUND = 300  # cartridge headers read per background round  # regions in the wide spotlight's release dates
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
-# on this day, the spotlight's warm-up after setup, the picture fill and the hidden gems' search and
-# warm-up. Reads a person waits on (NOW_LANE, pins, searches, pictures fetched on view) never stop.
+# on this day, the spotlight's warm-up after setup, the picture fill, writing into the library and the
+# hidden gems' search and warm-up. Reads a person waits on (NOW_LANE, pins, searches, pictures fetched
+# on view) never stop.
 BACKGROUND = {"wiki": ("history", "today", "spotlight"), "art": ("pictures",), "gems": ("gems",),
-              "names": ("names",), "needs": ("needs",)}
+              "names": ("names",), "needs": ("needs",), "write": ("write",)}
 
 
 class Paused(ValueError):
@@ -87,6 +90,8 @@ class Service:
         self.names_fetch = names.fetch_bytes  # libretro-database's files, through the same gate
         self.clones_fetch = names.fetch_bytes  # Retool's clone lists, for set merges
         self.needs_fetch = None  # MAME's machine list, from GitHub (needs.py); tests swap in a fake
+        self.igdb_post = igdb.post  # IGDB's API and Twitch's tokens (igdb.py); tests swap in fakes
+        self.igdb_get = igdb.get  # and IGDB's pictures
         self._owned_keys_cache: tuple = (None, set())
         self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
                                   on_change=lambda state: self.store.set_setting("github_gate", state))
@@ -141,6 +146,9 @@ class Service:
             "language_names": names.LANGUAGE_NAMES,
             "first_systems": history.first_systems(self.store),
             "picture_kinds": art.kinds_on(self.store),
+            "write_library": gamelists.on(self.store),
+            "writable": {l.name: gamelists.writable(l.path) for l in self.config.libraries},
+            "igdb": self.igdb_info(),
             "setup_done": welcome.done(self.store),
             "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
             "suggest_systems": self.suggest_systems(),
@@ -199,6 +207,12 @@ class Service:
             self.store.set_setting("first_systems", list(dict.fromkeys(chosen)))
         if "picture_kinds" in body:  # which pictures art.py may fetch: "box", "title", "snap"
             self.store.set_setting("picture_kinds", art.check_kinds(body["picture_kinds"]))
+        if "write_library" in body:
+            if not isinstance(body["write_library"], bool):
+                raise ValueError("write_library takes true or false.")
+            self.store.set_setting("write_library", body["write_library"])
+        if "igdb_id" in body or "igdb_secret" in body:
+            self.set_igdb(str(body.get("igdb_id") or ""), str(body.get("igdb_secret") or ""))
         if "setup_done" in body:
             was = welcome.done(self.store)
             self.store.set_setting("setup_done", body["setup_done"])
@@ -241,6 +255,8 @@ class Service:
             "contact_from_server": bool(self.config.contact),  # LINER_NOTES_CONTACT: the screen is skipped
             "systems": welcome.library_systems(self.store),
             "picture_kinds": art.kinds_on(self.store),
+            "igdb": self.igdb_info(),
+            "writable": any(gamelists.writable(l.path) for l in self.config.libraries),
             "interval": interval,
             "active_pace": wclient.ACTIVE_PACE,  # while someone uses the page; the estimate leaves it out
             "estimate": welcome.estimate(self.store, interval, self._ceiling()),
@@ -564,7 +580,8 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems", "names" or "needs")
+        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems", "names", "needs"
+        or "write")
         now, or hold it for resume while stopped; one step under the lock, so it is never lost between
         the two."""
         with self._background:
@@ -587,6 +604,8 @@ class Service:
                     self.gather_names()
                 elif name == "needs":
                     self.read_needs()
+                elif name == "write":
+                    self.write_library()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -3552,6 +3571,156 @@ class Service:
         except OSError as e:
             self.store.log("discord", f"Discord post failed: {e}")
 
+    # -- IGDB and writing into the library --------------------------------------------------
+
+    def igdb_keys(self) -> tuple[str, str]:
+        """The IGDB client id and secret: the server's (LINER_NOTES_IGDB_ID and _SECRET), else the ones
+        saved from the page."""
+        if self.config.igdb_id and self.config.igdb_secret:
+            return self.config.igdb_id, self.config.igdb_secret
+        kept = self.store.setting("igdb")
+        if isinstance(kept, dict):
+            return str(kept.get("id") or ""), str(kept.get("secret") or "")
+        return "", ""
+
+    def igdb_client(self) -> igdb.Client | None:
+        """A client for IGDB, or None when there are no keys or Twitch turned these down."""
+        cid, secret = self.igdb_keys()
+        if not (cid and secret) or self.store.setting("igdb_refused") == cid:
+            return None
+        return igdb.Client(self.store, cid, secret, post=self.igdb_post)
+
+    def igdb_info(self) -> dict:
+        """For the page: whether IGDB is set up, by whom, and whether Twitch refused the keys. Never the
+        secret, and only the start of the client id."""
+        cid, secret = self.igdb_keys()
+        return {"on": bool(cid and secret), "from_server": bool(self.config.igdb_id and self.config.igdb_secret),
+                "client_id": f"{cid[:4]}…" if cid else "",
+                "refused": bool(cid) and self.store.setting("igdb_refused") == cid,
+                "matched": self.store.one("SELECT COUNT(*) AS n FROM igdb WHERE game IS NOT NULL")["n"]}
+
+    def set_igdb(self, cid: str, secret: str) -> None:
+        """Save IGDB keys from the page, once Twitch has said they work; both empty forgets them."""
+        cid, secret = cid.strip(), secret.strip()
+        if self.config.igdb_id and self.config.igdb_secret:
+            raise ValueError("The server sets the IGDB keys (LINER_NOTES_IGDB_ID and LINER_NOTES_IGDB_SECRET).")
+        if not cid and not secret:
+            self.store.set_setting("igdb", None)
+            self.store.set_setting("igdb_token", None)
+            return
+        if not cid or not secret:
+            raise ValueError("Give both the client id and the client secret.")
+        if len(cid) > 100 or len(secret) > 100 or not (cid + secret).isascii():
+            raise ValueError("That doesn't look like a Twitch client id and secret.")
+        try:
+            igdb.Client(self.store, cid, secret, post=self.igdb_post).token(fresh=True)
+        except igdb.Refused:
+            raise ValueError("Twitch did not accept that client id and secret. Copy both again from "
+                             "dev.twitch.tv/console.") from None
+        except Exception as e:
+            if not igdb.transient(e):
+                raise
+            raise ValueError(f"Twitch could not be reached to check the keys ({e}). Try again in a moment.") from None
+        self.store.set_setting("igdb", {"id": cid, "secret": secret})
+        self.store.set_setting("igdb_refused", None)
+        self.store.log("pictures", "IGDB is set up: games without pictures get its box art and screenshots.")
+        if welcome.done(self.store) and gamelists.on(self.store) and self.writable_libraries():
+            try:
+                self.write_library()
+            except Paused:
+                self._held.add("write")
+
+    def _igdb_refused(self, e: Exception) -> None:
+        cid, _secret = self.igdb_keys()
+        self.store.set_setting("igdb_refused", cid)
+        self.store.log("pictures", f"{e} IGDB is not asked again until the keys change (Settings).")
+
+    def writable_libraries(self) -> dict[str, Path]:
+        return {l.name: l.path for l in self.config.libraries if gamelists.writable(l.path)}
+
+    def write_library(self):
+        """Pictures and history into the library's gamelists (gamelists.py), for games with a gap that
+        something new can fill: their IGDB match first, when IGDB is set up, then system by system,
+        CHUNK games a write, each system read again after."""
+        def work(job):
+            progress = lambda m: setattr(job, "progress", m)  # noqa: E731
+            roots = self.writable_libraries()
+            report = {"games": 0, "written": 0, "pictures": 0, "matched": 0, "stopped": "", "error": ""}
+            client = self.igdb_client()
+            games = gamelists.todo(self.store, client is not None, set(roots))
+            if client is not None:
+                want = gamelists.to_match(self.store, games)
+                if want:
+                    try:
+                        found = igdb.match(self.store, client, self.config.data, want, job.stop, progress)
+                        report["matched"] = found["wikidata"] + found["name"]
+                    except igdb.Stopped:
+                        report["stopped"] = "stopped"
+                        return report
+                    except igdb.Refused as e:
+                        self._igdb_refused(e)
+                        client = None
+                    except Exception as e:
+                        if not igdb.transient(e):
+                            raise
+                        report.update(stopped="IGDB unreachable", error=str(e))
+                        client = None  # what can be written without it is; IGDB's part comes next time
+                    games = gamelists.todo(self.store, client is not None, set(roots))
+            report["games"] = len(games)
+            pictures = gamelists.Pictures(self.igdb_get, stop=job.stop) if client is not None else None
+            groups: dict[tuple[str, str], list[dict]] = {}
+            for g in games:
+                groups.setdefault((g["library"], g["folder"]), []).append(g)
+            for (lib, folder), group in sorted(groups.items()):
+                sdir = roots[lib] / folder
+                touched = 0
+                for i in range(0, len(group), gamelists.CHUNK):
+                    if job.stop.is_set():
+                        report["stopped"] = "stopped"
+                        break
+                    progress(f"Writing into {folder}: {i} of {len(group)} games")
+                    fills, done = [], []
+                    try:
+                        for g in group[i:i + gamelists.CHUNK]:
+                            fills.append(gamelists.plan(self.store, g, sdir, self.config.data / "art", pictures))
+                            done.append((g["key"], g["new_sig"]))
+                    except igdb.Stopped:
+                        report["stopped"] = "stopped"
+                    except Exception as e:
+                        if igdb.transient(e):
+                            report.update(stopped="IGDB unreachable", error=str(e))
+                        elif isinstance(e, OSError):
+                            report.update(stopped="cannot write", error=f"{sdir}: {e}")
+                        else:
+                            raise
+                    try:
+                        touched += gamelists.apply(sdir, fills)
+                    except gamelists.Unreadable as e:
+                        self.store.log("library", f"Left {e} alone: it isn't a gamelist Liner Notes can read.")
+                        break
+                    except OSError as e:
+                        report.update(stopped="cannot write", error=f"{sdir}: {e}")
+                    else:
+                        gamelists.remember(self.store, done)
+                    if report["stopped"]:
+                        break
+                if touched:
+                    report["written"] += touched
+                    library.save(self.store, lib, roots[lib], folders=[folder])
+                if report["stopped"]:
+                    break
+            report["pictures"] = pictures.fetched if pictures is not None else 0
+            if report["written"] or report["stopped"]:
+                self.store.log("library", f"Wrote pictures and history into the library for {report['written']} games"
+                               + (f", {report['pictures']} pictures from IGDB" if report["pictures"] else "")
+                               + (f", stopped ({report['stopped']}{': ' + report['error'] if report['error'] else ''})"
+                                  if report["stopped"] else ""))
+            return report
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("write", "write", "Writing pictures and history into the library", work)
+
     # -- schedule ---------------------------------------------------------------------------
 
     def start_schedule(self):
@@ -3566,6 +3735,7 @@ class Service:
         self._last = {"scan": last_scan, "retry": last_retry,
                       # Pictures wait ten minutes after a start, so a restart doesn't mean a burst.
                       "art": time.time() - ART_EVERY + ART_FIRST,
+                      "write": time.time() - WRITE_EVERY + WRITE_FIRST,
                       "day": ""}  # the games on this day are looked at on the first tick, then daily
         self.rerank_if_stale()  # a new version may rank by new rules
         while not self._stop.wait(60):
@@ -3619,6 +3789,14 @@ class Service:
                     self.fill_pictures()
                 except Paused:
                     self._last["art"] = 0.0  # stopped just now: look again once they resume
+        if ready and now - self._last.get("write", now) > WRITE_EVERY and not self.paused \
+                and not self.jobs.busy("write") and not self.jobs.busy("library") \
+                and gamelists.on(self.store) and self.writable_libraries():
+            self._last["write"] = now
+            try:
+                self.write_library()
+            except Paused:
+                self._last["write"] = 0.0  # stopped just now: look again once they resume
         if ready and now - self._last.get("names", 0) > NAMES_EVERY and not self.paused \
                 and not self.jobs.busy("names") and not self.jobs.busy("wiki") \
                 and not self.github.closed(boxart.RAW_HOST):

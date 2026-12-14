@@ -30,9 +30,10 @@ grid. Liner Notes treats it as the point.
 
 It reads your library the way your handheld does (EmulationStation
 `gamelist.xml` and its images), matches each game to Wikidata, and keeps the
-Wikipedia article and the credits in a local database. 99% of the time you're
-browsing and reading. The other 1% you press **Send to device** and the game
-is on your Knulli handheld.
+Wikipedia article and the credits in a local database. Where your library has
+no pictures or description for a game, it writes them in, so your handheld
+shows them too. 99% of the time you're browsing and reading. The other 1% you
+press **Send to device** and the game is on your Knulli handheld.
 
 ## What it does
 
@@ -157,6 +158,14 @@ is on your Knulli handheld.
   know it). A fetch that fails or that you stop leaves the game requested.
 - **Discord.** Optional: a webhook message when a game is requested, fetched,
   arrives or fails, and when a send finishes or fails.
+- **Writing into your library.** A game whose gamelist has no pictures or no
+  description gets them: the box and screenshots, the lead of its Wikipedia
+  article, and its developer, publisher, genre and release day from Wikidata.
+  Nothing already there is replaced. See
+  [Writing into your library](#writing-into-your-library).
+- **IGDB.** Optional: with a free Twitch developer app, box art and several
+  screenshots from [IGDB](https://www.igdb.com) for the games your scraper and
+  libretro-thumbnails have none for.
 
 Matching uses names, years and the system. When it guesses wrong, **Wrong
 game?** shows the candidates from Wikidata and you pin the right one; pins
@@ -285,11 +294,12 @@ LINER_NOTES_LIBRARY=/path/to/roms LINER_NOTES_CONTACT=you@example.org python3 -m
 ```
 
 Open <http://localhost:8460>. The first scan starts on its own, and every
-page offers to **Finish setting up**: five short screens that say what Liner Notes
+page offers to **Finish setting up**: six short screens that say what Liner Notes
 reads and from where. They show what the library holds, ask for the contact
 Wikimedia wants (left out when `LINER_NOTES_CONTACT` is set), which systems to
-read first, and which pictures to fetch (the box, the title screen, a screen
-from the game), then say how long the first reading will take at the
+read first, which pictures to fetch (the box, the title screen, a screen
+from the game) and, optionally, IGDB's keys (left out when the server sets
+them), then say how long the first reading will take at the
 configured pace (and over how many days, past the 10,000 background requests
 a day) and why it is slow on purpose. Every screen can be skipped or
 gone back from, and the answers can be changed later from Settings. **Start
@@ -316,8 +326,10 @@ roms/
     Spacewar! (1962).zip
 ```
 
-Liner Notes only reads the library. Games without a `gamelist.xml` entry are
-still listed, named from their file.
+Games without a `gamelist.xml` entry are still listed, named from their file.
+Liner Notes writes into a library only what it lacks (see
+[Writing into your library](#writing-into-your-library)); a library it can't
+write to is only read.
 
 From the command line:
 
@@ -358,6 +370,8 @@ right owner.
 | `LINER_NOTES_SABNZBD_DOWNLOADS` | | that folder as SABnzbd names it, when the two differ |
 | `LINER_NOTES_SABNZBD_CATEGORY` | `liner-notes` | SABnzbd category for requests |
 | `LINER_NOTES_CLAMD` | | ClamAV's clamd as `host:port` (e.g. `clamav:3310`): fetched DOS games are scanned before they are filed |
+| `LINER_NOTES_IGDB_ID` | | a Twitch developer app's client id, for pictures from IGDB (or give it during setup or on Settings) |
+| `LINER_NOTES_IGDB_SECRET` | | and its client secret |
 
 Or put them in `data/config.json`, where the environment still wins:
 
@@ -402,6 +416,65 @@ minute. Behind a reverse proxy every visitor shares the proxy's address, so
 one guesser locks everyone out for that minute: let the proxy limit login
 attempts itself. The password travels in the clear over plain HTTP, so put a TLS
 reverse proxy in front if it crosses a network you don't trust.
+
+## Writing into your library
+
+A handheld shows what a game's `gamelist.xml` entry says, and so does a game
+Liner Notes sends to one or writes to a card. So where an entry is missing or
+has gaps, Liner Notes fills them in the library itself:
+
+- **The description**: the lead of the game's Wikipedia article as plain
+  paragraphs (about 2,400 characters at most), with a line naming the article
+  and its licence, CC BY-SA 4.0. Where Wikipedia has none, IGDB's summary.
+- **Developer, publisher and genre** from Wikidata, else IGDB.
+- **The release date**, only when Wikidata (else IGDB) knows the day: a
+  front end shows a year alone as 1 January.
+- **Pictures**: for a game with no box, IGDB's, else the one fetched from
+  libretro-thumbnails; for a game with no screenshots, libretro's snap (a
+  capture at the console's own size), then IGDB's screenshots, up to three in
+  all, then libretro's title screen if there is room. They go in the system's
+  `images/` folder as `<game>-boxart`, `<game>-screenshot`,
+  `<game>-screenshot2` and so on, the names front ends look for.
+
+A field is written only when it is empty, and a picture only under a name no
+file has, so nothing your scraper or you put there is ever replaced. Each
+gamelist is written whole to a temporary file and renamed into place, keeping
+its permissions; one that isn't valid XML is left alone. A game is written once
+for what is known of it, and looked at again only when something new arrives
+(its article is read, IGDB finds it, a picture is fetched). The schedule looks
+every ten minutes; **Stop for now** holds it with the rest.
+
+It needs a library Liner Notes can write to (a read-only mount is only read)
+and the **Write pictures and history into the library** setting under
+Library, which is on unless you turn it off.
+
+### Pictures from IGDB (optional)
+
+libretro-thumbnails has a title screen and a snap for most games, and nothing
+for many. [IGDB](https://www.igdb.com), the game database Twitch runs, has the
+box and several screenshots for most commercial games, old ones included. It
+needs a free Twitch developer account:
+
+1. At [dev.twitch.tv/console](https://dev.twitch.tv/console/apps), register an
+   application: any name, OAuth redirect `http://localhost`, category
+   Application Integration.
+2. Copy its Client ID, make a new Client Secret, and give both to Liner Notes:
+   in setup, on Settings under IGDB, or as `LINER_NOTES_IGDB_ID` and
+   `LINER_NOTES_IGDB_SECRET`. Liner Notes checks them with Twitch before it
+   keeps them, and the page never shows the secret again.
+
+A game is found on IGDB by the IGDB id its Wikidata item gives, up to 100 in
+a request, else by its name among every IGDB game on the system's platforms
+(read 500 a request, once a month per platform, and kept in the data folder
+as `igdb/`). A name matches only when every word of it is in IGDB's name or one
+of its other names, none swapped for another (Yellow for Blue), and the sequel
+numbers agree. A game it can't find is looked for again after a month, or
+once its Wikidata item is read again. IGDB allows four requests a second;
+Liner Notes sends at most three, and fetches pictures one every quarter
+second, each once. Screenshots come as they were uploaded, since IGDB's own
+sizes crop them to 16:9 and smooth the pixels; one over 6 MB, or not a PNG or
+JPEG, comes at IGDB's 1080p size instead. IGDB is free for personal,
+non-commercial use.
 
 ## Requests
 
@@ -620,8 +693,8 @@ article on a game page is signed with its title, revision and licence, linking
 to the revision it came from. Wikidata is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
 
 Box art and screenshots are first of all whatever your scraper saved; they
-stay in your library and are never copied. Where the library has none, Liner
-Notes fills the gap from
+stay in your library and are never replaced. Where the library has none, Liner
+Notes fills the gap from IGDB (when it is set up) and from
 [libretro-thumbnails](https://github.com/libretro-thumbnails) on GitHub: a
 box for a game with no cover, a title screen and a snap for a game with no
 screenshots, and for games you don't have, a cover and, on their pages, a
@@ -629,8 +702,10 @@ title screen and a snap. It looks for each under the ROM file's name first
 (libraries and libretro both use No-Intro names), then under the name it
 found for the game's Wikidata item; a game you don't have has no ROM, so
 only the second. Fetched pictures are
-kept in the data folder (`data/art` and `data/boxart`), never written into
-the library, and the library's own pictures always win. **Forget fetched
+kept in the data folder (`data/art` and `data/boxart`), and a copy goes into
+the library for a game that has none while
+[writing into the library](#writing-into-your-library) is on; the library's
+own pictures always win. **Forget fetched
 pictures** on the Settings page deletes both folders' pictures and never
 touches the library's; what libretro doesn't have is still remembered, so
 GitHub isn't asked for those again, and the rest come back as pages show them
@@ -662,8 +737,8 @@ kept once all of it has arrived. If the data folder won't take a picture (a
 full disk, no permission), the event log says so once, and Liner Notes asks
 again in ten minutes rather than on every view.
 
-Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom). Game art
-belongs to its publishers.
+Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom) and
+[IGDB](https://www.igdb.com). Game art belongs to its publishers.
 
 The names, years, makers and genres for games you don't have come from
 [libretro-database](https://github.com/libretro/libretro-database),

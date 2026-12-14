@@ -38,6 +38,12 @@ Requests (optional; on only when all four of the first are set):
 
 Requested games are filed into the first library, which must then be
 writable. Keys are read only from here, never from the web page.
+
+Pictures from IGDB (optional; can also be given during setup or on Settings,
+where the page saves them but never shows the secret again):
+
+    LINER_NOTES_IGDB_ID           a Twitch developer app's client id
+    LINER_NOTES_IGDB_SECRET       and its client secret
 """
 
 from __future__ import annotations
@@ -73,6 +79,8 @@ class Config:
     downloads: Path | None = None
     sab_downloads: str = ""
     clamd: str = ""
+    igdb_id: str = ""
+    igdb_secret: str = ""
 
     @property
     def requests(self) -> bool:
@@ -132,6 +140,8 @@ def load(env=os.environ) -> Config:
         downloads=Path(dl).resolve() if dl else None,
         sab_downloads=opt("LINER_NOTES_SABNZBD_DOWNLOADS", "sabnzbd_downloads"),
         clamd=opt("LINER_NOTES_CLAMD", "clamd"),
+        igdb_id=opt("LINER_NOTES_IGDB_ID", "igdb_id"),
+        igdb_secret=opt("LINER_NOTES_IGDB_SECRET", "igdb_secret"),
     )
     check_downloads(cfg)
     return cfg

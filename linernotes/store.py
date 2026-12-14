@@ -298,6 +298,24 @@ CREATE TABLE IF NOT EXISTS romset_parts (
     PRIMARY KEY (set_id, part)
 );
 
+-- The IGDB game each library game is (igdb.py), when IGDB is set up.
+CREATE TABLE IF NOT EXISTS igdb (
+    key TEXT PRIMARY KEY,            -- games.key
+    game INTEGER,                    -- IGDB's id; NULL: none found
+    how TEXT NOT NULL,               -- wikidata (its IGDB id) or name (matched on the platform's list)
+    score REAL DEFAULT 0,
+    data TEXT DEFAULT '{}',          -- the game as IGDB gave it: cover, screenshots, summary, credits
+    tried_at REAL NOT NULL
+);
+
+-- What a write into the library had to go on for each game (gamelists.py): looked at again only
+-- when that changes.
+CREATE TABLE IF NOT EXISTS written (
+    key TEXT PRIMARY KEY,            -- games.key
+    sig TEXT NOT NULL,
+    at REAL NOT NULL
+);
+
 -- The name of every game libretro-database knows for a library system, and the catalogue
 -- games it has no name for (names.py), for search.
 CREATE TABLE IF NOT EXISTS known_names (

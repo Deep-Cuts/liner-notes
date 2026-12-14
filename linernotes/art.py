@@ -4,7 +4,8 @@ The library's own art always wins. A game gets a fetched box only when its
 gamelist names no cover, and a title screen and a snap only when it has no
 screenshots. Fetched pictures come from libretro-thumbnails on GitHub
 (``Named_Boxarts``, ``Named_Titles``, ``Named_Snaps``, all under the same
-names) and are kept in the data folder, never in the library.
+names) and are kept in the data folder; gamelists.py copies them into the
+library for games that have none.
 
 A game's picture is looked for under, in order:
 

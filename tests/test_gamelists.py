@@ -1,0 +1,288 @@
+import json
+import os
+import stat
+import tempfile
+import time
+import unittest
+import urllib.error
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
+from linernotes import gamelists, igdb, library
+from linernotes.app import Service
+from linernotes.config import Config, Library
+from linernotes.store import Store
+from test_app import wait_for
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32 + b"\0\0\0\0IEND\xaeB`\x82"
+JPG = b"\xff\xd8\xff\xe0" + b"\0" * 32
+LEAD = ("<p><i><b>Comet Garden</b></i> is a 2019 <a href=\"x\">puzzle game</a> for the Game Boy.</p>"
+        "<p>It was made in a weekend.</p>")
+GAMELIST = """<?xml version="1.0"?>
+<gameList>
+\t<game>
+\t\t<path>./Kept (USA).gb</path>
+\t\t<name>Kept</name>
+\t\t<desc>The scraper's own words.</desc>
+\t\t<developer>Someone</developer>
+\t\t<image>./images/Kept (USA)-boxart.png</image>
+\t\t<thumbnail>./images/Kept (USA)-boxart.png</thumbnail>
+\t</game>
+</gameList>
+"""
+
+
+def http_error(url, code):
+    return urllib.error.HTTPError(url, code, "nope", {}, None)
+
+
+class FakeIgdb:
+    """Twitch's token endpoint and IGDB's games endpoint, from a list of games."""
+
+    def __init__(self, games=(), refuse=False):
+        self.games = list(games)
+        self.refuse = refuse
+        self.queries = []
+        self.tokens = 0
+
+    def __call__(self, url, body, headers, timeout=None):
+        if url == igdb.TOKEN:
+            if self.refuse:
+                raise http_error(url, 400)
+            self.tokens += 1
+            return json.dumps({"access_token": f"t{self.tokens}", "expires_in": 5000000}).encode()
+        text = body.decode()
+        self.queries.append(text)
+        if "where slug" in text:
+            slugs = set(text.split("(", 1)[1].split(")", 1)[0].replace('"', "").split(","))
+            return json.dumps([g for g in self.games if g.get("slug") in slugs]).encode()
+        if "where id" in text:
+            ids = {int(x) for x in text.split("(", 1)[1].split(")", 1)[0].split(",")}
+            return json.dumps([g for g in self.games if g["id"] in ids]).encode()
+        if "where platforms" in text:
+            p = int(text.split("platforms = (", 1)[1].split(")", 1)[0])
+            offset = int(text.rsplit("offset ", 1)[1].rstrip(";"))
+            on = [{"id": g["id"], "name": g["name"], "alternative_names": g.get("alternative_names", []),
+                   "platforms": g.get("platforms", [])} for g in self.games if p in g.get("platforms", [])]
+            return json.dumps(on[offset:offset + igdb.PAGE]).encode()
+        raise AssertionError(text)
+
+
+class Images:
+    def __init__(self, files):
+        self.files = files
+        self.urls = []
+
+    def __call__(self, url, timeout=None):
+        self.urls.append(url)
+        got = self.files.get(url)
+        if got is None:
+            raise http_error(url, 404)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+
+class NamesTest(unittest.TestCase):
+    def test_title_of_turns_a_library_name_round(self):
+        self.assertEqual(igdb.title_of("Addams Family, The - Pugsley's Hunt (USA) [!]"),
+                         "The Addams Family: Pugsley's Hunt")
+
+    def test_a_swapped_word_or_sequel_number_is_no_match(self):
+        listed = [{"id": 1, "names": ["Pokemon Blue"], "platforms": [33]},
+                  {"id": 2, "names": ["Mega Man II"], "platforms": [33]},
+                  {"id": 3, "names": ["Disney's The Lion King"], "platforms": [33]}]
+        self.assertEqual(igdb.best("Pokemon Yellow", listed, (33,))[0], None)
+        self.assertEqual(igdb.best("Mega Man 2", listed, (33,))[0], 2)
+        self.assertEqual(igdb.best("Mega Man 3", listed, (33,))[0], None)
+        self.assertEqual(igdb.best("The Lion King", listed, (33,))[0], 3)  # IGDB may add a word
+
+
+class ClientTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = Store(Path(self.tmp.name) / "db.sqlite")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_token_is_kept_and_a_401_asks_once_more(self):
+        fake = FakeIgdb([{"id": 5, "slug": "comet-garden", "name": "Comet Garden"}])
+        client = igdb.Client(self.store, "id", "secret", post=fake, sleep=lambda s: None)
+        self.assertEqual(set(client.by_slugs(["comet-garden", "not a slug!"])), {"comet-garden"})
+        self.assertEqual(fake.tokens, 1)
+        igdb.Client(self.store, "id", "secret", post=fake, sleep=lambda s: None).by_ids([5])
+        self.assertEqual(fake.tokens, 1)  # kept in the database across clients
+        calls = []
+
+        def expired(url, body, headers, timeout=None):
+            calls.append(url)
+            if url != igdb.TOKEN and headers["Authorization"] == "Bearer t1":
+                raise http_error(url, 401)
+            return fake(url, body, headers)
+        igdb.Client(self.store, "id", "secret", post=expired, sleep=lambda s: None).by_ids([5])
+        self.assertEqual(calls.count(igdb.TOKEN), 1)
+
+    def test_refused_keys(self):
+        client = igdb.Client(self.store, "id", "bad", post=FakeIgdb(refuse=True), sleep=lambda s: None)
+        with self.assertRaises(igdb.Refused):
+            client.by_ids([1])
+
+
+def make_library(root: Path) -> Path:
+    gb = root / "gb"
+    (gb / "images").mkdir(parents=True)
+    (gb / "gamelist.xml").write_text(GAMELIST)
+    os.chmod(gb / "gamelist.xml", 0o664)
+    for name in ("Kept (USA).gb", "Comet Garden (World).gb", "Arkanoid II (Japan) (En).gb"):
+        (gb / name).write_bytes(b"\0" * 64)
+    (gb / "images" / "Kept (USA)-boxart.png").write_bytes(PNG)
+    return gb
+
+
+class WriteTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.gb = make_library(root / "lib")
+        self.cfg = Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0)
+        self.svc = Service(self.cfg)
+        self.svc.store.set_setting("setup_done", True)
+        library.save(self.svc.store, "lib", root / "lib")
+        st = self.svc.store
+        # Comet Garden: matched to Q100, its article read, credits and a release day from Wikidata.
+        st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?,?,?,?)",
+               ("lib/gb/Comet Garden (World).gb", "Q100", "title", time.time()))
+        facts = {"facts": {"P178": [{"id": "Q7"}], "P136": [{"id": "Q8"}],
+                           "P577": [{"date": "2019"}, {"date": "2019-06-02", "platform": "Q186437"}]},
+                 "identifiers": {"P5794": "comet-garden"}}
+        st.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,?)",
+               ("Q100", "Comet Garden", "Comet Garden", json.dumps(facts), time.time()))
+        st.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q7', 'Lantern Works', NULL, 0)")
+        st.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q8', 'puzzle video game', NULL, 0)")
+        st.run("INSERT INTO articles(title, revid, lead, fetched_at, checked_at) VALUES(?,?,?,?,?)",
+               ("Comet Garden", 7, LEAD, time.time(), time.time()))
+        # A title screen libretro gave for Arkanoid II.
+        art = self.cfg.data / "art" / "gb" / "title"
+        art.mkdir(parents=True)
+        (art / "a.png").write_bytes(PNG)
+        st.run("INSERT INTO art(key, kind, file, via, tried_at, retry_at, tries, error) VALUES(?,?,?,?,?,0,0,'')",
+               ("lib/gb/Arkanoid II (Japan) (En).gb", "title", "gb/title/a.png", "", time.time()))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def entries(self):
+        return {e.findtext("path"): e for e in ET.parse(self.gb / "gamelist.xml").getroot().iter("game")}
+
+    def run_write(self):
+        self.svc.write_library()
+        return wait_for(self.svc, "write")
+
+    def test_history_and_pictures_fill_the_gaps_only(self):
+        job = self.run_write()
+        self.assertEqual(job["state"], "done", job)
+        e = self.entries()
+        comet = e["./Comet Garden (World).gb"]
+        self.assertEqual(comet.findtext("name"), "Comet Garden")
+        self.assertIn("is a 2019 puzzle game for the Game Boy.\n\nIt was made in a weekend.", comet.findtext("desc"))
+        self.assertTrue(comet.findtext("desc").endswith("“Comet Garden”, CC BY-SA 4.0."))
+        self.assertEqual(comet.findtext("developer"), "Lantern Works")
+        self.assertEqual(comet.findtext("genre"), "Puzzle video game")
+        self.assertEqual(comet.findtext("releasedate"), "20190602T000000")  # the day, not the year alone
+        ark = e["./Arkanoid II (Japan) (En).gb"]
+        self.assertEqual(ark.findtext("image"), "./images/Arkanoid II (Japan) (En)-screenshot.png")
+        self.assertEqual((self.gb / "images" / "Arkanoid II (Japan) (En)-screenshot.png").read_bytes(), PNG)
+        kept = e["./Kept (USA).gb"]
+        self.assertEqual(kept.findtext("desc"), "The scraper's own words.")
+        self.assertEqual(kept.findtext("developer"), "Someone")
+        self.assertEqual(stat.S_IMODE(os.stat(self.gb / "gamelist.xml").st_mode), 0o664)
+        # The library was read again: the game shows its new picture, and nothing is left to write.
+        g = self.svc.store.one("SELECT screenshots, description FROM games WHERE key=?",
+                               ("lib/gb/Arkanoid II (Japan) (En).gb",))
+        self.assertIn("Arkanoid II (Japan) (En)-screenshot.png", g["screenshots"])
+        before = (self.gb / "gamelist.xml").read_bytes()
+        self.assertEqual(self.run_write()["result"]["written"], 0)
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+
+    def test_igdb_brings_box_and_screenshots(self):
+        fake = FakeIgdb([
+            {"id": 5, "slug": "comet-garden", "name": "Comet Garden", "cover": {"image_id": "c1"},
+             "screenshots": [{"image_id": "s1"}, {"image_id": "s2"}, {"image_id": "s3"}, {"image_id": "s4"}]},
+            {"id": 6, "slug": "arkanoid-ii", "name": "Arkanoid II", "platforms": [33],
+             "cover": {"image_id": "c2"}, "screenshots": [{"image_id": "s5"}, {"image_id": "s6"}, {"image_id": "s7"}],
+             "summary": "Breakout again.", "involved_companies": [{"developer": True, "company": {"name": "Taito"}}]},
+            {"id": 7, "slug": "arkanoid", "name": "Arkanoid", "platforms": [33]}])
+        self.svc.igdb_post = fake
+        self.svc.store.set_setting("igdb", {"id": "id", "secret": "secret"})
+        files = {igdb.cover_url("c1"): JPG, igdb.cover_url("c2"): JPG}
+        for i, s in enumerate(("s1", "s2", "s3", "s5", "s6"), 1):
+            files[igdb.shot_urls(s)[0]] = PNG
+        files[igdb.shot_urls("s3")[0]] = igdb.TooLarge("x")
+        files[igdb.shot_urls("s3")[1]] = JPG  # too large as uploaded: IGDB's own 1080p
+        self.svc.igdb_get = Images(files)
+        job = self.run_write()
+        self.assertEqual(job["state"], "done", job)
+        rows = {r["key"]: r for r in self.svc.store.all("SELECT key, game, how FROM igdb")}
+        self.assertEqual((rows["lib/gb/Comet Garden (World).gb"]["game"], rows["lib/gb/Comet Garden (World).gb"]["how"]),
+                         (5, "wikidata"))
+        self.assertEqual((rows["lib/gb/Arkanoid II (Japan) (En).gb"]["game"],
+                          rows["lib/gb/Arkanoid II (Japan) (En).gb"]["how"]), (6, "name"))
+        e = self.entries()
+        comet = e["./Comet Garden (World).gb"]
+        self.assertEqual(comet.findtext("thumbnail"), "./images/Comet Garden (World)-boxart.jpg")
+        shots = sorted(p.name for p in (self.gb / "images").glob("Comet Garden (World)-screenshot*"))
+        self.assertEqual(shots, ["Comet Garden (World)-screenshot.png", "Comet Garden (World)-screenshot2.png",
+                                 "Comet Garden (World)-screenshot3.jpg"])
+        ark = e["./Arkanoid II (Japan) (En).gb"]
+        self.assertEqual(ark.findtext("desc"), "Breakout again.\n\nFrom IGDB.")
+        self.assertEqual(ark.findtext("developer"), "Taito")
+        # Two IGDB screenshots, then libretro's title screen in the last place.
+        self.assertEqual(sorted(p.name for p in (self.gb / "images").glob("Arkanoid II*-screenshot*")),
+                         ["Arkanoid II (Japan) (En)-screenshot.png", "Arkanoid II (Japan) (En)-screenshot2.png",
+                          "Arkanoid II (Japan) (En)-screenshot3.png"])
+        self.assertNotIn(igdb.shot_urls("s7")[0], self.svc.igdb_get.urls)  # no room left for a third
+        settings = self.svc.settings()
+        self.assertTrue(settings["igdb"]["on"])
+        self.assertNotIn("secret", json.dumps(settings))
+
+    def test_the_image_tag_moves_from_the_box_to_a_screen(self):
+        fill = gamelists.Fill(path="Kept (USA).gb", name="Kept", shots=["images/Kept (USA)-screenshot.png"])
+        (self.gb / "images" / "Kept (USA)-screenshot.png").write_bytes(PNG)
+        self.assertEqual(gamelists.apply(self.gb, [fill]), 1)
+        kept = self.entries()["./Kept (USA).gb"]
+        self.assertEqual(kept.findtext("image"), "./images/Kept (USA)-screenshot.png")
+        self.assertEqual(kept.findtext("thumbnail"), "./images/Kept (USA)-boxart.png")
+
+    def test_a_broken_gamelist_is_left_alone(self):
+        (self.gb / "gamelist.xml").write_text("<gameList><game>")
+        with self.assertRaises(gamelists.Unreadable):
+            gamelists.apply(self.gb, [gamelists.Fill(path="x.gb", name="x", fields={"desc": "y"})])
+        self.assertEqual((self.gb / "gamelist.xml").read_text(), "<gameList><game>")
+
+    def test_switched_off_or_read_only_writes_nothing(self):
+        self.svc.update_settings({"write_library": False})
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "write": 0.0}
+        self.svc._tick()
+        self.assertFalse(any(j["name"] == "write" for j in self.svc.jobs.list()))
+
+    def test_keys_are_checked_before_they_are_kept(self):
+        self.svc.igdb_post = FakeIgdb(refuse=True)
+        with self.assertRaises(ValueError):
+            self.svc.update_settings({"igdb_id": "id", "igdb_secret": "bad"})
+        self.assertFalse(self.svc.igdb_info()["on"])
+        with self.assertRaises(ValueError):
+            self.svc.update_settings({"igdb_id": "id"})
+        self.svc.igdb_post = FakeIgdb()
+        self.svc.store.set_setting("write_library", False)  # keep this test from starting a write
+        self.svc.update_settings({"igdb_id": "abcdef", "igdb_secret": "s"})
+        info = self.svc.igdb_info()
+        self.assertTrue(info["on"])
+        self.assertEqual(info["client_id"], "abcd…")
+        self.svc.update_settings({"igdb_id": "", "igdb_secret": ""})
+        self.assertFalse(self.svc.igdb_info()["on"])
+
+
+if __name__ == "__main__":
+    unittest.main()
