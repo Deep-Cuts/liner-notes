@@ -56,7 +56,12 @@ is on your Knulli handheld.
   the same all day; **Another** picks again. Only a game whose article and
   pictures are already here is picked, so on a day with none ready it shows
   one from the archive, and with nothing at all it isn't there. Below it,
-  "Also released on" lists every game from that day, yours marked.
+  "Also released on" lists every game from that day, yours marked. On a
+  wide screen the band opens out: a game with two screens or more becomes a
+  gatefold (its story, a wall of its screens, and its makers and release
+  dates per region down the side), and one with fewer becomes a booklet
+  (its cover large and the article's opening in columns, more of them the
+  wider the screen).
 - **Hidden gems.** Further down Discover, one cult classic at a time, yours
   or not: its cover, a screen, two lines of story and the sentence in its
   Wikipedia article that says it has a cult following. **Another** draws

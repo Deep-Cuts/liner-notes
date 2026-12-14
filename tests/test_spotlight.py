@@ -229,6 +229,35 @@ class SpotlightTest(unittest.TestCase):
             # Q3 has the same name: a port, not a remake.
             {"label": "Remake of", "text": "Link Classic", "work": True, "year": 1993}])
 
+    def test_the_wide_band_gets_the_sleeve_the_dates_and_the_whole_opening(self):
+        """The Gatefold's side panel and the Booklet's columns: the makers in sleeve order, the first
+        release in each region on this system, the crest, and the lead's paragraphs."""
+        st = self.st
+        self.game("Q1", "Kart Day", links=9)
+        gb, nes = "Q186437", "Q172742"
+        facts = {"P178": [{"id": "Q10"}], "P57": [{"id": "Q11"}], "P86": [{"id": "Q12"}], "P179": [{"id": "Q13"}],
+                 "P577": [{"date": "1992-12-12", "places": ["Q20"], "platform": gb},
+                          {"date": "1993-02-10", "places": ["Q21"], "platform": gb},
+                          {"date": "1993-01-01", "places": ["Q22"], "platform": nes},  # another system: left out
+                          {"date": "1993-06-24", "places": ["Q23", "Q21"], "platform": gb}]}
+        st.run("UPDATE items SET facts = ? WHERE qid = 'Q1'", (json.dumps({"facts": facts}),))
+        st.many("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES(?,?,NULL,0)",
+                [("Q10", "Studio One"), ("Q11", "A Director"), ("Q12", "A Composer"), ("Q13", "Kart Day"),
+                 ("Q20", "Japan"), ("Q21", "North America"), ("Q22", "Brazil"), ("Q23", "Europe")])
+        st.run("UPDATE articles SET lead = ? WHERE title = 'Kart Day'",
+               ("<p>Kart Day is a <b>game</b>.</p><p>It sold &amp; sold.</p><p></p>",))
+        st.run("INSERT INTO ranks(system, qid, rank, score, stamp) VALUES('gb', 'Q1', 4, 1.0, 'import')")
+        g = self.spot()["games"][0]
+        self.assertEqual(g["story"], ["Kart Day is a game.", "It sold & sold."])
+        self.assertEqual(g["sleeve"], [{"label": "Studio", "text": "Studio One"},
+                                       {"label": "Director", "text": "A Director"},
+                                       {"label": "Music", "text": "A Composer"}])  # the series is the game's name
+        self.assertEqual(g["releases"], [{"date": "1992-12-12", "place": "Japan"},
+                                         {"date": "1993-02-10", "place": "North America"},
+                                         {"date": "1993-06-24", "place": "Europe"}])
+        self.assertEqual((g["rank"], g["stamp"]), (4, "import"))
+        self.assertTrue(g["rank_label"] and g["stamp_label"])
+
     # -- the shelf -----------------------------------------------------------------------
 
     def test_the_shelf_shows_every_game_of_the_day_yours_marked(self):

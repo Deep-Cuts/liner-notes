@@ -591,8 +591,13 @@ const spotCover = (g) => (g.key ? media(g) : boxSrc(g));
 const spotShot = (g, i) => (g.key ? media(g, i) : itemSrc(g, i));
 const CC_BY_SA = "https://creativecommons.org/licenses/by-sa/4.0/";
 
+// On a wide band (1400 pixels and up, a container query on .feature-room) it opens out: a game with
+// two screens or more is a Gatefold (its story, a wall of its screens, its credits and release dates
+// down the side), and one with fewer is a Booklet (its cover large, the article's opening in columns).
+// Narrower, it is the band above. Both forms are in the page; the CSS shows one.
 function spotlight(sp, onShow = () => {}) {
   const el = h("section", { class: "feature-band feature-band--spot", "aria-label": sp.kind === "today" ? "A game released on this day" : "A game from the archive" });
+  const room = h("div", { class: "feature-room" }, el);
   let at = 0;
   const show = (i, again) => {
     at = (i + sp.games.length) % sp.games.length;
@@ -602,12 +607,17 @@ function spotlight(sp, onShow = () => {}) {
     onShow(g);
   };
   show(0, false);
-  return el;
+  return room;
 }
 
 function spotBody(el, sp, g, another) {
   el.style.removeProperty("--glow");
   const glow = (src) => el.style.setProperty("--glow", `url("${src}")`);
+  const story = g.story || [], sleeve = g.sleeve || [], releases = g.releases || [];
+  const shotsHere = g.shots || [];
+  el.classList.toggle("gatefold", shotsHere.length >= 2);
+  el.classList.toggle("booklet", shotsHere.length < 2);
+  el.classList.toggle("has-columns", story.length > 0);
   const rs = !g.key ? requestState(g.request) : null;
   const request = !g.key && !rs
     ? h("button", { class: "btn feature-req", type: "button", title: `Request ${g.name}`, "aria-label": `Request ${g.name}`,
@@ -626,8 +636,11 @@ function spotBody(el, sp, g, another) {
       [g.year, g.system_name].filter(Boolean).join(" · ")),
     h("h2", { class: "feature-title" }, h("a", { href: spotHref(g) }, g.name)),
     g.lead ? h("p", { class: "feature-story" }, g.lead) : null,
+    story.length ? h("div", { class: "feature-columns" }, story.map((t) => h("p", {}, t))) : null,
     g.credits.length ? h("dl", { class: "feature-credits" }, g.credits.map((c) => h("div", {},
       h("dt", {}, c.label), h("dd", {}, c.work ? h("i", {}, c.text) : c.text, c.year ? ` (${c.year})` : null)))) : null,
+    sleeve.length ? h("p", { class: "feature-album" }, sleeve.map((c, n) => [n ? " · " : null,
+      `${ALBUM[c.label] || c.label} `, h("b", {}, c.text)])) : null,
     h("div", { class: "feature-actions" },
       h("a", { class: "btn primary", href: spotHref(g) }, svg(ICON.disc), h("span", {}, "Read the liner notes")),
       request,
@@ -671,7 +684,47 @@ function spotBody(el, sp, g, another) {
   } else if (g.cover) {
     glow(spotCover(g));
   }
-  return [h("div", { class: "feature-glow", "aria-hidden": "true" }), text, pics];
+
+  // The Gatefold's middle and side. The wall holds the cover and every screen, as many whole ones as
+  // fit on one line (the rest wrap out of sight); they load only once the wide form shows them.
+  const wall = h("div", { class: "feature-wall" });
+  if (g.cover) {
+    const sl = h("img", { class: "feature-sleeve", src: spotCover(g), alt: "", decoding: "async", loading: "lazy" });
+    sl.addEventListener("error", () => sl.remove());
+    wall.append(sl);
+  }
+  for (const n of shotsHere) {
+    const img = featureShot(spotShot(g, n), () => img.remove());
+    img.loading = "lazy";
+    img.alt = `${g.name}, picture ${wall.children.length + 1}`;
+    wall.append(img);
+  }
+  const side = h("aside", { class: "feature-side" },
+    g.rank ? h("div", { class: "feature-rank" },
+      h("img", { src: `/static/badges/rank-${g.rank}.png`, alt: "", decoding: "async", loading: "lazy" }),
+      h("span", {}, `${g.rank_label} on ${g.system_name}`, g.stamp_label ? h("small", {}, g.stamp_label) : null)) : null,
+    sleeve.length ? h("dl", { class: "feature-sleeve-credits" }, sleeve.map((c) => h("div", {}, h("dt", {}, c.label), h("dd", {}, c.text)))) : null,
+    releases.length ? h("div", { class: "feature-releases" }, releaseLanes(releases)) : null);
+  el.classList.toggle("no-side", !side.children.length);
+  return [h("div", { class: "feature-glow", "aria-hidden": "true" }), text, wall, pics, side];
+}
+
+// How a record sleeve says who did what: "Music by", "Directed by".
+const ALBUM = { Studio: "Made at", Director: "Directed by", Designer: "Designed by", Producer: "Produced by",
+  Music: "Music by", Programmer: "Programmed by", Publisher: "Published by", Series: "In the series" };
+
+// The first release in each region as bars on one calendar: each starts on its date and runs to the
+// end, so a region that waited has a shorter bar.
+function releaseLanes(rs) {
+  const day = (s) => { const [y, m, d] = s.replace(/^-/, "").split("-"); return Date.UTC(+y, +(m || 1) - 1, +(d || 1)); };
+  const first = day(rs[0].date), last = day(rs[rs.length - 1].date), span = Math.max(1, last - first);
+  return [h("h3", {}, "Released"), ...rs.map((r) => {
+    const late = Math.round((day(r.date) - first) / 864e5);
+    return h("div", { class: "feature-lane" },
+      h("span", { class: "where" }, r.place),
+      h("span", { class: "track" }, h("i", { style: `margin-left:${(75 * (day(r.date) - first) / span).toFixed(1)}%` })),
+      h("span", { class: "when", title: fmtDate(r.date) }, late && rs[0].date.length >= 10 && r.date.length >= 10 ? `+${late} days` : fmtDate(r.date)));
+  })];
 }
 
 // -- systems ------------------------------------------------------------------------------------

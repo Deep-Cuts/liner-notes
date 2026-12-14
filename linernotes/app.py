@@ -48,6 +48,9 @@ NAMES_EVERY = 3600  # how often the schedule looks for game names due a reading 
 NEEDS_EVERY = 3600  # how often the schedule looks for MAME's and Wikipedia's input facts due a reading
 DAY_SHELF = 60  # cards on Discover's shelf of the games released on this day
 SPOT_CREDITS = 4  # credits under the spotlight's story
+SLEEVE_CREDITS = 5  # credits in the wide spotlight's side panel
+SPOT_STORY = 1600  # characters of the article's lead the wide spotlight may set in columns
+SPOT_PLACES = 4  # regions in the wide spotlight's release dates
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
 # on this day, the spotlight's warm-up after setup, the picture fill and the hidden gems' search and
@@ -814,11 +817,19 @@ class Service:
         item = self.store.one("SELECT * FROM items WHERE qid=?", (g["qid"],))
         system = pics["system"]
         year = int(g["released"][:4]) if (g.get("released") or "")[:4].isdigit() else g.get("year")
-        out = {"qid": g["qid"], "name": (item or {}).get("label") or g["label"], "year": year,
+        name = (item or {}).get("label") or g["label"]
+        facts, releases, _ = self._credits(item, system)
+        rank = self.store.one("SELECT rank, stamp FROM ranks WHERE system=? AND qid=?", (system, g["qid"])) or {}
+        out = {"qid": g["qid"], "name": name, "year": year,
                "system": system, "system_name": systems.display(system), "short": systems.short(system),
                "key": pics.get("key"), "shots": pics["shots"],
                "lead": _first_sentences(_lead_text(g["article"]["lead"]), 3),
-               "credits": self._spot_credits(item, system, year, (item or {}).get("label") or g["label"]),
+               "story": _lead_paragraphs(g["article"]["lead"]),
+               "credits": self._spot_credits(facts, year, name),
+               "sleeve": self._sleeve_credits(facts, name),
+               "releases": _first_per_place(releases),
+               **{k: v for k, v in self._rank_fields({**rank, "qid": g["qid"]}).items()
+                  if k in ("rank", "rank_label", "stamp", "stamp_label")},
                "article": {"title": g["article"]["title"], "url": wikipedia.page_url(g["article"]["title"]),
                            "revision_url": wikipedia.revision_url(g["article"]["title"], g["article"]["revid"])}}
         if pics.get("key"):
@@ -836,13 +847,31 @@ class Service:
     SPOT_PROPS = (("P178", "Studio"), ("P86", "Music"), ("P941", "Inspired by"), ("P179", "Series"),
                   ("P144", "Remake of"))
 
-    def _spot_credits(self, item: dict | None, system: str, year: int | None, name: str) -> list[dict]:
+    # The Gatefold's side panel: the people and companies behind the game, first value of each, in
+    # this order, at most SLEEVE_CREDITS of them.
+    SLEEVE_PROPS = (("P178", "Studio"), ("P57", "Director"), ("P287", "Designer"), ("P162", "Producer"),
+                    ("P86", "Music"), ("P943", "Programmer"), ("P123", "Publisher"), ("P179", "Series"))
+
+    def _sleeve_credits(self, facts: list[dict], name: str) -> list[dict]:
+        """``[{label, text}]`` for the wide band's side panel, as a record sleeve credits its makers.
+        A series named as the game is left out, as in ``_spot_credits``."""
+        by = {f["prop"]: f["values"] for f in facts}
+        out = []
+        for prop, label in self.SLEEVE_PROPS:
+            values = [v for v in by.get(prop) or [] if prop != "P179" or not ranking._same_title(v["text"], name)]
+            if values:
+                out.append({"label": label, "text": values[0]["text"]})
+            if len(out) >= SLEEVE_CREDITS:
+                break
+        return out
+
+    def _spot_credits(self, facts: list[dict], year: int | None, name: str) -> list[dict]:
         """``[{label, text, work, year}]``, the first value of each: a work (Inspired by, Remake of)
         is a title, set in italics. A series named as the game is left out (After Burner's is
         After Burner). "Remake of" is an earlier game the item is based on, under another name
         (one of the same name is the same game, ported); a source that isn't an earlier game isn't
         named."""
-        facts = {f["prop"]: f["values"] for f in self._credits(item, system)[0]}
+        facts = {f["prop"]: f["values"] for f in facts}
         out = []
         for prop, label in self.SPOT_PROPS:
             values = facts.get(prop) or []
@@ -3598,6 +3627,38 @@ def _lead_text(html_text: str) -> str:
     """An article's lead as plain text: its paragraphs one after another, a space between them."""
     import re
     return re.sub(r"</(?:p|li|div|h\d)>|<br\s*/?>", " ", html_text or "")
+
+
+def _lead_paragraphs(html_text: str, limit: int = SPOT_STORY) -> list[str]:
+    """An article's lead as plain paragraphs, as many whole ones as fit in `limit` characters (the
+    first always, cut at a sentence when it alone is longer)."""
+    import html as _html
+    import re
+    out: list[str] = []
+    used = 0
+    for part in re.split(r"</p>|<br\s*/?>\s*<br\s*/?>", html_text or ""):
+        text = re.sub(r"\s+", " ", _html.unescape(re.sub(r"<[^>]+>", "", part))).strip()
+        if not text:
+            continue
+        if out and used + len(text) > limit:
+            break
+        if not out and len(text) > limit:
+            text = text[:limit].rsplit(". ", 1)[0].rstrip(".") + "."
+        out.append(text)
+        used += len(text)
+    return out
+
+
+def _first_per_place(releases: list[dict], n: int = SPOT_PLACES) -> list[dict]:
+    """The first release date in each place, earliest first, at most `n`: ``[{date, place}]``.
+    Releases on the game's own system count when Wikidata names any, else all of them. A release
+    that names no place counts as one place, "Released"."""
+    mine = [r for r in releases if r["here"]] or releases
+    seen: dict[str, str] = {}
+    for r in sorted(mine, key=lambda r: r["date"]):
+        for place in r["places"] or ["Released"]:
+            seen.setdefault(place, r["date"])
+    return [{"date": d, "place": p} for p, d in sorted(seen.items(), key=lambda x: x[1])][:n]
 
 
 def _blurb(lead: str | None, description: str | None) -> str:
