@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               library, machines, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
+               fits, library, machines, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -1222,6 +1222,36 @@ class Service:
                     "maker": systems.get(s).maker if systems.get(s) else ""}
                 for s in set(r["alive"]) | set(r["launched"]) | set(r["retired"]) | {e["machine"] for e in cal if e["machine"]}}
         return {**r, "best": best, "calendar": cal, "machines": name}
+
+    def fit(self, key: str) -> dict:
+        """Where a game fits (fits.py), its series and its machine's games as cards. The database only."""
+        f = fits.fit(self.store, key)
+        if "series" in f:
+            f["series"]["games"] = self._band_cards([tuple(p) for p in f["series"].pop("pairs")])
+        return f
+
+    def person(self, q: str) -> dict:
+        """The person a search names (fits.py), their games as cards; their article is read now
+        when it was never read, and ``reading`` says so, so the page can ask again."""
+        p = fits.person(self.store, (q or "")[:120])
+        if not p:
+            return {}
+        if p["kind"] == "credit":
+            p["games"] = self._band_cards([tuple(x) for x in p["games"]])
+        title = p.get("title")
+        if title and not p["lead"] and self.contact() \
+                and not self.store.one("SELECT 1 AS x FROM articles WHERE title = ?", (title,)) \
+                and not history.failed_recently(self.store, "article", title):
+            def read(job, title=title):
+                try:
+                    history.save_article(self.store, title, wikipedia.fetch(self.client().interactive(), title))
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    history.record_failure(self.store, "article", title, e)
+            self.jobs.submit(NOW_LANE, f"person:{title}", "Reading about a person", read, key=f"person:{title}")
+            p["reading"] = True
+        return p
 
     def year(self, year: int, to: int | None = None) -> dict:
         """The games first released in a year, or in year..to (both included) for a run of quiet years."""
