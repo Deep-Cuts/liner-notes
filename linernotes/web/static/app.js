@@ -407,6 +407,8 @@ async function draw(quiet) {
     a.classList.toggle("on", on);
   }
   setRail(false);
+  // Setup takes the whole window: the rail and the search bar wait until it is done or left.
+  document.body.classList.toggle("setup", path.startsWith("/welcome"));
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
@@ -3706,15 +3708,17 @@ function copyingParts() {
 }
 
 // -- welcome -----------------------------------------------------------------------------------------
-// The first run, one question a screen in a narrow reading column: welcome, the contact, which systems
-// first, which pictures, IGDB's keys (optional), and why it is slow. Next saves a screen's answer at once;
-// Skip leaves it as it was; Back and the browser's Back return. The contact screen is left out when the
-// server sets one (LINER_NOTES_CONTACT), the IGDB screen when the server gives its keys. Only the last
-// screen marks setup done; until then Discover offers to finish.
+// The first run, one question a screen, over the whole window with the rail hidden: welcome, which
+// systems first, the contact, which pictures, IGDB's keys (optional), and why it is slow. Each screen
+// has its picture beside the words (the sleeve, the postcard, the three kinds of picture, IGDB with and
+// without, the two reading lanes), and a named step track runs along the top. Next saves a screen's
+// answer at once; Skip leaves it as it was; Back and the browser's Back return. The contact screen is
+// left out when the server sets one (LINER_NOTES_CONTACT), the IGDB screen when the server gives its
+// keys. Only the last screen marks setup done; until then Discover offers to finish.
 route(/^\/welcome(?:\/(\d+))?$/, async ([n]) => {
   const w = await api("/api/welcome");
   document.title = "Setting up · Liner Notes";
-  const steps = [welcomeHello, welcomeContact, welcomeSystems, welcomePictures, welcomeIgdb, welcomePace]
+  const steps = [welcomeHello, welcomeSystems, welcomeContact, welcomePictures, welcomeIgdb, welcomePace]
     .filter((step) => (step !== welcomeContact || !w.contact_from_server)
       && (step !== welcomeIgdb || !(w.igdb && w.igdb.from_server)));
   // The router hands over a missing step as "undefined".
@@ -3722,29 +3726,45 @@ route(/^\/welcome(?:\/(\d+))?$/, async ([n]) => {
   return welcomeScreen(w, steps, at);
 });
 
+const STEP_NAMES = new Map([[welcomeHello, "Welcome"], [welcomeSystems, "Systems"], [welcomeContact, "Your contact"],
+  [welcomePictures, "Pictures"], [welcomeIgdb, "More pictures"], [welcomePace, "Pace"]]);
+
 function welcomeScreen(w, steps, at) {
   const step = steps[at](w);
   const goTo = (i) => { location.hash = `#/welcome/${i + 1}`; };
-  const next = busyButton({ class: "btn primary", type: "button" }, step.next || "Next", async () => {
-    if (step.save && (await step.save()) === false) return;
-    if (step.done) step.done();
-    else goTo(at + 1);
-  });
+  const next = busyButton({ class: "btn primary wf-next", type: "button" },
+    [h("span", { class: "wf-next-label" }, step.next || "Next"), h("span", { "aria-hidden": "true" }, "→")], async () => {
+      if (step.save && (await step.save()) === false) return;
+      if (step.done) step.done();
+      else goTo(at + 1);
+    });
   const skip = step.skip === null ? null : busyButton({ class: "btn ghost", type: "button" }, step.skip || "Skip", async () => {
     if (step.skipped) await step.skipped();
-    else goTo(at + 1);
+    if (!step.done) goTo(at + 1);
   });
+  const track = h("ol", { class: "wf-track", "aria-label": `Setup, step ${at + 1} of ${steps.length}` },
+    steps.map((s, i) => {
+      const name = STEP_NAMES.get(s);
+      const mark = h("b", {}, i < at ? [svg(ICON.check), h("span", { class: "sr" }, "done: ")] : String(i + 1));
+      return h("li", { class: i < at ? "done" : i === at ? "now" : null, "aria-current": i === at ? "step" : null },
+        i < at ? h("a", { href: `#/welcome/${i + 1}` }, mark, name) : [mark, h("span", {}, name)]);
+    }));
   // Enter in a text field means Next.
   const form = h("form", { class: "copy", onsubmit: (e) => { e.preventDefault(); next.click(); } }, step.body);
-  const el = h("section", { class: "welcome-flow" },
-    h("div", { class: "step-head" }, h("span", {}, `${at + 1} of ${steps.length}`),
-      h("a", { href: "#/", title: "Discover will offer to finish setting up" }, "Leave for now")),
-    step.aside || null,
-    h("h1", {}, step.title),
-    form,
-    h("div", { class: "step-foot" },
-      at > 0 ? h("button", { class: "btn ghost", type: "button", onclick: () => goTo(at - 1) }, svg(ICON.back), "Back") : null,
-      h("span", { class: "spacer" }), skip, next));
+  const el = h("section", { class: `welcome-flow${step.wide ? " wide" : ""}` },
+    h("header", { class: "wf-top" },
+      h("div", { class: "wf-brand" }, h("img", { src: "/static/mark.svg", alt: "", width: 28, height: 28 }), h("span", {}, "Liner ", h("em", {}, "Notes"))),
+      track,
+      h("a", { class: "wf-leave", href: "#/", title: "Nothing is read from the web on its own until setup is finished. Discover offers to finish it." }, "Leave for now")),
+    h("div", { class: "wf-body" },
+      h("div", { class: "wf-words" },
+        step.eyebrow ? h("p", { class: "wf-eyebrow" }, step.eyebrow) : null,
+        h("h1", {}, step.title),
+        form),
+      step.art ? h("div", { class: "wf-art" }, step.art) : null),
+    h("footer", { class: "wf-foot" },
+      at > 0 ? h("button", { class: "btn", type: "button", onclick: () => goTo(at - 1) }, svg(ICON.back), "Back") : null,
+      h("div", { class: "wf-say" }, step.say || null), skip, next));
   if (step.mounted) step.mounted(el);
   return el;
 }
@@ -3763,6 +3783,15 @@ function runSetupAgain() {
   return h("a", { class: "btn ghost", href: "#/welcome" }, "Run setup again");
 }
 
+// The welcome's sleeve: a record half out of its jacket, with the library's size on the front.
+const sleeveArt = (sub) => h("div", { class: "wf-sleeve", "aria-hidden": "true" },
+  h("div", { class: "disc" }),
+  h("div", { class: "jacket" },
+    h("div", { class: "bands" }, h("i"), h("i"), h("i")),
+    h("b", {}, "Liner Notes"), h("div", { class: "sub" }, sub),
+    h("ol", {}, [["Side A", "The games"], ["Side B", "The people"], ["Bonus", "The machines"]]
+      .map(([a, b]) => h("li", {}, h("span", {}, a), b)))));
+
 function welcomeHello(w) {
   const c = w.counts || { games: 0, systems: 0 };
   const where = (w.libraries || []).map((l) => h("p", { class: "note" }, "Reading from ", h("code", {}, l.path)));
@@ -3777,14 +3806,12 @@ function welcomeHello(w) {
     };
     window.addEventListener("linernotes:jobs", onJobs);
   };
-  const sleeve = h("div", { class: "welcome-sleeve", "aria-hidden": "true" },
-    h("div", { class: "sleeve", style: "--h:30" }, h("b", {}, "Liner Notes"),
-      h("small", {}, c.games ? `${plural(c.games, "game")} · ${plural(c.systems, "system")}` : "Your shelf")));
+  const lede = h("p", { class: "lede" }, "The history behind the games on your shelf: who made them, how they were made, and the machines they ran on.");
   if (!c.games) {
     return {
-      title: "Welcome to Liner Notes", aside: sleeve, mounted, next: "Begin anyway", skip: null,
+      eyebrow: "Setting up", title: "Welcome to Liner Notes", art: sleeveArt("Your shelf"), mounted, next: "Begin anyway", skip: null,
       body: [
-        h("p", { class: "lede" }, "The history behind the games on your shelf."),
+        lede,
         para(w.reading_library ? "Liner Notes is reading your library now. The count shows here when it is done."
           : "Nothing is in the library yet. Point Liner Notes at a folder laid out the way EmulationStation front ends expect (one folder per system, with optional gamelist.xml and images), then read it."),
         where,
@@ -3799,14 +3826,15 @@ function welcomeHello(w) {
     };
   }
   return {
-    title: "Welcome to Liner Notes", aside: sleeve, mounted, next: "Begin", skip: null,
+    eyebrow: "Setting up", title: "Welcome to Liner Notes", mounted, next: "Begin", skip: null,
+    art: sleeveArt(`${plural(c.games, "game")} on ${plural(c.systems, "system")}`),
+    say: "You can change your answers later, or run this setup again, from Settings.",
     body: [
-      h("p", { class: "lede" }, "The history behind the games on your shelf."),
-      para(w.reading_library
-        ? `Liner Notes is still reading your library: ${plural(c.games, "game")} on ${plural(c.systems, "system")} so far.`
-        : `Liner Notes has read your library: ${plural(c.games, "game")} on ${plural(c.systems, "system")}.`,
-        " Next it can find each game's Wikipedia article and its credits, and pictures of its box and screens where your library has none."),
-      para("That takes a few questions now and a little patience after. You can change your answers later, or run this setup again, from Settings."),
+      lede,
+      para(w.reading_library ? "Liner Notes is still reading your library." : "Liner Notes has read your library.",
+        " Next it can find each game's Wikipedia article and its credits, and pictures of its box and screens where your library has none. That takes a few questions now and a little patience after."),
+      h("div", { class: "wf-chips" }, (w.libraries || []).map((l) => h("span", { class: "mono" }, l.path)),
+        h("span", {}, plural(c.games, "game")), h("span", {}, plural(c.systems, "system"))),
       h("p", { class: "note" }, w.writable
         ? "Liner Notes adds to your library only what it lacks: pictures and history in its gamelists, for games that have none. It never replaces what is there."
         : "Liner Notes can't write to your library, so it keeps what it fetches in its own data folder."),
@@ -3814,16 +3842,96 @@ function welcomeHello(w) {
   };
 }
 
+// Which systems are read first: a timeline of the library's systems by era, each tile with its games
+// and a bar for how many, numbered in the order they are ticked, which is the order they are read in.
+function welcomeSystems(w) {
+  const list = w.systems || [];
+  const known = new Set(list.map((s) => s.id));
+  let order = (w.first_systems || []).filter((id) => known.has(id));
+  const most = Math.max(1, ...list.map((s) => s.games));
+  const tiles = new Map();
+  const queue = h("div", { class: "wf-queue" });
+  const short = (id) => list.find((s) => s.id === id).short;
+  const paint = () => {
+    for (const [id, t] of tiles) {
+      const k = order.indexOf(id);
+      t.box.checked = k >= 0;
+      t.el.classList.toggle("on", k >= 0);
+      t.tick.textContent = k >= 0 ? String(k + 1) : "";
+      t.place.textContent = k >= 0 ? `, read number ${k + 1}` : "";
+    }
+    queue.replaceChildren(...(order.length
+      ? [h("span", {}, "Read first:"), ...order.map((id, k) => h("span", { class: "q" }, h("b", {}, String(k + 1)), short(id))),
+        h("span", {}, order.length < list.length ? `then the other ${list.length - order.length}, most games first.` : "")]
+      : [h("span", {}, "Nothing ticked: every system together, most games first.")]));
+  };
+  const tile = (s) => {
+    const box = h("input", { type: "checkbox", class: "sr" });
+    const tick = h("span", { class: "tick", "aria-hidden": "true" });
+    const place = h("span", { class: "sr" });
+    const el = h("label", { class: "sys", style: `--h:${hueOf(s.id)}`, title: s.name },
+      box,
+      h("span", { class: "r1" }, h("span", { class: "n" }, s.short, h("span", { class: "sr" }, `, ${plural(s.games, "game")}`), place), tick),
+      h("span", { class: "r2", "aria-hidden": "true" }, h("span", {}, s.games.toLocaleString()),
+        h("span", { class: "bar" }, h("i", { style: `width:${Math.max(1, Math.round(100 * Math.sqrt(s.games / most)))}%` }))));
+    box.addEventListener("change", () => {
+      order = box.checked ? [...order.filter((x) => x !== s.id), s.id] : order.filter((x) => x !== s.id);
+      paint();
+    });
+    tiles.set(s.id, { el, box, tick, place });
+    return el;
+  };
+  const eras = (w.eras || []).map((e) => ({ ...e, systems: list.filter((s) => s.era === e.id)
+    .sort((a, b) => a.year - b.year || a.short.localeCompare(b.short)) })).filter((e) => e.systems.length);
+  const grid = h("div", { class: "wf-eras", style: `--cols:${Math.max(eras.length, 1)}` }, eras.map((e) => {
+    const years = e.systems.map((s) => s.year);
+    const lo = Math.min(...years), hi = Math.max(...years);
+    return h("fieldset", { class: "era" },
+      h("legend", {}, h("span", { class: "yr" }, lo === hi ? String(lo) : `${lo} to ${hi}`), h("span", { class: "nm" }, e.name)),
+      e.systems.map(tile));
+  }));
+  paint();
+  return {
+    eyebrow: list.length ? `Your ${plural(list.length, "system")}` : "Systems", title: "Where to start", wide: true,
+    say: list.length ? queue : null,
+    body: list.length ? [
+      h("p", { class: "txt" }, "Want any systems read first? Tick them in the order you want. The rest follow at the same pace, most games first, and within each system the best-known games come first. Bars show how many games each has in your library."),
+      grid,
+    ] : [para("Once the library has been read, its systems show here.")],
+    skip: list.length ? "Read all together" : null,
+    skipped: async () => { await api("/api/settings", { first_systems: [] }); },
+    save: async () => {
+      await api("/api/settings", { first_systems: order });
+      return true;
+    },
+  };
+}
+
 function welcomeContact(w) {
   const input = h("input", { class: "text", type: "text", value: w.contact || "", placeholder: "you@example.org or https://example.org/about",
     autocomplete: "email", spellcheck: "false", style: "width:100%" });
+  // The postcard and the request line show the contact as it is typed, in the User-Agent the server sends.
+  const example = w.example_contact || "you@example.org";
+  const [before, after] = (w.user_agent || "").split(example);
+  const shown = h("b", {}), from = h("span", { class: "you" });
+  const show = () => { shown.textContent = from.textContent = input.value.trim() || example; };
+  input.addEventListener("input", show);
+  show();
   return {
-    title: "Who to say is asking",
+    eyebrow: "Wikipedia and Wikidata", title: "Who to say is asking",
+    art: h("div", { class: "wf-postcard" },
+      h("div", { class: "card", "aria-hidden": "true" },
+        h("div", { class: "msg" }, h("p", {}, "Dear Wikimedia,"), h("p", {}, "I'd like to read about the games on my shelf, one page at a time."),
+          h("p", {}, "If I ever ask too much, write to me.")),
+        h("div", { class: "to" }, h("div", {}, h("small", {}, "To"), "Wikipedia and Wikidata"), h("div", {}, h("small", {}, "From"), from)),
+        h("div", { class: "stamp" }, h("i")),
+        h("div", { class: "post" }, "ONE", h("br"), "PAGE AT", h("br"), "A TIME")),
+      w.user_agent ? h("p", { class: "wire" }, h("span", { class: "k" }, "Sent with every request"), "User-Agent: ", before, shown, after) : null),
     body: [
       h("p", { class: "lede" }, "Wikipedia and Wikidata are run by a nonprofit, on donations."),
-      para("They ask every program that reads them to say who runs it, so they can write to you rather than block you if something goes wrong. Liner Notes sends your contact with each request to Wikimedia, and nowhere else."),
-      h("label", { class: "field" }, "Your contact: an email address, a web page, or a wiki User: page", input),
-      h("p", { class: "note" }, "Without one, Liner Notes reads no history. Your library and its pictures work either way, and you can add it on Settings later."),
+      h("p", { class: "txt" }, "They ask every program that reads them to say who runs it, so they can write to you rather than block you if something goes wrong. Liner Notes sends your contact with each request to Wikimedia, and nowhere else."),
+      h("label", { class: "field" }, "Your contact: an email address, a web page, or your Wikipedia user page (User:Name)", input),
+      h("p", { class: "note" }, "Without one, Liner Notes reads no history. Your library and its pictures work either way, and you can add a contact on Settings later."),
     ],
     skip: "Not now",
     save: async () => {
@@ -3834,43 +3942,44 @@ function welcomeContact(w) {
   };
 }
 
-function welcomeSystems(w) {
-  const picks = (w.systems || []).map((s) => ({ s, box: h("input", { type: "checkbox", checked: s.first }) }));
-  return {
-    title: "Where to start",
-    body: [
-      h("p", { class: "lede" }, "Which systems should Liner Notes read first? The rest follow after, at the same pace."),
-      picks.length ? h("div", { class: "picks" }, picks.map(({ s, box }) => h("label", { class: "pick" }, box,
-        h("i", { class: "swatch", style: `--h:${hueOf(s.id)}`, "aria-hidden": "true" }), h("span", {}, s.name),
-        h("small", {}, plural(s.games, "game")))))
-        : para("Once the library has been read, its systems show here."),
-      h("p", { class: "note" }, !picks.length ? "" : picks.some((p) => p.s.fame > 0)
-        ? "The best-known systems are listed first: the ones whose games the most Wikipedias write about. "
-        : "Systems with the most games are listed first. ",
-        "Tick none and Liner Notes takes them all together. Within each system the best-known games come first: the ones the most Wikipedias write about."),
-    ],
-    save: async () => {
-      await api("/api/settings", { first_systems: picks.filter((p) => p.box.checked).map((p) => p.s.id) });
-      return true;
-    },
-  };
-}
-
 const PICTURE_KINDS = [["box", "The box"], ["title", "The title screen"], ["snap", "A screen from the game"]];
+
+// Small drawings of the three kinds of picture, for the pictures and IGDB screens: an invented game's box,
+// its title screen, and two screens from it.
+const boxShot = () => h("span", { class: "wf-boxart" });
+const titleShot = () => h("span", { class: "wf-crt t" }, h("b", {}, "GALAXIA"), h("span", {}, "PRESS START"));
+const playShot = () => h("span", { class: "wf-crt s" }, h("s"), h("i", { style: "left:40%" }), h("i", { style: "left:52.5%" }),
+  h("i", { style: "left:65%" }), h("u"));
+const caveShot = () => h("span", { class: "wf-crt d" }, h("i"));
+const noShot = (what, tall) => h("span", { class: `wf-none${tall ? " tall" : ""}` }, what);
+const PICTURE_TILES = { box: ["The box", "When a page first shows the game", boxShot],
+  title: ["The title screen", "In the background", titleShot], snap: ["A gameplay screen", "In the background", playShot] };
 
 function welcomePictures(w) {
   const on = w.picture_kinds || [];
-  const picks = PICTURE_KINDS.map(([k, label]) => ({ k, label, box: h("input", { type: "checkbox", checked: on.includes(k) }) }));
+  const picks = PICTURE_KINDS.map(([k]) => ({ k, box: h("input", { type: "checkbox", checked: on.includes(k) }) }));
+  for (const p of picks) p.box.addEventListener("change", () => p.box.closest(".pt").classList.toggle("on", p.box.checked));
   return {
-    title: "What gets fetched",
+    eyebrow: "History and pictures", title: "What gets fetched", wide: true, skip: null,
     body: [
       h("p", { class: "lede" }, "For each game, Liner Notes looks for two things."),
-      h("h2", { class: "sec" }, "History"),
-      para("From Wikidata and English Wikipedia: credits, release dates and the article. Always, once there is a contact."),
-      h("h2", { class: "sec" }, "Pictures"),
-      para("From libretro-thumbnails, the collection RetroArch uses, and only where your library has none of its own:"),
-      h("div", { class: "picks" }, picks.map(({ label, box }) => h("label", { class: "pick" }, box, h("span", {}, label)))),
-      h("p", { class: "note" }, "Pictures your scraper saved always come first. What Liner Notes fetches is kept in its data folder", w.writable ? ", and copied into your library for games that have no pictures, so a handheld shows them too" : "", ". These choices are for games in your library: the covers Discover shows for games you don't have, and the pictures on their pages, come either way."),
+      h("div", { class: "wf-fetch" },
+        h("div", { class: "hist" },
+          h("h2", { class: "sec" }, "History"),
+          h("div", { class: "always" },
+            h("span", { class: `badge${w.contact ? "" : " wait"}` }, w.contact ? "With your contact" : "Waiting for a contact"),
+            h("div", { class: "chips" }, h("span", {}, "The article"), h("span", {}, "Credits"), h("span", {}, "Release dates")),
+            h("p", {}, "From Wikidata and English Wikipedia, for every game, once there is a contact.")),
+          h("p", { class: "note" }, "Pictures your scraper saved always come first. What Liner Notes fetches is kept in its data folder",
+            w.writable ? ", and copied into your library for games that have none, so a handheld shows them too" : "", ".")),
+        h("div", { class: "pics", role: "group", "aria-labelledby": "wf-pics-h" },
+          h("h2", { class: "sec", id: "wf-pics-h" }, "Pictures, where your library has none"),
+          h("div", { class: "tiles" }, picks.map(({ k, box }) => {
+            const [label, when, draw] = PICTURE_TILES[k];
+            return h("label", { class: `pt${box.checked ? " on" : ""}` }, h("span", { class: "pic", "aria-hidden": "true" }, draw()),
+              h("span", { class: "lab" }, box, h("span", {}, label, h("small", {}, when))));
+          })),
+          h("p", { class: "note" }, "From libretro-thumbnails on GitHub, the collection RetroArch uses. Discover's covers for games you don't have, and the pictures on their pages, come either way."))),
     ],
     save: async () => {
       await api("/api/settings", { picture_kinds: picks.filter((p) => p.box.checked).map((p) => p.k) });
@@ -3893,24 +4002,38 @@ function igdbFields(ig) {
 function welcomeIgdb(w) {
   const ig = w.igdb || {};
   const f = igdbFields(ig);
+  const typed = () => !!(f.id.value.trim() || f.secret.value.trim());
+  const card = (cls, head, shots, text) => h("div", { class: `gp${cls}` },
+    h("h3", {}, head, h("span", {}, "Galaxia, 1989")), h("div", { class: "strip", "aria-hidden": "true" }, shots), h("p", {}, text));
   return {
-    title: "More pictures (optional)",
+    eyebrow: "Optional", title: "More pictures", skip: null,
+    art: h("div", { class: "wf-igdb" },
+      card("", "libretro-thumbnails alone", [noShot("No box", true), titleShot(), noShot("No snap")],
+        "A box, a title screen and a snap where the collection has them; for many games only some, or none."),
+      card(" with", "With IGDB", [boxShot(), titleShot(), playShot(), caveShot()],
+        "The box and several screenshots for most commercial games, old ones included.")),
     body: [
-      h("p", { class: "lede" }, "Box art and screenshots from IGDB, for the games that have none."),
-      para("libretro-thumbnails has a title screen and a snap for most games, and nothing at all for many. IGDB, the game database Twitch runs, has the box and several screenshots for most commercial games, old ones included. With it, the games your scraper left bare get real pictures on their pages",
-        w.writable ? " and, since Liner Notes writes them into your library, on your handheld too." : "."),
-      para("It takes a free Twitch developer account. At ",
-        h("a", { href: TWITCH_CONSOLE, target: "_blank", rel: "noopener noreferrer" }, "dev.twitch.tv/console"),
-        ", register an application (any name, OAuth redirect http://localhost, category Application Integration), then copy its Client ID and make a new Client Secret."),
-      f.body,
-      h("p", { class: "note" }, "IGDB is free for personal, non-commercial use. Liner Notes asks it at most three times a second and fetches each picture once. The keys stay on the server: the page never shows the secret again. You can add, change or remove them on Settings."),
+      h("p", { class: "lede" }, "Box art and screenshots from IGDB, the game database Twitch runs, for games your scraper left bare."),
+      h("ol", { class: "wf-steps" },
+        h("li", {}, "Sign in at ", h("a", { href: TWITCH_CONSOLE, target: "_blank", rel: "noopener noreferrer" }, "dev.twitch.tv/console"),
+          " with a free Twitch account. Twitch asks for two-factor sign-in first."),
+        h("li", {}, "Register an application: any name, OAuth redirect ", h("code", {}, "http://localhost"), ", category Application Integration."),
+        h("li", {}, "Copy its Client ID, make a new Client Secret, and paste both here.")),
+      h("div", { class: "wf-keys" }, f.body),
+      h("p", { class: "note" }, ig.on ? "Keys are saved. Paste new ones to replace them, or go on with the ones you have. " : "Leave both empty to go on without. ",
+        "IGDB is free for personal, non-commercial use. Liner Notes asks it at most three times a second and fetches each picture once. The keys stay on the server: the page never shows the secret again."),
     ],
-    skip: "Not now",
+    mounted: (el) => {
+      const label = el.querySelector(".wf-next-label");
+      const relabel = () => { label.textContent = typed() ? "Save keys" : "Next"; };
+      f.id.addEventListener("input", relabel);
+      f.secret.addEventListener("input", relabel);
+    },
     save: async () => {
-      if (!f.id.value.trim() && !f.secret.value.trim()) {
-        if (ig.on) return true;
-        toast("Paste both keys, or choose Not now.");
-        f.id.focus();
+      if (!typed()) return true;
+      if (!f.id.value.trim() || !f.secret.value.trim()) {
+        toast("Paste both keys, or leave both empty.");
+        (f.id.value.trim() ? f.secret : f.id).focus();
         return false;
       }
       await api("/api/settings", { igdb_id: f.id.value, igdb_secret: f.secret.value });
@@ -3920,12 +4043,23 @@ function welcomeIgdb(w) {
   };
 }
 
+// A strip of 20 seconds with a mark for each request: how the reading paces itself, drawn.
+function paceRuler(marks, zone) {
+  const at = (t) => `left:${(100 * t) / 20}%`;
+  return h("div", { class: "ruler", "aria-hidden": "true" }, h("span", { class: "ln" }),
+    zone ? [h("span", { class: "zone", style: at(zone.from) }), h("span", { class: "zl", style: at(zone.from) }, zone.label)] : null,
+    marks.map(([t, cls]) => h("span", { class: `dot ${cls}`, style: at(t) })),
+    [0, 5, 10, 15, 20].map((t) => h("span", { class: `tk${t === 0 ? " a" : t === 20 ? " z" : ""}`, style: at(t) }, `${t} s`)));
+}
+
 function welcomePace(w) {
   const e = w.estimate || {};
-  const pace = (w.interval === 1 ? "1 request a second" : `1 request every ${w.interval} seconds`) +
-    (w.active_pace > w.interval ? ` while nobody is using the page and 1 every ${w.active_pace} seconds while someone is` : "");
+  const every = (s) => (s === 1 ? "1 request a second" : `1 request every ${s} seconds`);
+  const slows = w.active_pace > w.interval;
+  const pace = every(w.interval) + (slows ? ` while nobody is using the page and 1 every ${w.active_pace} seconds while someone is` : "");
   const games = (w.counts && w.counts.games) || 0;
   const reading = !!w.contact && e.requests > 0;
+  const kinds = w.picture_kinds || [];
   const kindNames = { title: "title screens", snap: "snaps" };
   const finish = async (start) => {
     await api("/api/settings", { setup_done: true });
@@ -3936,6 +4070,9 @@ function welcomePace(w) {
     }
     location.hash = "#/";
   };
+  const first = e.first || { systems: [], requests: 0 };
+  const names = first.systems.map((id) => ((w.systems || []).find((s) => s.id === id) || { short: id }).short);
+  const spread = e.days > 1 ? `, spread over ${e.days} days${e.ceiling_days >= e.days ? `, since it sends Wikimedia at most ${e.ceiling.toLocaleString()} background requests a day` : ""}` : "";
   const history_ = !games
     ? para("Nothing is in the library yet, so there is no history to read. Once the library has been read, Liner Notes reads its history at the pace set on Settings.")
     : !e.readable
@@ -3944,24 +4081,43 @@ function welcomePace(w) {
         ? para("History waits for a contact. Add one on Settings when you're ready, and Liner Notes starts from there.")
         : !e.requests
           ? para("Liner Notes has read all it can find for this library. From now on it asks only about games that are new and articles that changed.")
-          : para(`Liner Notes reads one page at a time, ${pace}, and remembers what it has read. For this library that is about ${e.requests.toLocaleString()} requests: ${e.says} of reading the first time`,
-        e.days > 1 ? `, spread over ${e.days} days${e.ceiling_days >= e.days ? `, since it sends Wikimedia at most ${e.ceiling.toLocaleString()} background requests a day` : ""}.` : ".",
-        " After that it asks only about games that are new and articles that changed.");
+          : h("div", { class: "wf-stats" },
+            first.requests > 0 && first.requests < e.requests
+              ? h("div", { class: "first" }, h("b", {}, first.says), h("span", {}, `for ${andList(names)}, read first`)) : null,
+            h("div", {}, h("b", {}, e.says), h("span", {}, `for all ${plural((w.systems || []).length, "system")}${spread}, then only what's new or changed`)));
   const pictures = [];
-  if (e.pictures) pictures.push(`Pictures come from GitHub, 1 every 2 seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
-  if ((w.picture_kinds || []).includes("box")) pictures.push("A box comes when a page first shows the game.");
-  if (!(w.picture_kinds || []).length) pictures.push("No pictures are fetched. Your library's own still show.");
+  if (e.pictures) pictures.push(`Pictures come from GitHub, 1 every ${w.picture_pace} seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
+  if (!kinds.length) pictures.push("No pictures are fetched. Your library's own still show.");
+  // The lanes: history at the idle pace, then a game opened (asked for at once) and the slower pace after it.
+  const marks = [];
+  for (let t = w.interval; t < 9.5; t += w.interval) marks.push([t, ""]);
+  marks.push([9.5, "now"]);
+  if (slows) for (let t = 9.5 + w.active_pace; t <= 20; t += w.active_pace) marks.push([t, "slow"]);
+  else for (let t = 9.5 + w.interval; t <= 20; t += w.interval) marks.push([t, ""]);
+  const minutes = Math.round((w.active_for || 120) / 60);
+  const lanes = h("div", { class: "wf-lanes" },
+    h("div", { class: "lane" },
+      h("h3", {}, "History", h("small", {}, "Wikipedia and Wikidata")),
+      h("p", {}, `${every(w.interval)} while nobody is using the page. Opening a game asks for it straight away`,
+        slows ? `; for ${plural(minutes, "minute")} after, the background slows to 1 every ${w.active_pace} seconds.` : "."),
+      paceRuler(marks, slows ? { from: 9.5, label: `For ${plural(minutes, "minute")} after you use the page` } : null),
+      h("div", { class: "key", "aria-hidden": "true" }, h("span", {}, h("i"), "Background request"), h("span", {}, h("i", { class: "o" }), "The game you opened"))),
+    kinds.length ? h("div", { class: "lane" },
+      h("h3", {}, "Pictures", h("small", {}, "libretro-thumbnails on GitHub")),
+      h("p", {}, `1 every ${w.picture_pace} seconds, in the background.`, kinds.includes("box") ? " A box comes when a page first shows the game." : ""),
+      paceRuler(Array.from({ length: Math.floor(20 / w.picture_pace) }, (_, i) => [(i + 1) * w.picture_pace, "g"]))) : null);
   return {
-    title: "Slow on purpose",
+    eyebrow: "Last step", title: "Slow on purpose", art: lanes,
     body: [
+      h("p", { class: "lede" }, "Liner Notes reads one page at a time and remembers what it has read."),
       history_,
-      pictures.length ? para(pictures.join(" ")) : null,
-      para("That pace is on purpose. Wikimedia and GitHub serve everyone, and a slow, steady reader is a good guest: one that never has to be asked to slow down."),
-      w.contact ? para("You can read and browse while it works. Opening a game asks for that game straight away.") : null,
-      h("p", { class: "note" }, "The pace is set on Settings, as seconds between requests. The times here are rough."),
+      h("p", { class: "note" }, reading ? `About ${e.requests.toLocaleString()} requests to Wikimedia, at ${pace}. ` : "",
+        pictures.join(" "), pictures.length ? " " : "", "The times are rough, and the pace is set on Settings, as seconds between requests."),
+      h("p", { class: "quote" }, "Wikimedia and GitHub serve everyone. A slow, steady reader is a good guest: one that never has to be asked to slow down."),
     ],
+    say: reading ? "Either way, reading goes on in the background from now on." : null,
     next: reading ? "Start reading" : "Finish",
-    skip: reading ? "Finish, read later" : null,
+    skip: reading ? "Just finish" : null,
     save: async () => { await finish(reading); return true; },
     done: () => {},
     skipped: () => finish(false),
