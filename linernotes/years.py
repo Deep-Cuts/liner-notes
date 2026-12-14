@@ -25,7 +25,7 @@ FIRST = 1971  # the earliest year read
 BEST = 9  # the year's best-known games on a year's page
 CALENDAR = 7  # events on a year's calendar
 STORY_EVENTS = 2  # events in a year's story on the Timeline
-ARRIVES_SOLD = 5_000_000  # a machine sold this many or more makes its launch year's headline
+ARRIVES_SOLD = 10_000_000  # a machine sold this many or more makes its launch year's headline
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
           "October", "November", "December")
 _DATED = re.compile(r"^(%s)(?:\s+(\d{1,2}))?(?:\s*[-\u2013\u2014]\s*(?:%s\s+)?\d{1,2})?\s*(?:[-\u2013\u2014:]|,)\s*(.+)$"
@@ -75,7 +75,8 @@ def read(store, client, stop=None, progress=None) -> dict:
 # -- a year's events ------------------------------------------------------------------------
 
 class _Items(HTMLParser):
-    """Each list item's own text (not its nested list's) and the article titles it links to."""
+    """Each list item's own text (not its nested list's), the article titles it links to and
+    whether it names a work in italics, as Wikipedia sets a game's title."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -84,16 +85,18 @@ class _Items(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "li":
-            self.stack.append({"text": [], "links": []})
+            self.stack.append({"text": [], "links": [], "titled": False})
         elif tag == "a" and self.stack:
             wiki = dict(attrs).get("data-wiki")
             if wiki:
                 self.stack[-1]["links"].append(wiki)
+        elif tag == "i" and self.stack:
+            self.stack[-1]["titled"] = True
 
     def handle_endtag(self, tag):
         if tag == "li" and self.stack:
             it = self.stack.pop()
-            self.items.append({"text": " ".join("".join(it["text"]).split()), "links": it["links"]})
+            self.items.append({"text": " ".join("".join(it["text"]).split()), "links": it["links"], "titled": it["titled"]})
 
     def handle_data(self, data):
         if self.stack:
@@ -126,7 +129,7 @@ def events(store, year: int) -> list[dict]:
             m = _DATED.match(html.unescape(it["text"]))
             if m and len(m.group(3)) > 12:
                 out.append({"month": MONTHS.index(m.group(1)) + 1, "day": int(m.group(2)) if m.group(2) else None,
-                            "text": m.group(3).strip(), "links": it["links"]})
+                            "text": m.group(3).strip(), "links": it["links"], "titled": it["titled"]})
     out.sort(key=lambda e: (e["month"], e["day"] or 0))
     if len(_parsed) > 200:
         _parsed.clear()
@@ -165,12 +168,13 @@ def best(store, year: int, n: int = BEST, owned: set[str] | None = None,
                          WHERE c.year = ? AND COALESCE(c.kind, '') = '' AND c.system IN ({marks})
                          ORDER BY c.links DESC LIMIT ?""", (year, *shelf, n * 6))
     rows.sort(key=lambda r: (-(r["links"] or 0), (r["system"], r["qid"]) not in here))
+    arcade = {s for s in shelf if systems.get(s) and systems.get(s).kind == "arcade"}
     out: dict[str, tuple] = {}  # qid -> (system, qid, yours there); best known first
     for r in rows:
         q, mine = r["qid"], (r["system"], r["qid"]) in here
         if q in out:
-            if mine and not out[q][2]:
-                out[q] = (r["system"], q, True)  # the same game, on a system you have it on
+            if mine and (not out[q][2] or out[q][0] in arcade):
+                out[q] = (r["system"], q, True)  # the same game on a system you have it on, a home one over an arcade board
         elif len(out) < n:
             out[q] = (r["system"], q, mine)
     return [(s, q) for s, q, _ in out.values()]
@@ -222,8 +226,8 @@ def _told(store, year: int, owned: set[str], sold: dict[str, float] | None = Non
     for e in evs:
         g = next((games[t] for t in e["links"] if t in games), None)
         # An event about a game names its platform too ("for the Sega Genesis"): it is a machine's
-        # event only when it names no game.
-        m = None if g else next((mach[t] for t in e["links"] if t in mach), None)
+        # event only when it names no game, not even one in italics the catalogue doesn't know.
+        m = None if g or e.get("titled") else next((mach[t] for t in e["links"] if t in mach), None)
         if g:
             score = (g["links"] or 0) + (30 if g["qid"] in owned else 0)
         elif m:
@@ -232,6 +236,13 @@ def _told(store, year: int, owned: set[str], sold: dict[str, float] | None = Non
             continue
         out.append({**e, "score": score, "game": (g["system"], g["qid"]) if g else None, "machine": m})
     return out
+
+
+def _story(told: list[dict]) -> list[dict]:
+    """The events a year's story tells: the best-scored, with at most one about a machine, so the
+    games of the year come first."""
+    machine = max((e for e in told if e["machine"]), key=lambda e: e["score"], default=None)
+    return _pick([e for e in told if not e["machine"] or e is machine], STORY_EVENTS)
 
 
 def _pick(told: list[dict], n: int) -> list[dict]:
@@ -307,7 +318,7 @@ def stories(store) -> dict[int, dict]:
     for y in shelf_years(store):
         top = best(store, y, 3, owned, here)
         head = headline(store, y, summaries, top)
-        picked = _pick(_told(store, y, owned, sold), STORY_EVENTS)
+        picked = _story(_told(store, y, owned, sold))
         story = " ".join(_sentence(e) for e in picked) or _launch_story(y, summaries, launched(store, y, summaries))
         if head or story:
             out[y] = {"headline": head, "story": story}
@@ -330,7 +341,7 @@ def review(store, year: int) -> dict:
     summaries = _summaries(store)
     top = best(store, year, BEST, owned)
     told = _told(store, year, owned, {s: m["sold"] for s, m in summaries.items()})
-    picked = _pick(told, STORY_EVENTS)
+    picked = _story(told)
     new = launched(store, year, summaries)
     a = store.one("SELECT title, lead FROM articles WHERE title = ?", (title(year),))
     lead = " ".join(gems.sentences(gems._plain((a or {}).get("lead") or ""))[:2])

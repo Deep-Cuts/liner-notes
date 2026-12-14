@@ -117,6 +117,23 @@ class YearsTest(unittest.TestCase):
         self.assertIn("snes", r["alive"])
         self.assertEqual(r["machines"]["snes"]["short"], "SNES")
 
+    def test_a_story_is_about_games_first_and_one_machine_at_most(self):
+        self.add("snes", years.YEAR_MIN)
+        self.add("megadrive", 3)
+        for sid, title, sold in (("snes", "Super Nintendo Entertainment System", 49100000), ("megadrive", "Sega Genesis", 39800000)):
+            self.st.run("INSERT INTO machines(system, qid, enwiki, facts, infobox, fetched_at) VALUES(?, ?, ?, ?, '[]', 0)",
+                        (sid, "Q" + sid, title, json.dumps({"sold": sold})))
+        self.cat("snes", "Q1", "Comet Garden", links=20)
+        self.article(sections="""<ul>
+<li>April 2 \u2013 <a data-wiki="Comet Garden">Comet Garden</a> comes out.</li>
+<li>August 23 \u2013 The <a data-wiki="Super Nintendo Entertainment System">Super NES</a> is released in North America.</li>
+<li>September \u2013 EA releases <i><a data-wiki="Road Rash">Road Rash</a></i> for the <a data-wiki="Sega Genesis">Sega Genesis</a>.</li>
+<li>October 1 \u2013 The <a data-wiki="Sega Genesis">Genesis</a> gets a new colour.</li></ul>""")
+        told = years._told(self.st, 1991, set(), {"snes": 49100000, "megadrive": 39800000})
+        self.assertEqual([e["machine"] for e in told], [None, "snes", "megadrive"])  # Road Rash is a game's
+        self.assertEqual(self.svc.timeline()["stories"][1991]["story"],
+                         "April 2: Comet Garden comes out. August 23: The Super NES is released in North America.")
+
     def test_a_year_with_nothing_read_still_has_a_page(self):
         r = self.svc.year_review(1991)
         self.assertEqual((r["calendar"], r["best"], r["lead"]), ([], [], ""))
