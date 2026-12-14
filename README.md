@@ -462,8 +462,10 @@ lacked. The merge needs the No-Intro DATs (`LINER_NOTES_DATS`):
 - of a game's versions one is kept: one in your language, an original over
   a re-release, USA, then World, then Europe, then Japan, the latest
   revision; a game in no language you read is left out;
-- a game the library has is left alone, so nothing is replaced and no save
-  loses its ROM. It is known by its file's title, the name the library shows,
+- a game the library has is left alone, and no save loses its ROM, unless
+  its copy is a dump no DAT knows (a GoodTools name, a cracktro, a bad
+  dump): then the set's verified dump takes its place and takes over its
+  save, art and gamelist entry. A game is known by its file's title, the name the library shows,
   any region's title for it (Secret Command, Rambo - First Blood Part II and
   Ashura are one game) and its Wikidata item, when both titles match that
   item exactly (a near match is no proof); the set's own versions of one

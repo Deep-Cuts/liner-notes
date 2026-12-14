@@ -13,13 +13,15 @@ was curated (2026-12-10 and 11):
   latest revision.
 - A game whose versions are in no language you read (Settings) is left out.
 - A game the library has is left alone: by its title, by any region's title for it (Retool's
-  clone lists, clones.py), or by the same Wikidata item. Nothing is replaced, so a save beside a
-  ROM is never orphaned. The set's own versions of one game are one game the same way, and a
+  clone lists, clones.py), or by the same Wikidata item. A verified dump is never replaced, and a
+  save beside a ROM is never orphaned. The set's own versions of one game are one game the same way, and a
   compilation of games the library has is had.
 - A dump no name list or catalogue knows anything of (no year, maker or Wikidata item) is taken
   for homebrew or a utility and left out, as is one Wikidata calls homebrew, a hack, a bootleg,
   unreleased or an accessory, or Retool files under applications, demos or BIOS.
 - The kept ROM takes its No-Intro name and the extension the library's folder uses.
+- A game the library has only as a dump no DAT knows (GoodTools' names, a cracktro, a bad dump)
+  gets the set's verified dump in its place, with its save, its art and its gamelist entry.
 
 What the set brought is then deleted: the extracted archives, the download, its leftovers.
 """
@@ -207,6 +209,8 @@ class Target:
     groups: clones.Groups = field(default_factory=clones.Groups)
     described: set | None = None  # name_keys the name lists know a year or maker of; None: unknown
     qid_for: object = None  # No-Intro name -> (Wikidata item or None, its kind, matched exactly)
+    holders: dict = field(default_factory=dict)  # a library_keys() key -> the library files known by it
+    weak: set = field(default_factory=set)  # library files no DAT knows: a verified dump may replace one
 
 
 def library_keys(groups: clones.Groups, file_name: str, shown: str = "") -> set[str]:
@@ -222,11 +226,48 @@ def library_keys(groups: clones.Groups, file_name: str, shown: str = "") -> set[
     return keys
 
 
+SAVE_EXT = (".srm", ".sav", ".eep", ".rtc", ".sra", ".fla", ".mpk")
+
+
+def _xml(text: str, apos: bool = False) -> str:
+    out = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return out.replace("'", "&apos;") if apos else out
+
+
+def carry_over(folder: Path, old: str, new: str) -> None:
+    """What belongs to the library's file `old` (its saves, its art in images/, its gamelist
+    entry) moves to `new`, in the system folder `folder`. Nothing already there is overwritten."""
+    so, sn = Path(old).stem, Path(new).stem
+    where = folder / Path(old).parent
+    for ext in SAVE_EXT:
+        src, dst = where / f"{so}{ext}", where / f"{sn}{ext}"
+        if src.is_file() and not dst.exists():
+            src.rename(dst)
+    images = folder / "images"
+    if images.is_dir():
+        for img in images.iterdir():
+            if img.name.startswith(so + "-") and not (images / (sn + img.name[len(so):])).exists():
+                img.rename(images / (sn + img.name[len(so):]))
+    gl = folder / "gamelist.xml"
+    if gl.is_file():
+        text = gl.read_text(encoding="utf-8")
+        was = text
+        for apos in (False, True):
+            text = text.replace(f"<path>./{_xml(old, apos)}</path>", f"<path>./{_xml(new)}</path>")
+            text = text.replace(f"./images/{_xml(so, apos)}-", f"./images/{_xml(sn)}-")
+        if text != was:
+            tmp = gl.with_name(gl.name + ".part")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, gl)
+
+
 def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, yours: list[str],
-          scratch: Path, put) -> dict:
+          scratch: Path, put, replace=None) -> dict:
     """Merge a downloaded set into the library. `put(src, dest)` files one ROM, never
-    overwriting. Returns {system: Counter of added, had, language, extras, unverified} and the
-    names added."""
+    overwriting. `replace(system, old, src, new)` puts the verified dump of a game in place of the
+    library's one unverified copy of it (Target.weak), its save and art carried over. Returns
+    {system: Counter of added, upgraded, had, language, extras}, unverified, the names added and
+    upgraded ([old, new]), and the calls worth checking (skipped)."""
     defs = {sid: systems.get(sid) for sid in rs.systems}
     best: dict[tuple[str, str], tuple] = {}  # (system, game) -> (rank, name, staged path)
     langs: dict[tuple[str, str], set] = {}
@@ -276,6 +317,7 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             best[(sid, game)] = (r, name, staged)
         added: list[str] = []
         kin: list[list[str]] = []  # the calls a person may want to check: [name, why]
+        upgraded: list[list[str]] = []
         # Best version first, so that of two picks that prove one game the better is kept.
         for (sid, game), (_r, name, staged) in sorted(best.items(), key=lambda kv: kv[1][0]):
             t = targets[sid]
@@ -293,6 +335,21 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
                    else "its Wikidata item" if qid and exact and not parts and qid in t.have_qids
                    else "its games" if parts and all(p & t.have_keys for p in parts) else None)
             if why is not None:
+                # The library's copy is an unverified dump (GoodTools, a cracktro, a bad dump):
+                # the set's verified one takes its place.
+                olds = set().union(*(t.holders.get(k, set()) for k in (key, game))) \
+                    if replace and why in ("", "another region's title") else set()
+                if len(olds) == 1 and olds <= t.weak:
+                    old = next(iter(olds))
+                    try:
+                        replace(sid, old, staged, f"{name}{t.ext}")
+                    except FileExistsError:
+                        pass
+                    else:
+                        t.weak.discard(old)
+                        count[sid]["upgraded"] += 1
+                        upgraded.append([old, f"{name}{t.ext}"])
+                        continue
                 count[sid]["had"] += 1
                 if why:
                     kin.append([f"{name}{t.ext}", f"had by {why}"])
@@ -313,6 +370,6 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             added.append(f"{name}{t.ext}")
         added.sort(key=str.lower)
         return {"systems": {sid: dict(c) for sid, c in count.items()}, "unverified": unverified, "added": added,
-                "skipped": kin, "unknown": unknown}
+                "skipped": kin, "unknown": unknown, "upgraded": upgraded}
     finally:
         shutil.rmtree(staging, ignore_errors=True)

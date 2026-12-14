@@ -2488,6 +2488,24 @@ class Service:
     def _queue_merge(self, set_id: str):
         return self.jobs.submit("library", f"set:{set_id}", "Merging a ROM set", lambda job: self._merge_set(set_id))
 
+    def _unverified(self, sid: str, folder: Path, paths: list[str]) -> set[str]:
+        """The library's files of a system no DAT knows. A file named as the DAT names a dump is
+        taken as that dump (the library was renamed to No-Intro's names); the rest are read."""
+        sd = systems.get(sid)
+        if not (self.dats and sd and sd.dat):
+            return set()
+        known = set(self.dats._for(sd.dat).values())
+        if not known:
+            return set()
+        out = set()
+        for rel in paths:
+            if Path(rel).stem in known:
+                continue
+            facts = cartridge.describe(folder / rel, sd.header)
+            if facts.get("crc32") and not self.dats.lookup(sd.dat, facts):
+                out.add(rel)
+        return out
+
     def _sure_qids(self, sid: str) -> set[str]:
         """The Wikidata items of a system's games matched by an exact title or alias, or pinned:
         a near match ("International Superstar Soccer" for ISS Advance) is no proof of a game."""
@@ -2542,9 +2560,13 @@ class Service:
                 known = self.store.all("SELECT key, qid, year, developer, publisher FROM known_names "
                                        "WHERE system=? AND source='libretro'", (sid,))
                 groups = clones.load(systems.get(sid).dat, self.config.data / "clonelists", self.clones_fetch)
-                have = set()
+                have, holders = set(), collections.defaultdict(set)
                 for r in rows:
                     have |= romsets.library_keys(groups, r["path"], r["name"] or "")
+                    # Which file a verified dump may replace goes by file names alone: a scraper's
+                    # name, wrong, would point it at another game.
+                    for k in romsets.library_keys(groups, r["path"]):
+                        holders[k].add(r["path"])
                 targets[sid] = romsets.Target(
                     sid=sid, dest=dest, ext=ext, have_keys=have,
                     have_qids=self._sure_qids(sid),
@@ -2553,7 +2575,8 @@ class Service:
                     groups=groups,
                     described={r["key"] for r in known if r["year"] or r["developer"] or r["publisher"]}
                     if known else None,
-                    qid_for=self._catalog_qid(sid))
+                    qid_for=self._catalog_qid(sid),
+                    holders=dict(holders), weak=self._unverified(sid, dest, [r["path"] for r in rows]))
                 dest.mkdir(parents=True, exist_ok=True)
             scratch = self.config.downloads / ".liner-sets"
             scratch.mkdir(exist_ok=True)
@@ -2565,8 +2588,22 @@ class Service:
                     downloads._put_new(tmp, target)
                 finally:
                     tmp.unlink(missing_ok=True)
+            def replace(sid: str, old: str, src: Path, new: str) -> None:
+                folder = targets[sid].dest
+                if old == new:  # a bad dump under the verified one's name
+                    tmp = downloads._part_for(folder / new)
+                    try:
+                        shutil.copyfile(src, tmp)
+                        os.replace(tmp, folder / new)
+                    finally:
+                        tmp.unlink(missing_ok=True)
+                    return
+                put(src, folder / new)
+                romsets.carry_over(folder, old, new)
+                (folder / old).unlink(missing_ok=True)
             try:
-                report = romsets.merge(rs, folders, targets, self.dats, names.readers(self.store)[0], scratch, put)
+                report = romsets.merge(rs, folders, targets, self.dats, names.readers(self.store)[0], scratch, put,
+                                       replace)
             finally:
                 shutil.rmtree(scratch, ignore_errors=True)
         except Exception as e:
@@ -2588,7 +2625,9 @@ class Service:
         tot = collections.Counter()
         for c in report["systems"].values():
             tot.update(c)
-        detail = (f"Added {tot['added']:,} games; {tot['had']:,} you had; "
+        detail = (f"Added {tot['added']:,} games; "
+                  + (f"put verified dumps in place of {tot['upgraded']:,} unverified ones; " if tot["upgraded"] else "")
+                  + f"{tot['had']:,} you had; "
                   f"{tot['language']:,} not in your language; "
                   f"{tot['extras'] + report['unverified']:,} other versions, hacks, prototypes, homebrew and "
                   "unverified dumps left out. The download was deleted.")

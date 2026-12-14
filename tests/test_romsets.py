@@ -191,6 +191,51 @@ class MergeTest(unittest.TestCase):
             ["Snow Ward & Star Courier (USA).gb", "had by its games"],
             ["Yoru no Junkai (Japan) (En).gb", "had by another region's title"]])
 
+    def test_a_verified_dump_replaces_an_unverified_copy(self):
+        folder = self.root / "upgrade"
+        folder.mkdir()
+        for name in ("Tin Knight (USA) (Rev 1)", "Comet Garden (World)"):
+            (folder / f"{name}.gb").write_bytes(GB[name])
+        lib = self.lib / "gb"
+        lib.mkdir(parents=True)
+        (lib / "Tin Knight (U) [hI].gb").write_bytes(b"cracktro")
+        (lib / "Tin Knight (U) [hI].srm").write_bytes(b"my save")
+        (lib / "images").mkdir()
+        (lib / "images" / "Tin Knight (U) [hI]-boxart.jpg").write_bytes(b"jpg")
+        (lib / "gamelist.xml").write_text(
+            "<gameList>\n\t<game>\n\t\t<path>./Tin Knight (U) [hI].gb</path>\n\t\t<name>Tin Knight</name>\n"
+            "\t\t<image>./images/Tin Knight (U) [hI]-boxart.jpg</image>\n\t</game>\n</gameList>\n")
+        (lib / "Comet Garden (World).gb").write_bytes(GB["Comet Garden (World)"])
+        groups = clones.Groups()
+        have, holders = set(), {}
+        for f in ("Tin Knight (U) [hI].gb", "Comet Garden (World).gb"):
+            for k in romsets.library_keys(groups, f):
+                have.add(k)
+                holders.setdefault(k, set()).add(f)
+        targets = {"gb": self.target("gb", have=have, holders=holders, weak={"Tin Knight (U) [hI].gb"}),
+                   "gbc": self.target("gbc")}
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+
+        def replace(sid, old, src, new):
+            (lib / new).write_bytes(src.read_bytes())
+            romsets.carry_over(lib, old, new)
+            (lib / old).unlink()
+        report = romsets.merge(romsets.BY_ID["gbx"], [folder], targets, self.dats, ["en"], scratch,
+                               lambda s, t: t.write_bytes(s.read_bytes()), replace)
+        self.assertEqual(report["upgraded"], [["Tin Knight (U) [hI].gb", "Tin Knight (USA) (Rev 1).gb"]])
+        self.assertEqual(sorted(p.name for p in lib.iterdir()),
+                         ["Comet Garden (World).gb", "Tin Knight (USA) (Rev 1).gb", "Tin Knight (USA) (Rev 1).srm",
+                          "gamelist.xml", "images"])  # the verified Comet Garden is left alone
+        self.assertEqual((lib / "Tin Knight (USA) (Rev 1).srm").read_bytes(), b"my save")
+        self.assertEqual([p.name for p in (lib / "images").iterdir()], ["Tin Knight (USA) (Rev 1)-boxart.jpg"])
+        text = (lib / "gamelist.xml").read_text()
+        self.assertIn("<path>./Tin Knight (USA) (Rev 1).gb</path>", text)
+        self.assertIn("./images/Tin Knight (USA) (Rev 1)-boxart.jpg", text)
+        self.assertNotIn("[hI]", text)
+        gb = Counter(report["systems"]["gb"])
+        self.assertEqual((gb["upgraded"], gb["had"], gb["added"]), (1, 1, 0))
+
     def test_the_same_wikidata_item_is_one_game(self):
         folder = self.root / "items"
         folder.mkdir()
@@ -283,6 +328,29 @@ class ServiceTest(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.tmp.cleanup()
+
+    def test_an_unverified_copy_in_the_library_is_upgraded(self):
+        (self.lib / "gb" / "Orbit Relay (W) [hI].gb").write_bytes(b"cracktro" * 9)
+        (self.lib / "gb" / "Orbit Relay (W) [hI].srm").write_bytes(b"save")
+        library.save(self.svc.store, "lib", self.lib)
+        self.svc.fetch_set("gbx")
+        job = self.dl / "Set GoodGBx"
+        job.mkdir()
+        (job / "Orbit Relay (W).gb").write_bytes(GB["Orbit Relay (World)"])
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed", "storage": "/sab/complete/Set GoodGBx"}
+        self.svc.poll_requests()
+        for _ in range(250):
+            row = self.svc.store.one("SELECT * FROM romsets WHERE id='gbx'")
+            if row["state"] in ("merged", "failed"):
+                break
+            time.sleep(0.02)
+        self.assertEqual(row["state"], "merged", row["detail"])
+        self.assertIn("put verified dumps in place of 1 unverified ones", row["detail"])
+        gb = self.lib / "gb"
+        self.assertFalse((gb / "Orbit Relay (W) [hI].gb").exists())
+        self.assertEqual((gb / "Orbit Relay (World).gb").read_bytes(), GB["Orbit Relay (World)"])
+        self.assertEqual((gb / "Orbit Relay (World).srm").read_bytes(), b"save")
+        self.assertTrue((gb / "Comet Garden (World).gb").exists())  # unknown to the DAT, but no copy came
 
     def test_a_part_sabnzbd_failed_merges_what_arrived(self):
         self.svc.fetch_set("gbx")
