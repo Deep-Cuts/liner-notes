@@ -16,14 +16,15 @@ Which IGDB game a library game is:
    folder (``igdb/platform-<id>.json``). A name is a match only when every word of
    it is in IGDB's name or one of its other names, none swapped for another
    (Yellow for Blue, Dogz for Catz), and the sequel numbers agree. IGDB may add a
-   couple of words only to a title of three words or more, a subtitle after a
-   colon, or an owner ("Disney's The Lion King"); a one-word title must be IGDB's
-   name exactly. These rules began in romart, the scraper that filled the
-   author's library before Liner Notes did it itself, and were made stricter for
-   computer games, whose library names are often short folder names (CHUCKIE) or
-   generic type-in titles (Bingo, Grand Prix) that a looser rule gave another
-   game's pictures and history. When the rules change (``RULES``), name matches
-   are made again.
+   couple of words only to a title of three words or more, as a subtitle after a
+   colon, or as an owner ("Disney's The Lion King"; on a home computer only for a
+   title of three words or more). A one-word title must be IGDB's name exactly,
+   and when two games fit as well, neither is taken. These rules began in romart,
+   the scraper that filled the author's library before Liner Notes did it itself,
+   and were made stricter for computer games, whose library names are often short
+   folder names (CHUCKIE) or generic type-in titles (Bingo, Grand Prix) that a
+   looser rule gave another game's pictures and history. When the rules change
+   (``RULES``), name matches are made again.
 
 A game with no match is looked for again after a month, or once its Wikidata
 item has been read again.
@@ -64,8 +65,9 @@ SLUGS_PER_REQUEST = 100
 PAGE = 500  # IGDB's most per request
 LIST_DAYS = 30  # a platform's list of games is read again after this
 AGAIN_DAYS = 30  # a game with no match is looked for again after this
-RULES = 2  # the name rules' version: name matches made under older ones are made again
+RULES = 3  # the name rules' version: name matches made under older ones are made again
 MIN_SCORE = 0.82  # romart's threshold for a name match
+TIE = 0.005  # two games this close to the best: neither is taken
 FIELDS = ("name,slug,summary,first_release_date,cover.image_id,screenshots.image_id,genres.name,"
           "involved_companies.company.name,involved_companies.developer,involved_companies.publisher")
 LIST_FIELDS = "name,alternative_names.name,platforms"
@@ -86,6 +88,11 @@ PLATFORMS: dict[str, tuple[int, ...]] = {
     "zxspectrum": (26,), "c64": (15,), "amiga": (16,), "amstradcpc": (25,), "msx": (27, 53),
     "apple2": (75,), "coco": (151,), "dragon": (153,), "dos": (13,), "macintosh": (14,), "pdp1": (95,),
 }
+
+
+# Home computers' IGDB platforms: TOSEC names and folder names, many generic type-in titles.
+COMPUTERS = {PLATFORMS[s][0] for s in ("zxspectrum", "c64", "amiga", "amstradcpc", "msx", "apple2", "coco",
+                                       "dragon", "dos", "macintosh", "atari800", "atarist", "pdp1")}
 
 
 class NotSet(Exception):
@@ -352,6 +359,8 @@ def name_score(t: str, n: str) -> float:
     keeps in order and together ("Adventures of Tintin: Prisoners of the Sun"): added to two
     words it is another game too often (Grand Prix, TT Grand Prix)."""
     s = similar(t, n)
+    if len(canon(t)) < 2:
+        return 0.0  # a letter: the library's A to Z folders, not a game
     if canon(t) == canon(n):
         return 1.0
     if numbers(t) != numbers(n):
@@ -374,7 +383,10 @@ def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
     # 'Adventure Island II' is IGDB's 'Adventure Island II: Aliens in Paradise', and
     # 'The Lion King' its "Disney's The Lion King".
     shorter = [n.split(":")[0] for n in names if ":" in n and ":" not in title]
-    shorter += [m.group(1) for n in names for m in [OWNER.match(n)] if m]
+    # An owner on a computer only for a title of three words or more: its library names are
+    # often generic type-in titles, and "Grand Prix" is not "Nigel Mansell's Grand Prix".
+    if not (platforms and platforms[0] in COMPUTERS) or sum(map(_significant, t.split())) >= 3:
+        shorter += [m.group(1) for n in names for m in [OWNER.match(n)] if m]
     best = max([best] + [name_score(t, norm(n)) - 0.04 for n in shorter])
     on = set(game.get("platforms") or [])
     if platforms and platforms[0] in on:
@@ -385,13 +397,24 @@ def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
 
 
 def best(title: str, games: list[dict], platforms: tuple[int, ...]) -> tuple[int | None, float]:
-    """The IGDB id that fits the title best, and its score; None under MIN_SCORE."""
-    top, top_score = None, 0.0
+    """The IGDB id that fits the title best, and its score; None under MIN_SCORE, or when another
+    game fits as well ("Lands of Lore" is both "Lands of Lore: The Throne of Chaos" and
+    "Lands of Lore: Guardians of Destiny")."""
+    top, top_score, second = None, 0.0, 0.0
     for g in games:
         s = score(title, g, platforms)
         if s > top_score:
+            if g["id"] != top:
+                second = top_score
             top, top_score = g["id"], s
-    return (top, round(top_score, 3)) if top_score >= MIN_SCORE else (None, round(top_score, 3))
+        elif s > second and g["id"] != top:
+            second = s
+    # An exact name twice on a console is the same game listed twice (After Burner); on a
+    # computer it is two type-ins that share a name (The Boss).
+    tied = second >= top_score - TIE and (top_score < 1.0 or bool(platforms) and platforms[0] in COMPUTERS)
+    if top_score < MIN_SCORE or tied:
+        return None, round(top_score, 3)
+    return top, round(top_score, 3)
 
 
 # -- matching library games -----------------------------------------------------------------

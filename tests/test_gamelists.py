@@ -106,7 +106,8 @@ class NamesTest(unittest.TestCase):
                  ("chaos", "Chase"), ("Bstone", "Brimstone"), ("Grand Prix", "TT Grand Prix"),
                  ("Cobra Mission", "Mission Cobra"), ("Championship Baseball", "Championship Basketball"),
                  ("Break Out", "Factory Breakout"), ("Super League", "European Superleague"),
-                 ("ZX Man", "Pac-Man ZX Arcade"), ("Night Fighter", "Final Fight")]
+                 ("ZX Man", "Pac-Man ZX Arcade"), ("Night Fighter", "Final Fight"),
+                 ("Grand Prix", "Nigel Mansell's Grand Prix"), ("Z", "Z")]
         for title, name in wrong:
             with self.subTest(title=title):
                 listed = [{"id": 1, "names": [name], "platforms": [26]}]
@@ -121,8 +122,17 @@ class NamesTest(unittest.TestCase):
                   "Disney's Magical Quest Starring Mickey & Minnie")]
         for title, name in right:
             with self.subTest(title=title):
-                listed = [{"id": 1, "names": [name], "platforms": [26]}]
-                self.assertEqual(igdb.best(igdb.title_of(title), listed, (26,))[0], 1)
+                listed = [{"id": 1, "names": [name], "platforms": [33]}]
+                self.assertEqual(igdb.best(igdb.title_of(title), listed, (33,))[0], 1)
+
+    def test_two_games_that_fit_as_well_are_neither_taken(self):
+        lore = [{"id": 1, "names": ["Lands of Lore: The Throne of Chaos"], "platforms": [13]},
+                {"id": 2, "names": ["Lands of Lore: Guardians of Destiny"], "platforms": [13]}]
+        self.assertIsNone(igdb.best("Lands of Lore", lore, (13,))[0])
+        twice = [{"id": 1, "names": ["After Burner"], "platforms": [64]},
+                 {"id": 2, "names": ["After Burner"], "platforms": [64]}]
+        self.assertEqual(igdb.best("After Burner", twice, (64,))[0], 1)  # one game listed twice
+        self.assertIsNone(igdb.best("After Burner", twice, (26,))[0])  # two type-ins
 
     def test_name_matches_are_made_again_when_the_rules_change(self):
         with tempfile.TemporaryDirectory() as d:
