@@ -266,11 +266,13 @@ def _machines(store) -> dict[str, dict]:
         out[r["system"]] = {"facts": facts, "infobox": [tuple(x) for x in box if len(x) == 2], "enwiki": r["enwiki"]}
     # A later machine counted with an earlier one of its maker (the Game Boy Color in the Game Boy's
     # 118.69 million) carries the same figure: it stays with the earlier machine only.
+    def figure(m):  # Wikidata's, else the infobox's
+        return m["facts"].get("sold") or _millions(_box(m, "Units sold", "Units shipped"))
+    figures = {sid: round(figure(m) or 0, -3) for sid, m in out.items()}
     for sid, m in out.items():
-        sold, s = m["facts"].get("sold"), systems.get(sid)
+        sold, s = figures[sid], systems.get(sid)
         if sold and s and any(o != sid and systems.get(o) and systems.get(o).maker == s.maker
-                              and systems.get(o).year < s.year and x["facts"].get("sold") == sold
-                              for o, x in out.items()):
+                              and systems.get(o).year < s.year and figures[o] == sold for o in out):
             m["facts"] = {**{k: v for k, v in m["facts"].items() if k != "sold"}, "shared": True}
     return out
 
