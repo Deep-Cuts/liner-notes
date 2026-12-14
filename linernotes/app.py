@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               fits, library, machines, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
+               fits, library, machines, making, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -1231,6 +1231,14 @@ class Service:
         if "series" in f:
             f["series"]["games"] = self._band_cards([tuple(p) for p in f["series"].pop("pairs")])
         return f
+
+    def behind(self, key: str) -> dict:
+        """How a game was made and how it sounds (making.py), its inspirations as cards. The
+        database only."""
+        b = making.behind(self.store, key)
+        for w in (b.get("making") or {}).get("works", []):
+            w["games"] = self._band_cards([tuple(p) for p in w.pop("pairs")])
+        return b
 
     def person(self, q: str) -> dict:
         """The person a search names (fits.py), their games as cards; their article is read now

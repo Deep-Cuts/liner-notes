@@ -233,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.year_review(int(y))) if y.isdigit() else self._error(400, "Which year?")
         if path == "/api/fit":
             return self._json(s.fit(q.get("key", "")))
+        if path == "/api/behind":
+            return self._json(s.behind(q.get("key", "")))
         if path == "/api/person":
             return self._json(s.person(q.get("q", "")))
         if path == "/api/machines":
