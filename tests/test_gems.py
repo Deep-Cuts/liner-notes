@@ -774,7 +774,8 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 3)
 
     def test_the_schedule_starts_the_round_when_it_is_due(self):
-        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "gems": 0.0}
+        self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "gems": 0.0,
+                          "machines": time.time()}  # not the hourly history reads (engines.py would be due)
         self.svc._tick()
         self.wait()
         self.assertEqual(len(gems.ready(self.store, self.cfg.data)), 3)

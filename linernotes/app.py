@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               fits, library, machines, making, screens, sounds, techniques, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
+               engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -1243,13 +1243,18 @@ class Service:
     def person(self, q: str) -> dict:
         """The person a search names (fits.py), their games as cards; their article is read now
         when it was never read, and ``reading`` says so, so the page can ask again. A search that
-        names a technique (techniques.py) gets its card instead, ``kind`` "technique"."""
+        names a technique (techniques.py) or an engine (engines.py) gets its card instead, ``kind``
+        "technique" or "engine"."""
         tid = techniques.find(q)
         t = techniques.told(self.store, tid) if tid else None
-        if t:  # a technique, not a person: How they did it's card
+        kind = "technique"
+        if not t:
+            eid = engines.find(q)
+            t, kind = (engines.told(self.store, eid) if eid else None), "engine"
+        if t:  # a technique or an engine, not a person: How they did it's card or Built with's
             years = t.pop("years")
-            return {**t, "kind": "technique", "games": [{**c, "year": y or c.get("year")}
-                                                        for c, y in zip(self._band_cards(t["games"]), years)]}
+            return {**t, "kind": kind, "games": [{**c, "year": y or c.get("year")}
+                                                 for c, y in zip(self._band_cards(t["games"]), years)]}
         p = fits.person(self.store, (q or "")[:120])
         if not p:
             return {}
@@ -1783,6 +1788,33 @@ class Service:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("years", "years", "Reading about the years", work)
+
+    def read_engines(self):
+        """Read which games each engine was built with (engines.py), one job in its own lane."""
+        def work(job):
+            client = self.client()
+            job.pause = client.gate.pause
+            with wclient.stop_on(job.stop):
+                try:
+                    return engines.read(self.store, client, stop=job.stop,
+                                        progress=lambda m: setattr(job, "progress", m))
+                except (wclient.Unavailable, wclient.Stopped) as e:
+                    return {"stopped": str(e) or type(e).__name__}
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("engines", "engines", "Reading which games were built with which engines", work)
+
+    def _read_engines_soon(self) -> None:
+        """Start ``read_engines`` when the engines are due and background reading may run."""
+        if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
+                or not self.contact() or self.paused or self.jobs.busy("engines"):
+            return
+        if engines.due(self.store):
+            try:
+                self.read_engines()
+            except Paused:
+                pass
 
     def _index_techniques(self) -> None:
         """Bring the techniques' index (techniques.py) up to the articles read since its last pass.
@@ -4166,6 +4198,7 @@ class Service:
             self._last["machines"] = now
             self._read_machines_soon()
             self._read_years_soon()
+            self._read_engines_soon()
             self._index_techniques()
         if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
             self._last["gems"] = now
