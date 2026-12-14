@@ -71,7 +71,8 @@ def behind(store, key: str) -> dict:
     """``{making, art, music}`` for the game `key`, each left out when there is nothing to tell.
     making: ``{title, at, quote, works: [{label, pairs: [(system, qid)]}]}``; art: ``{title, at,
     quote}``; music: ``{composers: [{qid, name, games}], title, at, quote, chip}``, chip the
-    system's sound chip (sounds.py) as ``{name, maker, system}`` or None."""
+    system's sound chip (sounds.py) as ``{name, system, line}`` (name None for a machine with
+    none) or None."""
     from . import fits
     g = store.one("SELECT g.key, g.system, m.qid FROM games g LEFT JOIN matches m ON m.key = g.key WHERE g.key = ?", (key,))
     if not g or not g["qid"]:
@@ -109,5 +110,7 @@ def behind(store, key: str) -> dict:
     if composers or music:
         c = sounds.CHIPS.get(g["system"])
         out["music"] = {"composers": composers, **(music or {"title": None, "at": None, "quote": ""}),
-                        "chip": {"name": c["name"], "maker": c["maker"], "system": g["system"]} if c else None}
+                        "chip": {"name": None if c.get("chipless") else c["name"], "system": g["system"],
+                                 "line": "Mixed in software: the machine had no sound chip" if c.get("chipless")
+                                 else f"Written for the {c['name']}"} if c else None}
     return out

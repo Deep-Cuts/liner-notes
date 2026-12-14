@@ -12,7 +12,7 @@ from test_library import make_library
 
 COMET = "lib/gb/Comet Garden (World).gb"
 ORBIT = "lib/gb/Orbit, The (USA).gb"
-KINDS = {"pulse", "square", "triangle", "noise", "sample", "fm", "wave", "beeper", "software", "cd", "filter"}
+KINDS = {"synth", "pulse", "square", "triangle", "noise", "sample", "fm", "wave", "beeper", "software", "cd", "filter"}
 
 
 class SoundsTest(unittest.TestCase):
@@ -46,7 +46,7 @@ class SoundsTest(unittest.TestCase):
         self.assertEqual([v["kind"] for v in snd["voices"]], ["pulse", "wave", "noise"])
         self.assertEqual([(w["name"], w["games"]) for w in snd["writers"]], [("Koji Kondo", 2), ("Kazumi Totaka", 1)])
         music = self.svc.behind(COMET)["music"]
-        self.assertEqual(music["chip"], {"name": "Game Boy APU", "maker": "Nintendo", "system": "gb"})
+        self.assertEqual(music["chip"], {"name": "Game Boy APU", "system": "gb", "line": "Written for the Game Boy APU"})
 
     def test_a_machine_without_a_chip_has_no_sound(self):
         self.assertIsNone(sounds.chip("arcade"))

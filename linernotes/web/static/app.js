@@ -1203,7 +1203,7 @@ function machineHood(m) {
 
 // How it sounded: the machine's sound chip, one lane per kind of voice with its waveform drawn
 // across it, and the composers credited on your games for the system (sounds.py).
-const VOICE = { pulse: "Pulse", square: "Square", triangle: "Triangle", noise: "Noise", sample: "Samples", fm: "FM",
+const VOICE = { pulse: "Pulse", square: "Square", triangle: "Triangle", noise: "Noise", sample: "Samples", fm: "FM", synth: "Synth voice",
   wave: "Drawn wave", beeper: "Beeper", software: "Software", cd: "CD audio", filter: "Filter" };
 function wavePath(kind) {
   const W = 240, mid = 20, pts = [];
@@ -1212,6 +1212,7 @@ function wavePath(kind) {
   if (kind === "pulse") return steps(30, 0.25);
   if (kind === "square") return steps(30, 0.5);
   if (kind === "beeper") return steps(24, 0.12);
+  if (kind === "synth") { let d = "M0,32"; for (let x = 0; x < W; x += 40) d += ` L${x + 40},8 L${x + 40},32`; return d; } // a sawtooth
   if (kind === "triangle") at(16, (x, i) => (i % 2 ? 8 : 32));
   else if (kind === "noise") at(48, (x, i) => mid + 13 * Math.sin(i * 12.9898 + i * i * 0.37) * Math.cos(i * 4.1));
   else if (kind === "fm") at(120, (x) => mid - 12 * Math.sin(x / 7 + 2.4 * Math.sin(x / 5)));
@@ -1235,7 +1236,7 @@ function machineSound(m) {
         h("ul", { class: "fit-people" }, c.writers.filter((w) => w.name).map((w) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(w.name)),
           h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(w.name)}` }, w.name), h("span", {}, plural(w.games, "game"))))))) : null),
     h("div", { class: "voices", role: "img", "aria-label": `${c.name}: ${c.voices.map((v) => `${v.count} ${VOICE[v.kind] || v.kind}`).join(", ")}` },
-      total > 1 ? h("p", { class: "voices-total" }, h("b", {}, numberWord(total)), total === 1 ? " voice" : " voices at once") : null,
+      total > 1 ? h("p", { class: "voices-total" }, h("b", {}, Cap(numberWord(total))), total === 1 ? " voice" : " voices at once") : null,
       c.voices.map((v) => h("div", { class: `voice voice-${v.kind}` },
         h("div", { class: "voice-name" }, h("b", {}, VOICE[v.kind] || v.kind), v.count > 1 ? h("em", {}, `×${v.count}`) : null),
         h("div", { class: "voice-wave", html: `<svg viewBox="0 0 240 40" preserveAspectRatio="none" aria-hidden="true"><path d="${wavePath(v.kind)}"/></svg>` }),
@@ -1653,8 +1654,8 @@ function behindGame(key) {
         mu.composers.length ? h("ul", { class: "fit-people" }, mu.composers.map((p) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(p.name)),
           h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(p.name)}` }, p.name),
             h("span", {}, p.games > 1 ? `Scored ${countWord(p.games)} of your games` : "Composer"))))) : null,
-        mu.chip ? h("a", { class: "behind-chip", href: sysHref(mu.chip.system) }, h("span", { class: "ic" }, mu.chip.name),
-          h("span", {}, `The ${mu.chip.maker} sound chip it was written for`)) : null,
+        mu.chip ? h("a", { class: "behind-chip", href: sysHref(mu.chip.system) }, mu.chip.name ? h("span", { class: "ic" }, mu.chip.name) : null,
+          h("span", {}, mu.chip.line)) : null,
         mu.quote ? behindQuote(mu) : null));
     }
     if (!cards.length) return;

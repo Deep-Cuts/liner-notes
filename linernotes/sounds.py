@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from . import bands
 
-# kind: pulse, triangle, square, noise, sample, fm, wave (a waveform the composer drew or picked),
+# kind: pulse, triangle, square, noise, sample, fm, wave (a waveform the composer drew), synth (a
+# voice that picks its waveform and shapes it with an envelope),
 # beeper (a one-bit speaker), software (mixed by a processor), cd (recorded CD audio).
 CHIPS: dict[str, dict] = {
     "apple2": {"name": "One-bit speaker", "maker": "Apple", "year": 1977,
@@ -30,7 +31,7 @@ CHIPS: dict[str, dict] = {
                      "voices": [("square", 3, "Three square waves"), ("noise", 1, "Noise, for drums and explosions")],
                      "text": "Three square waves and noise: the same simple programmable sound generator Sega later put in the Master System."},
     "c64": {"name": "SID 6581", "maker": "MOS Technology", "year": 1982,
-            "voices": [("wave", 3, "Three voices, each a triangle, sawtooth, pulse or noise wave with its own envelope"),
+            "voices": [("synth", 3, "Three voices, each a triangle, sawtooth, pulse or noise wave with its own envelope"),
                        ("filter", 1, "A filter shared by the voices, like an analog synthesizer's")],
             "text": "Bob Yannes designed the SID as a real synthesizer: each voice has its own envelope, and a filter shapes the sound the way an analog keyboard does. Rob Hubbard and Martin Galway made it the most loved sound of the 8-bit computers."},
     "zxspectrum": {"name": "Beeper, then the AY-3-8912", "maker": "Sinclair; General Instrument", "year": 1982,
@@ -93,7 +94,7 @@ CHIPS: dict[str, dict] = {
     "psx": {"name": "SPU", "maker": "Sony", "year": 1994,
             "voices": [("sample", 24, "24 voices of compressed samples, 512 KB of sound RAM, reverb"), ("cd", 1, "CD audio")],
             "text": "Twenty-four sample voices with reverb in hardware, plus CD audio: composers could sequence instruments on the chip or stream a recorded track from the disc."},
-    "n64": {"name": "No sound chip", "maker": "SGI and Nintendo", "year": 1996,
+    "n64": {"name": "No sound chip", "maker": "SGI and Nintendo", "year": 1996, "chipless": True,
             "voices": [("software", 1, "The graphics coprocessor mixes samples in software, as many voices as time allows")],
             "text": "The N64 had no sound chip: its graphics coprocessor also mixed the audio, so every voice cost time the picture could have used, and samples had to fit on the cartridge, so many N64 soundtracks use short, muffled samples."},
     "dreamcast": {"name": "AICA", "maker": "Yamaha", "year": 1998,
