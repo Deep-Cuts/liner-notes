@@ -260,6 +260,7 @@ class MatchTest(unittest.TestCase):
         {"qid": "Q13", "names": ["Rooftop Fighter II: The Night Shift"], "year": 1991, "enwiki": "SF2"},
         {"qid": "Q14", "names": ["Rooftop Fighter II Turbo"], "year": 1992, "enwiki": "SF2T"},
         {"qid": "Q15", "names": ["Lamplighter"], "year": 1993, "enwiki": "Acme's Lamplighter (video game)"},
+        {"qid": "Q16", "names": ["Acme's Harbor Lights: Return to the Bay"], "year": 2002, "enwiki": "HL"},
     ]
 
     def setUp(self):
@@ -282,6 +283,11 @@ class MatchTest(unittest.TestCase):
 
     def test_possessive_publisher_prefix(self):
         self.assertEqual(self.m(name="Acme's Lamplighter", path="x.md", year=1993), "Q15")
+
+    def test_a_catalogue_name_with_its_maker_matches_a_dump_without_it(self):
+        best, _ = self.ix.match({"name": "Harbor Lights - Return to the Bay",
+                                 "path": "Harbor Lights - Return to the Bay (USA).gba"})
+        self.assertEqual((best["qid"], best["exact"]), ("Q16", True))
 
     def test_a_short_title_is_not_a_prefix_of_every_sequel(self):
         self.assertIsNone(self.m(name="Iron Owl Solid: The Twin Moons", path="x.iso"))

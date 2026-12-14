@@ -124,12 +124,17 @@ class Index:
         self.toks: list[list[list[str]]] = []
         for i, item in enumerate(catalog):
             per = []
-            for n in item.get("names", []):
+            names = list(item.get("names", []))
+            # "Disney's Tarzan: Return to the Jungle" is also dumped as "Tarzan - Return to the
+            # Jungle", as a game named for its maker is filed without it (game_names).
+            names += [s for s in (POSSESSIVE_RE.sub("", n) for n in names) if s not in names]
+            for n in names:
                 t = tokens(n)
                 if not t:
                     continue
                 per.append(t)
-                self.exact.setdefault("".join(t), []).append(i)
+                if i not in self.exact.get("".join(t), ()):
+                    self.exact.setdefault("".join(t), []).append(i)
                 for w in t:
                     if w not in STOP:
                         self.by_token.setdefault(w, set()).add(i)
