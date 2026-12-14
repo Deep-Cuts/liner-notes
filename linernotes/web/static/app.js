@@ -2640,8 +2640,10 @@ route(/^\/storage\/card\/([0-9a-f]{8,32})$/, async ([id]) => {
         h("div", { class: p.gone.count ? "gone" : "zero" }, h("b", {}, p.gone.count.toLocaleString()), h("span", {}, "no longer in the library"), h("small", {}, p.gone.count ? fmtSize(p.gone.bytes) : "on the card, gone from home")),
         h("div", { class: "left" }, h("b", {}, left.toLocaleString()), h("span", {}, "left out"), h("small", {}, `won't play on the ${c.device}`))),
       h("div", { class: "lists" },
-        mini("To add", p.missing.items, p.missing.count, (g) => h("li", {}, h("span", {}, g.name), h("small", {}, g.system))),
-        mini("No longer in the library", p.gone.items, p.gone.count, (g) => h("li", {}, h("span", {}, g.name), h("small", {}, g.system))),
+        // A few games by name; many, by system, which says more at a glance.
+        ...[["To add", p.missing], ["No longer in the library", p.gone]].map(([title, x]) => (x.count > 8 && x.systems.length > 1
+          ? mini(title, x.systems, x.systems.length, (s) => h("li", {}, h("span", {}, h("b", {}, s.games.toLocaleString()), ` ${s.name}`), h("small", {}, fmtSize(s.bytes))))
+          : mini(title, x.items, x.count, (g) => h("li", {}, h("span", {}, g.name), h("small", {}, g.system))))),
         mini("Left out, won't play there", p.left_out, p.left_out.length, (s) => h("li", {}, h("span", {}, h("b", {}, s.games.toLocaleString()), ` ${s.name}`), h("small", {}, s.why)))));
   } else {
     notes.append(h("h2", { class: "sec" }, "What it's for"),
@@ -2919,7 +2921,9 @@ function fillView() {
     const pre = h("pre", { class: "key" }, cmd);
     return h("div", { class: "reader" }, well(empty("Not in this browser", true)), h("div", {},
       h("h2", {}, "This browser can't fill a card"),
-      h("p", {}, "Firefox and Safari don't let a page write to a folder. Chrome and Edge on a desktop do."),
+      h("p", {}, window.isSecureContext ? "Firefox and Safari don't let a page write to a folder. Chrome and Edge on a desktop do."
+        : ["Chrome and Edge let a page write to a folder only when it is opened over https or on this computer. Open Liner Notes through its https address",
+          location.hostname.match(/^[\d.]+$/) ? " rather than its IP address" : "", "."]),
       h("p", { class: "muted" }, "Or write the card where Liner Notes runs, the quicker way for a first fill of a hundred gigabytes too. DEVICE_ID is the handheld's number on the Devices page:"),
       pre, h("button", { class: "btn small", onclick: () => copyText(cmd, pre) }, "Copy the command")));
   }
@@ -3015,7 +3019,7 @@ function fillView() {
   if (st === "done") {
     const p = c.plan;
     const ok = !FILL.failed.length && !FILL.stop && !FILL.full;
-    const time = FILL.secs < 90 ? `${FILL.secs} seconds` : FILL.secs < 5400 ? `${Math.round(FILL.secs / 60)} minutes` : `${(FILL.secs / 3600).toFixed(1)} hours`;
+    const time = FILL.secs < 90 ? plural(FILL.secs, "second") : FILL.secs < 5400 ? plural(Math.round(FILL.secs / 60), "minute") : `${(FILL.secs / 3600).toFixed(1)} hours`;
     return h("div", { class: "reader" }, well(sdCard(c)), h("div", {},
       h("span", { class: `seal ${ok ? "done" : "new"}` }, ok ? "Filled today" : FILL.stop ? "Stopped" : "Partly filled"),
       h("h2", {}, ok && p && !p.missing.count ? `${c.name} matches its plan` : `${c.name} is ${ok ? "filled" : "partly filled"}`),

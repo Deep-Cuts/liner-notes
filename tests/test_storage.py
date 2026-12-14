@@ -42,6 +42,8 @@ class StorageTest(unittest.TestCase):
         c = self.card()
         r = self.svc.read_card(c["id"], {"files": [], "where": "Desktop"})
         self.assertEqual(r["plan"]["missing"]["count"], 3)
+        self.assertEqual({x["name"]: x["games"] for x in r["plan"]["missing"]["systems"]},
+                         {"Nintendo Entertainment System": 1, "ColecoVision": 1, "Arcade": 1})
         paths = {p for p, _ in r["copy"]}
         self.assertTrue({"bios/coleco.rom", "roms/nes/Comet Garden (World).nes", "roms/mame/sf2.zip",
                          "roms/nes/images/Comet Garden (World)-thumb.png", "roms/nes/gamelist.xml"} <= paths, paths)

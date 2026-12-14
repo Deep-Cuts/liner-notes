@@ -1902,7 +1902,13 @@ class Service:
                        (games, len(d["missing"]), len(d["gone"]), c["id"]))
 
         def some(items):
-            return {"count": len(items), "bytes": sum(i["bytes"] for i in items), "items": items[:40]}
+            per: dict[str, dict] = {}
+            for i in items:
+                x = per.setdefault(i["system"], {"name": i["system"], "games": 0, "bytes": 0})
+                x["games"] += 1
+                x["bytes"] += i["bytes"]
+            return {"count": len(items), "bytes": sum(i["bytes"] for i in items), "items": items[:40],
+                    "systems": sorted(per.values(), key=lambda x: (-x["games"], x["name"]))}
 
         def named(keys):
             return some([{"name": m.games[k]["name"], "system": systems.display(m.games[k]["system"]),
