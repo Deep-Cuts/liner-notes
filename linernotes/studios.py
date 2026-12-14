@@ -183,11 +183,17 @@ def _owners(store, f: dict) -> list[dict]:
     return sorted(owners, key=lambda o: (o["start"] is None, o["start"] or 0))
 
 
+_THE = {"United Kingdom", "United States", "United States of America", "Netherlands", "Czech Republic", "Philippines",
+        "United Arab Emirates", "Soviet Union"}
+
+
 def lines(store, f: dict) -> str:
     """A studio's lineage in a few sentences, from what its item says; "" when it says nothing."""
     out = []
     founders = [n for n in (_name(store, q) for q in f.get("founders") or []) if n]
     place = _name(store, f["place"]) if f.get("place") else ""
+    if place in _THE:
+        place = f"the {place}"
     if f.get("founded") or founders:
         s = "Founded" + (f" in {f['founded']}" if f.get("founded") else "") + (f" in {place}" if place else "") \
             + (f" by {_and(founders)}" if founders else "")
@@ -267,10 +273,11 @@ def told(store, qid: str, shelf: list[dict] | None = None) -> dict | None:
         return None
     shelf = shelf if shelf is not None else _shelf(store)
     made = _made(shelf)
-    mine = made.get(qid) or []
+    f = json.loads(row["facts"] or "{}")
+    # A game out before the studio was founded was not its own (Wikidata credits Rare with Knight Lore).
+    mine = [g for g in made.get(qid) or [] if not (f.get("founded") and g["year"] and g["year"] < f["founded"])]
     if len(mine) < MIN_GAMES:
         return None
-    f = json.loads(row["facts"] or "{}")
     links, linked = [], set()
     for role, ids in (("Grew out of", f.get("grew_from") or []), ("Became", f.get("became") or []),
                       ("Owned by", [o["id"] for o in _owners(store, f)][:OWNERS_SHOWN])):

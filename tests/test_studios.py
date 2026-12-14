@@ -44,6 +44,7 @@ RARE = ent("Q101", "Rare Ltd.", {"P571": [when(1985)], "P1365": [item("P1365", "
                             "P749": [item("P749", "Q401", start=2002), item("P749", "Q402", start=1994, end=2002)]})
 NAMES = {"Q201": "Tim Stamper", "Q202": "Chris Stamper", "Q300": "Ashby-de-la-Zouch", "Q400": "U.S. Gold",
          "Q401": "Microsoft", "Q402": "Nintendo", "Q900": "David Wise"}
+UK = ("Q302", "United Kingdom")
 
 
 class FakeClient:
@@ -93,16 +94,18 @@ class StudiosTest(unittest.TestCase):
             self.game(t, y, "Q100", people=["Q900"] if t != "Jetpac" else ())
         for t, y in (("Snake Rattle", 1990), ("Battletoads", 1991), ("Donkey Kong Country", 1994)):
             self.game(t, y, "Q101", people=["Q900"], key=COMET if t == "Donkey Kong Country" else None)
+        self.game("Knight Lore", 1984, "Q101")  # credited to Rare, out before Rare was founded
         self.game("One-off", 1990, "Q102")  # one game: not read
         self.game("Team Game", 1996, "Q103", people=["Q900"])  # a team U.S. Gold owns, as it owns Ultimate
 
     def test_reading_reduces_each_studio_and_names_what_it_points_at(self):
         self.shelf()
-        self.assertEqual(studios.due(self.st), ["Q100", "Q101"])
+        self.st.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES(?, ?, NULL, 0)", UK)
+        self.assertEqual(studios.due(self.st), ["Q101", "Q100"])  # most games of yours first
         client = FakeClient()
         self.assertEqual(studios.read(self.st, client), {"studios": 2})
         self.assertEqual(studios.due(self.st), [])
-        self.assertEqual(studios.due(self.st, time.time() + studios.REFRESH + 1), ["Q100", "Q101"])
+        self.assertEqual(studios.due(self.st, time.time() + studios.REFRESH + 1), ["Q101", "Q100"])
         self.st.run("UPDATE studios SET facts = json_set(facts, '$.reader', 1) WHERE qid = 'Q101'")
         self.assertEqual(studios.due(self.st), ["Q101"])  # read by an older reader: read again
         f = json.loads(self.st.one("SELECT facts FROM studios WHERE qid = 'Q100'")["facts"])
@@ -112,6 +115,7 @@ class StudiosTest(unittest.TestCase):
         self.assertEqual(studios.lines(self.st, f),
                          "Founded in 1982 in Ashby-de-la-Zouch by Tim Stamper and Chris Stamper. "
                          "Owned by U.S. Gold from 1987. It became Rare in 1988.")
+        self.assertIn("in the United Kingdom", studios.lines(self.st, {**f, "place": "Q302"}))
         # An owner that is also what it became is told once, as what it became.
         f["owners"].append({"id": "Q101", "start": None, "end": None})
         self.assertTrue(studios.lines(self.st, f).endswith("Owned by U.S. Gold from 1987. It became Rare in 1988."))
