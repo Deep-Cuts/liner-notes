@@ -1268,3 +1268,16 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .studio-moves small { display: block; color: var(--label); text-transform: uppercase; letter-spacing: .08em; font-size: 11px; font-weight: 600; margin-bottom: 4px; }
 .studio-moves ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 14px; color: var(--dim); }
 .studio-moves a { color: var(--text); font-weight: 600; }
+
+/* Around the world: a game's covers in each region, side by side at one height. */
+.around { max-width: 1400px; margin: 0 auto 34px; }
+.around:empty { display: none; }
+.around .feature-kicker { margin-bottom: 14px; }
+.around-row { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-end; }
+.around-cover { margin: 0; display: flex; flex-direction: column; gap: 10px; max-width: 260px; }
+.around-cover img { height: 300px; width: auto; max-width: 260px; object-fit: contain; object-position: bottom left;
+  border-radius: var(--sleeve); box-shadow: 0 12px 30px rgba(0, 0, 0, .45); align-self: flex-start; }
+.around-cover figcaption { display: grid; gap: 2px; }
+.around-cover b { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+.around-cover small { font: 15px/1.35 var(--serif); color: var(--dim); }
+@media (max-width: 700px) { .around-cover img { height: 200px; } }

@@ -56,7 +56,11 @@ press **Send to device** and the game is on your Knulli handheld.
   Soundtrack section). Each opens the full section below, and the
   techniques the article names (Mode 7, rotoscoping, pre-rendered 3D)
   and the engine it was built with (SCUMM, the Doom engine, RenderWare)
-  link to their own cards.
+  link to their own cards. **Around the world** sets its covers from
+  Japan, North America and Europe side by side, with the title each region
+  knew it by, when libretro-thumbnails has more than one; they come from
+  the list of names Liner Notes already reads for box art, and each picture
+  is fetched when the page shows it.
 - **Discover.** Shelves of covers in the manner of Seerr: what you added
   recently, your latest requests, what's on your handhelds, the games
   released on this day, a tile per system, and the games with the longest

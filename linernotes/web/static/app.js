@@ -1719,6 +1719,25 @@ function behindQuote(sec) {
     h("div", { class: "behind-from" }, "From Wikipedia's article",
       go ? h("button", { class: "btn small ghost", type: "button", onclick: go }, `Read all of ${sec.title}`) : null)];
 }
+// Around the world: the covers a game had in Japan, North America and Europe side by side, when
+// they differ (boxart.regions). A cover libretro cannot give is left out; one left alone, the band goes.
+const REGION_NAME = { Japan: "Japan", USA: "North America", Europe: "Europe" };
+function coversAround(key) {
+  const el = h("section", { class: "around", "aria-label": "Around the world" });
+  api(`/api/covers?key=${encodeURIComponent(key)}`).then((c) => {
+    if ((c.regions || []).length < 2) return;
+    const row = h("div", { class: "around-row" });
+    const drop = (fig) => { fig.remove(); if (row.children.length < 2) el.replaceChildren(); };
+    for (const r of c.regions) {
+      const fig = h("figure", { class: "around-cover" });
+      fig.append(h("img", { src: r.url, alt: `${REGION_NAME[r.region] || r.region} cover`, loading: "lazy", decoding: "async",
+        onerror: () => drop(fig) }), h("figcaption", {}, h("b", {}, REGION_NAME[r.region] || r.region), h("small", {}, r.title)));
+      row.append(fig);
+    }
+    el.replaceChildren(h("div", { class: "feature-kicker" }, h("span", {}, "Around the world"), " its covers in each region"), row);
+  }).catch(() => {});
+  return el;
+}
 function behindGame(key) {
   const el = h("section", { class: "behind", "aria-label": "Behind the game" });
   api(`/api/behind?key=${encodeURIComponent(key)}`).then((b) => {
@@ -1909,7 +1928,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   if (g.transfers.length) side.append(panel("Sent to devices",
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
-  return h("div", { class: "game" }, top, whereItFits(g.key), behindGame(g.key),
+  return h("div", { class: "game" }, top, whereItFits(g.key), behindGame(g.key), coversAround(g.key),
     h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
     gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
