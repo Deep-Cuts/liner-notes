@@ -466,10 +466,12 @@ lacked. The merge needs the No-Intro DATs (`LINER_NOTES_DATS`):
   loses its ROM. It is known by its file's title, the name the library shows,
   any region's title for it (Secret Command, Rambo - First Blood Part II and
   Ashura are one game) and its Wikidata item; the set's own versions of one
-  game are one game the same way;
+  game are one game the same way, and a compilation of games the library
+  has (Hang On & Astro Warrior) is had;
 - a dump no name list or Wikidata item knows anything of is taken for
   homebrew or a utility and left out, as is one Wikidata calls homebrew, a
-  hack, a bootleg, unreleased or an accessory;
+  hack, a bootleg, unreleased or an accessory, or Retool files under
+  applications, demos or BIOS;
 - the kept ROM takes its No-Intro name and the extension its system folder
   uses, and requests for the games it brought are filled.
 

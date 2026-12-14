@@ -45,17 +45,35 @@ def _regions(name: str) -> set[str]:
     return {r.strip().lower() for t in tags[:1] for r in t.split(",")}
 
 
+# Retool's categories for what is no game to play.
+NOT_GAMES = {"Applications", "BIOS", "Demos", "Multimedia", "Preproduction"}
+
+
+def _group_key(group: str) -> str:
+    return "group:" + " ".join(group.lower().split())
+
+
 class Groups:
     """The clone groups of one system."""
 
     def __init__(self, data: dict | None = None):
         self._by_key: dict[str, tuple[str, list]] = {}
+        self._not_games: set[str] = set()
+        self._parts: dict[str, set[str]] = {}  # a compilation's title_key -> its games' groups
         for g in (data or {}).get("variants", []):
             group = g.get("group")
-            for t in g.get("titles", []) if group else ():
+            if not isinstance(group, str) or not group:
+                continue
+            for t in g.get("titles", []):
                 term = t.get("searchTerm")
                 if isinstance(term, str) and term:
                     self._by_key.setdefault(title_key(term), (group, t.get("filters") or []))
+                    if set(g.get("categories") or ()) & NOT_GAMES:
+                        self._not_games.add(title_key(term))
+            for t in g.get("compilations", []):
+                term = t.get("searchTerm")
+                if isinstance(term, str) and term:
+                    self._parts.setdefault(title_key(term), set()).add(group)
 
     def __len__(self) -> int:
         return len(self._by_key)
@@ -76,7 +94,15 @@ class Groups:
             text = cond.get("matchString")
             if (not want or want & regions) and (not text or text in name):
                 group = res["group"]
-        return "group:" + " ".join(group.lower().split())
+        return _group_key(group)
+
+    def not_a_game(self, name: str) -> bool:
+        """A utility, BIOS, demo or test cartridge, by Retool's categories."""
+        return title_key(name) in self._not_games
+
+    def parts(self, name: str) -> list[set[str]]:
+        """For a compilation, the keys each of its games is known by; [] for a single game."""
+        return [{_group_key(g), names.name_key(g)} for g in sorted(self._parts.get(title_key(name), ()))]
 
 
 def load(dat: str, folder: Path, fetch=None, now: float | None = None) -> Groups:

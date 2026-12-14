@@ -31,10 +31,15 @@ GB = {"Tin Knight (USA)": rom("tk-us"), "Tin Knight (Europe)": rom("tk-eu"),
       "Moth Classic (USA) (Virtual Console)": rom("mc-vc"), "Moth Classic (Europe)": rom("mc-eu"),
       "Fortune Wheel (Asia) (Unl)": rom("sachen"), "Night Patrol (Europe)": rom("np-eu"),
       "Yoru no Junkai (Japan) (En)": rom("np-jp"), "Star Courier (USA)": rom("sc-us"),
-      "Hoshi Bin (Japan) (En)": rom("sc-jp"), "Pixel Toy (World)": rom("toy"), "Snow Ward (USA)": rom("sw")}
+      "Hoshi Bin (Japan) (En)": rom("sc-jp"), "Pixel Toy (World)": rom("toy"), "Snow Ward (USA)": rom("sw"),
+      "Snow Ward & Star Courier (USA)": rom("sw-sc"), "Palette Test (World)": rom("pt")}
 CLONES = {"variants": [
     {"group": "Night Patrol", "titles": [{"searchTerm": "Night Patrol"}, {"searchTerm": "Yoru no Junkai"}]},
     {"group": "Star Courier", "titles": [{"searchTerm": "Hoshi Bin"}, {"searchTerm": "Star Courier"}]},
+    {"group": "Snow Ward", "titles": [{"searchTerm": "Snow Ward"}],
+     "compilations": [{"searchTerm": "Snow Ward & Star Courier", "titlePosition": 1}]},
+    {"group": "Star Courier", "compilations": [{"searchTerm": "Snow Ward & Star Courier", "titlePosition": 2}]},
+    {"group": "Palette Test", "categories": ["Applications"], "titles": [{"searchTerm": "Palette Test"}]},
     {"group": "Great Bat", "titles": [{"searchTerm": "Great Bat", "filters": [
         {"conditions": {"matchRegions": ["Japan"]}, "results": {"group": "Great Bat (Japan)"}}]}]}]}
 GBC = {"Color Lantern (USA)": rom("cl")}
@@ -74,6 +79,11 @@ class ClonesTest(unittest.TestCase):
         self.assertEqual(g.group("Yoru no Junkai (Japan) (En)"), g.group("Night Patrol (Europe)"))
         self.assertEqual(g.group("Tin Knight (USA)"), "tinknight")
         self.assertNotEqual(g.group("Great Bat (Japan)"), g.group("Great Bat (USA)"))
+        self.assertTrue(g.not_a_game("Palette Test (World)"))
+        self.assertFalse(g.not_a_game("Snow Ward (USA)"))
+        self.assertEqual(g.parts("Snow Ward & Star Courier (USA)"),
+                         [{g.group("Snow Ward (USA)"), "snowward"}, {g.group("Star Courier (USA)"), "starcourier"}])
+        self.assertEqual(g.parts("Snow Ward (USA)"), [])
         self.assertEqual(romsets.library_keys(g, "Hoshi Bin (J) [!].gb", "Star Courier: Express"),
                          {"hoshibin", g.group("Star Courier (USA)"), "starcourierexpress"})
 
@@ -141,7 +151,8 @@ class MergeTest(unittest.TestCase):
         folder = self.root / "aliases"
         folder.mkdir()
         for name in ("Yoru no Junkai (Japan) (En)", "Star Courier (USA)", "Hoshi Bin (Japan) (En)",
-                     "Pixel Toy (World)", "Snow Ward (USA)", "Orbit Relay (World)"):
+                     "Pixel Toy (World)", "Snow Ward (USA)", "Orbit Relay (World)",
+                     "Snow Ward & Star Courier (USA)", "Palette Test (World)"):
             (folder / f"{name}.gb").write_bytes(GB[name])
         groups = clones.Groups(CLONES)
         # The library has Night Patrol, filed under its European name, and Snow Ward under the
@@ -150,16 +161,18 @@ class MergeTest(unittest.TestCase):
         have |= romsets.library_keys(groups, "Snow Ward (USA).gb", "Snow Ward: The Long Winter")
         targets = {"gb": self.target(
             "gb", have=have, groups=groups,
-            described={"yorunojunkai", "starcourier", "hoshibin", "snowward"},  # not Pixel Toy or Orbit Relay
+            described={"yorunojunkai", "starcourier", "hoshibin", "snowward", "snowwardstarcourier",
+                       "palettetest"},  # not Pixel Toy or Orbit Relay
             qid_for=lambda name: ("Q9", "") if name.startswith("Orbit Relay") else (None, "")),
             "gbc": self.target("gbc")}
         report = self.merge(targets, folder)
         # One Star Courier (the USA one), no Japanese Night Patrol, no second Snow Ward, no
-        # Pixel Toy (known to nothing: homebrew); Orbit Relay is in Wikidata, so kept.
+        # Pixel Toy (known to nothing: homebrew), no utility, and no compilation of two games
+        # the library then has; Orbit Relay is in Wikidata, so kept.
         self.assertEqual(sorted(p.name for p in (self.lib / "gb").iterdir()),
                          ["Orbit Relay (World).gb", "Star Courier (USA).gb"])
         gb = Counter(report["systems"]["gb"])
-        self.assertEqual((gb["added"], gb["had"], gb["extras"]), (2, 2, 2))
+        self.assertEqual((gb["added"], gb["had"], gb["extras"]), (2, 3, 3))
 
     def test_the_same_wikidata_item_is_one_game(self):
         folder = self.root / "items"

@@ -14,10 +14,11 @@ was curated (2026-12-10 and 11):
 - A game whose versions are in no language you read (Settings) is left out.
 - A game the library has is left alone: by its title, by any region's title for it (Retool's
   clone lists, clones.py), or by the same Wikidata item. Nothing is replaced, so a save beside a
-  ROM is never orphaned. The set's own versions of one game are one game the same way.
+  ROM is never orphaned. The set's own versions of one game are one game the same way, and a
+  compilation of games the library has is had.
 - A dump no name list or catalogue knows anything of (no year, maker or Wikidata item) is taken
   for homebrew or a utility and left out, as is one Wikidata calls homebrew, a hack, a bootleg,
-  unreleased or an accessory.
+  unreleased or an accessory, or Retool files under applications, demos or BIOS.
 - The kept ROM takes its No-Intro name and the extension the library's folder uses.
 
 What the set brought is then deleted: the extracted archives, the download, its leftovers.
@@ -249,7 +250,7 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             title = names.parse_name(name)
             key = names.name_key(title) if title else ""
             game = t.groups.group(name) if key else ""
-            if not game or extra(name, t.publisher_of.get(key, "")):
+            if not game or extra(name, t.publisher_of.get(key, "")) or t.groups.not_a_game(name):
                 count[sid]["extras"] += 1
                 continue
             official, _ = names.languages(name)
@@ -280,7 +281,9 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             key = names.name_key(names.parse_name(name) or name)
             qid, kind = t.qid_for(name) if t.qid_for else (None, "")
             qid = qid or t.qid_of.get(key)
-            if game in t.have_keys or key in t.have_keys or (qid and qid in t.have_qids):
+            parts = t.groups.parts(name)  # a compilation of games the library has is had
+            if (game in t.have_keys or key in t.have_keys or (qid and qid in t.have_qids)
+                    or (parts and all(p & t.have_keys for p in parts))):
                 count[sid]["had"] += 1
                 continue
             if kind or (t.described is not None and key not in t.described and not qid):
