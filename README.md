@@ -92,6 +92,24 @@ press **Send to device** and the game is on your Knulli handheld.
     its article that says why, the Reception section before the rest.
   - *Canon you're missing*: one of your systems at a time, with its rank V
     games that are on your server on no system, each with Request.
+- **The machines.** The Systems page opens with the history of the hardware
+  on your shelf, read in the background once a month from each system's
+  Wikidata item and its Wikipedia article (with its infobox):
+  - *The family tree*: every machine as a bar from launch to the end of
+    production, a lane per maker, with its chip, sales and launch price.
+  - *The engineers*: one designer at a time (Jay Miner, Gunpei Yokoi, Ken
+    Kutaragi and others, a list kept by hand from their articles), with
+    their machines in order and the part they drew for each.
+  - *One chip, many machines*: a processor family (the 6502, the Z80, the
+    68000, MIPS, SuperH) and every machine of yours that runs it.
+  - *Rivals*: machines that fought for the same shelf at the same time,
+    with what each sold and cost.
+
+  Each system's page opens with its sleeve (who made and designed it, its
+  chip, launch, price and sales) beside its life: the catalogue's games per
+  year, yours in amber. Under it, *Under the hood* draws the board its
+  infobox lists, and *What the carts carried* adds up the parts your
+  cartridges' headers name (coprocessors, batteries, clocks, mappers).
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

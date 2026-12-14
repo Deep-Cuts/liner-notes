@@ -716,12 +716,13 @@ function storyCard(g, on = false) {
   return el;
 }
 
-function storyBand(b) {
+function storyBand(b, told = STORY) {
+  const STORY = told; // Discover's bands, or the Systems page's (MACHINE_STORY)
   const band = h("div", { class: `story-band story-${b.id}` });
   let at = 0;
   const show = (again) => {
     const it = b.items[at], v = STORY[b.id].tell(it);
-    const glow = it.games.map(cardCover).find(Boolean);
+    const glow = Array.isArray(it.games) ? it.games.map(cardCover).find(Boolean) : null;
     if (glow) band.style.setProperty("--glow", `url("${glow}")`);
     else band.style.removeProperty("--glow");
     band.replaceChildren(
@@ -985,14 +986,235 @@ function releaseLanes(rs) {
   })];
 }
 
+// -- machines ------------------------------------------------------------------------------------
+// The Systems page's stories and the top of each system's page (machines.py): the Family tree, The
+// engineers, One chip many machines, Rivals, the machine's sleeve, What the carts carried and Under
+// the hood. Each machine wears its maker's colours.
+const MAKER_COLOURS = { Nintendo: ["#e8453c", "#f29a6a"], Sega: ["#2a6ad8", "#6aa2f0"], Sony: ["#6a7ad8", "#a8b2f0"],
+  Atari: ["#d8742a", "#f2b26a"], NEC: ["#3aa88a", "#7cd4bc"], SNK: ["#c8a030", "#ecd27a"], Coleco: ["#3a8ab0", "#7cc0dc"],
+  Mattel: ["#b0503a", "#dc907c"], Bandai: ["#9a5ac8", "#c89aec"], Commodore: ["#5a7ab0", "#9ab4dc"], Sinclair: ["#c84a6a", "#ec8aa2"],
+  Apple: ["#7a9a4a", "#b2cc86"], Amstrad: ["#b07a3a", "#dcb27c"], Microsoft: ["#4a9a6a", "#86cca2"] };
+const OTHER_COLOURS = ["#8a8a96", "#c8c8d2"];
+const makerColours = (maker) => MAKER_COLOURS[Object.keys(MAKER_COLOURS).find((k) => (maker || "").includes(k))] || OTHER_COLOURS;
+const sysHref = (id) => `#/system/${encodeURIComponent(id)}`;
+const millions = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)} million` : `${Math.round(n / 1e3).toLocaleString()} thousand`);
+const dollars = (n) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+const TENS = ["", "ten", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const TEENS = ["ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"];
+const numberWord = (n) => (n <= 10 ? countWord(n) : n < 20 ? TEENS[n - 10] : n < 100
+  ? TENS[Math.floor(n / 10)] + (n % 10 ? `-${COUNT[n % 10]}` : "") : n.toLocaleString());
+
+// A machine as a small coloured tile: its year and maker, its short name, a line under it.
+function machineTile(m, line, { off = false, year = m.start ?? m.year } = {}) {
+  const [c1, c2] = makerColours(m.maker);
+  const kids = [h("small", {}, [year, m.maker].filter(Boolean).join(" · ")), h("b", {}, m.short || m.name), h("span", {}, line)];
+  const style = `--c1:${c1};--c2:${c2}`;
+  return off ? h("div", { class: "mt off", style, title: `${m.name}: not on your shelf` }, kids)
+    : h("a", { class: "mt", style, href: sysHref(m.system), title: m.name }, kids);
+}
+const onShelf = (n) => `${n.toLocaleString()} on your shelf`;
+
+// The Family tree: every machine on the shelf as a bar from launch to the end of production, a lane
+// for each maker. Pointing at a bar fills the panel at the top right; a bar opens its system.
+function familyTree(t) {
+  const all = t.lanes.flatMap((l) => l.machines);
+  if (all.length < 2) return null;
+  const y0 = t.start - 1, y1 = t.end + 2, x = (y) => (100 * (y - y0)) / (y1 - y0);
+  const MIN = (y1 - y0) * 0.075; // a bar keeps room for its name, so the lanes pack by that width
+  const tip = h("div", { class: "tree-tip", "aria-live": "polite" });
+  const showTip = (m, bar) => {
+    $$(".tree-bar.on", wrap).forEach((b) => b.classList.remove("on"));
+    if (bar) bar.classList.add("on");
+    const rows = [["Made", m.end > m.start ? `${m.start} to ${m.end}` : m.start], ["CPU", m.cpu],
+      m.sold ? ["Sold", millions(m.sold)] : null, m.price ? ["At launch", dollars(m.price)] : null,
+      m.follows.length ? ["Follows", m.follows.map((s) => byId[s]?.name || s).join(", ")] : null,
+      ["Your shelf", plural(m.games, "game")]].filter((r) => r && r[1]);
+    tip.replaceChildren(h("b", {}, m.name), h("dl", {}, rows.map(([a, b]) => [h("dt", {}, a), h("dd", {}, b)])));
+  };
+  const byId = Object.fromEntries(all.map((m) => [m.system, m]));
+  const years = [];
+  for (let y = Math.ceil(y0 / 5) * 5; y < y1; y += 5) years.push(y);
+  const lanes = t.lanes.map((l) => {
+    const ends = []; // each row's last end, for packing
+    const bars = l.machines.map((m) => {
+      let row = ends.findIndex((e) => e <= m.start);
+      if (row < 0) { row = ends.length; ends.push(0); }
+      ends[row] = Math.max(m.end + 1, m.start + MIN);
+      const [c1, c2] = makerColours(m.maker);
+      const bar = h("a", { class: "tree-bar", href: sysHref(m.system), "aria-label": `${m.name}, ${m.start} to ${m.end}, ${plural(m.games, "game")} on your shelf`,
+        style: `left:${x(m.start).toFixed(2)}%;width:${(x(m.end + 1) - x(m.start)).toFixed(2)}%;top:${8 + row * 36}px;`
+          + `--c1:${c1};--c2:${c2};opacity:${(0.55 + 0.45 * Math.min(1, Math.log10(m.games + 1) / 3)).toFixed(2)}` },
+        m.short, h("em", {}, m.games.toLocaleString()));
+      bar.addEventListener("mouseenter", () => showTip(m, bar));
+      bar.addEventListener("focus", () => showTip(m, bar));
+      return bar;
+    });
+    return h("div", { class: "tree-lane", style: `height:${ends.length * 36 + 14}px` },
+      h("b", {}, l.name, h("small", {}, plural(l.machines.reduce((n, m) => n + m.games, 0), "game"))), bars);
+  });
+  const first = all.reduce((a, b) => (a.start <= b.start ? a : b)), last = all.reduce((a, b) => (a.start >= b.start ? a : b));
+  const span = t.end - t.start + 1;
+  const wrap = h("section", { class: "tree", "aria-label": "The family tree" },
+    h("div", { class: "tree-head" },
+      h("div", { class: "feature-kicker" }, h("span", {}, "The family tree"), " ", `${plural(all.length, "machine")} · ${plural(t.games, "game")}`),
+      h("h2", { class: "feature-title" }, `${Cap(numberWord(span))} years of machines, from the ${first.name} to the ${last.name}`),
+      h("p", { class: "feature-story" }, "Each bar runs from launch to the end of production, grouped by maker. Point at a machine for its chip, its sales and its launch price; open it for its page.")),
+    tip,
+    h("div", { class: "tree-scroll" }, h("div", { class: "tree-chart" },
+      h("div", { class: "tree-axis" }, years.map((y) => h("span", { style: `left:${x(y).toFixed(2)}%` }, y))),
+      h("div", { class: "tree-body" }, years.map((y) => h("i", { class: "tree-grid", style: `left:${x(y).toFixed(2)}%` })), lanes))));
+  const most = all.reduce((a, b) => (a.games >= b.games ? a : b));
+  showTip(most, null);
+  return wrap;
+}
+
+const MACHINE_STORY = {
+  engineers: {
+    name: "The engineers", sub: "The people who designed your machines", again: "Another engineer",
+    tell: (it) => {
+      const yours = it.machines.filter((m) => m.mine);
+      const parts = [];
+      it.machines.forEach((m, i) => {
+        if (i) parts.push(h("i", { class: "job-link", "aria-hidden": "true" }));
+        parts.push(h("div", { class: "job" }, h("div", { class: "job-year" }, m.year),
+          machineTile(m, m.mine ? onShelf(m.games) : "Not on your shelf", { off: !m.mine, year: m.year }),
+          m.part ? h("div", { class: "chip" }, m.part) : null,
+          h("p", {}, h("b", {}, m.name), m.what)));
+      });
+      return {
+        kicker: ["The engineers", it.role],
+        title: `${it.games.toLocaleString()} of your games run on ${it.name}'s work`,
+        text: it.lead || `${it.name} worked on the ${andList(it.machines.map((m) => m.name))}.`,
+        media: h("div", { class: "career" }, h("div", { class: "monogram", "aria-hidden": "true" },
+          it.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2)), parts),
+        href: yours.length ? sysHref(yours[0].system) : null, action: yours.length ? `The ${yours[0].name}` : null,
+      };
+    },
+  },
+  chips: {
+    name: "One chip, many machines", sub: "Processor families your machines share", again: "Another chip",
+    tell: (it) => {
+      const n = it.machines.length;
+      const sats = it.machines.map((m, i) => {
+        const a = -Math.PI / 2 + (i / n) * Math.PI * 2;
+        const [c1, c2] = makerColours(m.maker);
+        return h("a", { class: "sat", href: sysHref(m.system), title: m.name,
+          style: `left:${(50 + Math.cos(a) * 38).toFixed(1)}%;top:${(50 + Math.sin(a) * 40).toFixed(1)}%;--c1:${c1};--c2:${c2}` },
+          h("b", {}, m.short), h("span", {}, `${m.chip} · ${m.games.toLocaleString()}`));
+      });
+      return {
+        kicker: ["One chip, many machines", `${it.maker}, ${it.year}`],
+        title: `The ${it.name} runs ${it.games.toLocaleString()} of your games`,
+        text: `${it.line} ${Cap(numberWord(n))} of your machines run it or a version of it, from the ${it.machines[0].name} to the ${it.machines[n - 1].name}.`,
+        media: h("div", { class: "orbit" }, h("div", { class: "die" }, h("b", {}, it.name), h("small", {}, `${it.maker} · ${it.year}`)), sats),
+      };
+    },
+  },
+  rivals: {
+    name: "Rivals", sub: "Machines that fought for the same shelf", again: "Another rivalry",
+    tell: (it) => {
+      const sold = it.machines.filter((m) => m.sold), [a, b] = sold, top = a.sold;
+      const ratio = a.sold / b.sold;
+      const title = ratio >= 2 ? `The ${a.name} outsold the ${b.name} ${numberWord(Math.round(ratio))} to one`
+        : `The ${a.name} outsold the ${b.name} by ${millions(a.sold - b.sold)}`;
+      const priced = it.machines.filter((m) => m.price);
+      const text = [`${it.name}, ${it.years}: ${andList(it.machines.map((m) => `the ${m.name}`))}.`,
+        priced.length >= 2 ? `At launch in the United States, ${andList(priced.map((m) => `the ${m.short} cost ${dollars(m.price)}`))}.` : "",
+        `Your shelf keeps ${andList(it.machines.map((m) => `${m.games.toLocaleString()} for the ${m.short}`))}.`].filter(Boolean).join(" ");
+      return {
+        kicker: ["Rivals", `${it.name}, ${it.years}`], title, text,
+        media: h("div", { class: "race" }, it.machines.map((m) => h("div", { class: "race-row" },
+          machineTile(m, m.end > m.start ? `${m.start} to ${m.end}` : String(m.start)),
+          h("div", {}, m.sold ? h("div", { class: "race-bar", style: `width:${Math.max(8, (100 * m.sold) / top).toFixed(1)}%` }, millions(m.sold))
+            : h("div", { class: "race-none" }, "Sales not on record")),
+          h("dl", { class: "story-spec" }, [m.price ? ["At launch", dollars(m.price)] : null, m.cpu ? ["CPU", m.cpu] : null,
+            ["Your shelf", plural(m.games, "game")]].filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))))))),
+        href: sysHref(a.system), action: `The ${a.name}`,
+      };
+    },
+  },
+};
+const MACHINE_ORDER = ["engineers", "chips", "rivals"];
+
+// The top of a system's page: its record sleeve (who made it, who designed it, its chip, its price
+// and sales) beside its life, the catalogue's games per year with yours in amber.
+function machineSleeve(sys, m) {
+  const specs = [
+    m.designers.length ? ["Designed by", andList([...new Set(m.designers.map((d) => d.name))])] : null,
+    m.cpu ? ["CPU", m.cpu] : null,
+    m.launch ? ["Launched", `${fmtDate(m.launch.date)}, ${m.launch.place}`] : null,
+    m.price ? ["At launch", dollars(m.price)] : null,
+    m.sold ? ["Sold", millions(m.sold)] : null,
+    m.follows.length ? ["Follows", m.follows.map((s) => h("a", { href: sysHref(s) }, m.names[s] || s))] : null,
+    m.followed.length ? ["Followed by", m.followed.map((s) => h("a", { href: sysHref(s) }, m.names[s] || s))] : null,
+  ].filter(Boolean);
+  const life = m.life || [];
+  const peak = Math.max(1, ...life.map((y) => y.games));
+  const every = life.length > 24 ? 5 : life.length > 12 ? 2 : 1;
+  const [c1, c2] = makerColours(m.maker);
+  return h("section", { class: "story-band machine-sleeve", style: `--c1:${c1};--c2:${c2}`, "aria-label": `The ${m.name}` },
+    h("div", { class: "feature-glow", "aria-hidden": "true" }),
+    h("div", { class: "feature-text" },
+      h("div", { class: "feature-kicker" }, h("span", {}, m.maker), " ", m.end > m.start ? `${m.start} to ${m.end}` : String(m.start)),
+      h("h1", { class: "feature-title" }, m.name),
+      m.lead ? h("p", { class: "feature-story" }, m.lead) : null,
+      specs.length ? h("dl", { class: "story-spec sleeve-spec" }, specs.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))) : null,
+      typeof sys.missing === "number" && sys.missing ? h("div", { class: "feature-actions" },
+        h("a", { class: "btn", href: `${sysHref(sys.id)}/missing` }, `${sys.missing.toLocaleString()} missing from your shelf`)) : null),
+    life.length > 1 ? h("div", { class: "story-media life-wrap" },
+      h("p", { class: "life-note" }, h("b", {}, "Your shelf"), " against the catalogue, by year"),
+      h("div", { class: "life", role: "img", "aria-label": `The catalogue's ${m.name} games by year, from ${life[0].year} to ${life[life.length - 1].year}, with yours` },
+        life.map((y, i) => h("div", { title: `${y.year}: ${y.mine.toLocaleString()} of ${plural(y.games, "game")}`, style: `height:${((86 * y.games) / peak).toFixed(1)}%` },
+          h("u", { style: `height:${y.games ? ((100 * y.mine) / y.games).toFixed(1) : 0}%` }),
+          i % every === 0 ? h("span", {}, `'${String(y.year).slice(2)}`) : null)))) : h("div"));
+}
+
+// What the carts carried: the parts the headers of your cartridges name, added up for the system.
+const CART_KIND = { chip: "Coprocessor", extra: "On the board", battery: "Save", save: "Save", mapper: "Mapper" };
+function machineCarts(m) {
+  const c = m.carts;
+  if (!c || !c.parts.length) return null;
+  const chips = c.parts.filter((p) => p.kind === "chip").reduce((n, p) => n + p.count, 0);
+  const title = chips ? `${Cap(numberWord(chips))} of your ${m.short} carts carry a second processor`
+    : `${Cap(numberWord(c.games))} of your ${m.short} carts carry more than their game`;
+  return h("section", { class: "story-band machine-panel", "aria-label": "What the carts carried" },
+    h("div", { class: "feature-text" },
+      h("div", { class: "feature-kicker" }, h("span", {}, "What the carts carried"), " ", m.short),
+      h("h2", { class: "feature-title" }, title),
+      h("p", { class: "feature-story" }, `From the headers of ${plural(c.read, "cartridge")} on your shelf read so far.`)),
+    h("div", { class: "pcb" }, c.parts.slice(0, 9).map((p) => h("div", { class: `chip pcb-${p.kind}` },
+      h("small", {}, CART_KIND[p.kind]), h("b", {}, p.name), h("em", {}, p.count.toLocaleString()),
+      h("span", {}, p.examples.join(", "))))));
+}
+
+// Under the hood: the machine's infobox drawn as a mainboard, one part to a chip.
+const HOOD_NAMES = { cpu: "CPU", memory: "Memory", graphics: "Graphics", sound: "Sound", display: "Display", media: "Media", power: "Power" };
+function machineHood(m) {
+  if (!m.hood || !m.hood.length) return null;
+  const cpu = m.hood.find((p) => p.part === "cpu");
+  return h("section", { class: "story-band machine-panel", "aria-label": "Under the hood" },
+    h("div", { class: "feature-text" },
+      h("div", { class: "feature-kicker" }, h("span", {}, "Under the hood"), " ", m.short),
+      h("h2", { class: "feature-title" }, cpu ? cpu.text.split(";")[0] : `Inside the ${m.name}`),
+      h("p", { class: "feature-story" }, "The parts its Wikipedia article lists.")),
+    h("div", { class: "board" }, h("i", { class: "board-traces", "aria-hidden": "true" }),
+      m.hood.map((p) => h("div", { class: `chip board-${p.part}` }, h("small", {}, HOOD_NAMES[p.part] || p.label), h("b", {}, p.text)))));
+}
+
 // -- systems ------------------------------------------------------------------------------------
 route(/^\/systems$/, async () => {
-  const list = await api("/api/systems");
+  // The stories come from the database alone; a page without them still lists every system.
+  const [list, told] = await Promise.all([api("/api/systems"), api("/api/machines").catch(() => ({}))]);
+  const bands = MACHINE_ORDER.filter((id) => (told[id] || []).length)
+    .map((id) => storyBand({ id, items: told[id] }, MACHINE_STORY));
   return h("div", {},
     h("h1", { class: "page-title" }, "Systems"),
     h("p", { class: "lede" }, "Every machine on your shelf, oldest first, with how much of its catalogue you have."),
     list.length ? null : h("div", { class: "empty" }, h("h2", {}, "No systems yet"),
       h("p", {}, "Once the library has been read, each system folder shows up here. ", h("a", { href: "#/settings" }, "Read the library"))),
+    told.tree ? familyTree(told.tree) : null,
+    bands,
+    bands.length || told.tree ? h("h2", { class: "systems-head" }, "Every system") : null,
     h("div", { class: "systems" }, list.map((s) => h("a", { class: "sys", href: `#/system/${encodeURIComponent(s.id)}` },
       s.year ? h("span", { class: "y" }, s.year) : null,
       h("h3", {}, s.name),
@@ -1009,11 +1231,16 @@ route(/^\/systems$/, async () => {
 });
 
 route(/^\/system\/([^/]+)$/, async ([id], params) => {
-  const all = await api("/api/systems");
+  const [all, m] = await Promise.all([api("/api/systems"), api(`/api/machine?system=${encodeURIComponent(id)}`).catch(() => null)]);
   const sys = all.find((s) => s.id === id);
   if (!sys) return h("div", { class: "empty" }, h("h2", {}, "No such system in the library"),
     h("p", {}, h("a", { href: "#/systems" }, "See every system")));
-  return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
+  if (!m || !m.name) return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
+  // The machine's sleeve on top, then its board and its carts side by side, then the games.
+  const panels = [machineHood(m), machineCarts(m)].filter(Boolean);
+  return h("div", {}, machineSleeve(sys, m),
+    panels.length ? h("div", { class: `machine-pair${panels.length === 1 ? " one" : ""}` }, panels) : null,
+    browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" }));
 });
 
 route(/^\/all$/, async (_m, params) => {
@@ -1053,7 +1280,7 @@ const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
 
 // A grid of games with filters: one system (with an A to Z index), or the results of a search.
 // The filters are kept in the address, so going back to the list finds it as it was.
-function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null, every = false }) {
+function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null, every = false, heading = "h1" }) {
   const own = !!(system || devices || every); // a list with its own filter box, not search results
   const searching = !own;
   const withNotes = noteCount > 0; // notes-based controls only once some game has them
@@ -1162,7 +1389,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   more.addEventListener("click", () => { if (!more.disabled) load(false).catch((e) => toast(e.message)); });
   load(true).catch((e) => grid.replaceChildren(failed(e)));
   return h("div", {},
-    h("h1", { class: "page-title" }, title),
+    h(heading, { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
     system ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
     h("div", { class: "filters" }, search, devSel, decade, stampSel, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),

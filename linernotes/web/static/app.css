@@ -963,3 +963,141 @@ a.slot:hover { border-color: var(--dim); }
 @media (prefers-reduced-motion: reduce) { .sdw, .fillbar i { transition: none; } }
 .warnline { border-left: 3px solid var(--accent); padding: 8px 12px; background: var(--accent-soft); border-radius: 0 6px 6px 0;
             font-size: 13.5px; margin: 10px 0; }
+
+/* -- machines (machines.py): the Systems page's stories and the top of a system's page ------- */
+.story-engineers .feature-glow { background: radial-gradient(circle at 72% 40%, #d8742a, transparent 60%); filter: blur(30px); }
+.story-chips .feature-glow { background: radial-gradient(circle at 72% 45%, #3aa88a, transparent 60%); filter: blur(30px); }
+.story-rivals .feature-glow { background: radial-gradient(circle at 72% 40%, #e8453c, transparent 60%); filter: blur(30px); }
+.machine-sleeve .feature-glow { background: radial-gradient(circle at 75% 45%, var(--c1), transparent 60%); filter: blur(30px); }
+.systems-head { font: 600 20px var(--serif); margin: 8px 0 14px; }
+
+/* A machine as a coloured tile in its maker's colours. */
+.mt { flex: none; display: block; width: 150px; border-radius: 8px; padding: 12px 13px 11px; color: #fff; text-decoration: none;
+      background: linear-gradient(160deg, var(--c1), var(--c2)); box-shadow: 0 12px 26px rgba(0,0,0,.45); position: relative; overflow: hidden; }
+.mt::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(255,255,255,.16), transparent 40%, rgba(0,0,0,.25)); }
+.mt > * { position: relative; display: block; }
+.mt small { font-size: 10.5px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mt b { font: 800 19px/1.05 var(--sans, system-ui); letter-spacing: .02em; margin: 6px 0 8px; text-shadow: 0 2px 0 rgba(0,0,0,.3); overflow-wrap: anywhere; }
+.mt span { font-size: 12.5px; font-weight: 500; opacity: .92; }
+a.mt:hover { outline: 2px solid #fff; outline-offset: 2px; }
+.mt.off { filter: saturate(.25) brightness(.6); }
+
+/* The Family tree: a lane per maker, a bar per machine from launch to the end of production. */
+.tree { position: relative; margin: 6px 0 30px; padding: 26px 30px 22px; border-radius: 8px; background: #100e0b; overflow: hidden; isolation: isolate; }
+.tree::before { content: ""; position: absolute; inset: -40px; z-index: -1; opacity: .28; filter: blur(50px);
+                background: linear-gradient(90deg, #e8453c, #2a6ad8, #d8742a, #3aa88a); }
+.tree::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgba(16,14,11,.55), #100e0b 60%); }
+.tree-head { --title: 34px; max-width: 640px; margin-bottom: 18px; }
+.tree-tip { position: absolute; top: 24px; right: 30px; width: 300px; min-height: 120px; padding: 13px 15px; border-radius: 8px;
+            background: rgba(11,10,8,.92); border: 1px solid var(--line2); font-size: 13.5px; }
+.tree-tip b { display: block; font: 600 18px var(--serif); margin-bottom: 6px; }
+.tree-tip dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; margin: 0; }
+.tree-tip dt { color: var(--faint); }
+.tree-tip dd { margin: 0; }
+.tree-scroll { overflow-x: auto; scrollbar-width: thin; }
+.tree-chart { min-width: 760px; padding-left: 150px; }
+.tree-axis { position: relative; height: 22px; border-bottom: 1px solid rgba(255,255,255,.18); }
+.tree-axis span { position: absolute; bottom: 4px; transform: translateX(-50%); font-size: 12.5px; color: var(--faint); }
+.tree-body { position: relative; }
+.tree-grid { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,.06); }
+.tree-lane { position: relative; border-bottom: 1px solid rgba(255,255,255,.06); }
+.tree-lane > b { position: absolute; left: -150px; top: 8px; width: 140px; font: 600 15px var(--serif); color: #d8d1c4; }
+.tree-lane > b small { display: block; font: 400 12px var(--sans, system-ui); color: var(--faint); }
+.tree-bar { position: absolute; height: 28px; min-width: 52px; border-radius: 4px; display: flex; align-items: center; gap: 7px; padding: 0 9px;
+            white-space: nowrap; overflow: hidden; font-weight: 700; font-size: 12.5px; color: #16110a; text-decoration: none;
+            background: linear-gradient(90deg, var(--c1), var(--c2)); box-shadow: 0 6px 16px rgba(0,0,0,.35); }
+.tree-bar em { font-style: normal; font-weight: 500; opacity: .78; }
+.tree-bar:hover, .tree-bar:focus-visible, .tree-bar.on { outline: 2px solid #fff; outline-offset: 2px; opacity: 1 !important; z-index: 1; }
+
+/* The engineers: a career as machines in order, each with the part they drew. */
+.career { display: flex; align-items: flex-start; gap: 0; width: max-content; margin-inline: auto; }
+.monogram { flex: none; align-self: center; width: 84px; height: 84px; margin-right: 26px; border-radius: 50%; display: grid; place-items: center;
+            font: 600 30px var(--serif); color: var(--accent-ink); background: linear-gradient(135deg, var(--accent), var(--accent2));
+            box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.job { width: 190px; display: grid; gap: 12px; justify-items: center; text-align: center; }
+.job-year { font: 600 24px var(--serif); color: var(--accent); }
+.job p { margin: 0; font-size: 13.5px; color: #d8d1c4; }
+.job p b { display: block; color: var(--text); font-size: 14.5px; }
+.job-link { flex: none; align-self: center; width: 34px; height: 2px; margin-top: -40px; background: rgba(255,255,255,.3); }
+.chip { position: relative; display: inline-grid; place-items: center; min-width: 120px; padding: 12px 14px; border-radius: 5px;
+        background: #151515; color: var(--text); font-weight: 600; font-size: 14px; box-shadow: 0 10px 24px rgba(0,0,0,.5); }
+.chip::before, .chip::after { content: ""; position: absolute; left: 10px; right: 10px; height: 5px;
+                              background: repeating-linear-gradient(90deg, #c8c8c8 0 3px, transparent 3px 9px); }
+.chip::before { top: -5px; }
+.chip::after { bottom: -5px; }
+
+/* One chip, many machines: the die in the middle, the machines around it. */
+.orbit { position: relative; height: 400px; min-width: 560px; }
+.die { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 220px; padding: 22px 0; border-radius: 6px;
+       background: #141414; text-align: center; box-shadow: 0 20px 60px rgba(0,0,0,.7); }
+.die::before, .die::after { content: ""; position: absolute; left: 14px; right: 14px; height: 8px;
+                            background: repeating-linear-gradient(90deg, #cfcfcf 0 5px, transparent 5px 12px); }
+.die::before { top: -8px; }
+.die::after { bottom: -8px; }
+.die b { display: block; font: 600 26px var(--serif); }
+.die small { color: var(--faint); font-size: 13px; }
+.sat { position: absolute; transform: translate(-50%, -50%); width: 140px; padding: 9px 11px; border-radius: 7px; color: #fff; text-decoration: none;
+       background: linear-gradient(160deg, var(--c1), var(--c2)); box-shadow: 0 10px 24px rgba(0,0,0,.45); font-size: 12px; }
+.sat b { display: block; font: 800 15px/1.1 var(--sans, system-ui); margin-bottom: 3px; }
+.sat span { opacity: .92; }
+a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
+
+/* Rivals: the machines side by side, a bar for what each sold. */
+.race { display: grid; gap: 18px; min-width: 620px; }
+.race-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 230px; gap: 18px; align-items: center; }
+.race-row .story-spec { margin: 0; font-size: 13px; }
+.race-bar { height: 32px; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent2)); display: flex; align-items: center;
+            justify-content: flex-end; padding-right: 10px; font-weight: 600; font-size: 14px; color: var(--accent-ink); min-width: 110px; white-space: nowrap; }
+.race-none { color: var(--faint); font-size: 13px; }
+
+/* A system's page: the sleeve, then its board and its carts. */
+.machine-sleeve { --title: 42px; grid-template-columns: minmax(280px, 540px) minmax(0, 1fr); align-items: end; }
+.machine-sleeve .feature-text { max-width: 540px; }
+.sleeve-spec { grid-template-columns: max-content 1fr; }
+.sleeve-spec a { color: inherit; }
+.life-wrap { overflow: visible; }
+.life-note { margin: 0 0 10px; text-align: right; font-size: 13px; color: var(--faint); }
+.life-note b { color: var(--accent); }
+.life { position: relative; height: 260px; display: flex; align-items: flex-end; gap: 4px; padding-bottom: 26px; border-bottom: 1px solid rgba(255,255,255,.2); }
+.life div { flex: 1; min-width: 0; position: relative; background: rgba(255,255,255,.13); border-radius: 3px 3px 0 0; }
+.life u { position: absolute; left: 0; right: 0; bottom: 0; background: linear-gradient(180deg, var(--accent), var(--accent2)); border-radius: 3px 3px 0 0; }
+.life span { position: absolute; bottom: -24px; left: 50%; transform: translateX(-50%); font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.machine-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 0 0 30px; }
+.machine-pair.one { grid-template-columns: minmax(0, 1fr); }
+.machine-pair .story-band { margin: 0; }
+.machine-panel { --title: 26px; grid-template-columns: minmax(0, 1fr); gap: 20px; align-items: start; }
+.machine-panel .feature-text { max-width: none; }
+.pcb, .board { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 18px; padding: 24px;
+               border-radius: 10px; background: #1d6b3a; box-shadow: inset 0 6px 0 #2f8a50, 0 20px 50px rgba(0,0,0,.45); }
+.pcb .chip, .board .chip { min-width: 0; display: grid; gap: 3px; justify-items: start; place-items: initial; text-align: left; padding: 14px 15px 12px; }
+.pcb .chip small, .board .chip small { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); }
+.pcb .chip b { font: 600 17px/1.2 var(--serif); overflow-wrap: anywhere; }
+.pcb .chip em { font: 600 26px var(--serif); font-style: normal; color: var(--accent); }
+.pcb .chip span { font-size: 12px; line-height: 1.4; color: var(--dim); }
+.board { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.board .chip b { font: 600 14.5px/1.35 var(--serif); overflow-wrap: anywhere; }
+.board-cpu { grid-column: span 2; grid-row: span 2; align-content: center; }
+.board-cpu b { font-size: 19px !important; }
+.board-display { background: #8bac0f; color: #0f380f; }
+.board-display small { color: #306230 !important; }
+.board-traces { position: absolute; inset: 0; border-radius: 10px; pointer-events: none;
+                background: repeating-linear-gradient(90deg, transparent 0 38px, rgba(47,138,80,.55) 38px 40px) bottom / 100% 26px no-repeat; }
+@media (max-width: 1100px) {
+  .machine-pair { grid-template-columns: minmax(0, 1fr); }
+  .machine-sleeve { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 820px) {
+  .tree { padding: 18px 16px; border-radius: 6px; }
+  .tree-head { --title: 24px; }
+  .tree-tip { position: static; width: auto; min-height: 0; margin-bottom: 14px; }
+  .tree-scroll { margin: 0 -16px; padding: 0 16px; }
+  .tree-chart { min-width: 640px; padding-left: 104px; }
+  .tree-lane > b { left: -104px; width: 96px; font-size: 13.5px; }
+  .machine-sleeve { --title: 30px; }
+  .life { height: 180px; gap: 2px; }
+  .orbit { height: 340px; min-width: 460px; }
+  .sat { width: 116px; }
+  .board { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .monogram { width: 60px; height: 60px; font-size: 22px; margin-right: 14px; }
+  .job { width: 160px; }
+}
