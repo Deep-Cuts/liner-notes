@@ -1075,10 +1075,10 @@ const MACHINE_STORY = {
       const yours = it.machines.filter((m) => m.mine);
       const parts = [];
       it.machines.forEach((m, i) => {
-        if (i) parts.push(h("i", { class: "job-link", "aria-hidden": "true" }));
-        parts.push(h("div", { class: "job" }, h("div", { class: "job-year" }, m.year),
+        if (i) parts.push(h("i", { class: "step-link", "aria-hidden": "true" }));
+        parts.push(h("div", { class: "step" }, h("div", { class: "step-year" }, m.year),
           machineTile(m, m.mine ? onShelf(m.games) : "Not on your shelf", { off: !m.mine, year: m.year }),
-          m.part ? h("div", { class: "chip" }, m.part) : null,
+          m.part ? h("div", { class: "ic" }, m.part) : null,
           h("p", {}, h("b", {}, m.name), m.what)));
       });
       return {
@@ -1182,7 +1182,7 @@ function machineCarts(m) {
       h("div", { class: "feature-kicker" }, h("span", {}, "What the carts carried"), " ", m.short),
       h("h2", { class: "feature-title" }, title),
       h("p", { class: "feature-story" }, `From the headers of ${plural(c.read, "cartridge")} on your shelf read so far.`)),
-    h("div", { class: "pcb" }, c.parts.slice(0, 9).map((p) => h("div", { class: `chip pcb-${p.kind}` },
+    h("div", { class: "pcb" }, c.parts.slice(0, 9).map((p) => h("div", { class: `ic pcb-${p.kind}` },
       h("small", {}, CART_KIND[p.kind]), h("b", {}, p.name), h("em", {}, p.count.toLocaleString()),
       h("span", {}, p.examples.join(", "))))));
 }
@@ -1198,7 +1198,7 @@ function machineHood(m) {
       h("h2", { class: "feature-title" }, cpu ? cpu.text.split(";")[0] : `Inside the ${m.name}`),
       h("p", { class: "feature-story" }, "The parts its Wikipedia article lists.")),
     h("div", { class: "board" }, h("i", { class: "board-traces", "aria-hidden": "true" }),
-      m.hood.map((p) => h("div", { class: `chip board-${p.part}` }, h("small", {}, HOOD_NAMES[p.part] || p.label), h("b", {}, p.text)))));
+      m.hood.map((p) => h("div", { class: `ic board-${p.part}` }, h("small", {}, HOOD_NAMES[p.part] || p.label), h("b", {}, p.text)))));
 }
 
 // -- systems ------------------------------------------------------------------------------------
