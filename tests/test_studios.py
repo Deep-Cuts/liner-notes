@@ -40,7 +40,7 @@ ULTIMATE = ent("Q100", "Ultimate Play the Game", {
     "P159": [item("P159", "Q300")], "P1366": [item("P1366", "Q101")],
     "P127": [item("P127", "Q201"), item("P127", "Q400", start=1987)],  # a founder is not listed as an owner
 }, enwiki="Ultimate Play the Game")
-RARE = ent("Q101", "Rare", {"P571": [when(1985)], "P1365": [item("P1365", "Q100")],
+RARE = ent("Q101", "Rare Ltd.", {"P571": [when(1985)], "P1365": [item("P1365", "Q100")],
                             "P749": [item("P749", "Q401", start=2002), item("P749", "Q402", start=1994, end=2002)]})
 NAMES = {"Q201": "Tim Stamper", "Q202": "Chris Stamper", "Q300": "Ashby-de-la-Zouch", "Q400": "U.S. Gold",
          "Q401": "Microsoft", "Q402": "Nintendo", "Q900": "David Wise"}
@@ -90,7 +90,7 @@ class StudiosTest(unittest.TestCase):
 
     def shelf(self):
         for t, y in (("Jetpac", 1983), ("Knight Lore", 1984), ("Alien 8", 1985)):
-            self.game(t, y, "Q100", people=["Q900"] if t == "Alien 8" else ())
+            self.game(t, y, "Q100", people=["Q900"] if t != "Jetpac" else ())
         for t, y in (("Snake Rattle", 1990), ("Battletoads", 1991), ("Donkey Kong Country", 1994)):
             self.game(t, y, "Q101", people=["Q900"], key=COMET if t == "Donkey Kong Country" else None)
         self.game("One-off", 1990, "Q102")  # one game: not read
@@ -110,6 +110,9 @@ class StudiosTest(unittest.TestCase):
         self.assertEqual(studios.lines(self.st, f),
                          "Founded in 1982 in Ashby-de-la-Zouch by Tim Stamper and Chris Stamper. "
                          "Owned by U.S. Gold from 1987. It became Rare in 1988.")
+        # An owner that is also what it became is told once, as what it became.
+        f["owners"].append({"id": "Q101", "start": None, "end": None})
+        self.assertTrue(studios.lines(self.st, f).endswith("Owned by U.S. Gold from 1987. It became Rare in 1988."))
 
     def test_a_studio_tells_a_band_and_a_search_card(self):
         self.shelf()

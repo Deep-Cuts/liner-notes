@@ -28,6 +28,7 @@ SHOWN = 9
 CANDIDATES = 6
 OWNERS_SHOWN = 3
 MOVES_SHOWN = 4
+MOVE_MIN = 2  # games of yours a person is credited on at a studio, for leaving it to count (one may be a stray credit)
 
 
 # -- reading ----------------------------------------------------------------------------------
@@ -155,10 +156,18 @@ def read(store, client, stop=None, progress=None) -> dict:
 
 # -- telling ----------------------------------------------------------------------------------
 
+_LEGAL = re.compile(r"(?:,?\s+(?:co\.?,?\s*)?(?:ltd|limited|inc|incorporated|corporation|corp|llc|plc|gmbh|s\.?a|k\.?k|co)\.?)+$", re.I)
+
+
+def short(name: str | None) -> str:
+    """A company's name as players say it: "Rare Ltd." is Rare, "Konami Co., Ltd." Konami."""
+    return _LEGAL.sub("", (name or "").strip()).strip() or (name or "")
+
+
 def _name(store, qid: str) -> str:
     r = store.one("SELECT label FROM studios WHERE qid = ?", (qid,)) or store.one("SELECT label FROM labels WHERE qid = ?", (qid,)) \
         or store.one("SELECT label FROM items WHERE qid = ?", (qid,))
-    return (r or {}).get("label") or ""
+    return short((r or {}).get("label"))
 
 
 def _and(names: list[str]) -> str:
@@ -177,7 +186,8 @@ def lines(store, f: dict) -> str:
     grew = [n for n in (_name(store, q) for q in f.get("grew_from") or []) if n]
     if grew:
         out.append(f"It grew out of {_and(grew)}.")
-    owners = [o for o in f.get("owners") or [] if _name(store, o["id"])]
+    kin = {*(f.get("grew_from") or []), *(f.get("became") or [])}
+    owners = [o for o in f.get("owners") or [] if o["id"] not in kin and _name(store, o["id"])]
     owners.sort(key=lambda o: (o["start"] is None, o["start"] or 0))
     if owners:
         parts = []
@@ -223,7 +233,7 @@ def _moves(store, qid: str, mine: list[dict], shelf: list[dict], family: set[str
             continue
         for prop, _ in bands.PEOPLE:
             for p in bands._ids(g["facts"], prop):
-                if p in here and g["year"] > max(here[p]) and (p not in later or g["year"] < later[p][0]):
+                if len(here.get(p, ())) >= MOVE_MIN and g["year"] > max(here[p]) and (p not in later or g["year"] < later[p][0]):
                     later[p] = (g["year"], devs[0])
     out = []
     for p in sorted(later, key=lambda p: (-len(here[p]), later[p][0])):
@@ -267,7 +277,7 @@ def told(store, qid: str, shelf: list[dict] | None = None) -> dict | None:
     names.load([g["qid"] for g in picked])
     owned = bands._owned(store)
     years = [g["year"] for g in mine if g["year"]]
-    return {"qid": qid, "name": row["label"], "title": row["enwiki"], "founded": f.get("founded"), "closed": f.get("closed"),
+    return {"qid": qid, "name": short(row["label"]), "title": row["enwiki"], "founded": f.get("founded"), "closed": f.get("closed"),
             "count": len(mine), "text": lines(store, f), "links": links, "moves": _moves(store, qid, mine, shelf, _family(store, qid, f)),
             "first": min(years) if years else None, "last": max(years) if years else None,
             "games": [(bands._place(names, owned, g["qid"]), g["qid"]) for g in picked],
@@ -300,13 +310,14 @@ def _words(text: str) -> list[str]:
 
 
 def find(store, q: str) -> str | None:
-    """The studio a search names exactly, the one with most of your games when several share the
-    name, or None."""
+    """The studio a search names exactly (by its name, without "Ltd." and the like, or its
+    article's title), the one with most of your games when several share the name, or None."""
     words = _words(q)
     if len("".join(words)) < 3:
         return None
     like = "%" + "%".join(words) + "%"
-    rows = [r for r in store.all("SELECT qid, label FROM studios WHERE label LIKE ?", (like,)) if _words(r["label"]) == words]
+    rows = [r for r in store.all("SELECT qid, label, enwiki FROM studios WHERE label LIKE ? OR enwiki LIKE ?", (like, like))
+            if words in (_words(short(r["label"])), _words(short(re.sub(r"\(.*?\)", "", r["enwiki"] or ""))))]
     if not rows:
         return None
     if len(rows) == 1:
