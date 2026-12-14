@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import bands, gems
+from . import bands, gems, sounds
 
 MAKING = re.compile(r"^(development|production|creation|conception|background|making|design)\b", re.I)
 ART = re.compile(r"\b(art|artwork|graphics|visuals?|art direction|character design|animation)\b", re.I)
@@ -70,7 +70,8 @@ def _article(store, qid: str) -> tuple[str | None, list[dict]]:
 def behind(store, key: str) -> dict:
     """``{making, art, music}`` for the game `key`, each left out when there is nothing to tell.
     making: ``{title, at, quote, works: [{label, pairs: [(system, qid)]}]}``; art: ``{title, at,
-    quote}``; music: ``{composers: [{qid, name, games}], title, at, quote}``."""
+    quote}``; music: ``{composers: [{qid, name, games}], title, at, quote, chip}``, chip the
+    system's sound chip (sounds.py) as ``{name, maker, system}`` or None."""
     from . import fits
     g = store.one("SELECT g.key, g.system, m.qid FROM games g LEFT JOIN matches m ON m.key = g.key WHERE g.key = ?", (key,))
     if not g or not g["qid"]:
@@ -106,5 +107,7 @@ def behind(store, key: str) -> dict:
             composers.append({"qid": pid, "name": name, "games": len(fits.credited(store, pid))})
     music = _section(sections, MUSIC, used | ({art["at"]} if art else set()))
     if composers or music:
-        out["music"] = {"composers": composers, **(music or {"title": None, "at": None, "quote": ""})}
+        c = sounds.CHIPS.get(g["system"])
+        out["music"] = {"composers": composers, **(music or {"title": None, "at": None, "quote": ""}),
+                        "chip": {"name": c["name"], "maker": c["maker"], "system": g["system"]} if c else None}
     return out

@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               fits, library, machines, making, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
+               fits, library, machines, making, sounds, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -1815,11 +1815,17 @@ class Service:
         return out
 
     def machine(self, system: str) -> dict | None:
-        """A system's page: its sleeve, Under the hood and What the carts carried (machines.py)."""
+        """A system's page: its sleeve, Under the hood and What the carts carried (machines.py), and
+        How it sounded (sounds.py)."""
         if not systems.get(system):
             return None
         try:
-            return machines.sleeve(self.store, system)
+            out = machines.sleeve(self.store, system)
+            c = sounds.chip(system)
+            if out is not None and c:  # How it sounded: the chip and who wrote for it
+                out["sound"] = {**c, "writers": [{**w, "name": fits._label(self.store, w["qid"])}
+                                                 for w in sounds.writers(self.store, system)]}
+            return out
         except Exception as e:
             self.store.log("history", f"The {systems.display(system)} sleeve could not be told: {e}")
             return {}
