@@ -146,6 +146,37 @@ class AppTest(unittest.TestCase):
         self.assertEqual(summary["games"], 1)
         self.assertEqual([x["games"] for x in summary["devices"]], [1, 1])
 
+    def test_scan_finds_games_on_a_second_card_and_removes_them_there(self):
+        key = "lib/gb/Comet Garden (World).gb"
+        d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10"})
+        removed = []
+
+        class Fake:
+            def scan(self, device):
+                return [{"folder": "gb", "path": "Comet Garden (World).gb", "dir": False, "size": 1,
+                         "root": "/media/NO_LABEL/roms"},
+                        {"folder": "gb", "path": "Orbit, The (USA).gb", "dir": False, "size": 1,
+                         "root": "/media/NO_LABEL/roms"},
+                        {"folder": "gb", "path": "Orbit, The (USA).gb", "dir": False, "size": 1,
+                         "root": ""}]
+
+            def remove(self, device, *args, **kw):
+                removed.append(kw["root"])
+
+            def disconnect(self, device):
+                pass
+        self.svc.knulli = Fake()
+        self.svc.scan_device(d["id"])
+        wait_for(self.svc, f"scan:{d['id']}")
+        rows = {r["path"]: r["root"] for r in self.svc.store.all("SELECT path, root FROM device_files")}
+        # On both cards: kept as the one in the device's own ROM folder.
+        self.assertEqual(rows, {"Comet Garden (World).gb": "/media/NO_LABEL/roms",
+                                "Orbit, The (USA).gb": ""})
+        self.assertEqual(self.svc.games(device=str(d["id"]))["total"], 2)
+        self.svc.remove_from_device(key, d["id"])
+        wait_for(self.svc, f"remove:{d['id']}:{key}")
+        self.assertEqual(removed, ["/media/NO_LABEL/roms"])
+
     def test_cards_carry_a_rank_and_stamp_only_when_matched(self):
         st = self.svc.store
         key = "lib/gb/Comet Garden (World).gb"

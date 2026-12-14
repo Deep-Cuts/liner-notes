@@ -107,15 +107,53 @@ class DeviceTest(unittest.TestCase):
         self.assertEqual(devices.XML_UNSAFE.sub("", "Comet\x01 Garden\x1f"), "Comet Garden")
 
     def test_scan(self):
-        out = ("f\t32768\tgb/Comet Garden (World).gb\n"
-               "f\t1000\tgb/gamelist.xml\n"
-               "d\t4096\tgb/images\n"
-               "f\t10\tgb/Comet Garden (World).srm\n"
-               "d\t4096\tpsx/Two Discs (USA)\n").encode()
+        out = ("R\t/userdata/roms\n"
+               "regular file/32768/gb/Comet Garden (World).gb\n"
+               "regular file/1000/gb/gamelist.xml\n"
+               "directory/4096/gb/images\n"
+               "regular file/10/gb/Comet Garden (World).srm\n"
+               "directory/4096/psx/Two Discs (USA)\n").encode()
         k = devices.Knulli(self.keys, FakeSP([Result(0, out)]))
         files = k.scan(DEVICE)
-        self.assertEqual([(f["folder"], f["path"]) for f in files],
-                         [("gb", "Comet Garden (World).gb"), ("psx", "Two Discs (USA)")])
+        self.assertEqual([(f["folder"], f["path"], f["dir"], f["root"]) for f in files],
+                         [("gb", "Comet Garden (World).gb", False, ""),
+                          ("psx", "Two Discs (USA)", True, "")])
+
+    def test_scan_reads_other_cards(self):
+        # A second SD card: Knulli mounts it under /media and lists its roms folder too.
+        out = ("R\t/userdata/roms\n"
+               "regular file/32768/gb/Comet Garden (World).gb\n"
+               "R\t/media/NO_LABEL/roms\n"
+               "regular file/65536/gb/Lantern Moth (USA).gb\n"
+               "R\t/media/../etc/roms\n"
+               "regular file/1/gb/Not Read (USA).gb\n").encode()
+        sp = FakeSP([Result(0, out)])
+        files = devices.Knulli(self.keys, sp).scan(DEVICE)
+        self.assertEqual([(f["path"], f["root"]) for f in files],
+                         [("Comet Garden (World).gb", ""),
+                          ("Lantern Moth (USA).gb", "/media/NO_LABEL/roms")])
+        script = sp.calls[0][0][-1]
+        self.assertIn("/media/*/[Rr][Oo][Mm][Ss]", script)
+        self.assertIn("df -P", script)  # skips /media/SHARE, the card /userdata is on
+
+    def test_card_root(self):
+        self.assertEqual(devices.card_root("/media/SD 2/roms"), "/media/SD 2/roms")
+        for bad in ("/media/roms", "/userdata/roms", "/media/../roms", "/media/x/roms/gb",
+                    "/media/x/bios", "media/x/roms", "/media/a\nb/roms"):
+            with self.assertRaises(devices.DeviceError, msg=bad):
+                devices.card_root(bad)
+
+    def test_remove_from_other_card(self):
+        sp = FakeSP()
+        k = devices.Knulli(self.keys, sp)
+        k.remove(DEVICE, "gb", "gb", "Lantern Moth (USA).gb", device_folder="gb",
+                 root="/media/NO_LABEL/roms")
+        rm = sp.calls[0][0][-1]
+        self.assertIn("/media/NO_LABEL/roms/gb/Lantern Moth (USA).gb", rm)
+        self.assertNotIn("/userdata/roms", rm)
+        self.assertIn("/media/NO_LABEL/roms/gb/gamelist.xml", sp.calls[1][0][-1])
+        with self.assertRaises(devices.DeviceError):
+            k.remove(DEVICE, "gb", "gb", "x.gb", device_folder="gb", root="/etc")
 
     def test_offline_and_refused(self):
         k = devices.Knulli(self.keys, FakeSP([Result(255, b"", b"ssh: connect to host: No route to host")]))

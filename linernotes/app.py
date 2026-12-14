@@ -2294,14 +2294,15 @@ class Service:
         def work(job):
             files = self.knulli.scan(d)
             rows = []
-            for f in files:
+            # The device's own ROM folder first: a game on both cards is removed from that one.
+            for f in sorted(files, key=lambda f: f["root"] != ""):
                 sid = systems.canonical(f["folder"])
                 if sid:
-                    rows.append((device_id, sid, f["path"], f["size"], f["folder"]))
+                    rows.append((device_id, sid, f["path"], f["size"], f["folder"], f["root"]))
             with self.store._write_lock, self.store.connect() as db:
                 db.execute("DELETE FROM device_files WHERE device_id=?", (device_id,))
-                db.executemany("INSERT OR REPLACE INTO device_files(device_id, system, path, size, folder) "
-                               "VALUES(?,?,?,?,?)", rows)
+                db.executemany("INSERT OR IGNORE INTO device_files(device_id, system, path, size, folder, root) "
+                               "VALUES(?,?,?,?,?,?)", rows)
             devices.link_files(self.store, device_id)
             self.store.run("UPDATE devices SET scanned_at=?, seen_at=? WHERE id=?",
                            (time.time(), time.time(), device_id))
@@ -2392,7 +2393,7 @@ class Service:
             lib = self.config.library(g["library"])
             parts = library.referenced(lib.path / g["folder"], g["path"]) if lib else []
             self.knulli.remove(d, g["system"], g["folder"], f["path"], device_folder=f["folder"],
-                               parts=parts)
+                               parts=parts, root=f["root"] or "")
             self.store.run("DELETE FROM device_files WHERE device_id=? AND game_key=?", (device_id, key))
             return {"removed": f["path"]}
         return self.jobs.submit("device", f"remove:{device_id}:{key}",

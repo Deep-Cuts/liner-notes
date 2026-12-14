@@ -709,6 +709,13 @@ Games go to `/userdata/roms/<system>` with the same folder names Knulli uses
 (`mame` for arcade, `amiga500` for Amiga, and so on). A device can override a
 system's folder.
 
+**Look at games** also reads a second card. Knulli mounts it under `/media`
+(an SD card with no label shows up as `/media/NO_LABEL`) and lists the games
+in the `roms` folder at its top beside its own, so Liner Notes reads every
+`/media/<card>/roms/<system>` too. It skips `/media/SHARE`, which is the
+`/userdata` partition mounted a second time. A game on the second card can be
+removed from it like any other. Sends still go to the device's ROM folder.
+
 ### What suits a device
 
 Each game page has a **What it needs** panel: what the game needs to be

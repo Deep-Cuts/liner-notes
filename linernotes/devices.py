@@ -5,8 +5,9 @@ Devices page shows its public half and the line that installs it). No
 password is stored. A device is reached only when you ask for something:
 
 - probe: is it on, which Knulli version, how much room is left;
-- scan: list ``/userdata/roms/<system>/`` so the library can show which
-  games are on which device;
+- scan: list ``/userdata/roms/<system>/``, and the ``roms`` folder of any
+  other card the device has mounted under ``/media`` (a second SD card),
+  so the library can show which games are on which device;
 - send: stream the game, its box art and screenshot to the device with
   ``tar`` over SSH, add it to the device's ``gamelist.xml``, and ask
   EmulationStation to reload its game lists (its local web server, port
@@ -65,6 +66,22 @@ def safe_rel(path: str) -> str:
 
 HOST_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%:-]{0,252})")
 USER_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,31}")
+
+
+# Other cards a handheld has mounted (a second SD card, a USB stick) sit under /media; Knulli's
+# EmulationStation lists the games in the ``roms`` folder at the top of each beside its own.
+MEDIA = "/media"
+
+
+def card_root(path: str) -> str:
+    """The ``roms`` folder at the top of a card mounted under /media, checked: a scan read it
+    from the device and a removal runs ``rm`` under it."""
+    p = PurePosixPath(path)
+    if (len(p.parts) != 4 or p.parts[1] != MEDIA.strip("/") or p.parts[3].lower() != "roms"
+            or any(part in (".", "..") for part in p.parts)
+            or any(c in path for c in "\0\n\r\t")):
+        raise DeviceError(f"not a card's ROM folder: {path!r}")
+    return str(p)
 
 
 def check_target(device: dict) -> tuple[str, str, int]:
@@ -343,26 +360,38 @@ class Knulli:
         return {"version": version, "hostname": hostname, "free": free}
 
     def scan(self, device: dict) -> list[dict]:
-        """Top-level entries of every system folder on the device."""
+        """Top-level entries of every system folder on the device: its ROM folder's and those of
+        the other cards it has mounted. Each entry's ``root`` is "" for the ROM folder, else the
+        other card's ``roms`` folder. One ``stat`` per system folder: a shell loop that starts one
+        per game took 116 s for an 18,000-game card, past the timeout."""
         roms = shlex.quote(self.roms(device))
         out = self.run(device, (
-            f"cd {roms} 2>/dev/null || exit 3;"
-            " for f in */*; do"
-            "  [ -e \"$f\" ] || continue;"
-            "  if [ -d \"$f\" ]; then t=d; else t=f; fi;"
-            "  s=$(stat -c %s \"$f\" 2>/dev/null || echo 0);"
-            "  printf '%s\\t%s\\t%s\\n' \"$t\" \"$s\" \"$f\";"
-            " done"), timeout=120)
-        files = []
+            f"main={roms}; [ -d \"$main\" ] || exit 3;"
+            " src() { df -P \"$1\" 2>/dev/null | awk 'NR==2{print $1}'; };"
+            " list() { printf 'R\\t%s\\n' \"$1\"; cd \"$1\" 2>/dev/null || return 0;"
+            "  for d in */; do [ -d \"$d\" ] || continue;"
+            "   stat -L -c '%F/%s/%n' -- \"$d\"* 2>/dev/null; done; };"
+            " (list \"$main\"); m=$(src \"$main\");"
+            f" for r in {MEDIA}/*/[Rr][Oo][Mm][Ss]; do [ -d \"$r\" ] || continue;"
+            # The card /userdata is on is mounted under /media too (SHARE): already listed.
+            "  [ -n \"$m\" ] && [ \"$(src \"$r\")\" = \"$m\" ] && continue;"
+            "  (list \"$r\"); done"), timeout=120)
+        files, root, main = [], None, self.roms(device)
         for line in out.splitlines():
-            bits = line.split("\t", 2)
-            if len(bits) != 3:
+            if line.startswith("R\t"):
+                path = line[2:].rstrip("/")
+                try:
+                    root = "" if path == main else card_root(path)
+                except DeviceError:
+                    root = None
                 continue
-            kind, size, rel = bits
-            folder, _, name = rel.partition("/")
-            if not name or name.lower() in library.MEDIA_DIRS or not library.is_rom_name(name):
+            bits = line.split("/", 3)
+            if root is None or len(bits) != 4:
                 continue
-            files.append({"folder": folder, "path": name, "dir": kind == "d",
+            kind, size, folder, name = bits
+            if not folder or not name or name.lower() in library.MEDIA_DIRS or not library.is_rom_name(name):
+                continue
+            files.append({"folder": folder, "path": name, "dir": kind == "directory", "root": root,
                           "size": int(size) if size.isdigit() else 0})
         return files
 
@@ -526,7 +555,11 @@ class Knulli:
             pass
 
     def remove(self, device: dict, game_system: str, library_folder: str, path: str,
-               device_folder: str | None = None, parts: list[str] | None = None) -> None:
+               device_folder: str | None = None, parts: list[str] | None = None,
+               root: str = "") -> None:
+        """Remove a game from the device. `root` is the other card it sits on, when a scan
+        found it there (``card_root``), else "" for the device's ROM folder."""
+        base = card_root(root) if root else self.roms(device)
         if device_folder:
             folders = [safe_rel(device_folder)]
         else:
@@ -540,25 +573,26 @@ class Knulli:
             # folder may be a different game sent on its own.
             rel = safe_rel(path)
             for folder in folders:
-                if self._exists(device, f"{self.roms(device)}/{folder}/{rel}"):
+                if self._exists(device, f"{base}/{folder}/{rel}"):
                     folders = [folder]
                     break
             else:
                 folders = folders[:1]
         for folder in folders:
-            self._remove_in(device, folder, path, parts)
+            self._remove_in(device, folder, path, parts, base)
         self.reload(device, None)
 
-    def _remove_in(self, device: dict, folder: str, path: str, parts: list[str] | None) -> None:
+    def _remove_in(self, device: dict, folder: str, path: str, parts: list[str] | None,
+                   base: str) -> None:
         rel = safe_rel(path)
-        dest = f"{self.roms(device)}/{folder}"
+        dest = f"{base}/{folder}"
         stem = PurePosixPath(rel).stem if "." in PurePosixPath(rel).name else PurePosixPath(rel).name
         extra = " ".join(shlex.quote(f"{dest}/{safe_rel(p)}") for p in (parts or []))
         self.run(device, (f"rm -rf -- {shlex.quote(dest + '/' + rel)} {extra};"
                           f" rm -f -- {shlex.quote(dest + '/images/' + stem + '-thumb')}.*"
                           f" {shlex.quote(dest + '/images/' + stem + '-image')}.*"), timeout=60)
         try:
-            self.gamelist(device, folder, remove="./" + rel)
+            self.gamelist(device, folder, remove="./" + rel, base=base)
         except DeviceError:
             pass
 
@@ -577,10 +611,11 @@ class Knulli:
             pass
 
     def gamelist(self, device: dict, folder: str, add: dict | None = None,
-                 remove: str | None = None) -> None:
+                 remove: str | None = None, base: str | None = None) -> None:
         """Add or remove one entry in the device's gamelist.xml, with Python on
-        the device. Existing entries are never changed."""
-        target = f"{self.roms(device)}/{safe_rel(folder)}/gamelist.xml"
+        the device. Existing entries are never changed. `base` is the ROM folder
+        it is under, the device's own unless given."""
+        target = f"{base or self.roms(device)}/{safe_rel(folder)}/gamelist.xml"
         payload = base64.b64encode(json.dumps({"add": add, "remove": remove}).encode()).decode()
         script = f"python3 -c {shlex.quote(GAMELIST_EDIT)} {shlex.quote(target)} {payload}"
         self.run(device, script, timeout=30)

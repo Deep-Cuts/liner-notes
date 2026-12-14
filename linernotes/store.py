@@ -282,6 +282,7 @@ CREATE TABLE IF NOT EXISTS device_files (
     size INTEGER,
     folder TEXT,                     -- that folder's name on the device
     game_key TEXT,                   -- the library game it is, when known
+    root TEXT DEFAULT '',            -- '' in the device's ROM folder, else another card's (/media/X/roms)
     PRIMARY KEY (device_id, system, path)
 );
 CREATE INDEX IF NOT EXISTS device_files_game ON device_files(game_key);
@@ -443,6 +444,8 @@ class Store:
             cols = {r[1] for r in db.execute("PRAGMA table_info(device_files)")}
             if "folder" not in cols:
                 db.execute("ALTER TABLE device_files ADD COLUMN folder TEXT")
+            if "root" not in cols:
+                db.execute("ALTER TABLE device_files ADD COLUMN root TEXT DEFAULT ''")
             cols = {r[1] for r in db.execute("PRAGMA table_info(catalog)")}
             if "links" not in cols:
                 db.execute("ALTER TABLE catalog ADD COLUMN links INTEGER DEFAULT 0")
