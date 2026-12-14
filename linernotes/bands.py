@@ -390,4 +390,40 @@ def cartridge(store, day: datetime.date) -> list[dict]:
     return out
 
 
-BANDS = {"lineage": lineage, "people": people, "launch": launch_day, "world": world, "cartridge": cartridge}
+# -- Famous flops -----------------------------------------------------------------------------
+
+def flops(store, day: datetime.date) -> list[dict]:
+    """A game with the Infamous stamp, yours or not, with the sentence of its stored article that
+    says why (gems.flop_sentence); one whose article says it nowhere is passed over. Drawn by fame,
+    a game you have counting twice. Each subject: ``{qid, system, games: [(system, qid)], quote,
+    opening, why}``."""
+    from . import gems
+    rows = store.all("""
+        SELECT r.system, r.qid, r.stamp_reason, COALESCE(c.links, 0) AS links, a.lead, a.sections
+        FROM ranks r JOIN catalog c ON c.system = r.system AND c.qid = r.qid
+        LEFT JOIN items i ON i.qid = r.qid
+        JOIN articles a ON a.title = COALESCE(i.enwiki, c.enwiki)
+        WHERE r.stamp = 'infamous'""")
+    owned = _owned(store)
+    best: dict[str, dict] = {}
+    for r in rows:  # one row per game: the system you have it on, else its best-known
+        mine = r["system"] in (owned.get(r["qid"]) or [])
+        was = best.get(r["qid"])
+        if not was or (mine, r["links"]) > (was["mine"], was["links"]):
+            best[r["qid"]] = {**r, "mine": mine}
+    pool = [{**r, "links": r["links"] * (2 if r["mine"] else 1)} for r in best.values()]
+    out = []
+    for r in spotlight.draw(pool, _seed("flops", day)):
+        quote = gems.flop_sentence(r["lead"], r["sections"])
+        if not quote:
+            continue
+        first = next((t for t in gems.sentences(gems._plain(r["lead"])) if t != quote), "")
+        out.append({"qid": r["qid"], "system": r["system"], "games": [(r["system"], r["qid"])],
+                    "quote": quote, "opening": first if len(first) <= 320 else "", "why": r["stamp_reason"]})
+        if len(out) >= CANDIDATES:
+            break
+    return out
+
+
+BANDS = {"lineage": lineage, "people": people, "launch": launch_day, "world": world, "cartridge": cartridge,
+         "flops": flops}

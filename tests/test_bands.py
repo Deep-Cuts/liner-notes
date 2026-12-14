@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import bands, cartridge, library
+from linernotes import bands, cartridge, gems, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from test_history import local
@@ -177,6 +177,35 @@ class BandsTest(unittest.TestCase):
         self.assertEqual([x["key"] for x in it], [COMET])
         self.assertEqual((it[0]["board"]["mapper"], it[0]["board"]["battery"], it[0]["board"]["save"]), ("MBC1", True, "8 KB"))
         self.assertEqual(it[0]["games"][0]["name"], "Comet Garden")
+
+    # -- Famous flops -----------------------------------------------------------------------------
+
+    def test_the_flop_sentence_is_the_one_that_says_why(self):
+        lead = ("<p>Comet Garden is a 1990 puzzle game. It was not one of the worst games ever made, its maker said.</p>"
+                "<p>The Game Boy version is considered one of the worst games of all time.</p>")
+        sections = [{"title": "Development", "html": "<p>A sequel to it was named the worst game ever made by one magazine.</p>"},
+                    {"title": "Reception", "html": "<p>Critics panned it. It is widely regarded as one of the worst video games ever made.</p>"}]
+        self.assertEqual(gems.flop_sentence(lead, sections), "It is widely regarded as one of the worst video games ever made.")
+        self.assertEqual(gems.flop_sentence("<p>It was a critical and commercial failure, selling 30,000 copies.</p>", "[]"),
+                         "It was a critical and commercial failure, selling 30,000 copies.")
+        self.assertEqual(gems.flop_sentence("<p>It sold well and was praised.</p>", []), "")
+        self.assertFalse(gems.flops("It was not a critical failure."))
+
+    def test_famous_flops_take_infamous_games_whose_article_says_why(self):
+        self.item("Q1", "Comet Garden")
+        self.item("Q2", "The Orbit")
+        self.item("Q3", "Quiet Game")
+        rank = "INSERT INTO ranks(system, qid, score, rank, stamp, stamp_reason) VALUES('gb', ?, 1, 1, ?, ?)"
+        self.st.many(rank, [("Q1", "infamous", "named among the worst games ever made"), ("Q2", "infamous", "notorious"),
+                            ("Q3", None, "")])
+        art = "INSERT INTO articles(title, revid, lead, sections, fetched_at, checked_at) VALUES(?, 1, ?, '[]', 0, 0)"
+        self.st.many(art, [("Comet Garden", "<p>Comet Garden is a 1990 puzzle game. It is considered one of the worst games ever made.</p>"),
+                           ("The Orbit", "<p>The Orbit is a game. Its maker went on to great things.</p>"),
+                           ("Quiet Game", "<p>Quiet Game is one of the worst games ever made.</p>")])
+        it = self.band("flops")["items"]
+        self.assertEqual([x["qid"] for x in it], ["Q1"])  # The Orbit's article never says why; Quiet Game has no stamp
+        self.assertEqual((it[0]["quote"], it[0]["opening"]),
+                         ("It is considered one of the worst games ever made.", "Comet Garden is a 1990 puzzle game."))
 
     def test_a_band_that_fails_is_left_out_and_logged(self):
         def broken(store, day):

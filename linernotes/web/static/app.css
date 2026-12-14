@@ -682,6 +682,7 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .story-spec div { display: contents; }
 .story-spec dt { color: var(--faint); }
 .story-spec dd { margin: 0; overflow-wrap: anywhere; }
+.story-solo .card { width: 220px; }
 .story-chain { display: flex; align-items: flex-start; width: max-content; margin-inline: auto; }
 .story-chain .card.on { width: 176px; }
 .story-link { flex: none; align-self: center; width: 34px; height: 2px; margin: 0 8px 70px; background: rgba(255,255,255,.3); position: relative; }
@@ -694,7 +695,7 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
   .story-media { margin: 0 -16px; padding-inline: 16px; }
   .story-chain, .story-row { margin-inline: 0; }
   .story-media .card { width: 120px; }
-  .story-chain .card.on { width: 140px; }
+  .story-chain .card.on, .story-solo .card { width: 140px; }
 }
 
 /* -- small screens ---------------------------------------------------------------------- */

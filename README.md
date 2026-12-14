@@ -87,6 +87,8 @@ is on your Knulli handheld.
     describes it (a coprocessor, a battery for its saves, a save chip, a
     clock), drawn. Headers are read in the background a few hundred at a
     time, for the systems Liner Notes reads headers of.
+  - *Famous flops*: a game with the Infamous stamp, with the sentence from
+    its article that says why, the Reception section before the rest.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

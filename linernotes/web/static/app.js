@@ -818,6 +818,17 @@ function cartBoard(b) {
 }
 const aWord = (t) => (/^[aeiou]/i.test(t) && !/^(one|uni)/i.test(t) ? "an" : "a");
 const STORY = {
+  flops: {
+    name: "Famous flops", sub: "The games history remembers for the wrong reasons", again: "Another flop",
+    tell: (it) => {
+      const g = it.games[0];
+      return {
+        kicker: ["Famous flops", [g.year, g.system_name].filter(Boolean).join(" · ")], href: cardHref(g),
+        title: g.name, text: it.opening, quote: it.quote,
+        media: h("div", { class: "story-row story-solo" }, storyCard(g)),
+      };
+    },
+  },
   cartridge: {
     name: "Inside the cartridge", sub: "What the boards of your games carry", again: "Another cartridge",
     tell: (it) => {

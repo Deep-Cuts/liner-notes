@@ -207,6 +207,47 @@ def article_sentence(lead: str, sections: list[dict] | str | None) -> str:
     return ""
 
 
+# A sentence that says how a game was received as a flop: the Infamous stamp's own patterns
+# (ranking.INFAMOUS), and the plainer ways a Reception section puts it.
+FLOP_RES = tuple(rx for rx, _ in ranking.INFAMOUS) + (
+    re.compile(r"\b(?:one|some) of the worst (?:[\w-]+ ){0,3}(?:games?|titles?|releases?|ports?|films?)\b", re.I),
+    re.compile(r"\b(?:critical|commercial) (?:failure|flop|disaster|bomb)\b", re.I),
+    re.compile(r"\b(?:universally|widely|critically) (?:panned|derided|reviled|mocked)\b", re.I),
+)
+_A_VERSION = re.compile(r"\b(?:version|versions|port|ports|counterparts?|remake|remaster|sequel|film|movie)\b", re.I)
+
+
+def flops(sentence: str) -> bool:
+    """The sentence says this game was a famous flop: a flop phrase not hoped for or denied in its
+    clause ("not one of the worst"), and the sentence isn't about another version, a sequel or
+    another work ("the DS version is considered one of the worst")."""
+    if not WHY_MIN <= len(sentence) <= WHY_MAX or _ANOTHER.search(sentence) or _A_VERSION.search(sentence):
+        return False
+    for rx in FLOP_RES:
+        for m in rx.finditer(sentence):
+            clause = _CLAUSE.split(sentence[:m.start()])[-1]
+            if not _HEDGED.search(clause):
+                return True
+    return False
+
+
+def flop_sentence(lead: str, sections: list[dict] | str | None) -> str:
+    """The sentence of the article that says why its game is a famous flop, '' when none: the
+    lead first, then sections whose title speaks of how it was received, then the rest."""
+    if isinstance(sections, str):
+        try:
+            sections = json.loads(sections or "[]")
+        except ValueError:
+            sections = []
+    parts = [s for s in sections or [] if isinstance(s, dict)]
+    told = [s for s in parts if re.search(r"recep|legacy|sales|critic", s.get("title") or "", re.I)]
+    for part in [lead] + [s.get("html", "") for s in told + [s for s in parts if s not in told]]:
+        for s in sentences(_plain(part)):
+            if _WHOLE.search(s) and flops(s):
+                return s
+    return ""
+
+
 def snippet_sentence(snippet: str) -> str:
     """A whole sentence from the snippet that ``counts``, or ''. A snippet is cut on both sides, so
     its first piece never counts as whole, and its last only when it ends a sentence (not merely
