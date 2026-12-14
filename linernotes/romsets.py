@@ -272,6 +272,7 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             staged.write_bytes(data)
             best[(sid, game)] = (r, name, staged)
         added: list[str] = []
+        kin: list[list[str]] = []  # the calls a person may want to check: [name, why]
         # Best version first, so that of two picks that prove one game the better is kept.
         for (sid, game), (_r, name, staged) in sorted(best.items(), key=lambda kv: kv[1][0]):
             t = targets[sid]
@@ -282,12 +283,17 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             qid, kind = t.qid_for(name) if t.qid_for else (None, "")
             qid = qid or t.qid_of.get(key)
             parts = t.groups.parts(name)  # a compilation of games the library has is had
-            if (game in t.have_keys or key in t.have_keys or (qid and qid in t.have_qids)
-                    or (parts and all(p & t.have_keys for p in parts))):
+            why = ("" if key in t.have_keys else "another region's title" if game in t.have_keys
+                   else "its Wikidata item" if qid and qid in t.have_qids
+                   else "its games" if parts and all(p & t.have_keys for p in parts) else None)
+            if why is not None:
                 count[sid]["had"] += 1
+                if why:
+                    kin.append([f"{name}{t.ext}", f"had by {why}"])
                 continue
             if kind or (t.described is not None and key not in t.described and not qid):
                 count[sid]["extras"] += 1  # homebrew, a utility, a bootleg
+                kin.append([f"{name}{t.ext}", kind or "known to no list"])
                 continue
             try:
                 put(staged, t.dest / f"{name}{t.ext}")
@@ -300,6 +306,7 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             count[sid]["added"] += 1
             added.append(f"{name}{t.ext}")
         added.sort(key=str.lower)
-        return {"systems": {sid: dict(c) for sid, c in count.items()}, "unverified": unverified, "added": added}
+        return {"systems": {sid: dict(c) for sid, c in count.items()}, "unverified": unverified, "added": added,
+                "skipped": kin}
     finally:
         shutil.rmtree(staging, ignore_errors=True)

@@ -173,6 +173,10 @@ class MergeTest(unittest.TestCase):
                          ["Orbit Relay (World).gb", "Star Courier (USA).gb"])
         gb = Counter(report["systems"]["gb"])
         self.assertEqual((gb["added"], gb["had"], gb["extras"]), (2, 3, 3))
+        self.assertEqual(sorted(report["skipped"]), [
+            ["Pixel Toy (World).gb", "known to no list"],
+            ["Snow Ward & Star Courier (USA).gb", "had by its games"],
+            ["Yoru no Junkai (Japan) (En).gb", "had by another region's title"]])
 
     def test_the_same_wikidata_item_is_one_game(self):
         folder = self.root / "items"
