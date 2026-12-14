@@ -2933,6 +2933,10 @@ function fillView() {
       h("p", { style: "margin:0 0 14px" }, "Pick the card's top folder, the one Knulli calls ", h("code", {}, "/userdata"), " with ", h("code", {}, "roms"),
         " and ", h("code", {}, "bios"), " in it. Liner Notes reads its label to know which card it is."),
       err,
+      // Chrome refuses anything under /run, where most Linux desktops mount cards (/run/media/<you>).
+      /Linux/.test(navigator.userAgent) && !/Android|CrOS/.test(navigator.userAgent) ? h("p", { class: "note", style: "margin:0 0 14px" },
+        "On Linux, Chrome won't open a card mounted under ", h("code", {}, "/run/media"), " (it calls those system files). Have cards mount under ",
+        h("code", {}, "/media"), " instead: the README's Storage section has the one-line udisks rule.") : null,
       h("div", { class: "row" }, h("button", { class: "btn primary", onclick: pickCard }, svg(CARD_ICON), "Pick the card"),
         FILL.last ? h("button", { class: "btn", onclick: () => againCard(FILL.last) }, `${FILL.last.name} again`) : null),
       named));

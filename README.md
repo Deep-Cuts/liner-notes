@@ -685,6 +685,15 @@ changed: each game with its box art and screenshot, each folder's
 that are no longer in the library are left alone. Chrome remembers the card,
 so the next fill is one click to allow.
 
+On Linux, Chrome refuses any folder under `/run`, and udisks mounts cards at
+`/run/media/<you>/` by default. Have it mount them under `/media` instead with
+a udev rule, `/etc/udev/rules.d/60-udisks2-media.rules`, then create `/media`
+and plug the card in again:
+
+```
+ENV{ID_FS_USAGE}=="filesystem|other|crypto", ENV{UDISKS_FILESYSTEM_SHARED}="1"
+```
+
 Firefox and Safari can't write to a folder. For them, and for a first fill of
 a hundred gigabytes, `linernotes card` writes the same files as a tar:
 
