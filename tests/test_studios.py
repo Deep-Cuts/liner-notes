@@ -37,7 +37,7 @@ def when(year):
 
 ULTIMATE = ent("Q100", "Ultimate Play the Game", {
     "P571": [when(1982)], "P576": [when(1988)], "P112": [item("P112", "Q201"), item("P112", "Q202")],
-    "P159": [item("P159", "Q300")], "P1366": [item("P1366", "Q101")],
+    "P159": [item("P159", "Q301")], "P740": [item("P740", "Q300")], "P1366": [item("P1366", "Q101")],
     "P127": [item("P127", "Q201"), item("P127", "Q400", start=1987)],  # a founder is not listed as an owner
 }, enwiki="Ultimate Play the Game")
 RARE = ent("Q101", "Rare Ltd.", {"P571": [when(1985)], "P1365": [item("P1365", "Q100")],
@@ -103,6 +103,8 @@ class StudiosTest(unittest.TestCase):
         self.assertEqual(studios.read(self.st, client), {"studios": 2})
         self.assertEqual(studios.due(self.st), [])
         self.assertEqual(studios.due(self.st, time.time() + studios.REFRESH + 1), ["Q100", "Q101"])
+        self.st.run("UPDATE studios SET facts = json_set(facts, '$.reader', 1) WHERE qid = 'Q101'")
+        self.assertEqual(studios.due(self.st), ["Q101"])  # read by an older reader: read again
         f = json.loads(self.st.one("SELECT facts FROM studios WHERE qid = 'Q100'")["facts"])
         self.assertEqual((f["founded"], f["closed"], f["became"], f["place"]), (1982, 1988, ["Q101"], "Q300"))
         self.assertEqual(f["owners"], [{"id": "Q400", "start": 1987, "end": None}])
@@ -123,7 +125,7 @@ class StudiosTest(unittest.TestCase):
         self.assertEqual(rare["text"], "Founded in 1985. It grew out of Ultimate Play the Game. "
                                        "Owned by Nintendo from 1994, then Microsoft from 2002.")
         self.assertEqual([(l["role"], l["name"], l["count"]) for l in rare["links"]],
-                         [("Grew out of", "Ultimate Play the Game", 3), ("Owned by", "Microsoft", 0), ("Owned by", "Nintendo", 0)])
+                         [("Grew out of", "Ultimate Play the Game", 3), ("Owned by", "Nintendo", 0), ("Owned by", "Microsoft", 0)])
         ultimate = studios.told(self.st, "Q100")
         # Rare is what Ultimate became, so going there is not leaving; nor is a team with the same owner.
         self.assertEqual(ultimate["moves"], [])

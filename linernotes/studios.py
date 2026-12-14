@@ -2,7 +2,7 @@
 
 ``read`` reads the Wikidata items of the studios credited as developer (P178) on MIN_READ of your
 games or more, in batches in the background, every REFRESH: when each was founded (P571) and closed
-(P576), by whom (P112) and where (P159, else P17), who owned it and when (P749 and P127, with their
+(P576), by whom (P112) and where (P740, else P17), who owned it and when (P749 and P127, with their
 start and end qualifiers), what it grew out of (P1365) and what it became (P1366). It keeps them in
 ``studios`` and the names they point at in ``labels``. The rest reads the database only.
 
@@ -26,7 +26,8 @@ REFRESH = 90 * 86400
 BATCH = 500  # studios a pass reads at most
 SHOWN = 9
 CANDIDATES = 6
-OWNERS_SHOWN = 3
+OWNERS_SHOWN = 4
+READER = 2  # what reduce keeps; items read by an older one are read again
 MOVES_SHOWN = 4
 MOVE_MIN = 2  # games of yours a person is credited on at a studio, for leaving it to count (one may be a stray credit)
 
@@ -75,11 +76,11 @@ def reduce(qid: str, ent: dict) -> dict:
             if isinstance(v, dict) and v.get("id") and v["id"] not in seen and v["id"] not in founders:
                 seen.add(v["id"])
                 owners.append({"id": v["id"], "start": _quals(st, "P580"), "end": _quals(st, "P582")})
-    place = (_ids(claims, "P159") or _ids(claims, "P17") or [None])[0]
+    place = (_ids(claims, "P740") or _ids(claims, "P17") or [None])[0]  # where it was formed, not where it is now
     return {"founded": min(founded) if founded else None, "closed": max(closed) if closed else None,
             "founders": _ids(claims, "P112")[:3], "place": place, "owners": owners[:6],
             "grew_from": [q for q in _ids(claims, "P1365") if q != qid][:3],
-            "became": [q for q in _ids(claims, "P1366") if q != qid][:3]}
+            "became": [q for q in _ids(claims, "P1366") if q != qid][:3], "reader": READER}
 
 
 def _shelf(store) -> list[dict]:
@@ -107,7 +108,8 @@ def due(store, now: float | None = None, shelf: list[dict] | None = None) -> lis
     most games first."""
     now = time.time() if now is None else now
     made = _made(shelf if shelf is not None else _shelf(store))
-    read = {r["qid"]: r["fetched_at"] for r in store.all("SELECT qid, fetched_at FROM studios")}
+    read = {r["qid"]: r["fetched_at"] for r in store.all("SELECT qid, fetched_at FROM studios WHERE json_extract(facts, '$.reader') = ?",
+                                                         (READER,))}
     want = [q for q, gs in made.items() if len(gs) >= MIN_READ and now - read.get(q, 0) > REFRESH
             and not history.failed_recently(store, "studio", q, now)]
     return sorted(want, key=lambda q: -len(made[q]))
@@ -174,6 +176,13 @@ def _and(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
+def _owners(store, f: dict) -> list[dict]:
+    """Who owned the studio, by when they did, those with no date last; not what it grew out of or became."""
+    kin = {*(f.get("grew_from") or []), *(f.get("became") or [])}
+    owners = [o for o in f.get("owners") or [] if o["id"] not in kin and _name(store, o["id"])]
+    return sorted(owners, key=lambda o: (o["start"] is None, o["start"] or 0))
+
+
 def lines(store, f: dict) -> str:
     """A studio's lineage in a few sentences, from what its item says; "" when it says nothing."""
     out = []
@@ -186,9 +195,7 @@ def lines(store, f: dict) -> str:
     grew = [n for n in (_name(store, q) for q in f.get("grew_from") or []) if n]
     if grew:
         out.append(f"It grew out of {_and(grew)}.")
-    kin = {*(f.get("grew_from") or []), *(f.get("became") or [])}
-    owners = [o for o in f.get("owners") or [] if o["id"] not in kin and _name(store, o["id"])]
-    owners.sort(key=lambda o: (o["start"] is None, o["start"] or 0))
+    owners = _owners(store, f)
     if owners:
         parts = []
         for o in owners[:OWNERS_SHOWN]:
@@ -266,7 +273,7 @@ def told(store, qid: str, shelf: list[dict] | None = None) -> dict | None:
     f = json.loads(row["facts"] or "{}")
     links, linked = [], set()
     for role, ids in (("Grew out of", f.get("grew_from") or []), ("Became", f.get("became") or []),
-                      ("Owned by", [o["id"] for o in f.get("owners") or []][:OWNERS_SHOWN])):
+                      ("Owned by", [o["id"] for o in _owners(store, f)][:OWNERS_SHOWN])):
         for q in ids:
             n = _name(store, q)
             if n and q not in linked:
