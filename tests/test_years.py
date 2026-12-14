@@ -134,6 +134,17 @@ class YearsTest(unittest.TestCase):
         self.assertEqual(self.svc.timeline()["stories"][1991]["story"],
                          "April 2: Comet Garden comes out. August 23: The Super NES is released in North America.")
 
+    def test_an_event_tells_its_first_sentence_and_shows_your_copy_with_a_cover(self):
+        self.add("gb", years.YEAR_MIN)
+        self.add("amiga", 1)
+        self.cat("gb", "Q1", "Comet Garden", links=40)
+        self.cat("amiga", "Q1", "Comet Garden", links=40)  # the same game on a system you have no copy of it on
+        self.st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?, 'Q1', 'title', 0)", (COMET,))
+        self.st.run("UPDATE games SET cover = 'box.png' WHERE key = ?", (COMET,))
+        self.article(sections="""<ul><li>May 5 \u2013 <i><a data-wiki="Comet Garden">Comet Garden</a></i> comes out. It sells well.</li></ul>""")
+        self.assertEqual(self.svc.timeline()["stories"][1991]["story"], "May 5: Comet Garden comes out.")
+        self.assertEqual(self.svc.year_review(1991)["calendar"][0]["card"]["key"], COMET)
+
     def test_a_year_with_nothing_read_still_has_a_page(self):
         r = self.svc.year_review(1991)
         self.assertEqual((r["calendar"], r["best"], r["lead"]), ([], [], ""))

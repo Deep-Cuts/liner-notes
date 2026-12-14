@@ -148,14 +148,16 @@ def _owned(store) -> set[str]:
                                            WHERE g.hidden = 0 AND m.qid IS NOT NULL""")}
 
 
-def _here(store) -> set[tuple[str, str]]:
-    """(system, qid) for every matched game on your shelf."""
-    return {(r["system"], r["qid"]) for r in store.all("""SELECT DISTINCT g.system, m.qid FROM matches m JOIN games g ON g.key = m.key
-                                                         WHERE g.hidden = 0 AND m.qid IS NOT NULL""")}
+def _here(store) -> dict[tuple[str, str], bool]:
+    """(system, qid) for every matched game on your shelf, to whether a copy there has a cover."""
+    return {(r["system"], r["qid"]): bool(r["cover"])
+            for r in store.all("""SELECT g.system, m.qid, MAX(COALESCE(g.cover, '') != '') AS cover
+                                  FROM matches m JOIN games g ON g.key = m.key
+                                  WHERE g.hidden = 0 AND m.qid IS NOT NULL GROUP BY g.system, m.qid""")}
 
 
 def best(store, year: int, n: int = BEST, owned: set[str] | None = None,
-         here: set[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
+         here: dict[tuple[str, str], bool] | None = None) -> list[tuple[str, str]]:
     """The year's best-known games on your systems, by how many Wikipedias write about them, each
     once, on a system you have it on when you do: ``[(system, qid)]``. `here` is ``_here``, passed
     in when one caller asks for many years."""
@@ -194,8 +196,9 @@ def _machines_by_title(store) -> dict[str, str]:
     return out
 
 
-def _games_by_title(store, titles: list[str]) -> dict[str, dict]:
-    """Article title -> the best-known catalogue game on your systems with that article."""
+def _games_by_title(store, titles: list[str], here: dict[tuple[str, str], bool]) -> dict[str, dict]:
+    """Article title -> the best-known catalogue game on your systems with that article: your copy
+    with a cover first, then any copy of yours, then the system it came out on first."""
     titles = list(set(titles))
     shelf = _shelf_systems(store)
     if not titles or not shelf:
@@ -203,15 +206,18 @@ def _games_by_title(store, titles: list[str]) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for i in range(0, len(titles), 300):
         chunk = titles[i:i + 300]
-        rows = store.all(f"""SELECT c.enwiki, c.system, c.qid, c.links FROM catalog c
+        rows = store.all(f"""SELECT c.enwiki, c.system, c.qid, c.links, c.year FROM catalog c
                              WHERE c.enwiki IN ({",".join("?" * len(chunk))}) AND +c.system IN ({",".join("?" * len(shelf))})
                              AND COALESCE(c.kind, '') = '' ORDER BY c.links DESC""", (*chunk, *shelf))
+        rows.sort(key=lambda r: (-(r["links"] or 0), not here.get((r["system"], r["qid"])),
+                                 (r["system"], r["qid"]) not in here, r["year"] or 9999, r["system"]))
         for r in rows:
             out.setdefault(r["enwiki"], r)
     return out
 
 
-def _told(store, year: int, owned: set[str], sold: dict[str, float] | None = None) -> list[dict]:
+def _told(store, year: int, owned: set[str], sold: dict[str, float] | None = None,
+          here: dict[tuple[str, str], bool] | None = None) -> list[dict]:
     """The year's events that name a game on your systems or one of your machines, scored by how
     well known that game is (your copy counts extra), a machine's by how well it sold (`sold`, by
     system): each event with ``score``,
@@ -220,7 +226,7 @@ def _told(store, year: int, owned: set[str], sold: dict[str, float] | None = Non
     if not evs:
         return []
     sold = sold or {}
-    games = _games_by_title(store, [t for e in evs for t in e["links"]])
+    games = _games_by_title(store, [t for e in evs for t in e["links"]], _here(store) if here is None else here)
     mach = _machines_by_title(store)
     out = []
     for e in evs:
@@ -265,7 +271,9 @@ def when(e: dict) -> str:
 
 
 def _sentence(e: dict) -> str:
-    text = e["text"].rstrip()
+    """An event as one sentence of a story: its date and the first sentence of what happened."""
+    from . import gems
+    text = (gems.sentences(e["text"]) or [e["text"]])[0].rstrip()
     return f"{when(e)}: {text}" + ("" if text.endswith((".", "!", "?", '"')) else ".")
 
 
@@ -318,7 +326,7 @@ def stories(store) -> dict[int, dict]:
     for y in shelf_years(store):
         top = best(store, y, 3, owned, here)
         head = headline(store, y, summaries, top)
-        picked = _story(_told(store, y, owned, sold))
+        picked = _story(_told(store, y, owned, sold, here))
         story = " ".join(_sentence(e) for e in picked) or _launch_story(y, summaries, launched(store, y, summaries))
         if head or story:
             out[y] = {"headline": head, "story": story}
@@ -339,8 +347,9 @@ def review(store, year: int) -> dict:
     from . import gems
     owned = _owned(store)
     summaries = _summaries(store)
-    top = best(store, year, BEST, owned)
-    told = _told(store, year, owned, {s: m["sold"] for s, m in summaries.items()})
+    here = _here(store)
+    top = best(store, year, BEST, owned, here)
+    told = _told(store, year, owned, {s: m["sold"] for s, m in summaries.items()}, here)
     picked = _story(told)
     new = launched(store, year, summaries)
     a = store.one("SELECT title, lead FROM articles WHERE title = ?", (title(year),))
