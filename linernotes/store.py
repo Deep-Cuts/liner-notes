@@ -95,6 +95,16 @@ CREATE TABLE IF NOT EXISTS boxart (
     japan INTEGER DEFAULT 0,         -- every release of it was in Japan or elsewhere in Asia
     PRIMARY KEY (system, qid)
 );
+-- The covers a game had in each part of the world, when they differ (boxart.py): the best
+-- libretro name with (Japan), (USA) or (Europe) among its regions.
+CREATE TABLE IF NOT EXISTS boxart_regions (
+    system TEXT NOT NULL,
+    qid TEXT NOT NULL,
+    region TEXT NOT NULL,            -- Japan, USA or Europe
+    repo TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (system, qid, region)
+);
 -- A picture from libretro-thumbnails for a library game that has none of its own (art.py).
 CREATE TABLE IF NOT EXISTS art (
     key TEXT NOT NULL,               -- games.key
@@ -424,7 +434,12 @@ class Store:
             self._memory = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory.row_factory = sqlite3.Row
         with self.connect() as db:
+            regions = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'boxart_regions'").fetchone()
             db.executescript(SCHEMA)
+            if not regions:
+                # The covers around the world come from the names already listed: list them again
+                # at the next sync (boxart.refresh), one request a system.
+                db.execute("UPDATE boxart_state SET fetched_at = 0")
             cols = {r[1] for r in db.execute("PRAGMA table_info(device_files)")}
             if "folder" not in cols:
                 db.execute("ALTER TABLE device_files ADD COLUMN folder TEXT")

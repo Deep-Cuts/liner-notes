@@ -48,8 +48,12 @@ class ParseTest(unittest.TestCase):
             ("Repo", "Tin Knight II (Japan).png"), ("Repo", "Tin Knight II (USA).png"),
             ("Repo", "Tin Knight II (Europe).png"), ("Repo", "Hollow Family (Japan).png"),
             ("Repo", "Hollow Family (Japan) (Rev 1).png"), ("Repo", "Blockfall (USA) (Proto).png")])
-        self.assertEqual(got["Q1"], {"repo": "Repo", "name": "Tin Knight II (USA).png", "japan": False})
-        self.assertEqual(got["Q2"], {"repo": "Repo", "name": "Hollow Family (Japan).png", "japan": True})
+        self.assertEqual(got["Q1"], {"repo": "Repo", "name": "Tin Knight II (USA).png", "japan": False,
+                                     "regions": {"Japan": ("Repo", "Tin Knight II (Japan).png"),
+                                                 "USA": ("Repo", "Tin Knight II (USA).png"),
+                                                 "Europe": ("Repo", "Tin Knight II (Europe).png")}})
+        self.assertEqual(got["Q2"], {"repo": "Repo", "name": "Hollow Family (Japan).png", "japan": True,
+                                     "regions": {}})  # one cover: nothing to set side by side
         self.assertNotIn("Q3", got)  # only a prototype
 
 
@@ -139,6 +143,39 @@ class MissingTest(unittest.TestCase):
         self.assertEqual(len(self.fetched), 2)  # the list, then one picture
         self.assertIsNone(self.svc.boxart_image("gb", "Q302"))  # no cover known
         self.assertIsNone(self.svc.boxart_image("gb", "x/../../etc"))
+
+    def test_covers_around_the_world(self):
+        fetch = self.svc.boxart_fetch
+
+        def more(url):
+            doc = fetch(url)
+            doc["tree"] += [{"path": "Lantern Moth (Japan).png", "type": "blob"},
+                            {"path": "Lantern Moth - Hikari no Ga (Japan) (Rev 1).png", "type": "blob"}]
+            return doc
+        self.svc.boxart_fetch = more
+        self.svc.refresh_boxart(["gb"])
+        self.assertEqual(boxart.regions(self.svc.store, "gb", "Q301"),
+                         [{"region": "Japan", "title": "Lantern Moth"}, {"region": "USA", "title": "Lantern Moth"}])
+        self.assertEqual(boxart.regions(self.svc.store, "gb", "Q304"), [])  # Japan alone
+        key = "lib/gb/Comet Garden (World).gb"
+        self.svc.store.run("UPDATE matches SET qid = 'Q301' WHERE key = ?", (key,))
+        c = self.svc.covers(key)
+        self.assertEqual([r["region"] for r in c["regions"]], ["Japan", "USA"])
+        self.assertEqual(c["regions"][0]["url"], "/media/box?system=gb&qid=Q301&region=Japan")
+        p = self.svc.boxart_image("gb", "Q301", "Japan")
+        self.assertEqual(p.read_bytes(), PNG)
+        self.assertTrue(self.fetched[-1].endswith("Named_Boxarts/Lantern%20Moth%20%28Japan%29.png"))
+        self.assertNotEqual(p, self.svc.boxart_image("gb", "Q301"))  # kept apart from the cover the page leads with
+        self.assertIsNone(self.svc.boxart_image("gb", "Q301", "Mars"))
+        self.assertEqual(self.svc.covers("lib/gb/nope.gb"), {"regions": []})
+
+    def test_an_older_database_lists_the_names_again_for_the_regions(self):
+        from linernotes.store import Store
+        st = self.svc.store
+        st.run("INSERT OR REPLACE INTO boxart_state(system, fetched_at, count) VALUES('gb', 99, 3)")
+        st.run("DROP TABLE boxart_regions")
+        Store(st.path)
+        self.assertEqual(st.one("SELECT fetched_at FROM boxart_state WHERE system = 'gb'")["fetched_at"], 0)
 
     def test_cover_through_symlinks(self):
         self.svc.refresh_boxart(["gb"])

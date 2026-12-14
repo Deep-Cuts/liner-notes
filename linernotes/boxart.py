@@ -395,8 +395,13 @@ def names(repo: str, fetch=fetch_json, gate: Gate | None = None) -> list[str]:
     return [t["path"] for t in doc.get("tree", []) if t.get("type") == "blob" and t["path"].endswith(".png")]
 
 
+REGIONS = ("Japan", "USA", "Europe")  # the covers around the world a game page sets side by side
+
+
 def assign(catalog: list[dict], listing: list[tuple[str, str]]) -> dict[str, dict]:
-    """Pick a picture per catalogue game: {qid: {repo, name, japan}}.
+    """Pick a picture per catalogue game: {qid: {repo, name, japan, regions}}, regions the best
+    picture for each of REGIONS that has one, ``{region: (repo, name)}``, kept only when they are
+    two pictures or more.
 
     `listing` is (repo, filename) pairs, best repository first.
     """
@@ -413,8 +418,14 @@ def assign(catalog: list[dict], listing: list[tuple[str, str]]) -> dict[str, dic
     for qid, hits in found.items():
         hits.sort()
         regions = {r for h in hits for r in h[4]}
+        around = {}
+        for region in REGIONS:
+            best = next((h for h in hits if region in h[4]), None)
+            if best:
+                around[region] = (best[2], best[3])
         out[qid] = {"repo": hits[0][2], "name": hits[0][3],
-                    "japan": "Japan" in regions and regions <= ASIA}
+                    "japan": "Japan" in regions and regions <= ASIA,
+                    "regions": around if len({v for v in around.values()}) >= 2 else {}}
     return out
 
 
@@ -457,6 +468,10 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
         db.execute("DELETE FROM boxart WHERE system=?", (system_id,))
         db.executemany("INSERT INTO boxart(system, qid, repo, name, japan) VALUES(?,?,?,?,?)",
                        [(system_id, q, v["repo"], v["name"], int(v["japan"])) for q, v in picked.items()])
+        db.execute("DELETE FROM boxart_regions WHERE system=?", (system_id,))
+        db.executemany("INSERT INTO boxart_regions(system, qid, region, repo, name) VALUES(?,?,?,?,?)",
+                       [(system_id, q, r, repo, name) for q, v in picked.items()
+                        for r, (repo, name) in v.get("regions", {}).items()])
         db.execute("INSERT OR REPLACE INTO boxart_state(system, fetched_at, count) VALUES(?,?,?)",
                    (system_id, time.time(), len(picked)))
     return len(picked)
@@ -562,11 +577,28 @@ def _mark(marker: Path) -> None:
         pass  # a folder that takes nothing; save() says so
 
 
-def _cover(store, cache_dir: Path, system_id: str, qid: str) -> tuple[Path | None, dict | None]:
-    """``cover_path``, and the name's row."""
-    row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
-    path = cover_at(cache_dir, system_id, qid, row["name"]) if row else None
+def _cover(store, cache_dir: Path, system_id: str, qid: str, region: str | None = None) -> tuple[Path | None, dict | None]:
+    """``cover_path``, and the name's row; with `region`, its cover there (``regions``)."""
+    if region:
+        row = store.one("SELECT repo, name FROM boxart_regions WHERE system=? AND qid=? AND region=?", (system_id, qid, region))
+        path = cover_at(cache_dir, system_id, f"{qid}-{region.lower()}", row["name"]) if row else None
+    else:
+        row = store.one("SELECT repo, name FROM boxart WHERE system=? AND qid=?", (system_id, qid))
+        path = cover_at(cache_dir, system_id, qid, row["name"]) if row else None
     return (path, row) if path else (None, None)
+
+
+def regions(store, system_id: str, qid: str) -> list[dict]:
+    """The covers a game had around the world, when they differ: ``[{region, title}]`` in REGIONS'
+    order, title as the picture's name gives it ("Rockman 2: Dr. Wily no Nazo"); [] for one cover."""
+    rows = {r["region"]: r["name"] for r in store.all("SELECT region, name FROM boxart_regions WHERE system=? AND qid=?",
+                                                         (system_id, qid))}
+    out = []
+    for region in REGIONS:
+        if region in rows:
+            p = parse(rows[region]) or {"title": rows[region][:-4]}
+            out.append({"region": region, "title": p["title"].replace(" - ", ": ")})
+    return out if len(out) >= 2 else []
 
 
 def cover_at(cache_dir: Path, system_id: str, qid: str, name: str) -> Path | None:
@@ -593,7 +625,7 @@ def cover_settled(store, cache_dir: Path, system_id: str, qid: str) -> bool:
 
 def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
           gate: Gate | None = None, timeout: float | None = None, deadline: float | None = None,
-          pace: float = 0.0, floor: float = 0.0) -> Path | None:
+          pace: float = 0.0, floor: float = 0.0, region: str | None = None) -> Path | None:
     """The cover for a catalogue game, fetched once and kept in `cache_dir`.
 
     A cover GitHub lacks or refuses is remembered until a refresh forgets it
@@ -601,8 +633,9 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
     cut short, a folder that wouldn't take it) for ten minutes (``.err``). Raises
     ``NotNow`` (a 429 pause, no free slot or lock within `timeout`, past `deadline`),
     which is not remembered, and ``Unwritable``. `pace` and `floor` space a background
-    fetch as ``follow`` does; a cover already here waits for neither."""
-    path, row = _cover(store, cache_dir, system_id, qid)
+    fetch as ``follow`` does; a cover already here waits for neither. With `region`, the
+    game's cover there (``regions``)."""
+    path, row = _cover(store, cache_dir, system_id, qid, region)
     if path is None:
         return None
     gate = gate or GATE

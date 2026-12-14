@@ -1240,6 +1240,19 @@ class Service:
             w["games"] = self._band_cards([tuple(p) for p in w.pop("pairs")])
         return b
 
+    def covers(self, key: str) -> dict:
+        """The covers the game `key` had around the world, when they differ (boxart.regions):
+        ``{system, qid, regions: [{region, title, url}]}``. The database only; each picture is
+        fetched from libretro-thumbnails when the page shows it."""
+        g = self.store.one("SELECT g.system, m.qid FROM games g JOIN matches m ON m.key = g.key WHERE g.key = ?", (key,))
+        if not g or not g["qid"]:
+            return {"regions": []}
+        rows = boxart.regions(self.store, g["system"], g["qid"])
+        q = urllib.parse.quote
+        return {"system": g["system"], "qid": g["qid"],
+                "regions": [{**r, "url": f"/media/box?system={q(g['system'])}&qid={q(g['qid'])}&region={q(r['region'])}"}
+                            for r in rows]}
+
     def person(self, q: str) -> dict:
         """The person a search names (fits.py), their games as cards; their article is read now
         when it was never read, and ``reading`` says so, so the page can ask again. A search that
@@ -3522,14 +3535,14 @@ class Service:
     def _names_due(self) -> bool:
         return any(names.due(self.store, s) for s in history.library_systems(self.store))
 
-    def boxart_image(self, sid: str, qid: str) -> Path | None:
-        if not re.fullmatch(r"Q\d+", qid or ""):
+    def boxart_image(self, sid: str, qid: str, region: str = "") -> Path | None:
+        if not re.fullmatch(r"Q\d+", qid or "") or (region and region not in boxart.REGIONS):
             return None
         fetch, deadline = self._view()
         began = time.time()
         try:
             path = boxart.image(self.store, self.config.data / "boxart", sid, qid, fetch,
-                                self.github, timeout=boxart.SLOT_WAIT, deadline=deadline)
+                                self.github, timeout=boxart.SLOT_WAIT, deadline=deadline, region=region or None)
             if path is not None and path.stat().st_mtime >= began - 1:
                 self._disk_changed()  # saved just now
             return path

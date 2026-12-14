@@ -233,6 +233,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.year_review(int(y))) if y.isdigit() else self._error(400, "Which year?")
         if path == "/api/fit":
             return self._json(s.fit(q.get("key", "")))
+        if path == "/api/covers":
+            return self._json(s.covers(q.get("key", "")))
         if path == "/api/behind":
             return self._json(s.behind(q.get("key", "")))
         if path == "/api/person":
@@ -318,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._image(s.media(q.get("key", ""), q.get("i", "cover")), bool(q.get("v")))
         if path == "/media/box":
             # A cover for a game you don't have, from libretro-thumbnails (boxart.py).
-            return self._image(s.boxart_image(q.get("system", ""), q.get("qid", "")), bool(q.get("v")))
+            return self._image(s.boxart_image(q.get("system", ""), q.get("qid", ""), q.get("region", "")), bool(q.get("v")))
         if path == "/media/item":
             # A box, title screen or snap for a game you don't have (an item page).
             return self._image(s.item_picture(q.get("system", ""), q.get("qid", ""), q.get("i", "")),
