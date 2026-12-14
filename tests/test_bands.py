@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import bands, library
+from linernotes import bands, cartridge, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from test_history import local
@@ -140,6 +140,43 @@ class BandsTest(unittest.TestCase):
                                        {"date": "1990-08-01", "place": "Europe, North America"}])
         self.assertEqual(it["gap"], 153)
         self.assertEqual(it["games"][0]["name"], "Comet Garden")
+
+    # -- Inside the cartridge ---------------------------------------------------------------------
+
+    def test_the_board_reads_each_systems_header_words(self):
+        b = bands.board([["Internal title", "STUNT RACE FX"], ["Coprocessor", "Super FX (GSU)"],
+                         ["Save", "Battery-backed RAM"], ["ROM (declared)", "8 Mbit (1 MiB)"], ["Save RAM", "32 KB"]])
+        self.assertEqual((b["title"], b["chip"], b["rom"], b["save"], b["battery"]),
+                         ("STUNT RACE FX", "Super FX (GSU)", "8 Mbit (1 MiB)", "32 KB", True))
+        b = bands.board([["Board", "Mapper 4: MMC3"], ["Program ROM", "256 KiB"]])
+        self.assertEqual((b["mapper"], b["rom"], b["battery"]), ("MMC3", "256 KiB", False))
+        b = bands.board([["Cartridge", "MBC3 + timer + RAM + battery"], ["Save RAM", "32 KB"]])
+        self.assertEqual((b["mapper"], b["battery"], b["extras"]), ("MBC3", True, ["Real-time clock"]))
+        b = bands.board([["Save", "Flash 128 KiB (Nintendo library FLASH1M_V103)"]])
+        self.assertEqual((b["save"], b["battery"]), ("Flash 128 KiB", False))
+        self.assertFalse(bands.board([["Cartridge", "ROM only"], ["ROM", "256 Kbit (32 KiB)"]])["mapper"])
+
+    def test_inside_the_cartridge_takes_boards_that_carry_more_than_the_program(self):
+        head = bytearray(0x8000)
+        head[0x104:0x104 + len(cartridge.GB_LOGO_START)] = cartridge.GB_LOGO_START
+        head[0x134:0x13A] = b"COMET!"
+        head[0x147], head[0x149] = 0x03, 0x02  # MBC1 + RAM + battery, 8 KiB
+        (Path(self.tmp.name) / COMET).write_bytes(bytes(head))
+        self.item("Q1", "Comet Garden")
+        self.item("Q2", "The Orbit")
+        self.own(COMET, "Q1")
+        self.own("lib/gb/Orbit, The (USA).gb", "Q2")  # 64 zero bytes: no header, nothing to tell
+        self.assertIsNone(self.band("cartridge"))  # nothing read yet: the band waits for the headers
+        job = self.svc.read_cartridges()
+        for _ in range(200):
+            if job.state not in ("queued", "running"):
+                break
+            time.sleep(0.02)
+        self.assertEqual(job.result, {"read": 2})  # the two Game Boy games shown; not the hidden one or the discs
+        it = self.band("cartridge")["items"]
+        self.assertEqual([x["key"] for x in it], [COMET])
+        self.assertEqual((it[0]["board"]["mapper"], it[0]["board"]["battery"], it[0]["board"]["save"]), ("MBC1", True, "8 KB"))
+        self.assertEqual(it[0]["games"][0]["name"], "Comet Garden")
 
     def test_a_band_that_fails_is_left_out_and_logged(self):
         def broken(store, day):

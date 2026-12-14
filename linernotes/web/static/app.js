@@ -775,7 +775,70 @@ function worldLanes(it, g) {
           h("em", {}, i ? `${late.toLocaleString()} days later` : "Day one"))));
     }));
 }
+const xml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+// A cartridge's board as its header describes it: the green board and its edge contacts, the
+// coprocessor large, the ROM, mapper and save memory in a column, and the battery as a coin cell.
+function cartBoard(b) {
+  const parts = [];
+  let x = 70;
+  const chipBox = (w, y, hgt, label, sub) => parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${hgt}" rx="4" fill="#141414"/>`
+    + `<rect x="${x}" y="${y}" width="${w}" height="4" fill="#3a3a3a"/>`
+    + `<text x="${x + w / 2}" y="${y + hgt / 2 + (sub ? -2 : 6)}" text-anchor="middle" class="b-main">${xml(label)}</text>`
+    + (sub ? `<text x="${x + w / 2}" y="${y + hgt / 2 + 22}" text-anchor="middle" class="b-sub">${xml(sub)}</text>` : ""));
+  const wide = (t) => Math.min(230, Math.max(120, 10 * t.length + 36));
+  if (b.chip) {
+    const pins = Array.from({ length: 16 }, (_, i) => `<rect x="${x + 8 + i * 8.5}" y="52" width="3" height="8" fill="#c8c8c8"/>`
+      + `<rect x="${x + 8 + i * 8.5}" y="210" width="3" height="8" fill="#c8c8c8"/>`).join("");
+    parts.push(pins);
+    chipBox(150, 60, 150, b.chip.split(" (")[0], b.chip.includes("(") ? b.chip.split("(")[1].replace(")", "") : "Coprocessor");
+    x += 190;
+  }
+  const column = [`ROM${b.rom ? ` · ${b.rom}` : ""}`, b.mapper, b.save ? `${b.battery ? "SRAM" : "Save"} · ${b.save}` : b.battery ? "SRAM" : ""].filter(Boolean);
+  const cw = Math.max(...column.map(wide));
+  column.forEach((t, i) => chipBox(cw, 62 + i * 64, 50, t));
+  x += cw + 40;
+  if (b.battery) {
+    parts.push(`<circle cx="${x + 58}" cy="120" r="58" fill="url(#cell)"/><circle cx="${x + 58}" cy="120" r="44" fill="none" stroke="#c8c8cc" stroke-width="2"/>`
+      + `<text x="${x + 58}" y="126" text-anchor="middle" class="b-cell">CR2032</text>`);
+    x += 150;
+  }
+  b.extras.forEach((t, i) => chipBox(wide(t), 62 + i * 64, 50, t));
+  if (b.extras.length) x += Math.max(...b.extras.map(wide)) + 40;
+  const w = Math.max(720, x + 30), pads = Math.floor((w - 180) / 13.2);
+  const traces = Array.from({ length: 12 }, (_, i) => `<path d="M${120 + i * (w - 240) / 12} 262 V${236 - (i % 4) * 12} H${150 + i * (w - 260) / 12}" stroke="#2f8a50" stroke-width="2.5" fill="none"/>`).join("");
+  const el = h("div", { class: "cart-board" });
+  el.innerHTML = `<svg viewBox="0 0 ${w} 330" aria-hidden="true">
+    <defs><linearGradient id="cell" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e8e8ec"/><stop offset="1" stop-color="#6a6a70"/></linearGradient></defs>
+    <ellipse cx="${w / 2}" cy="318" rx="${w / 2 - 30}" ry="10" fill="#00000077"/>
+    <path d="M30 20 H${w - 30} V250 H${w - 80} V300 H80 V250 H30 Z" fill="#1d6b3a"/><path d="M30 20 H${w - 30} V28 H30 Z" fill="#2f8a50"/>
+    <path d="M80 290 H${w - 80} V300 H80 Z" fill="#0f4a25"/>${traces}
+    ${Array.from({ length: pads }, (_, i) => `<rect x="${96 + i * 13.2}" y="262" width="8" height="34" rx="1.5" fill="#d9b44a"/>`).join("")}
+    ${parts.join("")}</svg>`;
+  return el;
+}
+const aWord = (t) => (/^[aeiou]/i.test(t) && !/^(one|uni)/i.test(t) ? "an" : "a");
 const STORY = {
+  cartridge: {
+    name: "Inside the cartridge", sub: "What the boards of your games carry", again: "Another cartridge",
+    tell: (it) => {
+      const g = it.games[0], b = it.board, low = (t) => t[0].toLowerCase() + t.slice(1);
+      const title = b.chip ? `${g.name} carries ${aWord(b.chip)} ${b.chip.split(" (")[0]} chip`
+        : b.battery ? `${g.name} keeps its saves alive on a battery`
+          : b.extras.length ? `${g.name} carries ${aWord(b.extras[0])} ${low(b.extras[0])}`
+            : `${g.name} saves to ${aWord(b.save)} ${b.save} chip`;
+      const parts = [b.chip && `the ${b.chip} coprocessor`, b.mapper && `${aWord(b.mapper)} ${b.mapper} mapper`,
+        b.rom && `${b.rom} of program`, b.battery ? `battery-backed memory${b.save ? ` (${b.save})` : ""}` : b.save && `${aWord(b.save)} ${b.save} save chip`,
+        ...b.extras.map((t) => `${aWord(t)} ${low(t)}`)].filter(Boolean);
+      const rows = [["Header title", b.title], ["Coprocessor", b.chip], ["Mapper", b.mapper], ["ROM", b.rom],
+        ["Save", b.battery ? `${b.save || "RAM"}, battery` : b.save], ["Also", b.extras.join(", ")]].filter((r) => r[1]);
+      return {
+        kicker: ["Inside the cartridge", [g.year, g.system_name].filter(Boolean).join(" · ")], href: cardHref(g),
+        title, text: `Its header names ${andList(parts)}.`,
+        facts: h("dl", { class: "story-spec" }, rows.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
+        media: cartBoard(b),
+      };
+    },
+  },
   world: {
     name: "Around the world", sub: "How long a game took to reach each region", again: "Another game",
     tell: (it) => {

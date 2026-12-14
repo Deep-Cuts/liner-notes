@@ -672,6 +672,16 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .world-mark img { height: 72px; width: auto; max-width: 64px; object-fit: contain; border-radius: 2px; box-shadow: 0 4px 14px rgba(0,0,0,.5); margin-left: 6px; }
 .world-mark em { font-style: normal; font-size: 13px; color: var(--dim); }
 .world-lane:last-child .world-mark em { color: var(--text); font-weight: 600; }
+.cart-board { width: 100%; max-width: 860px; margin-left: auto; }
+.cart-board svg { display: block; width: 100%; height: auto; }
+.cart-board text { font-family: inherit; }
+.cart-board .b-main { fill: var(--text); font-weight: 600; font-size: 17px; }
+.cart-board .b-sub { fill: var(--faint); font-size: 14px; }
+.cart-board .b-cell { fill: #2a2a2e; font-weight: 600; font-size: 16px; }
+.story-spec { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 0 0 18px; font-size: 14px; }
+.story-spec div { display: contents; }
+.story-spec dt { color: var(--faint); }
+.story-spec dd { margin: 0; overflow-wrap: anywhere; }
 .story-chain { display: flex; align-items: flex-start; width: max-content; margin-inline: auto; }
 .story-chain .card.on { width: 176px; }
 .story-link { flex: none; align-self: center; width: 34px; height: 2px; margin: 0 8px 70px; background: rgba(255,255,255,.3); position: relative; }

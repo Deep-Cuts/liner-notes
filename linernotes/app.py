@@ -50,7 +50,8 @@ DAY_SHELF = 60  # cards on Discover's shelf of the games released on this day
 SPOT_CREDITS = 4  # credits under the spotlight's story
 SLEEVE_CREDITS = 5  # credits in the wide spotlight's side panel
 SPOT_STORY = 1600  # characters of the article's lead the wide spotlight may set in columns
-SPOT_PLACES = 4  # regions in the wide spotlight's release dates
+SPOT_PLACES = 4
+CARTRIDGE_ROUND = 300  # cartridge headers read per background round  # regions in the wide spotlight's release dates
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
 # on this day, the spotlight's warm-up after setup, the picture fill and the hidden gems' search and
@@ -1583,30 +1584,78 @@ class Service:
 
     def cartridge(self, key: str) -> dict:
         g = self.store.one("SELECT * FROM games WHERE key=?", (key,))
-        if not g:
+        if not g or not self.config.library(g["library"]):
             return {}
-        lib = self.config.library(g["library"])
         sysdef = systems.get(g["system"])
-        if not lib:
-            return {}
-        path = cartridge.file_for(lib.path, g["folder"], g["path"])
-        if not path:
+        out = self._cartridge_facts(g)
+        if out is None:
             return {"facts": [], "note": "This game is a folder of files, not a single cartridge image."}
-        size, mtime = cartridge.stat_key(path)
-        cached = self.store.one("SELECT * FROM cartridge WHERE key=?", (key,))
-        if cached and cached["size"] == size and cached["mtime"] == mtime:
-            out = json.loads(cached["facts"])
-        else:
-            with self._cartridges:
-                out = cartridge.describe(path, sysdef.header if sysdef else "")
-            self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, crc32, sha1, facts) "
-                           "VALUES(?,?,?,?,?,?)", (key, size, mtime, out.get("crc32"),
-                                                   out.get("sha1"), json.dumps(out)))
         if self.dats and sysdef and sysdef.dat and out.get("crc32"):
             hit = self.dats.lookup(sysdef.dat, out)
             if hit:
                 out["dat"] = hit
         return out
+
+    def _cartridge_facts(self, g: dict) -> dict | None:
+        """A game's cartridge.describe, kept in the cartridge table while the file is unchanged; None
+        for a game that is a folder of files (remembered as read, with no facts)."""
+        lib = self.config.library(g["library"])
+        sysdef = systems.get(g["system"])
+        path = cartridge.file_for(lib.path, g["folder"], g["path"]) if lib else None
+        if not path:
+            self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, '{}')", (g["key"],))
+            return None
+        size, mtime = cartridge.stat_key(path)
+        cached = self.store.one("SELECT * FROM cartridge WHERE key=?", (g["key"],))
+        if cached and cached["size"] == size and cached["mtime"] == mtime:
+            return json.loads(cached["facts"])
+        with self._cartridges:
+            out = cartridge.describe(path, sysdef.header if sysdef else "")
+        self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, crc32, sha1, facts) "
+                       "VALUES(?,?,?,?,?,?)", (g["key"], size, mtime, out.get("crc32"),
+                                               out.get("sha1"), json.dumps(out)))
+        return out
+
+    def read_cartridges(self, limit: int = CARTRIDGE_ROUND):
+        """Read the headers of up to `limit` cartridges no one has opened yet, for Inside the
+        cartridge (bands.py), which reads only the cartridge table. One job in its own lane; a file
+        that won't read is remembered as read, with no facts."""
+        heads = [s.id for s in systems.SYSTEMS if s.header]
+
+        def work(job):
+            marks = ",".join("?" * len(heads))
+            rows = self.store.all(f"""SELECT g.* FROM games g LEFT JOIN cartridge c ON c.key = g.key
+                                      WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks})
+                                      ORDER BY g.system, g.sort_name LIMIT ?""", (*heads, limit))
+            done = 0
+            for g in rows:
+                if job.stop.is_set():
+                    break
+                job.progress = f"{done} of {len(rows)}"
+                try:
+                    self._cartridge_facts(g)
+                except OSError as e:
+                    self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, ?)",
+                                   (g["key"], json.dumps({"facts": [], "note": str(e)})))
+                done += 1
+            return {"read": done}
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("cartridges", "cartridges", "Reading cartridge headers", work)
+
+    def _read_cartridges_soon(self) -> None:
+        """Start ``read_cartridges`` when some cartridge is unread and background work may run."""
+        if self.paused or self.jobs.busy("cartridges") or not welcome.done(self.store):
+            return
+        heads = [s.id for s in systems.SYSTEMS if s.header]
+        marks = ",".join("?" * len(heads))
+        if self.store.one(f"""SELECT 1 AS x FROM games g LEFT JOIN cartridge c ON c.key = g.key
+                              WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks}) LIMIT 1""", heads):
+            try:
+                self.read_cartridges()
+            except Paused:
+                pass
 
     def media(self, key: str, which: str) -> Path | None:
         """A library picture: "cover" or a screenshot's number. Where the library has no cover,
@@ -3298,7 +3347,8 @@ class Service:
                 "SELECT COUNT(*) AS n, MAX(added_at) AS at FROM games WHERE hidden = 0",
                 "SELECT COUNT(*) AS n, SUM(rank) AS at FROM ranks",
                 "SELECT COUNT(*) AS n FROM not_interested",
-                "SELECT COUNT(*) AS n FROM catalog")))
+                "SELECT COUNT(*) AS n FROM catalog",
+                "SELECT COUNT(*) AS n FROM cartridge")))
         cached = getattr(self, "_bands_cache", None)
         if not cached or cached[0] != mark:
             drawn = {}
@@ -3317,6 +3367,7 @@ class Service:
                 continue
             if told:
                 out.append({"id": bid, "items": told})
+        self._read_cartridges_soon()
         return {"bands": out}
 
     def _band_cards(self, pairs: list) -> list[dict]:

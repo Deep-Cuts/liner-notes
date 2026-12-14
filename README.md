@@ -83,6 +83,10 @@ is on your Knulli handheld.
   - *Around the world*: how long one of your games took to reach each
     region, as lanes on one calendar, from games whose first and last
     release are four months apart or more.
+  - *Inside the cartridge*: one of your games' boards as its header
+    describes it (a coprocessor, a battery for its saves, a save chip, a
+    clock), drawn. Headers are read in the background a few hundred at a
+    time, for the systems Liner Notes reads headers of.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 
 from . import ranking, spotlight, systems
 
@@ -321,4 +322,72 @@ def world(store, day: datetime.date) -> list[dict]:
     return out
 
 
-BANDS = {"lineage": lineage, "people": people, "launch": launch_day, "world": world}
+# -- Inside the cartridge -----------------------------------------------------------------------
+
+GB_EXTRAS = (("timer", "Real-time clock"), ("rumble", "Rumble motor"), ("tilt sensor", "Tilt sensor"),
+             ("camera", "Camera"))
+
+
+def board(facts: list) -> dict:
+    """What a cartridge header says is on the board, from cartridge.describe's facts: ``{title,
+    chip, mapper, rom, save, battery, extras}``, any of them empty. ``chip`` is a coprocessor;
+    ``extras`` other parts (a clock, a rumble motor, a sound chip)."""
+    f = {k: v for k, v in (tuple(x) for x in facts or [] if len(x) == 2)}
+    out = {"title": next((f[k] for k in ("Internal title", "Overseas title", "Cartridge name", "Title") if f.get(k)
+                          and f[k] != "(blank)"), ""),
+           "chip": f.get("Coprocessor", ""), "mapper": "", "rom": f.get("ROM") or f.get("ROM (declared)")
+           or f.get("Program ROM", ""), "save": f.get("Save RAM", ""), "battery": False, "extras": []}
+    if f.get("Board"):  # NES: "Mapper 4: MMC3"
+        out["mapper"] = f["Board"].split(": ", 1)[-1]
+    cart = f.get("Cartridge", "")  # Game Boy: "MBC3 + timer + RAM + battery"
+    if cart:
+        parts = [p.strip() for p in cart.split("+")]
+        if parts[0] not in ("ROM", "ROM only"):
+            out["mapper"] = parts[0]
+        out["battery"] = "battery" in parts
+        out["extras"] += [name for word, name in GB_EXTRAS if any(word in p.lower() for p in parts)]
+    save = f.get("Save", "")
+    if re.search(r"battery|backup ram", save, re.I) or save.startswith("SRAM"):
+        out["battery"] = True
+    elif save:  # GBA: "Flash 128 KiB (Nintendo library FLASH1M_V103)"
+        out["save"] = out["save"] or save.split(" (")[0]
+    if f.get("Sound chip"):
+        out["extras"].append(f["Sound chip"])
+    return out
+
+
+def cartridge(store, day: datetime.date) -> list[dict]:
+    """A game of yours whose cartridge carries more than its program: a coprocessor, a battery for
+    its saves, a save chip, a clock or a motor, as its header (the cartridge table) says. Drawn by
+    fame, a coprocessor counting four times over. Each subject: ``{key, system, games: [(system,
+    qid)], board, facts}``."""
+    rows = store.all("""
+        SELECT g.key, g.system, m.qid, c.facts, MAX(COALESCE(k.links, 0)) AS links
+        FROM cartridge c JOIN games g ON g.key = c.key JOIN matches m ON m.key = g.key
+        LEFT JOIN catalog k ON k.qid = m.qid AND k.system = g.system
+        WHERE g.hidden = 0 AND m.qid IS NOT NULL AND c.facts LIKE '%"facts": [[%'
+        GROUP BY g.key""")
+    pool = []
+    for r in rows:
+        try:
+            facts = json.loads(r["facts"] or "{}").get("facts") or []
+        except ValueError:
+            continue
+        b = board(facts)
+        if not (b["chip"] or b["battery"] or b["save"] or b["extras"]):
+            continue
+        pool.append({**r, "qid": f'{r["qid"]}:{r["key"]}', "game": r["qid"], "board": b, "facts": facts,
+                     "links": (r["links"] or 0) * (4 if b["chip"] else 1)})
+    out, seen = [], set()
+    for r in spotlight.draw(pool, _seed("cartridge", day)):
+        if r["game"] in seen:
+            continue
+        seen.add(r["game"])
+        out.append({"key": r["key"], "system": r["system"], "games": [(r["system"], r["game"])],
+                    "board": r["board"], "facts": r["facts"]})
+        if len(out) >= CANDIDATES:
+            break
+    return out
+
+
+BANDS = {"lineage": lineage, "people": people, "launch": launch_day, "world": world, "cartridge": cartridge}
