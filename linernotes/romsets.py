@@ -233,6 +233,7 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
     count = {sid: Counter() for sid in rs.systems}
     staging = Path(tempfile.mkdtemp(prefix="staged-", dir=scratch))
     unverified = 0
+    unknown: list[str] = []  # some of the files no DAT knows, to see why
     try:
         for path, _where in roms(folders, scratch):
             hit = None
@@ -244,6 +245,8 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
                     break
             if not hit:
                 unverified += 1
+                if len(unknown) < 200:
+                    unknown.append(path.name)
                 continue
             sid, name = hit
             t = targets[sid]
@@ -307,6 +310,6 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
             added.append(f"{name}{t.ext}")
         added.sort(key=str.lower)
         return {"systems": {sid: dict(c) for sid, c in count.items()}, "unverified": unverified, "added": added,
-                "skipped": kin}
+                "skipped": kin, "unknown": unknown}
     finally:
         shutil.rmtree(staging, ignore_errors=True)

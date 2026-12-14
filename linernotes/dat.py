@@ -41,6 +41,11 @@ def parse(path: Path) -> dict[tuple[int, str], str]:
     return out
 
 
+def _loose(name: str) -> str:
+    """A DAT name with its spaces and hyphens one space, and no case."""
+    return re.sub(r"[\s-]+", " ", name).lower()
+
+
 class Index:
     def __init__(self, folder: Path):
         self.folder = Path(folder)
@@ -53,10 +58,12 @@ class Index:
                 return self._cache[prefix]
             table: dict = {}
             if self.folder.is_dir():
+                want = _loose(prefix)
                 for p in sorted(self.folder.iterdir()):
-                    if p.suffix.lower() in (".dat", ".xml") and p.name.startswith(prefix):
+                    # "TurboGrafx 16" and "TurboGrafx-16" are both seen in DAT names.
+                    if p.suffix.lower() in (".dat", ".xml") and _loose(p.name).startswith(want):
                         # "Nintendo - Game Boy" must not take "Nintendo - Game Boy Color".
-                        rest = p.name[len(prefix):]
+                        rest = _loose(p.name)[len(want):]
                         if not (rest.startswith(".") or rest.startswith(" (")):
                             continue
                         try:

@@ -40,6 +40,10 @@ CLONES = {"variants": [
      "compilations": [{"searchTerm": "Snow Ward & Star Courier", "titlePosition": 1}]},
     {"group": "Star Courier", "compilations": [{"searchTerm": "Snow Ward & Star Courier", "titlePosition": 2}]},
     {"group": "Palette Test", "categories": ["Applications"], "titles": [{"searchTerm": "Palette Test"}]},
+    {"group": "Lolo", "titles": [{"searchTerm": "Lolo", "filters": [
+        {"conditions": {"matchRegions": ["Japan"]}, "results": {"group": "Lolo 2"}}]}]},
+    {"group": "Lolo 3", "titles": [{"searchTerm": "Lolo 3"}, {"searchTerm": "Lolo II"}]},
+    {"group": "Bug Pack", "titles": [{"searchTerm": "Bug Pack"}, {"searchTerm": "Beetle (Acme)", "priority": 2}]},
     {"group": "Great Bat", "titles": [{"searchTerm": "Great Bat", "filters": [
         {"conditions": {"matchRegions": ["Japan"]}, "results": {"group": "Great Bat (Japan)"}}]}]}]}
 GBC = {"Color Lantern (USA)": rom("cl")}
@@ -77,15 +81,24 @@ class ClonesTest(unittest.TestCase):
     def test_groups(self):
         g = clones.Groups(CLONES)
         self.assertEqual(g.group("Yoru no Junkai (Japan) (En)"), g.group("Night Patrol (Europe)"))
-        self.assertEqual(g.group("Tin Knight (USA)"), "tinknight")
+        self.assertEqual(g.group("Tin Knight (USA)"), "group:tin knight")
         self.assertNotEqual(g.group("Great Bat (Japan)"), g.group("Great Bat (USA)"))
+        # Titles match exactly: Japan's "Lolo II" is Lolo 3, not the USA's Lolo 2.
+        self.assertEqual(g.group("Lolo II (Japan)"), g.group("Lolo 3 (USA)"))
+        self.assertNotEqual(g.group("Lolo 2 (USA)"), g.group("Lolo 3 (USA)"))
+        self.assertEqual(g.group("Lolo (Japan)"), "group:lolo 2")
+        self.assertEqual(g.group("Lolo 2 (USA)"), "group:lolo 2")
+        # A title with a tag of its own matches only dumps that carry it.
+        self.assertEqual(g.group("Beetle (USA) (Acme)"), g.group("Bug Pack (Europe)"))
+        self.assertEqual(g.group("Beetle (USA)"), "group:beetle")
         self.assertTrue(g.not_a_game("Palette Test (World)"))
         self.assertFalse(g.not_a_game("Snow Ward (USA)"))
         self.assertEqual(g.parts("Snow Ward & Star Courier (USA)"),
                          [{g.group("Snow Ward (USA)"), "snowward"}, {g.group("Star Courier (USA)"), "starcourier"}])
         self.assertEqual(g.parts("Snow Ward (USA)"), [])
         self.assertEqual(romsets.library_keys(g, "Hoshi Bin (J) [!].gb", "Star Courier: Express"),
-                         {"hoshibin", g.group("Star Courier (USA)"), "starcourierexpress"})
+                         {"hoshibin", g.group("Star Courier (USA)"), "starcourierexpress",
+                          "group:star courier: express"})
 
     def test_load_keeps_a_copy(self):
         with tempfile.TemporaryDirectory() as tmp:

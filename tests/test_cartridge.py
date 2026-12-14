@@ -204,6 +204,15 @@ class DatTest(unittest.TestCase):
             self.assertEqual(ix.lookup("Nintendo - Game Boy Color", {"size": 65536, "crc32": "12345678"}),
                              "Orbit (USA)")
 
+    def test_a_dat_named_with_a_space_for_a_hyphen(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "NEC - PC Engine - TurboGrafx 16.dat").write_text(
+                'clrmamepro (\n\tname "x"\n)\n\ngame (\n\tname "Comet (USA)"\n'
+                '\trom ( name "Comet (USA).pce" size 4096 crc 0BADF00D )\n)\n')
+            ix = dat.Index(Path(d))
+            self.assertEqual(ix.lookup("NEC - PC Engine - TurboGrafx-16", {"size": 4096, "crc32": "0badf00d"}),
+                             "Comet (USA)")
+
 
 if __name__ == "__main__":
     unittest.main()

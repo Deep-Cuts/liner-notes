@@ -12,6 +12,7 @@ again when it is a month old, and the kept copy serves when the fetch fails.
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -40,9 +41,18 @@ def title_key(name: str) -> str:
     return names.name_key(names.parse_name(name) or name.split(" (")[0])
 
 
+def short(name: str) -> str:
+    """A name's title as Retool compares it: what comes before its tags, case and spacing aside.
+    Exact, since "Adventures of Lolo II" (Japan) is not "Adventures of Lolo 2" (USA)."""
+    return " ".join(re.split(r"\s[\(\[]", name, maxsplit=1)[0].lower().split())
+
+
+def _tags(name: str) -> list[str]:
+    return [" ".join(t.lower().split()) for t in names.TAGS_RE.findall(name)]
+
+
 def _regions(name: str) -> set[str]:
-    tags = names.TAGS_RE.findall(name)
-    return {r.strip().lower() for t in tags[:1] for r in t.split(",")}
+    return {r.strip() for t in _tags(name)[:1] for r in t.split(",")}
 
 
 # Retool's categories for what is no game to play.
@@ -54,37 +64,49 @@ def _group_key(group: str) -> str:
 
 
 class Groups:
-    """The clone groups of one system."""
+    """The clone groups of one system. A list's title matches a dump of that exact title; one
+    with tags of its own ("Centipede (Majesco)", "Poker (1991)") only a dump carrying them."""
 
     def __init__(self, data: dict | None = None):
-        self._by_key: dict[str, tuple[str, list]] = {}
-        self._not_games: set[str] = set()
-        self._parts: dict[str, set[str]] = {}  # a compilation's title_key -> its games' groups
+        # short title -> [(tags the dump must carry, group, filters, not a game)]
+        self._titles: dict[str, list[tuple[set, str, list, bool]]] = {}
+        self._parts: dict[str, list[tuple[set, str]]] = {}  # a compilation's -> [(tags, a game's group)]
         for g in (data or {}).get("variants", []):
             group = g.get("group")
             if not isinstance(group, str) or not group:
                 continue
+            not_game = bool(set(g.get("categories") or ()) & NOT_GAMES)
             for t in g.get("titles", []):
                 term = t.get("searchTerm")
                 if isinstance(term, str) and term:
-                    self._by_key.setdefault(title_key(term), (group, t.get("filters") or []))
-                    if set(g.get("categories") or ()) & NOT_GAMES:
-                        self._not_games.add(title_key(term))
+                    self._titles.setdefault(short(term), []).append(
+                        (set(_tags(term)), group, t.get("filters") or [], not_game))
             for t in g.get("compilations", []):
                 term = t.get("searchTerm")
                 if isinstance(term, str) and term:
-                    self._parts.setdefault(title_key(term), set()).add(group)
+                    self._parts.setdefault(short(term), []).append((set(_tags(term)), group))
 
     def __len__(self) -> int:
-        return len(self._by_key)
+        return len(self._titles)
+
+    @staticmethod
+    def _fits(entries: list, name: str) -> list:
+        tags = set(_tags(name))
+        fit = [e for e in entries if e[0] <= tags]
+        most = max((len(e[0]) for e in fit), default=0)
+        return [e for e in fit if len(e[0]) == most]
+
+    def _entry(self, name: str):
+        fit = self._fits(self._titles.get(short(name), []), name)
+        return fit[0] if fit else None
 
     def group(self, name: str) -> str:
-        """The key of the game a dump's name belongs to: its clone group's, or its own title's."""
-        key = title_key(name)
-        hit = self._by_key.get(key)
+        """The key of the game a dump's name belongs to: its clone group's, or its own title's in
+        the same form, so that the USA's Lolo 2 meets Japan's Lolo, whose group is named for it."""
+        hit = self._entry(name)
         if not hit:
-            return key
-        group, filters = hit
+            return _group_key(short(name))
+        _req, group, filters, _ = hit
         regions = _regions(name)
         for f in filters:
             cond, res = f.get("conditions") or {}, f.get("results") or {}
@@ -98,11 +120,13 @@ class Groups:
 
     def not_a_game(self, name: str) -> bool:
         """A utility, BIOS, demo or test cartridge, by Retool's categories."""
-        return title_key(name) in self._not_games
+        hit = self._entry(name)
+        return bool(hit and hit[3])
 
     def parts(self, name: str) -> list[set[str]]:
         """For a compilation, the keys each of its games is known by; [] for a single game."""
-        return [{_group_key(g), names.name_key(g)} for g in sorted(self._parts.get(title_key(name), ()))]
+        groups = sorted({g for _req, g in self._fits(self._parts.get(short(name), []), name)})
+        return [{_group_key(g), names.name_key(g)} for g in groups]
 
 
 def load(dat: str, folder: Path, fetch=None, now: float | None = None) -> Groups:
