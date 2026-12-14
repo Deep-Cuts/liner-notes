@@ -1503,7 +1503,7 @@ function yearCalendar(r) {
         style: `--x:${x.toFixed(1)}%;top:${row * 196}px;--stem:${row * 196 + 18}px` },
         src ? h("img", { src, alt: "", loading: "lazy", decoding: "async" })
           : m ? h("span", { class: "cal-mt", style: `--c1:${c1};--c2:${c2}` }, m.short) : h("span", { class: "cal-dot" }),
-        h("b", {}, c ? c.name : m ? m.name : e.when), h("span", {}, `${e.when}: ${e.text}`));
+        h("b", {}, c ? c.name : m ? m.name : e.when), h("span", { class: "cal-text" }, `${e.when}: ${e.text}`));
     })));
 }
 
@@ -1527,9 +1527,8 @@ function yearReview(r, games) {
         h("a", { class: "btn ghost", href: `#/year/${r.year + 1}` }, `${r.year + 1} ›`))),
     h("div", { class: "story-media year-media" }, r.calendar.length ? yearCalendar(r) : null,
       machineRibbon(r.alive.map((s) => ({ ...r.machines[s], start: r.launched.includes(s) ? r.year : 0 })), r.year, "On sale"))),
-  r.best.length ? h("section", { class: "shelf" }, h("div", { class: "shelf-head" }, h("h2", {}, "Most written about"),
-    h("span", { class: "sub" }, "The year's best-known games on your systems, by how many Wikipedias write about them")),
-    h("div", { class: "year-best" }, r.best.map((g) => storyCard(g)))) : null].filter(Boolean);
+  r.best.length ? shelf("Most written about", r.best, { sub: "The year's best-known games on your systems, by how many Wikipedias write about them",
+    make: (g) => storyCard(g) }) : null].filter(Boolean);
 }
 
 // Where it fits: a game's series, people, cartridge part and machine, one tile each.
