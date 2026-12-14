@@ -1193,6 +1193,8 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .behind-row .card { width: 96px; flex: none; }
 .behind-row .card .t { font-size: 12.5px; }
 .behind-row .card .pill { display: none; }
+.behind-tech { display: flex; flex-wrap: wrap; gap: 8px; }
+.behind-tech .chip { text-decoration: none; }
 @media (max-width: 820px) { .behind-card.making { grid-column: auto; } }
 
 /* How it sounded: a lane per kind of voice, its waveform drawn across it (sounds.py). */

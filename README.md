@@ -53,13 +53,22 @@ press **Send to device** and the game is on your Knulli handheld.
   section with the works the game was inspired by or based on, its art
   when the article has a section on it, and its music (the composers, with
   how many of your games each scored, and the opening of the Music or
-  Soundtrack section). Each opens the full section below.
+  Soundtrack section). Each opens the full section below, and the
+  techniques the article names (Mode 7, rotoscoping, pre-rendered 3D)
+  link to their own cards.
 - **Discover.** Shelves of covers in the manner of Seerr: what you added
   recently, your latest requests, what's on your handhelds, the games
   released on this day, a tile per system, and the games with the longest
   notes. Each cover carries its system and a corner badge (green on your
   server, teal on a handheld). Hover one for the year, developer and opening
   lines, and a button that sends it to your handheld.
+- **How they did it.** A Discover band, one technique at a time from a
+  list kept by hand (Mode 7, parallax scrolling, ray casting, isometric
+  graphics, full-motion video, rotoscoping, pre-rendered 3D and more):
+  how it works in a few lines, and your games whose articles name it, from
+  the first to the last. Searching a technique's name opens its card. The
+  articles already read are indexed for it in the background, so it costs
+  no requests; an article naming a technique is a mention, not proof.
 - **On this day.** Under "Recently added", one game that came out on today's
   date, yours or not: the first lines of its article, a few credits, its cover
   and a screen. The better known a game, the likelier it comes up, and it stays

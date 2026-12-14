@@ -495,6 +495,7 @@ route(/^\/$/, async () => {
   slot("world");
   put(by.random);
   slot("cartridge");
+  slot("techniques");
   slot("flops");
   api("/api/bands").then((r) => { for (const b of r.bands) { const box = $(`[data-band="${b.id}"]`, wrap); if (box && STORY[b.id]) box.replaceChildren(storyBand(b)); } }).catch(() => {});
   const show = async () => {
@@ -833,6 +834,16 @@ const STORY = {
         media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
       };
     },
+  },
+  techniques: {
+    name: "How they did it", sub: "The techniques behind how games looked and moved, and your games their articles say used them",
+    again: "Another technique",
+    tell: (it) => ({
+      kicker: ["How they did it", it.first && it.last && it.last > it.first ? `on your shelf ${it.first} to ${it.last}` : ""],
+      title: `${Cap(countWord(it.count))} of your games used ${it.name}`,
+      text: it.text, href: `#/search?q=${encodeURIComponent(it.name)}`, action: "See them all",
+      media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
+    }),
   },
   flops: {
     name: "Famous flops", sub: "The games history remembers for the wrong reasons", again: "Another flop",
@@ -1698,7 +1709,9 @@ function behindGame(key) {
         h("div", { class: "feature-kicker" }, h("span", {}, "The making of"), " ", m.title || ""),
         m.quote ? behindQuote(m) : null,
         m.works.map((w) => h("div", { class: "behind-works" }, h("small", {}, w.label),
-          h("div", { class: "behind-row" }, w.games.map((g) => storyCard(g)))))));
+          h("div", { class: "behind-row" }, w.games.map((g) => storyCard(g))))),
+        (m.techniques || []).length ? h("div", { class: "behind-works" }, h("small", {}, "Techniques its article names"),
+          h("div", { class: "behind-tech" }, m.techniques.map((t) => h("a", { class: "chip", href: `#/search?q=${encodeURIComponent(t.name)}` }, t.name)))) : null));
     }
     if (b.art) cards.push(h("div", { class: "behind-card art" },
       h("div", { class: "feature-kicker" }, h("span", {}, "Its art"), " ", b.art.title), behindQuote(b.art)));
@@ -1726,9 +1739,10 @@ function personCard(p) {
   if (p.kind === "engineer") {
     return storyBand({ id: "engineers", items: [{ ...p, games: p.machines.reduce((n, m) => n + (m.mine ? m.games : 0), 0) }] }, MACHINE_STORY);
   }
+  const tech = p.kind === "technique";
   const games = p.games, n = Math.min(games.length, 9);
   const shown = Array.from({ length: n }, (_, i) => games[Math.round((i * (games.length - 1)) / Math.max(1, n - 1))]);
-  const verb = ROLE_VERB[p.role] || "made";
+  const verb = tech ? "" : ROLE_VERB[p.role] || "made";
   const line = h("div", { class: "person-line" }, h("i", { class: "person-axis", "aria-hidden": "true" }),
     [...new Set(shown)].map((g, i, all) => h("a", { class: `person-game ${i % 2 ? "lo" : "hi"}`, href: cardHref(g) || null,
       style: `--x:${(all.length > 1 ? (100 * i) / (all.length - 1) : 50).toFixed(1)}%` },
@@ -1737,9 +1751,9 @@ function personCard(p) {
   return h("section", { class: "story-band person-band", "aria-label": p.name },
     h("div", { class: "feature-glow", "aria-hidden": "true" }),
     h("div", { class: "feature-text" }, h("div", { class: "monogram", "aria-hidden": "true" }, initials(p.name)),
-      h("div", { class: "feature-kicker" }, h("span", {}, p.role), " ", p.first && p.last && p.last > p.first ? `${p.first} to ${p.last}` : p.first || ""),
-      h("h2", { class: "feature-title" }, `${p.name} ${verb} ${countWord(p.count)} of your games`),
-      h("p", { class: "feature-story" }, p.lead || (p.reading ? "Reading about them…" : `${Cap(countWord(p.count))} of your games credit ${p.name}.`)),
+      h("div", { class: "feature-kicker" }, h("span", {}, tech ? "How they did it" : p.role), " ", p.first && p.last && p.last > p.first ? `${p.first} to ${p.last}` : p.first || ""),
+      h("h2", { class: "feature-title" }, tech ? `${Cap(countWord(p.count))} of your games used ${p.name}` : `${p.name} ${verb} ${countWord(p.count)} of your games`),
+      h("p", { class: "feature-story" }, tech ? p.text : p.lead || (p.reading ? "Reading about them…" : `${Cap(countWord(p.count))} of your games credit ${p.name}.`)),
       p.title ? h("div", { class: "feature-actions" }, h("a", { class: "btn ghost", href: `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, "_"))}`, target: "_blank", rel: "noopener" },
         svg(ICON.ext), h("span", {}, "Wikipedia"))) : null),
     h("div", { class: "story-media" }, line));
