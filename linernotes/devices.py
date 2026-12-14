@@ -84,6 +84,35 @@ def card_root(path: str) -> str:
     return str(p)
 
 
+LABEL_FILE = ".liner-notes-card"  # storage.LABEL: the file naming a card Liner Notes filled
+
+
+def _disk(line: str, roms: str) -> dict | None:
+    """One card from a probe's ``D`` line, or None for anything else."""
+    bits = line.split("\t", 6)
+    if len(bits) != 7 or bits[0] != "D" or bits[1] not in ("main", "card"):
+        return None
+    _, kind, path, size, used, avail, label = bits
+    if not (size.isdigit() and used.isdigit() and avail.isdigit()) or int(size) == 0:
+        return None
+    if kind == "main":
+        path = roms
+    else:
+        try:
+            path = str(card_root(path + "/roms"))[:-len("/roms")]
+        except DeviceError:
+            return None
+    card = None
+    if label.strip():
+        from . import storage  # storage imports this module
+        try:
+            card = storage.read_label(label)
+        except ValueError:
+            card = None
+    return {"path": path, "main": kind == "main", "size": int(size) * 1024, "used": int(used) * 1024,
+            "free": int(avail) * 1024, "card": card}
+
+
 def check_target(device: dict) -> tuple[str, str, int]:
     """The host, user and port of a device, or DeviceError. Both names come
     from the web page and end up on ssh's command line, so they must not be
@@ -343,12 +372,26 @@ class Knulli:
     # -- probe and scan --------------------------------------------------------------------
 
     def probe(self, device: dict) -> dict:
+        """Is it on, which Knulli, and how full each of its cards is: the one its ROM folder is
+        on, and every other writable card mounted under /media (a second SD card). The boot
+        partition is read-only and /media/SHARE is /userdata again, so neither is listed."""
         roms = shlex.quote(self.roms(device))
         out = self.run(device, (
             "cat /usr/share/batocera/batocera.version 2>/dev/null"
             " || (. /etc/os-release 2>/dev/null; echo \"$PRETTY_NAME\");"
             " echo '@@'; uname -n; echo '@@';"
-            f" df -Pk {roms} 2>/dev/null | tail -n 1"), timeout=20)
+            f" df -Pk {roms} 2>/dev/null | tail -n 1; echo '@@';"
+            " src() { df -P \"$1\" 2>/dev/null | awk 'NR==2{print $1}'; };"
+            # A card's line: where, its size, used and free in KiB, and its Liner Notes label.
+            " disk() { printf 'D\\t%s\\t%s\\t' \"$1\" \"$2\";"
+            "  df -Pk \"$2\" 2>/dev/null | awk 'NR==2{printf \"%s\\t%s\\t%s\", $2, $3, $4}'; printf '\\t';"
+            f"  [ -f \"$3/{LABEL_FILE}\" ] && head -c 4096 \"$3/{LABEL_FILE}\" | tr '\\t\\n\\r' '   '; echo; }};"
+            f" disk main {roms} {roms}/..; m=$(src {roms});"
+            f" for d in {MEDIA}/*; do [ -d \"$d\" ] && [ -w \"$d\" ] || continue;"
+            # A mount point sits on another device than /media itself; a plain folder does not.
+            f"  [ \"$(stat -c %d \"$d\")\" != \"$(stat -c %d {MEDIA})\" ] || continue;"
+            "  [ -n \"$m\" ] && [ \"$(src \"$d\")\" = \"$m\" ] && continue;"
+            "  disk card \"$d\" \"$d\"; done"), timeout=20)
         parts = out.split("@@")
         version = parts[0].strip().splitlines()[0] if parts and parts[0].strip() else ""
         hostname = parts[1].strip() if len(parts) > 1 else ""
@@ -357,7 +400,9 @@ class Knulli:
             cols = parts[2].split()
             if len(cols) >= 4 and cols[3].isdigit():
                 free = int(cols[3]) * 1024
-        return {"version": version, "hostname": hostname, "free": free}
+        disks = [d for d in (_disk(line, self.roms(device)) for line in
+                             (parts[3].splitlines() if len(parts) > 3 else [])) if d]
+        return {"version": version, "hostname": hostname, "free": free, "disks": disks}
 
     def scan(self, device: dict) -> list[dict]:
         """Top-level entries of every system folder on the device: its ROM folder's and those of

@@ -155,6 +155,25 @@ class DeviceTest(unittest.TestCase):
         with self.assertRaises(devices.DeviceError):
             k.remove(DEVICE, "gb", "gb", "x.gb", device_folder="gb", root="/etc")
 
+    def test_probe_lists_every_card(self):
+        out = ("Knulli 2025\n@@KNULLI\n@@/dev/mmcblk0p4 119550848 331648 119219200 1% /userdata\n@@"
+               "D\tmain\t/userdata/roms\t119550848\t331648\t119219200\t\n"
+               "D\tcard\t/media/NO_LABEL\t124983296\t120940800\t4042496\t"
+               '{   "liner_notes_card": 1,   "id": "353154b245d0250f",   "name": "oldies bonus card",   "hue": 140 } \n'
+               "D\tcard\t/media/../etc\t1\t1\t1\t\n"
+               "D\tcard\t/media/Empty\t\t\t\t\n").encode()
+        sp = FakeSP([Result(0, out)])
+        st = devices.Knulli(self.keys, sp).probe(DEVICE)
+        self.assertEqual(st["free"], 119219200 * 1024)
+        self.assertEqual([(d["path"], d["main"], d["free"], (d["card"] or {}).get("name")) for d in st["disks"]],
+                         [("/userdata/roms", True, 119219200 * 1024, None),
+                          ("/media/NO_LABEL", False, 4042496 * 1024, "oldies bonus card")])
+        self.assertEqual(st["disks"][1]["card"]["hue"], 140)
+        script = sp.calls[0][0][-1]
+        self.assertIn("-w", script)  # read-only boot partitions are left out
+        from linernotes import storage
+        self.assertIn(storage.LABEL, script)
+
     def test_offline_and_refused(self):
         k = devices.Knulli(self.keys, FakeSP([Result(255, b"", b"ssh: connect to host: No route to host")]))
         with self.assertRaises(devices.Offline):

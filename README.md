@@ -716,6 +716,12 @@ in the `roms` folder at its top beside its own, so Liner Notes reads every
 `/userdata` partition mounted a second time. A game on the second card can be
 removed from it like any other. Sends still go to the device's ROM folder.
 
+**Check** shows how full each card in the device is, one bar a card: the one
+`/userdata` is on and every other writable card under `/media` (the read-only
+boot partition is left out). A card Liner Notes filled goes by its name and
+colour from Storage, with a link to its page. A bar turns amber at 90% and red
+at 98%.
+
 ### What suits a device
 
 Each game page has a **What it needs** panel: what the game needs to be

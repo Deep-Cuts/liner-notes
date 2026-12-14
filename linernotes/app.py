@@ -2018,8 +2018,24 @@ class Service:
             d["model"] = prof.name if prof else ""
             d["has"] = needs.describe(prof)
             d["status"] = json.loads(d["status"] or "{}") if (d["status"] or "").startswith("{") else {}
+            self._disk_games(d)
             out.append(d)
         return out
+
+    def _disk_games(self, d: dict) -> None:
+        """Beside each card a check found on the device: how many games the last scan saw on
+        it, and its page on Storage when it is a card Liner Notes knows."""
+        disks = d["status"].get("disks") or []
+        if not disks:
+            return
+        roots = {r["root"] or "": r["n"] for r in self.store.all(
+            "SELECT root, COUNT(*) n FROM device_files WHERE device_id=? GROUP BY root", (d["id"],))}
+        known = {r["id"] for r in self.store.all("SELECT id FROM cards")}
+        for disk in disks:
+            disk["games"] = roots.get("", 0) if disk.get("main") else sum(
+                n for r, n in roots.items() if r and r.rsplit("/", 1)[0] == disk.get("path"))
+            card = disk.get("card") or {}
+            disk["known"] = card.get("id") in known
 
     def save_device(self, body: dict, device_id: int | None = None) -> dict:
         name = str(body.get("name") or "").strip()[:60]

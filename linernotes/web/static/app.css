@@ -452,6 +452,37 @@ a.local:hover { text-decoration: underline; }
                  break-inside: avoid; }
 .sys-counts .n { color: var(--faint); font-variant-numeric: tabular-nums; }
 .device h3 { font: 600 20px var(--serif); }
+/* Space on a device's cards: a meter list, bars aligned, stacked under the name when narrow. */
+.disks-wrap { container-type: inline-size; margin: 14px 0 4px; }
+.disks { list-style: none; padding: 0; margin: 0 0 6px; display: grid;
+         grid-template-columns: minmax(0, 240px) minmax(80px, 1fr) max-content; align-items: center; gap: 12px 16px; }
+.disk { --h: 190; display: contents; }
+.disk .nm { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.disk .nm > div { min-width: 0; }
+.disk .nm svg { flex: none; width: 22px; height: 22px; fill: none; stroke: hsl(var(--h) 45% 62%); stroke-width: 1.6; }
+.disk .nm b { display: block; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disks .nm a.local { color: var(--text); text-decoration: none; }
+.disks .nm a.local:hover b { text-decoration: underline; }
+.disk .nm small { display: block; color: var(--faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disk .bar { height: 10px; border-radius: 5px; background: hsl(var(--h) 18% 20%); overflow: hidden; }
+.disk .bar i { display: block; height: 100%; border-radius: 5px; background: hsl(var(--h) 45% 58%); transition: width .4s; }
+.disk.low .bar { background: var(--accent-soft); }
+.disk.low .bar i { background: var(--accent); }
+.disk.out .bar { background: rgba(229, 121, 123, .16); }
+.disk.out .bar i { background: var(--bad); }
+.disk .fig { font-size: 13.5px; color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.disk .fig b { color: var(--text); font-weight: 600; }
+.disk .tag { display: flex; align-items: center; gap: 5px; color: var(--text); font-size: 12px; }
+.disk .tag i { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.disk.out .tag i { background: var(--bad); }
+/* Narrow: each card its own block, the bar across under its name and figure. */
+@container (max-width: 520px) {
+  .disks { display: flex; flex-direction: column; align-items: stretch; gap: 14px; }
+  .disk { display: grid; grid-template-columns: minmax(0, 1fr) max-content; gap: 6px 12px; }
+  .disk .bar { grid-column: 1 / -1; grid-row: 2; }
+  .disk .fig { text-align: right; }
+}
+@media (prefers-reduced-motion: reduce) { .disk .bar i { transition: none; } }
 .status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dim); }
 .status i { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .status.on i { background: var(--good); }

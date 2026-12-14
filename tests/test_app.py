@@ -177,6 +177,20 @@ class AppTest(unittest.TestCase):
         wait_for(self.svc, f"remove:{d['id']}:{key}")
         self.assertEqual(removed, ["/media/NO_LABEL/roms"])
 
+    def test_devices_count_games_on_each_card(self):
+        d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10"})
+        self.svc.save_card({"id": "353154b245d0250f", "name": "oldies bonus card"})
+        disks = [{"path": "/userdata/roms", "main": True, "size": 10, "used": 1, "free": 9, "card": None},
+                 {"path": "/media/NO_LABEL", "main": False, "size": 10, "used": 9, "free": 1,
+                  "card": {"id": "353154b245d0250f", "name": "oldies bonus card", "hue": 140, "capacity": 0}}]
+        self.svc.store.run("UPDATE devices SET status=? WHERE id=?",
+                           (json.dumps({"online": True, "disks": disks}), d["id"]))
+        self.svc.store.many("INSERT INTO device_files(device_id, system, path, folder, root) VALUES(?,?,?,?,?)",
+                            [(d["id"], "gb", "a.gb", "gb", ""), (d["id"], "gb", "b.gb", "gb", "/media/NO_LABEL/roms"),
+                             (d["id"], "nes", "c.nes", "nes", "/media/NO_LABEL/roms")])
+        got = next(x for x in self.svc.devices() if x["id"] == d["id"])["status"]["disks"]
+        self.assertEqual([(x["games"], x["known"]) for x in got], [(1, False), (2, True)])
+
     def test_cards_carry_a_rank_and_stamp_only_when_matched(self):
         st = self.svc.store
         key = "lib/gb/Comet Garden (World).gb"

@@ -3041,7 +3041,8 @@ function deviceCard(d) {
   const el = h("div", { class: "panel device" },
     h("div", { class: "row" }, h("h3", {}, d.name), h("span", { class: "spacer" }), status),
     h("p", { class: "muted", style: "margin:6px 0 12px" }, `${d.user}@${d.host}:${d.port} · ${d.roms_path}${d.has_password ? " · signs in with a password" : ""}`),
-    st.free ? h("p", { class: "note" }, `${fmtBytes(st.free)} free · last seen ${ago(d.seen_at)}`) : null,
+    st.disks && st.disks.length ? diskMeters(st.disks, d.seen_at)
+      : st.free ? h("p", { class: "note" }, `${fmtBytes(st.free)} free · last seen ${ago(d.seen_at)}`) : null,
     h("p", { class: "note" }, d.model || d.has ? `${d.model || "Described by hand"}${d.has ? ": " + d.has : ""}`
       : "No model set: every game is offered to it. Edit it to say which handheld it is."),
     d.systems.length ? h("ul", { class: "sys-counts", "aria-label": "Games on it by system" }, d.systems.map((s) =>
@@ -3060,6 +3061,33 @@ function deviceCard(d) {
         await api("/api/devices/delete", { id: d.id }); render();
       } }, "Forget")));
   return el;
+}
+
+// Space on each card a device has in it, one row a card: its name, a bar of what is used, what is
+// free. The bar wears the card's colour from Storage, turning amber when nearly full and red when full.
+function diskMeters(disks, seenAt) {
+  const name = (k) => (k.card && k.card.name) || (k.main ? "Main card"
+    : /^no[_ ]?label$/i.test(k.path.split("/").pop()) ? "Second card" : k.path.split("/").pop());
+  const rows = [...disks].sort((a, b) => b.main - a.main).map((k) => {
+    const total = k.used + k.free;
+    const pct = total ? (100 * k.used) / total : 0;
+    const level = pct >= 98 ? "out" : pct >= 90 ? "low" : "";
+    const where = k.main ? "/userdata" : k.path;
+    const games = k.games ? plural(k.games, "game") : "";
+    const label = h("b", {}, name(k));
+    return h("li", { class: `disk${level ? " " + level : ""}`, style: k.card ? `--h:${k.card.hue}` : null,
+      title: `${name(k)}: ${fmtBytes(k.used)} used, ${fmtBytes(k.free)} free of ${fmtBytes(k.size)}` },
+      h("div", { class: "nm" }, svg(CARD_ICON),
+        h("div", {}, k.card && k.known ? h("a", { class: "local", href: `#/storage/card/${k.card.id}` }, label) : label,
+          h("small", {}, [where, games].filter(Boolean).join(" · ")))),
+      h("div", { class: "bar", role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(pct),
+        "aria-label": `${name(k)}, ${Math.round(pct)}% used` }, h("i", { style: `width:${Math.max(pct, 1).toFixed(1)}%` })),
+      h("div", { class: "fig" }, h("div", {}, h("b", {}, fmtBytes(k.free)), ` free of ${fmtBytes(k.size)}`),
+        level ? h("div", { class: "tag" }, h("i"), level === "out" ? "Full" : "Nearly full") : null));
+  });
+  return h("div", { class: "disks-wrap" },
+    h("ul", { class: "disks", "aria-label": "Space on its cards" }, rows),
+    h("p", { class: "note" }, `As of ${ago(seenAt)}. Check to read it again.`));
 }
 
 function deviceForm(d, key, done) {
