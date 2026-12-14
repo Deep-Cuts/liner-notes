@@ -77,6 +77,9 @@ is on your Knulli handheld.
   - *The people behind*: a composer, director, designer, producer or
     programmer credited on three or more of your games, with every game
     Liner Notes knows them for, yours first.
+  - *Launch day*: the games a system you own came out with on its first
+    day, and the ones from its first year on your shelf, closest
+    anniversary first.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

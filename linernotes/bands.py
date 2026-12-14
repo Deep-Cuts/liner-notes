@@ -197,4 +197,74 @@ def people(store, day: datetime.date) -> list[dict]:
     return out
 
 
-BANDS = {"lineage": lineage, "people": people}
+# -- Launch day ---------------------------------------------------------------------------
+
+# Each system's first day on sale anywhere, and where. Only machines whose day is well recorded; one
+# known only to the month has no launch day here.
+LAUNCHES = {
+    "nes": ("1983-07-15", "Japan"), "sg1000": ("1983-07-15", "Japan"), "fds": ("1986-02-21", "Japan"),
+    "snes": ("1990-11-21", "Japan"), "n64": ("1996-06-23", "Japan"), "gb": ("1989-04-21", "Japan"),
+    "gbc": ("1998-10-21", "Japan"), "gba": ("2001-03-21", "Japan"), "virtualboy": ("1995-07-21", "Japan"),
+    "gamecube": ("2001-09-14", "Japan"), "gameandwatch": ("1980-04-28", "Japan"),
+    "megadrive": ("1988-10-29", "Japan"), "mastersystem": ("1985-10-20", "Japan"),
+    "gamegear": ("1990-10-06", "Japan"), "sega32x": ("1994-11-21", "North America"),
+    "segacd": ("1991-12-12", "Japan"), "saturn": ("1994-11-22", "Japan"), "dreamcast": ("1998-11-27", "Japan"),
+    "psx": ("1994-12-03", "Japan"), "ps2": ("2000-03-04", "Japan"), "psp": ("2004-12-12", "Japan"),
+    "pcengine": ("1987-10-30", "Japan"), "atari2600": ("1977-09-11", "North America"),
+    "jaguar": ("1993-11-23", "North America"), "ngp": ("1998-10-28", "Japan"), "ngpc": ("1999-03-16", "Japan"),
+    "wonderswan": ("1999-03-04", "Japan"), "wonderswancolor": ("2000-12-09", "Japan"),
+    "zxspectrum": ("1982-04-23", "United Kingdom"), "apple2": ("1977-06-10", "North America"),
+    "macintosh": ("1984-01-24", "North America"),
+}
+FIRST_YEAR = 8  # games from a system's first year on your shelf shown beside its launch games
+
+
+def _anniversary(launch: datetime.date, day: datetime.date) -> int:
+    """Days from `day` to the launch's nearest anniversary: 0 on it, negative once it has passed."""
+    best = None
+    for year in (day.year - 1, day.year, day.year + 1):
+        try:
+            then = launch.replace(year=year)
+        except ValueError:  # 29 February
+            then = launch.replace(year=year, day=28)
+        d = (then - day).days
+        if best is None or abs(d) < abs(best):
+            best = d
+    return best
+
+
+def launch_day(store, day: datetime.date) -> list[dict]:
+    """The systems you have, nearest launch anniversary first: each with the games its catalogue
+    says came out on its first day, and the first year's games on your shelf. Only systems whose
+    catalogue names a launch game. Each subject: ``{system, date, place, years, days, games:
+    [(system, qid)], launch, first_year}``, ``launch`` counting the launch games among ``games``."""
+    mine = [r["system"] for r in store.all("SELECT DISTINCT system FROM games WHERE hidden = 0")]
+    owned = _owned(store)
+    order = []
+    for sid in mine:
+        if sid not in LAUNCHES:
+            continue
+        launch = datetime.date.fromisoformat(LAUNCHES[sid][0])
+        order.append((abs(_anniversary(launch, day)), sid, launch))
+    out = []
+    for _, sid, launch in sorted(order):
+        first = store.all("""SELECT qid, links FROM catalog WHERE system = ? AND released = ?
+                             AND COALESCE(kind, '') = '' ORDER BY links DESC, qid""", (sid, launch.isoformat()))
+        if not first:
+            continue
+        end = launch.replace(year=launch.year + 1) if not (launch.month == 2 and launch.day == 29) else launch
+        year = [r["qid"] for r in store.all(
+            """SELECT qid FROM catalog WHERE system = ? AND released > ? AND released < ?
+               AND COALESCE(kind, '') = '' ORDER BY links DESC, qid""", (sid, launch.isoformat(), end.isoformat()))
+            if sid in (owned.get(r["qid"]) or [])][:FIRST_YEAR]
+        out.append({"system": sid, "date": launch.isoformat(), "place": LAUNCHES[sid][1],
+                    "years": day.year - launch.year - (1 if (day.month, day.day) < (launch.month, launch.day) else 0),
+                    "days": _anniversary(launch, day), "launch": len(first),
+                    "games": [(sid, r["qid"]) for r in first] + [(sid, q) for q in year],
+                    "owned": sum(1 for r in first if sid in (owned.get(r["qid"]) or []))})
+        if len(out) >= CANDIDATES:
+            break
+    return out
+
+
+BANDS = {"lineage": lineage, "people": people, "launch": launch_day}

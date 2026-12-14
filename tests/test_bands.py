@@ -15,6 +15,10 @@ TODAY = local("2026-12-12")
 COMET = "lib/gb/Comet Garden (World).gb"
 
 
+def local_date(s):
+    return __import__("datetime").date.fromisoformat(s)
+
+
 class BandsTest(unittest.TestCase):
     """Discover's story bands: one subject at a time from what is stored, games as Discover's cards."""
 
@@ -94,6 +98,21 @@ class BandsTest(unittest.TestCase):
                          ("A Composer", "Composer", 3, 4, 1980, 1992))
         self.assertEqual([c["qid"] for c in it["games"]], ["Q1", "Q2", "Q3", "Q4"])  # yours first, by year
         self.assertTrue(all("key" in c for c in it["games"][:3]))
+
+    # -- Launch day -----------------------------------------------------------------------------
+
+    def test_launch_day_shows_the_first_days_games_nearest_anniversary_first(self):
+        cat = "INSERT INTO catalog(system, qid, label, aliases, year, released, links) VALUES(?,?,?,'[]',?,?,?)"
+        self.st.many(cat, [("gb", "Q1", "Day One", 1989, "1989-04-21", 50), ("gb", "Q2", "Day One Too", 1989, "1989-04-21", 90),
+                           ("gb", "Q3", "Later That Year", 1989, "1989-08-01", 5), ("gb", "Q4", "Next Year", 1990, "1990-06-01", 5),
+                           ("gb", "Q5", "Not Yours", 1989, "1989-09-01", 5)])
+        self.own(COMET, "Q1")
+        self.own("lib/gb/Orbit, The (USA).gb", "Q3")
+        it = self.band("launch")["items"][0]
+        self.assertEqual((it["system"], it["date"], it["place"], it["launch"], it["owned"]), ("gb", "1989-04-21", "Japan", 2, 1))
+        self.assertEqual((it["years"], it["days"]), (37, 130))  # from 12 December, April 21st is 130 days away
+        self.assertEqual([c["qid"] for c in it["games"]], ["Q2", "Q1", "Q3"])  # launch games best known first, then yours
+        self.assertEqual(bands._anniversary(local_date("2000-01-01"), local_date("2026-12-30")), 2)
 
     def test_a_band_that_fails_is_left_out_and_logged(self):
         def broken(store, day):

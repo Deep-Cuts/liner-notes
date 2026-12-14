@@ -746,7 +746,26 @@ function storyBand(b) {
 }
 
 const span = (a, b) => (a && b && a !== b ? `${a} to ${b}` : a || b || "");
+const Cap = (t) => t[0].toUpperCase() + t.slice(1);
 const STORY = {
+  launch: {
+    name: "Launch day", sub: "The games each system came out with", again: "Another system",
+    tell: (it) => {
+      const name = it.games[0].system_name, n = it.launch, rest = it.games.slice(n);
+      const when = it.days === 0 ? ", to the day" : it.days > 0 ? `; its anniversary is in ${countWord(it.days)} day${it.days === 1 ? "" : "s"}`
+        : `; its anniversary was ${countWord(-it.days)} day${it.days === -1 ? "" : "s"} ago`;
+      return {
+        kicker: ["Launch day", `${fmtDate(it.date)} · ${it.place}`], href: `#/system/${encodeURIComponent(it.system)}`,
+        action: "See the system",
+        title: `The ${name} came out with ${countWord(n)} game${n === 1 ? "" : "s"}`,
+        text: `First sold in ${it.place} ${it.years} years ago${when}. `
+          + (it.owned === n ? `${n === 1 ? "It is" : n === 2 ? "Both are" : "All of them are"} on your shelf.`
+            : it.owned ? `${Cap(countWord(it.owned))} of them ${it.owned === 1 ? "is" : "are"} on your shelf.` : "None of them is on your shelf yet."),
+        media: h("div", { class: "story-row" }, it.games.slice(0, n).map((g) => storyCard(g, true)),
+          rest.length ? [h("div", { class: "story-sep" }, "Its first year on your shelf"), rest.map((g) => storyCard(g))] : null),
+      };
+    },
+  },
   people: {
     name: "The people behind", sub: "The composers, directors and designers on your shelf", again: "Another person",
     tell: (it) => ({
