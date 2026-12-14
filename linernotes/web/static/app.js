@@ -1426,18 +1426,24 @@ route(/^\/timeline$/, async () => {
   for (const r of rows) {
     const launched = d.launches.filter((l) => l.year >= r.from && l.year <= r.to)
       .map((l) => (r.from === r.to ? `${l.name} launches` : `${l.name} launches in ${l.year}`));
-    const row = h("section", { class: "year", id: `y${r.from}`, "data-from": r.from, "data-to": r.to },
+    // A year of its own gets its headline and story (years.py) and the machines on sale that year.
+    const told = r.from === r.to ? (d.stories || {})[r.from] : null;
+    const ribbon = r.from === r.to ? machineRibbon((d.machines || []).filter((m) => m.start <= r.from && r.from <= m.end), r.from) : null;
+    const row = h("section", { class: `year${told ? " told" : ""}`, id: `y${r.from}`, "data-from": r.from, "data-to": r.to },
       h("div", {},
         h("a", { class: r.from === r.to ? "n" : "n range", href: `#/year/${span(r)}`, style: "text-decoration:none" }, span(r)),
         h("div", { class: "c" }, `${plural(r.games, "game")}${r.notes ? `, ${r.notes} with notes` : ""}`),
-        launched.length ? h("div", { class: "launch" }, launched.join(". ")) : null),
-      h("div", { class: "strip" }, h("div", { class: "skeleton", style: "width:112px;aspect-ratio:3/4" })));
+        told ? h("div", { class: "year-told" }, h("h3", {}, h("a", { href: `#/year/${r.from}` }, told.headline)),
+          told.story ? h("p", {}, told.story) : null) : null,
+        launched.length && !ribbon ? h("div", { class: "launch" }, launched.join(". ")) : null),
+      h("div", { class: "year-right" }, ribbon,
+        h("div", { class: "strip" }, h("div", { class: "skeleton", style: "width:112px;aspect-ratio:3/4" }))));
     list.append(row);
     observer.observe(row);
   }
   return h("div", {},
     h("h1", { class: "page-title" }, "Timeline"),
-    h("p", { class: "lede" }, "The library year by year, by first release. Teal notes mark a machine's launch."),
+    h("p", { class: "lede" }, "The library year by year, by first release: what happened, the machines on sale (lit the year they launched) and your games."),
     h("div", { class: "decades" }, decades.map((dd) => h("button", { class: "chip", onclick: () => {
       const first = rows.find((r) => r.to >= dd);
       if (first) document.getElementById(`y${first.from}`).scrollIntoView({ behavior: smooth(), block: "start" });
@@ -1447,13 +1453,84 @@ route(/^\/timeline$/, async () => {
 
 route(/^\/year\/(\d{4})(?:-(\d{4}))?$/, async ([y, to]) => {
   if (!/^\d{4}$/.test(to)) to = ""; // the router hands over a missing group as "undefined"
-  const d = await api(`/api/year?year=${y}${to ? `&to=${to}` : ""}`);
+  const one = !to || to === y;
+  const [d, r] = await Promise.all([api(`/api/year?year=${y}${to ? `&to=${to}` : ""}`),
+    one ? api(`/api/year_review?year=${y}`).catch(() => null) : null]);
   const span = to && to !== y ? `${y}-${to}` : String(y);
+  if (r && (r.headline || r.calendar.length || r.best.length)) {
+    return h("div", { class: "year-page" }, yearReview(r, d.games.length),
+      h("section", { class: "shelf" }, h("div", { class: "shelf-head" }, h("h2", {}, `All ${d.games.length.toLocaleString()}`),
+        h("span", { class: "sub" }, `First released in ${y}, by name`)), h("div", { class: "grid" }, d.games.map(card))));
+  }
   return h("div", {},
     h("h1", { class: "page-title" }, span),
     h("p", { class: "lede" }, `${plural(d.games.length, "game")} first released ${to && to !== y ? `from ${y} to ${to}` : `in ${y}`}.`),
     h("div", { class: "grid" }, d.games.map(card)));
 });
+
+// -- history on more pages --------------------------------------------------------------------------
+// The Timeline's year stories and a year's review (years.py), Where it fits on a game's page and the
+// person a search names (fits.py). Each loads beside its page and leaves the page as it was when it
+// has nothing to say.
+
+// The machines on sale in a year, as small pills in their makers' colours; the year's new ones lit.
+function machineRibbon(on, year, label = null) {
+  if (!on.length) return null;
+  return h("div", { class: "ribbon" }, label ? h("small", {}, label) : null,
+    on.map((m) => { const [c1, c2] = makerColours(m.maker);
+      return h("a", { class: `mp${m.start === year ? " new" : ""}`, href: sysHref(m.system), title: m.name, style: `--c1:${c1};--c2:${c2}` }, m.short); }));
+}
+
+// A year's calendar: its months along the top and each event hung from its day, in up to three rows
+// so neighbours don't overlap. An event shows its game's cover, or its machine.
+function yearCalendar(r) {
+  const rows = [], GAP = 17; // percent of the year an event needs to itself in a row
+  const placed = r.calendar.map((e) => {
+    const x = (100 * (e.month - 1 + ((e.day || 15) - 0.5) / 31)) / 12;
+    let row = rows.findIndex((last) => x - last >= GAP);
+    if (row < 0) row = rows.length < 3 ? rows.length : rows.indexOf(Math.min(...rows));
+    rows[row] = x;
+    return { e, x, row };
+  });
+  return h("div", { class: "cal" },
+    h("div", { class: "cal-months" }, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map((m) => h("span", {}, m))),
+    h("div", { class: "cal-events", style: `height:${Math.max(1, rows.length) * 196}px` }, placed.map(({ e, x, row }) => {
+      const c = e.card, m = e.machine ? r.machines[e.machine] : null;
+      const src = c ? cardCover(c) : "";
+      const href = c ? cardHref(c) : m ? sysHref(m.system) : null;
+      const [c1, c2] = makerColours(m ? m.maker : "");
+      return h(href ? "a" : "div", { class: "cal-ev", href, title: `${e.when}: ${e.text}`,
+        style: `--x:${x.toFixed(1)}%;top:${row * 196}px;--stem:${row * 196 + 18}px` },
+        src ? h("img", { src, alt: "", loading: "lazy", decoding: "async" })
+          : m ? h("span", { class: "cal-mt", style: `--c1:${c1};--c2:${c2}` }, m.short) : h("span", { class: "cal-dot" }),
+        h("b", {}, c ? c.name : m ? m.name : e.when), h("span", {}, `${e.when}: ${e.text}`));
+    })));
+}
+
+// The top of a year's page: the year's story beside its calendar, then its best-known games.
+function yearReview(r, games) {
+  const names = (ids) => andList(ids.map((s) => r.machines[s].name));
+  const specs = [["Your shelf", plural(games, "game")], r.launched.length ? ["Launched", names(r.launched)] : null,
+    r.retired.length ? ["Made last", names(r.retired)] : null, ["On sale", plural(r.alive.length, "machine") + " of yours"]].filter(Boolean);
+  const glow = [...r.best, ...r.calendar.map((e) => e.card).filter(Boolean)].map(cardCover).find(Boolean);
+  return [h("section", { class: "story-band year-band", "aria-label": `${r.year} in review`, style: glow ? `--glow:url("${glow}")` : null },
+    h("div", { class: "feature-glow", "aria-hidden": "true" }),
+    h("div", { class: "feature-text" },
+      h("div", { class: "feature-kicker" }, h("span", {}, String(r.year)), " The year in review"),
+      h("h1", { class: "feature-title" }, r.headline || String(r.year)),
+      r.story || r.lead ? h("p", { class: "feature-story" }, r.story || r.lead) : null,
+      h("dl", { class: "story-spec" }, specs.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
+      h("div", { class: "feature-actions" },
+        r.article ? h("a", { class: "btn primary", href: `https://en.wikipedia.org/wiki/${encodeURIComponent(r.article.replace(/ /g, "_"))}`, target: "_blank", rel: "noopener" },
+          svg(ICON.ext), h("span", {}, `"${r.article}"`)) : null,
+        h("a", { class: "btn ghost", href: `#/year/${r.year - 1}` }, `‹ ${r.year - 1}`),
+        h("a", { class: "btn ghost", href: `#/year/${r.year + 1}` }, `${r.year + 1} ›`))),
+    h("div", { class: "story-media year-media" }, r.calendar.length ? yearCalendar(r) : null,
+      machineRibbon(r.alive.map((s) => ({ ...r.machines[s], start: r.launched.includes(s) ? r.year : 0 })), r.year, "On sale"))),
+  r.best.length ? h("section", { class: "shelf" }, h("div", { class: "shelf-head" }, h("h2", {}, "Most written about"),
+    h("span", { class: "sub" }, "The year's best-known games on your systems, by how many Wikipedias write about them")),
+    h("div", { class: "year-best" }, r.best.map((g) => storyCard(g)))) : null].filter(Boolean);
+}
 
 // -- game ------------------------------------------------------------------------------------------
 // The page opens like an album: title and actions on top, then the box and the game's screen side by side.

@@ -154,8 +154,13 @@ press **Send to device** and the game is on your Knulli handheld.
   don't have are ranked from Wikidata's lists and libretro's names alone,
   even once their page has been read, so reading one never moves another
   game's crest or stamp.
-- **Timeline.** Your library by year, from the 1950s on, with each console's
-  launch on the line.
+- **Timeline.** Your library by year, from the 1950s on. Each year with its
+  own row carries a headline and a few lines of what happened, from English
+  Wikipedia's "1991 in video games" and the like (read in the background,
+  again every six months), and the machines of yours on sale that year, the
+  ones launched that year lit. A year's page opens with its review: the
+  headline and story, a calendar of the year's events with their games,
+  the machines on sale, and the year's best-known games on your systems.
 - **Cartridge headers.** For NES, Game Boy, GBA, SNES, Mega Drive, Master
   System, N64, Lynx and Atari 7800 dumps: the header's own title, mapper or
   memory controller, save type, coprocessors, checksums, and the No-Intro name
@@ -248,7 +253,8 @@ donations. Liner Notes follows the
   article freshness is checked 50 titles per call. Hidden gems cost one
   Wikipedia search a month, plus about three requests for each gem read
   ahead (its credits, the names they mention and its article), at most 20
-  gems a day; a gem already read costs none. When an update stores
+  gems a day; a gem already read costs none. The Timeline costs one
+  request per year on your shelf every six months. When an update stores
   something new from that query, each system's catalogue is read once more
   at the next sync, one query per system at the usual pace.
 - **It reads once.** Each catalogue, game's credits and article is read
