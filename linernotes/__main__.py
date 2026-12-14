@@ -1,4 +1,4 @@
-"""Command line: `python -m linernotes [serve|scan|sync|key]`."""
+"""Command line: `python -m linernotes [serve|scan|sync|key|card]`."""
 
 from __future__ import annotations
 
@@ -19,6 +19,11 @@ def main(argv=None) -> int:
     sync = sub.add_parser("sync", help="gather history from Wikidata and Wikipedia, then exit")
     sync.add_argument("systems", nargs="*", help="system ids (default: every system in the library)")
     sub.add_parser("key", help="print this install's SSH public key for devices")
+    card = sub.add_parser("card", help="write a memory card for a device as a tar on standard output "
+                                       "(every game that suits it, by its profile)")
+    card.add_argument("device", type=int, help="the device's id, as on the Devices page")
+    card.add_argument("--skip", default="", help="system ids to leave out, separated by commas")
+    card.add_argument("--plan", action="store_true", help="only say what would go on it, as JSON")
     args = ap.parse_args(argv)
 
     cfg = config.load()
@@ -42,7 +47,28 @@ def main(argv=None) -> int:
     if args.cmd == "key":
         print(svc.keys.public())
         return 0
+    if args.cmd == "card":
+        return _card(svc, args)
     return 2
+
+
+def _card(svc: Service, args) -> int:
+    from . import card
+    skip = tuple(x.strip() for x in args.skip.split(",") if x.strip())
+    if args.plan:
+        plan = svc.device_plan(args.device, skip)
+        plan.pop("games")
+        print(json.dumps(plan, indent=2))
+        return 0
+    if sys.stdout.isatty():
+        print("This writes a tar: pipe it into tar -x -C <the card>.", file=sys.stderr)
+        return 2
+    report = card.write(svc, args.device, sys.stdout.buffer, skip,
+                        log=lambda m: print(m, file=sys.stderr, flush=True))
+    print(f"Wrote {report['games']:,} games ({report['bytes'] / 1e9:.1f} GB) in {report['folders']} "
+          f"folders" + (f"; {len(report['failed'])} could not be read" if report["failed"] else ""),
+          file=sys.stderr)
+    return 1 if report["failed"] else 0
 
 
 _LOCK = None

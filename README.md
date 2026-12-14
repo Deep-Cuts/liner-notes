@@ -525,6 +525,63 @@ Games go to `/userdata/roms/<system>` with the same folder names Knulli uses
 (`mame` for arcade, `amiga500` for Amiga, and so on). A device can override a
 system's folder.
 
+### What suits a device
+
+Each game page has a **What it needs** panel: what the game needs to be
+played, whatever you play it on. A light gun, a keyboard, a number keypad, two
+screens, a touchscreen, a paddle or trackball, two sticks, a microphone. Each
+is either *needed* (Duck Hunt can't be played without its Zapper) or *works
+with it* (Lemmings supports the SNES mouse and plays fine on a pad). The facts
+come from:
+
+- **the system**: ColecoVision, Atari 5200, Jaguar and Intellivision games
+  start out needing their keypad, computer games a keyboard, Nintendo 64 games
+  a stick and the C buttons, DS games both screens and the touchscreen;
+- **MAME's machine list**, for arcade and Neo Geo games: the controls of every
+  machine and whether its monitor was turned on its side. Read once a month
+  from the newest MAME release on GitHub (about 20 MB);
+- **English Wikipedia's categories**: "NES Zapper-required games" and
+  "-compatible games", the same for the Super Scope and the SNES mouse, and
+  broader ones for light gun games, twin-stick shooters and microphone games.
+  Light gun games in general only count as *works with it*, since a category
+  covers every port of a game and Lethal Enforcers plays on a Mega Drive pad.
+  About twenty requests a month;
+- **you**: **Change** on the panel sets or clears any of them for that game.
+
+A device's **Model** says what it has. Pick a known handheld (the Anbernic
+H700 family: RG40XXV, RG40XXH, RG CubeXX, RG35XX H, Plus and SP), or say by
+hand how many sticks and screens it has and whether it has a touchscreen,
+keyboard, mouse, analog triggers, microphone or motion sensing. A known model
+also says which systems its chip can't run (Saturn, GameCube, PS2) and which
+it runs only in part (Nintendo 64, Dreamcast, PSP). The send menu then marks
+each device for each game: nothing when it plays fine, *awkward* when
+something is stood in for (the stick as a mouse, buttons as a keypad, an
+on-screen keyboard), and *won't play* when it can't be (a light gun, a second
+screen). A device with no model gets no marks.
+
+**What suits it** on a device lists, system by system, the games that play
+fine or awkwardly on it, their size, and how many are left out and why.
+
+### Filling a card
+
+Sending a hundred gigabytes over a handheld's Wi-Fi takes most of a day. A
+handheld with two card slots (the RG40XXV and most of the H700 family) can keep
+Knulli on the first card and the games on the second, and the second card can
+be filled in a computer. Its top folder is what Knulli calls `/userdata`.
+`linernotes card` writes everything that suits a device, as a tar, in that
+layout: `roms/<folder>/` with each game, its box art and screenshot and a
+`gamelist.xml`, and the library's BIOS folder as `bios/`.
+
+```sh
+# see what would go on it
+docker exec liner-notes python3 -m linernotes card 1 --plan
+# write it to the card mounted at /run/media/you/CARD
+docker exec liner-notes python3 -m linernotes card 1 | tar -x -C /run/media/you/CARD
+```
+
+`--skip n64,psx` leaves systems out. Then pick the second card under
+Knulli's storage settings.
+
 SteamOS devices are on the roadmap.
 
 ## Licences and credit
@@ -590,6 +647,11 @@ the pictures, and again a month later or when you refresh. A file GitHub
 refuses is asked for again after a day, then a week, then a month. The dumps
 of one game become one name per system; prototypes, demos, hacks and pirate
 copies are left out.
+
+What arcade machines need comes from MAME's own machine list (`-listxml`, in
+every [MAME release](https://github.com/mamedev/mame/releases)), and what
+console games need partly from English Wikipedia's categories. Only the
+controls and screens are kept, in the database.
 
 A set merge reads the system's clone list from
 [Retool's clone lists](https://github.com/unexpectedpanda/retool-clonelists-metadata)

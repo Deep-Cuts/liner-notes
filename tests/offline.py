@@ -5,7 +5,8 @@ GitHub rate-limits. Every Service a test builds reads an empty file of names (na
 otherwise download libretro-database), finds no libretro picture (an HTTP 404, as for a game
 libretro lacks) and no clone list, and any other request to a host that is not this machine fails at once. A test
 that wants names or pictures sets ``svc.names_fetch``, ``svc.boxart_fetch`` or ``svc.boxart_bytes``
-itself.
+itself. The schedule never finds MAME's or Wikipedia's input facts due (needs.py), so it starts no
+job a test didn't ask for; a test of that reading deletes ``svc._needs_due``.
 
 A temporary folder is never removed under a Service still writing to it. A job a test started (a
 send, a sync, a read) runs on its own thread and may write after the test's last line; removing
@@ -52,6 +53,7 @@ _cleanup = tempfile.TemporaryDirectory.cleanup
 def _remembered(self, *args, **kwargs):
     _init(self, *args, **kwargs)
     self.boxart_fetch = self.boxart_bytes = self.clones_fetch = _not_found
+    self._needs_due = lambda: False
     _services.add(self)
 
 

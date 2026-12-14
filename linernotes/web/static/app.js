@@ -1001,6 +1001,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
       details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))));
   }
   if (g.releases.length) side.append(releasesPanel(g.releases));
+  side.append(panel("What it needs", needsPanel(g)));
   if (g.rank) side.append(panel("Stamp", stampChooser(g)));
   if (work.length) side.append(panel("The work", factList(work, workLink)));
   side.append(panel("Further reading",
@@ -1036,6 +1037,50 @@ function stampChooser(g) {
     catch (e) { toast(e.message); sel.disabled = false; }
   });
   return h("div", {}, sel, h("p", { class: "muted hint" }, "Stamps say what kind of release a game is: a famous flop, a remake, a port from an earlier platform, an import or a cult classic. Most games have none."));
+}
+
+// What a game needs to be played (needs.py): facts about the game, whoever's device. Required ones
+// decide where it plays; optional ones only say it works with the device. Change any of them by hand.
+const NEED_SOURCE = { system: "every game on this system", mame: "MAME", wikipedia: "Wikipedia", you: "set by you" };
+function needsPanel(g) {
+  const box = h("div", { class: "needs" });
+  const paint = () => {
+    const req = g.needs.filter((n) => n.level === "required");
+    const opt = g.needs.filter((n) => n.level === "optional");
+    const chip = (n) => h("span", { class: "chip" + (n.level === "required" ? " accent" : ""), title: `From ${NEED_SOURCE[n.source] || n.source}` }, n.label);
+    box.replaceChildren(...[
+      req.length ? h("div", { class: "need-row" }, h("span", { class: "faint" }, "Needs"), ...req.map(chip)) : null,
+      opt.length ? h("div", { class: "need-row" }, h("span", { class: "faint" }, "Works with"), ...opt.map(chip)) : null,
+      !req.length && !opt.length ? h("p", { class: "muted hint" }, "A plain controller, as far as anyone has said.") : null,
+      h("button", { class: "btn small ghost", type: "button", onclick: edit }, "Change")].filter(Boolean));
+  };
+  const edit = () => {
+    const now = Object.fromEntries(g.needs.map((n) => [n.id, n]));
+    const rows = g.need_kinds.map((k) => {
+      const cur = now[k.id];
+      const sel = h("select", { "aria-label": k.label },
+        h("option", { value: "auto" }, cur && cur.source !== "you" ? `As found (${cur.level})` : cur ? "As found" : "As found (not needed)"),
+        h("option", { value: "required", selected: cur && cur.source === "you" && cur.level === "required" }, "Needed"),
+        h("option", { value: "optional", selected: cur && cur.source === "you" && cur.level === "optional" }, "Works with it"),
+        h("option", { value: "none", selected: (g.needs_cleared || []).includes(k.id) && !cur }, "Not needed"));
+      sel.addEventListener("change", async () => {
+        sel.disabled = true;
+        try {
+          const r = await api("/api/needs", { key: g.key, need: k.id, level: sel.value === "auto" ? null : sel.value });
+          g.needs = r.needs;
+          g.needs_cleared = r.cleared;
+          paint();
+        } catch (e) { toast(e.message); }
+        sel.disabled = false;
+      });
+      return h("label", { class: "field" }, k.label, sel);
+    });
+    modal(h("h2", {}, `What ${g.name} needs`),
+      h("p", { class: "muted" }, "\"Needed\" decides which devices it plays on; \"works with it\" only says so. \"As found\" goes back to what the system, MAME or Wikipedia say."),
+      h("div", { class: "form-grid" }, rows));
+  };
+  paint();
+  return box;
 }
 
 function gameSkeleton() {
@@ -1431,11 +1476,14 @@ function sendMenu(g) {
     const on = new Set(g.on_devices.map((d) => d.id));
     open = h("div", { class: "dropdown" },
       g.devices.length ? h("div", { class: "h" }, "Send to") : null,
-      g.devices.map((d) => h("button", { "data-name": d.name, onclick: async () => {
+      g.devices.map((d) => h("button", { "data-name": d.name, class: d.fit && d.fit.verdict !== "fine" ? `fit-${d.fit.verdict}` : null, onclick: async () => {
         close();
+        if (d.fit && d.fit.verdict === "no" && !confirm(`${g.name} won't play on ${d.name}: it ${d.fit.reasons.join(", ")}. Send it anyway?`)) return;
         try { const r = await api("/api/send", { key: g.key, device: d.id }); track(r.id, d.id, d.name); pollJobs(true); }
         catch (err) { toast(err.message); }
-      } }, svg(on.has(d.id) ? ICON.check : ICON.send), d.name, on.has(d.id) ? h("span", { class: "faint" }, " (again)") : null)),
+      } }, svg(on.has(d.id) ? ICON.check : ICON.send),
+        h("span", { class: "fit-name" }, d.name, on.has(d.id) ? h("span", { class: "faint" }, " (again)") : null,
+          d.fit && d.fit.verdict !== "fine" ? h("small", {}, `${d.fit.verdict === "no" ? "Won't play: it" : "Awkward: it"} ${d.fit.reasons.join(", ")}`) : null))),
       g.on_devices.length ? h("div", { class: "h" }, "Remove from") : null,
       g.on_devices.map((d) => h("button", { class: "danger", "data-name": d.name, onclick: async () => {
         close();
@@ -2028,8 +2076,10 @@ function findRelease({ system, title, qid, devices, id }) {
 
 // -- devices ----------------------------------------------------------------------------------------
 route(/^\/devices$/, async () => {
-  const [list, key, transfers] = await Promise.all([api("/api/devices"), api("/api/devices/key"), api("/api/transfers")]);
+  const [list, key, transfers, models] = await Promise.all([api("/api/devices"), api("/api/devices/key"), api("/api/transfers"),
+    api("/api/devices/models")]);
   DEV.list = list.map((d) => ({ id: d.id, name: d.name }));
+  DEV.models = models;
   const wrap = h("div", {},
     h("h1", { class: "page-title" }, "Devices"),
     h("p", { class: "lede" }, "Knulli handhelds on your network. Liner Notes sees what is on each one and can send games to it, with box art, over SSH."));
@@ -2073,12 +2123,15 @@ function deviceCard(d) {
     h("div", { class: "row" }, h("h3", {}, d.name), h("span", { class: "spacer" }), status),
     h("p", { class: "muted", style: "margin:6px 0 12px" }, `${d.user}@${d.host}:${d.port} · ${d.roms_path}${d.has_password ? " · signs in with a password" : ""}`),
     st.free ? h("p", { class: "note" }, `${fmtBytes(st.free)} free · last seen ${ago(d.seen_at)}`) : null,
+    h("p", { class: "note" }, d.model || d.has ? `${d.model || "Described by hand"}${d.has ? ": " + d.has : ""}`
+      : "No model set: every game is offered to it. Edit it to say which handheld it is."),
     d.systems.length ? h("ul", { class: "sys-counts", "aria-label": "Games on it by system" }, d.systems.map((s) =>
       h("li", { title: `${s.known} of them match the library` }, h("span", {}, s.name), h("span", { class: "n" }, s.games.toLocaleString())))) :
       h("p", { class: "note" }, d.scanned_at ? "No games found on it." : "Not looked at yet."),
     h("div", { class: "row", style: "margin-top:12px" },
       h("button", { class: "btn small", onclick: act("/api/devices/probe", "Checking") }, "Check"),
       h("button", { class: "btn small", onclick: act("/api/devices/scan", "Looking at its games") }, svg(ICON.scan), "Look at games"),
+      h("button", { class: "btn small", onclick: () => planModal(d) }, "What suits it"),
       h("button", { class: "btn small ghost", onclick: () => {
         const close = modal(h("h2", {}, `Edit ${d.name}`), deviceForm(d, null, () => close()));
       } }, "Edit"),
@@ -2096,6 +2149,8 @@ function deviceForm(d, key, done) {
   const form = h("form", { class: "form-grid", onsubmit: async (e) => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(form));
+    data.profile = {};
+    for (const k of Object.keys(data)) if (k.startsWith("p_")) { data.profile[k.slice(2)] = data[k]; delete data[k]; }
     try {
       data.folders = data.folders.trim() ? JSON.parse(data.folders) : {};
     } catch (err) { return toast("Folder overrides must be JSON, like {\"arcade\": \"fbneo\"}"); }
@@ -2111,11 +2166,54 @@ function deviceForm(d, key, done) {
     f("password", "Password (only if the key is refused)", "", { type: "password", autocomplete: "new-password",
       placeholder: d.has_password ? "Saved (type a new one to replace it)" : "Leave empty to use the key" }),
     d.has_password ? h("label", { class: "toggle", style: "align-self:end" }, h("input", { type: "checkbox", name: "forget_password" }), "Forget the saved password") : null,
+    profileFields(d.profile || {}),
     h("label", { class: "field", style: "grid-column:1/-1" }, "Folder overrides (optional, JSON: system id to folder name)", folders),
     h("div", { class: "row", style: "grid-column:1/-1" }, h("button", { class: "btn primary" }, d.id ? "Save" : "Add device"),
       d.id ? h("button", { class: "btn ghost", type: "button", onclick: async () => { await api("/api/devices/forget-host-key", { id: d.id }); toast("Host key forgotten"); } }, "Forget host key") : null));
   form.addEventListener("input", () => { form.dataset.dirty = "1"; });
   return form;
+}
+
+// Which handheld it is, for what suits it (needs.py): a known model, or what it has, said by hand.
+function profileFields(p) {
+  const models = (DEV.models && DEV.models.models) || [];
+  const custom = h("div", { class: "form-grid", style: "grid-column:1/-1", hidden: p.model !== "custom" },
+    h("label", { class: "field" }, "Analog sticks", h("select", { name: "p_sticks" },
+      [0, 1, 2].map((n) => h("option", { value: n, selected: (p.sticks || 0) === n }, String(n))))),
+    h("label", { class: "field" }, "Screens", h("select", { name: "p_screens" },
+      [1, 2].map((n) => h("option", { value: n, selected: (p.screens || 1) === n }, String(n))))),
+    ...[["touch", "Touchscreen"], ["keyboard", "Keyboard"], ["mouse", "Mouse"], ["analog_triggers", "Analog triggers"],
+      ["mic", "Microphone"], ["motion", "Motion sensing"]].map(([k, label]) =>
+      h("label", { class: "toggle" }, h("input", { type: "checkbox", name: `p_${k}`, value: "1", checked: !!p[k] }), label)));
+  const sel = h("select", { name: "p_model" },
+    h("option", { value: "", selected: !p.model }, "Not set (offer it every game)"),
+    models.map((m) => h("option", { value: m.id, selected: p.model === m.id }, `${m.name} (${m.has})`)),
+    h("option", { value: "custom", selected: p.model === "custom" }, "Another: say what it has"));
+  sel.addEventListener("change", () => { custom.hidden = sel.value !== "custom"; });
+  return h("div", { style: "grid-column:1/-1;display:contents" },
+    h("label", { class: "field", style: "grid-column:1/-1" }, "Model (decides which games suit it)", sel), custom);
+}
+
+// What of the library suits a device by its profile, system by system, and how to write it to a card.
+async function planModal(d) {
+  const body = h("div", {}, h("p", { class: "muted" }, "Working it out…"));
+  modal(h("h2", {}, `What suits ${d.name}`), body);
+  let plan;
+  try { plan = await api(`/api/devices/plan?id=${d.id}`); }
+  catch (e) { return body.replaceChildren(h("p", { class: "muted" }, e.message)); }
+  const left = plan.systems.reduce((n, s) => n + s.left_out, 0);
+  body.replaceChildren(
+    h("p", { class: "muted" }, plan.device.model
+      ? `${plan.games.length.toLocaleString()} games, ${fmtBytes(plan.bytes)}. ${left.toLocaleString()} left out because they won't play on it.`
+      : `No model is set, so every game counts: ${plan.games.length.toLocaleString()} games, ${fmtBytes(plan.bytes)}. Edit the device to say which handheld it is.`),
+    h("table", { class: "list" }, h("thead", {}, h("tr", {}, h("th", {}, "System"), h("th", {}, "Games"), h("th", {}, "Size"), h("th", {}, "Left out"))),
+      h("tbody", {}, plan.systems.map((s) => h("tr", {},
+        h("td", {}, s.name, h("div", { class: "note" }, `roms/${s.folder}`)),
+        h("td", {}, s.games.toLocaleString(), s.awkward ? h("div", { class: "note" }, `${s.awkward.toLocaleString()} awkward`) : null),
+        h("td", {}, fmtBytes(s.bytes)),
+        h("td", {}, s.left_out ? s.left_out.toLocaleString() : "", s.why.map((w) => h("div", { class: "note" }, `${w.games.toLocaleString()}: ${w.reason}`))))))),
+    h("p", { class: "note", style: "margin-top:12px" }, "To fill a card for its second slot in a computer, run this where Liner Notes runs and unpack it onto the card:"),
+    h("pre", { class: "key" }, `python3 -m linernotes card ${d.id} | tar -x -C /path/to/card`));
 }
 
 // -- welcome -----------------------------------------------------------------------------------------

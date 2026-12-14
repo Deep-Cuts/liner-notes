@@ -213,8 +213,26 @@ CREATE TABLE IF NOT EXISTS devices (
     seen_at REAL,
     scanned_at REAL,
     status TEXT DEFAULT '',
-    password TEXT DEFAULT ''         -- only for devices that can't use the key
+    password TEXT DEFAULT '',        -- only for devices that can't use the key
+    profile TEXT DEFAULT '{}'        -- what it has (needs.py): {"model": id} or a custom description
 );
+-- What MAME and Wikipedia say games need (needs.py): MAME by machine name, Wikipedia by article title.
+CREATE TABLE IF NOT EXISTS needs_found (
+    source TEXT NOT NULL,            -- mame or wikipedia
+    subject TEXT NOT NULL,           -- a MAME machine name or an English Wikipedia title
+    need TEXT NOT NULL,
+    level TEXT NOT NULL,             -- required or optional
+    PRIMARY KEY (source, subject, need)
+);
+-- A game's needs set by hand: level 'none' clears one a source gave.
+CREATE TABLE IF NOT EXISTS need_overrides (
+    key TEXT NOT NULL,               -- games.key
+    need TEXT NOT NULL,
+    level TEXT NOT NULL,             -- required, optional or none
+    at REAL NOT NULL,
+    PRIMARY KEY (key, need)
+);
+
 CREATE TABLE IF NOT EXISTS device_files (
     device_id INTEGER NOT NULL,
     system TEXT NOT NULL,
@@ -359,6 +377,8 @@ class Store:
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")
+            if "profile" not in cols:
+                db.execute("ALTER TABLE devices ADD COLUMN profile TEXT DEFAULT '{}'")
             if "note" not in {r[1] for r in db.execute("PRAGMA table_info(romset_parts)")}:
                 db.execute("ALTER TABLE romset_parts ADD COLUMN note TEXT DEFAULT ''")
             self.trigram = _trigram(db)

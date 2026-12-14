@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, boxart, cartridge, clones, dat, devices, downloads, gems, history, library, match, names,
-               ranking, romsets, screen, spotlight, systems, welcome)
+               needs, ranking, romsets, screen, spotlight, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -45,6 +45,7 @@ DISK_FRESH = 300  # the pictures' room on disk is counted again at most this oft
 FORGET_WAITS = 30.0  # how long forgetting pictures waits for a stopped hidden gems round to end
 GEMS_EVERY = 600  # how often the schedule looks for hidden gems to search for or warm (gems.py)
 NAMES_EVERY = 3600  # how often the schedule looks for game names due a reading (names.py)
+NEEDS_EVERY = 3600  # how often the schedule looks for MAME's and Wikipedia's input facts due a reading
 DAY_SHELF = 60  # cards on Discover's shelf of the games released on this day
 SPOT_CREDITS = 4  # credits under the spotlight's story
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
@@ -52,7 +53,7 @@ WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is re
 # on this day, the spotlight's warm-up after setup, the picture fill and the hidden gems' search and
 # warm-up. Reads a person waits on (NOW_LANE, pins, searches, pictures fetched on view) never stop.
 BACKGROUND = {"wiki": ("history", "today", "spotlight"), "art": ("pictures",), "gems": ("gems",),
-              "names": ("names",)}
+              "names": ("names",), "needs": ("needs",)}
 
 
 class Paused(ValueError):
@@ -81,6 +82,7 @@ class Service:
         self.boxart_bytes = boxart.fetch_bytes
         self.names_fetch = names.fetch_bytes  # libretro-database's files, through the same gate
         self.clones_fetch = names.fetch_bytes  # Retool's clone lists, for set merges
+        self.needs_fetch = None  # MAME's machine list, from GitHub (needs.py); tests swap in a fake
         self._owned_keys_cache: tuple = (None, set())
         self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
                                   on_change=lambda state: self.store.set_setting("github_gate", state))
@@ -558,7 +560,7 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems" or "names")
+        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems", "names" or "needs")
         now, or hold it for resume while stopped; one step under the lock, so it is never lost between
         the two."""
         with self._background:
@@ -579,6 +581,8 @@ class Service:
                     self.warm_spotlight()
                 elif name == "names":
                     self.gather_names()
+                elif name == "needs":
+                    self.read_needs()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -1162,8 +1166,10 @@ class Service:
             """SELECT t.*, d.name AS device FROM transfers t JOIN devices d ON d.id=t.device_id
                WHERE t.game_key=? ORDER BY t.id DESC LIMIT 5""", (key,))
         art = self._article_view(article)
-        devices_ = [{"id": d["id"], "name": d["name"]} for d in self.store.all(
-            "SELECT id, name FROM devices ORDER BY name")]
+        need = needs.of_game(self.store, g)
+        devices_ = [{"id": d["id"], "name": d["name"],
+                     "fit": needs.fit(needs.levels(need), g["system"], needs.profile(d["profile"]))}
+                    for d in self.store.all("SELECT id, name, profile FROM devices ORDER BY name")]
         rank: dict = self._rank_fields({})
         if m and m["qid"]:
             rank = self._standing(g["system"], m["qid"])
@@ -1186,6 +1192,8 @@ class Service:
             "facts": facts, "releases": releases, "article": art, "links": links,
             "local_links": self._local_links(art, key), "on_devices": on, "transfers": transfers,
             "devices": devices_, "has_header": bool(sysdef and sysdef.header),
+            "needs": needs.shown(need), "needs_cleared": needs.cleared(self.store, key),
+            "need_kinds": [{"id": n.id, "label": n.label, "group": n.group} for n in needs.NEEDS.values()],
             "contact": bool(self.contact()), **rank,
         }
 
@@ -1643,6 +1651,10 @@ class Service:
                              "known": c["known"]} for c in counts]
             d["folders"] = json.loads(d["folders"] or "{}")
             d["has_password"] = bool(d.pop("password", ""))
+            prof = needs.profile(d["profile"])
+            d["profile"] = json.loads(d["profile"] or "{}") if (d["profile"] or "").startswith("{") else {}
+            d["model"] = prof.name if prof else ""
+            d["has"] = needs.describe(prof)
             d["status"] = json.loads(d["status"] or "{}") if (d["status"] or "").startswith("{") else {}
             out.append(d)
         return out
@@ -1665,6 +1677,7 @@ class Service:
         password = str(body.get("password") or "")
         if len(password) > 200 or any(c in password for c in "\0\r\n"):
             raise ValueError("The password should be one line, at most 200 characters.")
+        profile = json.dumps(needs.clean_profile(body.get("profile")))
         probe = {"host": host, "user": user, "port": port, "roms_path": roms}
         self.knulli.ssh_args(probe)
         self.knulli.roms(probe)
@@ -1672,18 +1685,65 @@ class Service:
             old = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
             if old:
                 self.knulli.disconnect(old)
-            self.store.run("UPDATE devices SET name=?, host=?, port=?, user=?, roms_path=?, folders=? "
-                           "WHERE id=?", (name, host, port, user, roms, json.dumps(folders), device_id))
+            self.store.run("UPDATE devices SET name=?, host=?, port=?, user=?, roms_path=?, folders=?, profile=? "
+                           "WHERE id=?", (name, host, port, user, roms, json.dumps(folders), profile, device_id))
             if body.get("forget_password"):
                 self.store.run("UPDATE devices SET password='' WHERE id=?", (device_id,))
             elif password:
                 self.store.run("UPDATE devices SET password=? WHERE id=?", (password, device_id))
         else:
             device_id = self.store.insert(
-                "INSERT INTO devices(name, kind, host, port, user, roms_path, folders, added_at, password) "
-                "VALUES(?, 'knulli', ?, ?, ?, ?, ?, ?, ?)",
-                (name, host, port, user, roms, json.dumps(folders), time.time(), password))
+                "INSERT INTO devices(name, kind, host, port, user, roms_path, folders, added_at, password, profile) "
+                "VALUES(?, 'knulli', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, host, port, user, roms, json.dumps(folders), time.time(), password, profile))
         return {"id": device_id}
+
+    def device_models(self) -> dict:
+        """The device form's choices: the models known, and what a custom one may say it has."""
+        return {"models": [{"id": k, "name": m.name, "has": needs.describe(m)} for k, m in needs.MODELS.items()],
+                "custom": needs.CUSTOM}
+
+    def set_need(self, key: str, need: str, level) -> dict:
+        """Set what a game needs by hand (required, optional or none), or hand it back (None)."""
+        g = self.store.one("SELECT * FROM games WHERE key=?", (key,))
+        if not g:
+            raise KeyError(key)
+        needs.set_override(self.store, key, need, level if level in (needs.REQUIRED, needs.OPTIONAL, needs.NONE) else None)
+        return {"needs": needs.shown(needs.of_game(self.store, g)), "cleared": needs.cleared(self.store, key)}
+
+    def device_plan(self, device_id: int, skip: tuple[str, ...] = ()) -> dict:
+        """What of the library suits a device, by its profile: each game that plays fine or awkwardly
+        (with the device folder it goes in), and per system how many games and bytes that is and how
+        many are left out because they won't work. Systems in `skip` are left out whole."""
+        d = self._device(device_id)
+        model = needs.profile(d["profile"])
+        found = needs.Found(self.store)
+        titles = needs.titles(self.store)
+        per: dict[str, dict] = {}
+        games_out = []
+        for g in self.store.all("SELECT key, system, folder, path, size, name FROM games WHERE hidden=0 "
+                                "ORDER BY system, sort_name"):
+            s = per.setdefault(g["system"], {"id": g["system"], "name": systems.display(g["system"]),
+                                             "folder": devices.folder_for(d, g["system"], g["folder"]),
+                                             "games": 0, "bytes": 0, "awkward": 0, "left_out": 0,
+                                             "skipped": g["system"] in skip, "why": collections.Counter()})
+            f = needs.fit(needs.levels(found.for_game(g, titles.get(g["key"]))), g["system"], model)
+            verdict = f["verdict"] if f else needs.FINE
+            if verdict == needs.NO or s["skipped"]:
+                s["left_out"] += 1
+                for r in (f or {}).get("reasons", [])[:1]:
+                    s["why"][r] += 1
+                continue
+            s["games"] += 1
+            s["bytes"] += g["size"] or 0
+            s["awkward"] += verdict == needs.AWKWARD
+            games_out.append({"key": g["key"], "system": g["system"], "folder": s["folder"],
+                              "path": g["path"], "size": g["size"] or 0, "verdict": verdict})
+        for s in per.values():
+            s["why"] = [{"reason": r, "games": n} for r, n in s["why"].most_common(3)]
+        return {"device": {"id": d["id"], "name": d["name"], "model": model.name if model else ""},
+                "systems": sorted(per.values(), key=lambda s: s["name"]), "games": games_out,
+                "bytes": sum(g["size"] for g in games_out)}
 
     def delete_device(self, device_id: int) -> None:
         old = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
@@ -2925,6 +2985,39 @@ class Service:
                 raise Paused()
             return self.jobs.submit("names", "names", "Reading game names", work)
 
+    def read_needs(self, sources: list[str] | None = None):
+        """Read what games need from MAME and Wikipedia (needs.py), the sources due or `sources`, in
+        the background. Wikipedia waits for a contact; MAME, from GitHub, doesn't."""
+        def work(job):
+            due = sources if sources is not None else needs.due(self.store)
+            client = None
+            if "wikipedia" in due:
+                try:
+                    client = self.client() if self.contact() else None
+                except wclient.ContactMissing:
+                    client = None
+                if client is None:
+                    due = [x for x in due if x != "wikipedia"]
+                else:
+                    job.pause = client.gate.pause
+            job.progress = "Reading what games need"
+            with wclient.stop_on(job.stop):
+                try:
+                    report = needs.refresh(self.store, client, self.needs_fetch, due, job.stop)
+                except (wclient.Unavailable, wclient.Stopped) as e:
+                    return {"stopped": str(e) or type(e).__name__}
+            for err in report.get("errors", []):
+                self.store.log("history", f"Reading what games need failed: {err}")
+            return report
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("needs", "needs", "Reading what games need", work)
+
+    def _needs_due(self) -> bool:
+        due = needs.due(self.store)
+        return "mame" in due or ("wikipedia" in due and bool(self.contact()))
+
     def _names_due(self) -> bool:
         return any(names.due(self.store, s) for s in history.library_systems(self.store))
 
@@ -3372,6 +3465,14 @@ class Service:
                     self.gather_names()
                 except Paused:
                     self._last["names"] = 0.0  # stopped just now: look again once they resume
+        if ready and now - self._last.get("needs", 0) > NEEDS_EVERY and not self.paused \
+                and not self.jobs.busy("needs"):
+            self._last["needs"] = now
+            if self._needs_due():
+                try:
+                    self.read_needs()
+                except Paused:
+                    self._last["needs"] = 0.0  # stopped just now: look again once they resume
         if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
             self._last["gems"] = now
             self._warm_gems_soon()

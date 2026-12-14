@@ -265,6 +265,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.devices())
         if path == "/api/devices/key":
             return self._json({"key": s.keys.public()})
+        if path == "/api/devices/models":
+            return self._json(s.device_models())
+        if path == "/api/devices/plan":
+            skip = tuple(x for x in q.get("skip", "").split(",") if x)
+            return self._json(s.device_plan(int(q.get("id", "0") or 0), skip))
         if path == "/api/transfers":
             return self._json(s.transfers())
         if path == "/api/requests":
@@ -366,6 +371,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.pin(str(b.get("key", "")), b.get("qid")))
         if path == "/api/stamp":
             return self._json(s.set_stamp(str(b.get("key", "")), b.get("stamp")))
+        if path == "/api/needs":
+            return self._json(s.set_need(str(b.get("key", "")), str(b.get("need", "")), b.get("level")))
         if path == "/api/devices":
             return self._json(s.save_device(b, int(b["id"]) if b.get("id") else None))
         if path == "/api/devices/delete":
