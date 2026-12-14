@@ -2364,6 +2364,8 @@ class Service:
                            (time.time(), rs.id))
             self._queue_merge(rs.id)
             return {"ok": True, "merging": True}
+        if row and row["state"] == "failed" and parts and self._resume_set(rs.id, parts):
+            return {"ok": True, "merging": True}
         chosen = None
         for release in rs.releases:
             found = []
@@ -2427,6 +2429,14 @@ class Service:
             elif j["status"] == "Completed":
                 self.store.run("UPDATE romset_parts SET state='done', progress=100, storage=? WHERE set_id=? AND part=?",
                                (j.get("storage", ""), p["set_id"], p["part"]))
+            elif j["status"] == "Failed" and self._arrived(j.get("storage", "")):
+                # SABnzbd fails a whole job for one stray file it couldn't join or unpack; what
+                # did arrive is merged, since every ROM is checked against the DAT anyway.
+                why = j.get("fail") or "the download failed"
+                self.store.run("UPDATE romset_parts SET state='done', progress=100, storage=?, note=? "
+                               "WHERE set_id=? AND part=?", (j["storage"], why, p["set_id"], p["part"]))
+                self.store.log("requests", f"Part {p['part'] + 1} of the {p['set_id']} set came incomplete "
+                                           f"(SABnzbd: {why}); merging what arrived")
             elif j["status"] == "Failed":
                 self.store.run("UPDATE romset_parts SET state='failed' WHERE set_id=? AND part=?",
                                (p["set_id"], p["part"]))
@@ -2449,8 +2459,48 @@ class Service:
                 self.store.run("UPDATE romsets SET progress=?, detail=?, updated_at=? WHERE id=?",
                                (pct, f"Downloading{f' {len(ps)} parts' if len(ps) > 1 else ''}", now, sid))
 
+    def _resume_set(self, set_id: str, parts: list[dict]) -> bool:
+        """Take up a failed set whose parts SABnzbd still holds, done or with files that arrived,
+        rather than fetch it again. True when it is merging."""
+        todo = [p for p in parts if p["state"] != "done"]
+        try:
+            jobs = self.sabnzbd.jobs([p["nzo_id"] for p in todo if p["nzo_id"]])
+        except Exception:
+            return False
+        for p in todo:
+            j = jobs.get(p["nzo_id"] or "")
+            if not j or j["where"] != "history" or not (
+                    j["status"] == "Completed" or (j["status"] == "Failed" and self._arrived(j.get("storage", "")))):
+                return False
+        self.store.run("UPDATE romsets SET state='downloading', detail='Picking up its parts', updated_at=? "
+                       "WHERE id=?", (time.time(), set_id))
+        self._advance_sets([dict(p) for p in todo], jobs, time.time())
+        return True
+
+    def _arrived(self, storage: str) -> bool:
+        """Whether a failed SABnzbd job left a folder with files in it."""
+        folder = downloads.local_folder(storage, self.config.downloads, self.config.sab_downloads)
+        try:
+            return bool(folder and folder.is_dir() and any(f.is_file() for f in folder.rglob("*")))
+        except OSError:
+            return False
+
     def _queue_merge(self, set_id: str):
         return self.jobs.submit("library", f"set:{set_id}", "Merging a ROM set", lambda job: self._merge_set(set_id))
+
+    def _sure_qids(self, sid: str) -> set[str]:
+        """The Wikidata items of a system's games matched by an exact title or alias, or pinned:
+        a near match ("International Superstar Soccer" for ISS Advance) is no proof of a game."""
+        out = set()
+        for r in self.store.all("SELECT m.qid, m.method, m.candidates FROM matches m JOIN games g ON g.key=m.key "
+                                "WHERE g.system=? AND m.qid IS NOT NULL", (sid,)):
+            try:
+                top = (json.loads(r["candidates"] or "[]") or [{}])[0]
+            except ValueError:
+                top = {}
+            if r["method"] == "pinned" or (top.get("qid") == r["qid"] and top.get("exact")):
+                out.add(r["qid"])
+        return out
 
     def _catalog_qid(self, sid: str):
         """No-Intro name -> (Wikidata item or None, its catalogue kind), as the library's games
@@ -2462,9 +2512,9 @@ class Service:
         kinds = {r["qid"]: r["kind"] or "" for r in self.store.all(
             "SELECT qid, kind FROM catalog WHERE system=?", (sid,))}
 
-        def qid_for(name: str) -> tuple[str | None, str]:
+        def qid_for(name: str) -> tuple[str | None, str, bool]:
             best, _ = index.match({"name": names.parse_name(name) or name, "path": name, "year": None})
-            return (best["qid"], kinds.get(best["qid"], "")) if best else (None, "")
+            return (best["qid"], kinds.get(best["qid"], ""), bool(best.get("exact"))) if best else (None, "", False)
         return qid_for
 
     def _merge_set(self, set_id: str) -> dict:
@@ -2497,9 +2547,7 @@ class Service:
                     have |= romsets.library_keys(groups, r["path"], r["name"] or "")
                 targets[sid] = romsets.Target(
                     sid=sid, dest=dest, ext=ext, have_keys=have,
-                    have_qids={r["qid"] for r in self.store.all(
-                        "SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key=m.key "
-                        "WHERE g.system=? AND m.qid IS NOT NULL", (sid,))},
+                    have_qids=self._sure_qids(sid),
                     qid_of={r["key"]: r["qid"] for r in known if r["qid"]},
                     publisher_of={r["key"]: r["publisher"] or "" for r in known},
                     groups=groups,
@@ -2544,6 +2592,10 @@ class Service:
                   f"{tot['language']:,} not in your language; "
                   f"{tot['extras'] + report['unverified']:,} other versions, hacks, prototypes, homebrew and "
                   "unverified dumps left out. The download was deleted.")
+        short = [p for p in parts if p["note"]]
+        if short:
+            detail += (f" {len(short)} of its {len(parts)} parts came incomplete (SABnzbd: {short[0]['note']}); "
+                       "what arrived was merged.")
         try:
             self.settle_wanted()  # the requests it filled, before it reads as merged
         except Exception as e:

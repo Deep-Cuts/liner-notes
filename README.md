@@ -465,7 +465,8 @@ lacked. The merge needs the No-Intro DATs (`LINER_NOTES_DATS`):
 - a game the library has is left alone, so nothing is replaced and no save
   loses its ROM. It is known by its file's title, the name the library shows,
   any region's title for it (Secret Command, Rambo - First Blood Part II and
-  Ashura are one game) and its Wikidata item; the set's own versions of one
+  Ashura are one game) and its Wikidata item, when both titles match that
+  item exactly (a near match is no proof); the set's own versions of one
   game are one game the same way, and a compilation of games the library
   has (Hang On & Astro Warrior) is had;
 - a dump no name list or Wikidata item knows anything of is taken for
@@ -475,7 +476,10 @@ lacked. The merge needs the No-Intro DATs (`LINER_NOTES_DATS`):
 - the kept ROM takes its No-Intro name and the extension its system folder
   uses, and requests for the games it brought are filled.
 
-A set over 2 GB asks before it is fetched.
+A set over 2 GB asks before it is fetched. When SABnzbd fails a part of a
+set for one stray file it couldn't join or unpack, what did arrive is merged
+(every ROM is checked against the DAT anyway) and the set's summary says
+which parts came incomplete.
 
 SABnzbd aborts a download holding the extensions in its **Unwanted
 extensions** list (Config > Switches). Take `exe`, `com` and `bat` off it,

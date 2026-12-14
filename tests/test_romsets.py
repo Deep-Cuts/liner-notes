@@ -176,7 +176,7 @@ class MergeTest(unittest.TestCase):
             "gb", have=have, groups=groups,
             described={"yorunojunkai", "starcourier", "hoshibin", "snowward", "snowwardstarcourier",
                        "palettetest"},  # not Pixel Toy or Orbit Relay
-            qid_for=lambda name: ("Q9", "") if name.startswith("Orbit Relay") else (None, "")),
+            qid_for=lambda name: ("Q9", "", True) if name.startswith("Orbit Relay") else (None, "", False)),
             "gbc": self.target("gbc")}
         report = self.merge(targets, folder)
         # One Star Courier (the USA one), no Japanese Night Patrol, no second Snow Ward, no
@@ -194,13 +194,15 @@ class MergeTest(unittest.TestCase):
     def test_the_same_wikidata_item_is_one_game(self):
         folder = self.root / "items"
         folder.mkdir()
-        for name in ("Star Courier (USA)", "Hoshi Bin (Japan) (En)", "Snow Ward (USA)"):
+        for name in ("Star Courier (USA)", "Hoshi Bin (Japan) (En)", "Snow Ward (USA)", "Orbit Relay (World)"):
             (folder / f"{name}.gb").write_bytes(GB[name])
-        items = {"Star Courier": ("Q1", ""), "Hoshi Bin": ("Q1", ""), "Snow Ward": ("Q2", "homebrew")}
+        items = {"Star Courier": ("Q1", "", True), "Hoshi Bin": ("Q1", "", True), "Snow Ward": ("Q2", "homebrew", True),
+                 "Orbit Relay": ("Q1", "", False)}  # a near match proves nothing
         targets = {"gb": self.target("gb", qid_for=lambda name: items[name.split(" (")[0]]),
                    "gbc": self.target("gbc")}
         self.merge(targets, folder)
-        self.assertEqual([p.name for p in (self.lib / "gb").iterdir()], ["Star Courier (USA).gb"])
+        self.assertEqual(sorted(p.name for p in (self.lib / "gb").iterdir()),
+                         ["Orbit Relay (World).gb", "Star Courier (USA).gb"])
 
     def test_a_set_merges_one_copy_of_each_game_you_lack(self):
         targets = {"gb": self.target("gb", have={"cometgarden"}), "gbc": self.target("gbc")}
@@ -281,6 +283,51 @@ class ServiceTest(unittest.TestCase):
                 break
             time.sleep(0.02)
         self.tmp.cleanup()
+
+    def test_a_part_sabnzbd_failed_merges_what_arrived(self):
+        self.svc.fetch_set("gbx")
+        job = self.dl / "_FAILED_Set GoodGBx"
+        job.mkdir()
+        (job / "Orbit Relay (W).gb").write_bytes(GB["Orbit Relay (World)"])
+        (job / "SF8055.001").write_bytes(b"half a file")
+        self.sab.state["nzo1"] = {"where": "history", "status": "Failed", "fail": "File join of SF8055 failed",
+                                  "storage": "/sab/complete/_FAILED_Set GoodGBx"}
+        self.svc.poll_requests()
+        for _ in range(250):
+            row = self.svc.store.one("SELECT * FROM romsets WHERE id='gbx'")
+            if row["state"] in ("merged", "failed"):
+                break
+            time.sleep(0.02)
+        self.assertEqual(row["state"], "merged", row["detail"])
+        self.assertIn("1 of its 1 parts came incomplete (SABnzbd: File join of SF8055 failed)", row["detail"])
+        self.assertTrue((self.lib / "gb" / "Orbit Relay (World).gb").exists())
+        self.assertFalse(job.exists())
+
+    def test_a_failed_set_is_taken_up_from_what_sabnzbd_holds(self):
+        self.svc.fetch_set("gbx")
+        self.svc._set_failed("gbx", "SABnzbd: File join of SF8055 failed")  # as before parts were merged
+        job = self.dl / "_FAILED_Set GoodGBx"
+        job.mkdir()
+        (job / "Orbit Relay (W).gb").write_bytes(GB["Orbit Relay (World)"])
+        self.sab.state["nzo1"] = {"where": "history", "status": "Failed", "fail": "File join of SF8055 failed",
+                                  "storage": "/sab/complete/_FAILED_Set GoodGBx"}
+        self.assertTrue(self.svc.fetch_set("gbx").get("merging"))
+        for _ in range(250):
+            row = self.svc.store.one("SELECT * FROM romsets WHERE id='gbx'")
+            if row["state"] in ("merged", "failed"):
+                break
+            time.sleep(0.02)
+        self.assertEqual(row["state"], "merged", row["detail"])
+        self.assertEqual(len(self.sab.added), 1)  # not fetched again
+        self.assertTrue((self.lib / "gb" / "Orbit Relay (World).gb").exists())
+
+    def test_a_failed_part_with_nothing_fails_the_set(self):
+        self.svc.fetch_set("gbx")
+        self.sab.state["nzo1"] = {"where": "history", "status": "Failed", "fail": "Out of retention",
+                                  "storage": ""}
+        self.svc.poll_requests()
+        row = self.svc.store.one("SELECT * FROM romsets WHERE id='gbx'")
+        self.assertEqual(row["state"], "failed")
 
     def test_fetch_merge_and_fill_requests(self):
         rid = self.svc.want({"system": "gb", "title": "Orbit Relay"})["id"]

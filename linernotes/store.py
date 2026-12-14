@@ -276,6 +276,7 @@ CREATE TABLE IF NOT EXISTS romset_parts (
     state TEXT NOT NULL,             -- downloading, done, failed
     storage TEXT DEFAULT '',
     progress REAL DEFAULT 0,
+    note TEXT DEFAULT '',            -- why a part arrived incomplete
     PRIMARY KEY (set_id, part)
 );
 
@@ -358,6 +359,8 @@ class Store:
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")
+            if "note" not in {r[1] for r in db.execute("PRAGMA table_info(romset_parts)")}:
+                db.execute("ALTER TABLE romset_parts ADD COLUMN note TEXT DEFAULT ''")
             self.trigram = _trigram(db)
 
     @contextmanager

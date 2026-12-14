@@ -206,7 +206,7 @@ class Target:
     publisher_of: dict    # names.name_key -> publisher
     groups: clones.Groups = field(default_factory=clones.Groups)
     described: set | None = None  # name_keys the name lists know a year or maker of; None: unknown
-    qid_for: object = None  # No-Intro name -> (Wikidata item or None, its kind), from the catalogue
+    qid_for: object = None  # No-Intro name -> (Wikidata item or None, its kind, matched exactly)
 
 
 def library_keys(groups: clones.Groups, file_name: str, shown: str = "") -> set[str]:
@@ -283,11 +283,14 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
                 count[sid]["language"] += 1
                 continue
             key = names.name_key(names.parse_name(name) or name)
-            qid, kind = t.qid_for(name) if t.qid_for else (None, "")
-            qid = qid or t.qid_of.get(key)
+            qid, kind, exact = t.qid_for(name) if t.qid_for else (None, "", False)
+            if not qid and t.qid_of.get(key):
+                qid, exact = t.qid_of[key], True  # the name list's own link
             parts = t.groups.parts(name)  # a compilation of games the library has is had
+            # The same Wikidata item proves the same game only when the title matched it exactly
+            # and the dump is no compilation (whose item may be one of its games').
             why = ("" if key in t.have_keys else "another region's title" if game in t.have_keys
-                   else "its Wikidata item" if qid and qid in t.have_qids
+                   else "its Wikidata item" if qid and exact and not parts and qid in t.have_qids
                    else "its games" if parts and all(p & t.have_keys for p in parts) else None)
             if why is not None:
                 count[sid]["had"] += 1
@@ -304,7 +307,7 @@ def merge(rs: RomSet, folders: list[Path], targets: dict[str, Target], dats, you
                 count[sid]["had"] += 1
                 continue
             t.have_keys.update({game, key})
-            if qid:
+            if qid and exact and not parts:
                 t.have_qids.add(qid)
             count[sid]["added"] += 1
             added.append(f"{name}{t.ext}")
