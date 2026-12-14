@@ -289,6 +289,34 @@ class WelcomeTest(unittest.TestCase):
         e = welcome.estimate(st, 30.0, ceiling=1000)
         self.assertEqual((e["days"], e["ceiling_days"]), (6, 6))
 
+    def test_the_systems_read_first_have_an_estimate_of_their_own(self):
+        st = self.svc.store
+        st.run("DELETE FROM games")
+        rows = [(f"lib/nes/{n}.nes", "nes", f"{n}.nes", f"Game {n}", f"game {n}") for n in range(1500)]
+        rows += [(f"lib/snes/{n}.sfc", "snes", f"{n}.sfc", f"Game {n}", f"game {n}") for n in range(13500)]
+        st.many("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                "VALUES(?, 'lib', ?, ?, ?, ?, ?, 0, 0)", [(k, s, s, p, n, sn) for k, s, p, n, sn in rows])
+        self.assertEqual(self.svc.welcome()["estimate"]["first"], {"systems": [], "requests": 0, "says": "no time"})
+        self.svc.update_settings({"first_systems": ["nes", "gb"]})
+        w = self.svc.welcome()
+        self.assertEqual(w["first_systems"], ["nes", "gb"])  # in the order chosen
+        self.assertEqual(w["estimate"]["first"], {"systems": ["nes", "gb"], "requests": 570, "says": "about 15 minutes"})
+        self.assertEqual(w["estimate"]["requests"], 5700)
+
+    def test_systems_sit_in_eras_under_names_short_enough_for_a_tile(self):
+        era = {s["id"]: (s["era"], s["short"]) for s in self.svc.welcome()["systems"]}
+        self.assertEqual(era, {"gb": ("pocket", "Game Boy"), "psx": ("3d", "PlayStation"), "segacd": ("16bit", "Sega CD")})
+        for sid, want in {"nes": "8bit", "atari2600": "early", "arcade": "early", "zxspectrum": "computers",
+                          "sega32x": "16bit", "jaguar": "3d", "lynx": "pocket"}.items():
+            self.assertEqual(welcome.era(systems.get(sid)), want, sid)
+        self.assertEqual(welcome.tile_name(systems.get("megadrive")), "Mega Drive")
+        self.assertEqual([e["id"] for e in self.svc.welcome()["eras"]], [i for i, _ in welcome.ERAS])
+
+    def test_the_contact_screen_shows_the_real_user_agent(self):
+        w = self.svc.welcome()
+        self.assertEqual(w["user_agent"], wclient.user_agent("you@example.org"))
+        self.assertIn(w["example_contact"], w["user_agent"])
+
     def test_the_estimate_is_at_the_idle_pace(self):
         w = self.svc.welcome()
         self.assertEqual((w["interval"], w["active_pace"]), (1.0, wclient.ACTIVE_PACE))

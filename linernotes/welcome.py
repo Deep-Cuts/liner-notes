@@ -81,10 +81,36 @@ def library_systems(store) -> list[dict]:
         s = systems.get(r["system"])
         if not s or not s.platforms:
             continue
-        out.append({"id": s.id, "name": s.name, "year": s.year, "games": r["games"], "fame": r["fame"],
-                    "first": s.id in chosen})
+        out.append({"id": s.id, "name": s.name, "short": tile_name(s), "year": s.year, "era": era(s),
+                    "games": r["games"], "fame": r["fame"], "first": s.id in chosen})
     out.sort(key=lambda s: (-s["fame"], -s["games"], s["name"]))
     return out
+
+
+# The setup's timeline of systems: a column for each era, oldest first. Consoles fall into one by
+# year; arcades, home computers and handhelds keep columns of their own.
+ERAS = (("early", "Arcades and early days"), ("computers", "Home computers"), ("8bit", "The 8-bit years"),
+        ("16bit", "The 16-bit years"), ("pocket", "In your pocket"), ("3d", "3D arrives"))
+ERA_OF = {"sega32x": "16bit", "segacd": "16bit"}  # add-ons to a 16-bit console, whatever their year
+TILE_NAMES = {"nes": "NES", "snes": "Super NES", "psx": "PlayStation", "psp": "PSP"}
+
+
+def era(s) -> str:
+    """Which column of the setup's timeline a system sits in (``ERAS``)."""
+    if s.id in ERA_OF:
+        return ERA_OF[s.id]
+    if s.kind == "arcade":
+        return "early"
+    if s.kind == "computer":
+        return "computers"
+    if s.kind == "handheld":
+        return "pocket"
+    return "early" if s.year < 1983 else "8bit" if s.year < 1987 else "16bit" if s.year < 1993 else "3d"
+
+
+def tile_name(s) -> str:
+    """A name short enough for a tile: the first of "Mega Drive / Genesis", and the names players use."""
+    return TILE_NAMES.get(s.id) or s.name.split(" / ")[0]
 
 
 def readable_games(store) -> int:
@@ -94,16 +120,22 @@ def readable_games(store) -> int:
         if (s := systems.get(r["system"])) and s.platforms)
 
 
-def history_requests(store) -> int:
-    """About how many requests to Wikimedia the library still needs before every game is read.
+def history_requests(store, only: list[str] | None = None) -> int:
+    """About how many requests to Wikimedia the library still needs before every game is read, or
+    every game of the systems in `only`.
 
     A system whose catalogue hasn't been read counts at the measured rate per
     game. For the rest: one request per article not yet read, and one per 50
     matched items whose credits haven't come.
     """
+    if only is not None and not only:
+        return 0
     catalogued = {r["system"] for r in store.all("SELECT system FROM catalog_state")}
+    within = "" if only is None else f" AND g.system IN ({','.join('?' * len(only))})"
+    args = () if only is None else tuple(only)
     n = 0
-    for r in store.all("SELECT system, COUNT(*) AS games FROM games WHERE hidden = 0 GROUP BY system"):
+    for r in store.all("SELECT system, COUNT(*) AS games FROM games g WHERE hidden = 0" + within
+                       + " GROUP BY system", args):
         s = systems.get(r["system"])
         if s and s.platforms and r["system"] not in catalogued:
             n += math.ceil(r["games"] * REQUESTS_PER_GAME)
@@ -111,10 +143,12 @@ def history_requests(store) -> int:
                       JOIN matches m ON m.key = g.key
                       JOIN catalog c ON c.system = g.system AND c.qid = m.qid
                       WHERE g.hidden = 0 AND COALESCE(c.enwiki, '') != ''
-                        AND c.enwiki NOT IN (SELECT title FROM articles)""")["n"]
+                        AND c.enwiki NOT IN (SELECT title FROM articles)""" + within, args)["n"]
     credits = store.one("""SELECT COUNT(DISTINCT m.qid) AS n FROM matches m
                            LEFT JOIN items i ON i.qid = m.qid
-                           WHERE m.qid IS NOT NULL AND i.qid IS NULL""")["n"]
+                           WHERE m.qid IS NOT NULL AND i.qid IS NULL"""
+                        + ("" if only is None else " AND m.key IN (SELECT g.key FROM games g WHERE g.hidden = 0"
+                           + within + ")"), args)["n"]
     return n + math.ceil(credits / 50)
 
 
@@ -135,7 +169,13 @@ def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> di
     kinds = art.background(store)
     pictures = len(art.order(store, kinds)) * len(kinds) if kinds else 0
     picture_seconds = pictures * art.PACE
+    # The systems read first, on their own: what the reader gets before the rest begins.
+    chosen = [s for s in history.first_systems(store)
+              if (sy := systems.get(s)) and sy.platforms]
+    first = history_requests(store, chosen)
+    first_seconds = first * max(float(interval), 0.0) * SLOW
     return {"requests": requests, "seconds": round(seconds), "says": rough(seconds),
+            "first": {"systems": chosen, "requests": first, "says": rough(first_seconds)},
             "days": days, "ceiling_days": ceiling_days, "ceiling": ceiling,
             "readable": readable_games(store),
             "pictures": pictures, "picture_kinds": kinds, "picture_seconds": round(picture_seconds),

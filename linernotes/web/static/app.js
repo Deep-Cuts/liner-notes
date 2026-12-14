@@ -3063,23 +3063,27 @@ function deviceCard(d) {
   return el;
 }
 
-// Space on each card a device has in it, one row a card: its name, a bar of what is used, what is
-// free. The bar wears the card's colour from Storage, turning amber when nearly full and red when full.
+// Space on each card a device has in it, one row a card, the one holding its ROM folder first: its
+// name, a bar of what is used, what is free. The bar wears the card's colour from Storage, turning
+// amber when nearly full and red when full.
 function diskMeters(disks, seenAt) {
-  const name = (k) => (k.card && k.card.name) || (k.main ? "Main card"
-    : /^no[_ ]?label$/i.test(k.path.split("/").pop()) ? "Second card" : k.path.split("/").pop());
+  // Knulli's own partition is SHARE; a card with no label of its own mounts as NO_LABEL.
+  const name = (k) => {
+    const last = k.path.split("/").pop();
+    return (k.card && k.card.name) || (!k.path.startsWith("/media/") ? "Games card"
+      : last === "SHARE" ? "System card" : /^no[_ ]?label$/i.test(last) ? "Second card" : last);
+  };
   const rows = [...disks].sort((a, b) => b.main - a.main).map((k) => {
     const total = k.used + k.free;
     const pct = total ? (100 * k.used) / total : 0;
     const level = pct >= 98 ? "out" : pct >= 90 ? "low" : "";
-    const where = k.main ? "/userdata" : k.path;
     const games = k.games ? plural(k.games, "game") : "";
     const label = h("b", {}, name(k));
     return h("li", { class: `disk${level ? " " + level : ""}`, style: k.card ? `--h:${k.card.hue}` : null,
-      title: `${name(k)}: ${fmtBytes(k.used)} used, ${fmtBytes(k.free)} free of ${fmtBytes(k.size)}` },
+      title: `${name(k)} (${k.path}): ${fmtBytes(k.used)} used, ${fmtBytes(k.free)} free of ${fmtBytes(k.size)}` },
       h("div", { class: "nm" }, svg(CARD_ICON),
         h("div", {}, k.card && k.known ? h("a", { class: "local", href: `#/storage/card/${k.card.id}` }, label) : label,
-          h("small", {}, [where, games].filter(Boolean).join(" · ")))),
+          h("small", {}, [games || "No games", k.main && disks.length > 1 ? "ROM folder" : ""].filter(Boolean).join(" · ")))),
       h("div", { class: "bar", role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(pct),
         "aria-label": `${name(k)}, ${Math.round(pct)}% used` }, h("i", { style: `width:${Math.max(pct, 1).toFixed(1)}%` })),
       h("div", { class: "fig" }, h("div", {}, h("b", {}, fmtBytes(k.free)), ` free of ${fmtBytes(k.size)}`),

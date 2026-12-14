@@ -36,6 +36,7 @@ OPEN_REQUEST = ("wanted", *FETCHING)
 FACT_ORDER = list(wikidata.FACTS)
 ART_EVERY = 3600  # how often the schedule looks for pictures to fill in the background
 ART_FIRST = 600  # and how long after a start it first looks
+EXAMPLE_CONTACT = "you@example.org"  # the contact screen's placeholder, in the User-Agent it shows
 WRITE_EVERY = 600  # how often the schedule looks for pictures and history to write into the library
 WRITE_FIRST = 300  # and how long after a start it first looks
 PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
@@ -260,11 +261,18 @@ class Service:
             "contact": self.contact(),
             "contact_from_server": bool(self.config.contact),  # LINER_NOTES_CONTACT: the screen is skipped
             "systems": welcome.library_systems(self.store),
+            "eras": [{"id": i, "name": n} for i, n in welcome.ERAS],
+            "first_systems": history.first_systems(self.store),  # in the order they are read
+            # What every request to Wikimedia carries, for the contact screen to show with yours in it.
+            "user_agent": wclient.user_agent(EXAMPLE_CONTACT),
+            "example_contact": EXAMPLE_CONTACT,
             "picture_kinds": art.kinds_on(self.store),
             "igdb": self.igdb_info(),
             "writable": any(gamelists.writable(l.path) for l in self.config.libraries),
             "interval": interval,
             "active_pace": wclient.ACTIVE_PACE,  # while someone uses the page; the estimate leaves it out
+            "active_for": wclient.ACTIVE_FOR,
+            "picture_pace": art.PACE,
             "estimate": welcome.estimate(self.store, interval, self._ceiling()),
         }
 

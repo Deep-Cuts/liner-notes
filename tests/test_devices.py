@@ -134,7 +134,7 @@ class DeviceTest(unittest.TestCase):
                           ("Lantern Moth (USA).gb", "/media/NO_LABEL/roms")])
         script = sp.calls[0][0][-1]
         self.assertIn("/media/*/[Rr][Oo][Mm][Ss]", script)
-        self.assertIn("df -P", script)  # skips /media/SHARE, the card /userdata is on
+        self.assertIn("%d:%i", script)  # skips a /media/*/roms that is the ROM folder itself
 
     def test_card_root(self):
         self.assertEqual(devices.card_root("/media/SD 2/roms"), "/media/SD 2/roms")
@@ -156,23 +156,28 @@ class DeviceTest(unittest.TestCase):
             k.remove(DEVICE, "gb", "gb", "x.gb", device_folder="gb", root="/etc")
 
     def test_probe_lists_every_card(self):
-        out = ("Knulli 2025\n@@KNULLI\n@@/dev/mmcblk0p4 119550848 331648 119219200 1% /userdata\n@@"
-               "D\tmain\t/userdata/roms\t119550848\t331648\t119219200\t\n"
-               "D\tcard\t/media/NO_LABEL\t124983296\t120940800\t4042496\t"
+        # A second card whose roms Knulli binds onto /userdata/roms: it holds the ROM folder.
+        out = ("Knulli 2025\n@@KNULLI\n@@/dev/mmcblk1p1 124983296 120940800 4042496 97% /userdata/roms\n@@"
+               "D\tcard\t/media/SHARE\t119550848\t331648\t119219200\t\n"
+               "D\tmain\t/media/NO_LABEL\t124983296\t120940800\t4042496\t"
                '{   "liner_notes_card": 1,   "id": "353154b245d0250f",   "name": "oldies bonus card",   "hue": 140 } \n'
                "D\tcard\t/media/../etc\t1\t1\t1\t\n"
                "D\tcard\t/media/Empty\t\t\t\t\n").encode()
         sp = FakeSP([Result(0, out)])
         st = devices.Knulli(self.keys, sp).probe(DEVICE)
-        self.assertEqual(st["free"], 119219200 * 1024)
+        self.assertEqual(st["free"], 4042496 * 1024)
         self.assertEqual([(d["path"], d["main"], d["free"], (d["card"] or {}).get("name")) for d in st["disks"]],
-                         [("/userdata/roms", True, 119219200 * 1024, None),
-                          ("/media/NO_LABEL", False, 4042496 * 1024, "oldies bonus card")])
+                         [("/media/SHARE", False, 119219200 * 1024, None),
+                          ("/media/NO_LABEL", True, 4042496 * 1024, "oldies bonus card")])
         self.assertEqual(st["disks"][1]["card"]["hue"], 140)
         script = sp.calls[0][0][-1]
         self.assertIn("-w", script)  # read-only boot partitions are left out
         from linernotes import storage
         self.assertIn(storage.LABEL, script)
+        # On no card under /media: the ROM folder stands for its card.
+        out = b"K\n@@K\n@@x\n@@D\tmain\t/userdata/roms\t10\t1\t9\t\n"
+        st = devices.Knulli(self.keys, FakeSP([Result(0, out)])).probe(DEVICE)
+        self.assertEqual([(d["path"], d["main"]) for d in st["disks"]], [("/userdata/roms", True)])
 
     def test_offline_and_refused(self):
         k = devices.Knulli(self.keys, FakeSP([Result(255, b"", b"ssh: connect to host: No route to host")]))

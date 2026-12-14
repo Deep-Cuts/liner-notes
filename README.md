@@ -712,15 +712,16 @@ system's folder.
 **Look at games** also reads a second card. Knulli mounts it under `/media`
 (an SD card with no label shows up as `/media/NO_LABEL`) and lists the games
 in the `roms` folder at its top beside its own, so Liner Notes reads every
-`/media/<card>/roms/<system>` too. It skips `/media/SHARE`, which is the
-`/userdata` partition mounted a second time. A game on the second card can be
-removed from it like any other. Sends still go to the device's ROM folder.
+`/media/<card>/roms/<system>` too, skipping any that is the ROM folder itself
+(Knulli can also bind the second card's `roms` onto `/userdata/roms`, which
+leaves the first card's games in `/media/SHARE/roms`). A game on another card
+can be removed from it like any other. Sends still go to the ROM folder.
 
-**Check** shows how full each card in the device is, one bar a card: the one
-`/userdata` is on and every other writable card under `/media` (the read-only
-boot partition is left out). A card Liner Notes filled goes by its name and
-colour from Storage, with a link to its page. A bar turns amber at 90% and red
-at 98%.
+**Check** shows how full each card in the device is, one bar a card: every
+writable card under `/media`, once each, the one holding the ROM folder first
+(the read-only boot partition is left out). A card Liner Notes filled goes by
+its name and colour from Storage, with a link to its page. A bar turns amber at
+90% and red at 98%.
 
 ### What suits a device
 
