@@ -448,6 +448,27 @@ by its name:
   finds refuses and deletes the download, and nothing is filed while the
   scanner can't be reached.
 
+For the cartridge systems Usenet carries only as whole sets (NES, SNES,
+Game Boy and Color, GBA, Mega Drive, Master System, Game Gear, PC Engine,
+32X, ColecoVision, N64), the Requests page offers **Get the set**, also on
+each requested game of those systems. A set is downloaded once and merged
+into the library, then deleted, so nothing of it stays but the games you
+lacked. The merge needs the No-Intro DATs (`LINER_NOTES_DATS`):
+
+- every ROM is checked against the DAT by CRC; one it doesn't know (a bad
+  dump, a GoodTools hack or trainer) is left out, and so are prototypes,
+  betas, demos, pirates, homebrew, aftermarket games, BIOS files and
+  Sachen's unlicensed games;
+- of a game's versions one is kept: one in your language, an original over
+  a re-release, USA, then World, then Europe, then Japan, the latest
+  revision; a game in no language you read is left out;
+- a game the library has (by its No-Intro name or its Wikidata item) is
+  left alone, so nothing is replaced and no save loses its ROM;
+- the kept ROM takes its No-Intro name and the extension its system folder
+  uses, and requests for the games it brought are filled.
+
+A set over 2 GB asks before it is fetched.
+
 SABnzbd aborts a download holding the extensions in its **Unwanted
 extensions** list (Config > Switches). Take `exe`, `com` and `bat` off it,
 or DOS games can't be fetched; Radarr and Sonarr import only video, so a

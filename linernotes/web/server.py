@@ -273,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.item_request(q.get("system", ""), q.get("qid", "")))
         if path == "/api/requests/systems":
             return self._json(s.requestable_systems())
+        if path == "/api/sets":
+            return self._json(s.romsets())
         if path == "/api/known":
             return self._json(s.known(q.get("q", "")[:120], int(q.get("offset", "0") or 0)
                                       if q.get("offset", "0").isdigit() else 0))
@@ -392,6 +394,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/requests":
             # With a found release's token, fetch it; else put the game on the list.
             return self._json(s.request(b) if b.get("token") else s.want(b))
+        if path == "/api/sets":
+            return self._json(s.fetch_set(str(b.get("id", "")), bool(b.get("confirm"))))
         if path == "/api/requests/choose":
             s.choose_file(int(b.get("id", 0)), str(b.get("path", "")))
             return self._json({"ok": True})

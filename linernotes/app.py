@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import calendar
+import collections
 import datetime as dt
 import functools
 import json
@@ -10,6 +11,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import threading
 import time
 import urllib.parse
@@ -18,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, boxart, cartridge, dat, devices, downloads, gems, history, library, names, ranking,
-               screen, spotlight, systems, welcome)
+               romsets, screen, spotlight, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -2069,6 +2071,7 @@ class Service:
             r["art"] = _art(own, era=0 if own else self._era)
             r["box"] = self._box_tag(r["box"])
             r["fetchable"] = self._fetchable(r["system"])
+            r["set"] = self._set_for(r["system"])
         return rows
 
     def _poll_soon(self) -> None:
@@ -2090,7 +2093,12 @@ class Service:
                 self.store.log("requests", f"Could not ask SABnzbd: {why}")
 
     def _recover_imports(self) -> None:
-        """Requests left "importing" by a restart or a stopped job: file them again."""
+        """Requests left "importing" by a restart or a stopped job: file them again. Sets left
+        "merging": merge them again."""
+        running = {j["name"] for j in self.jobs.list() if j["state"] in ("queued", "running")}
+        for r in self.store.all("SELECT id, updated_at FROM romsets WHERE state='merging'"):
+            if f"set:{r['id']}" not in running and time.time() - r["updated_at"] > 60:
+                self._queue_merge(r["id"])
         live = {j["name"].split(":")[1] for j in self.jobs.list()
                 if j["name"].startswith("import:") and j["state"] in ("queued", "running")}
         for r in self.store.all("SELECT id, updated_at FROM requests WHERE state='importing'"):
@@ -2105,10 +2113,12 @@ class Service:
         try:
             self._polled = time.time()
             live = self.store.all("SELECT * FROM requests WHERE state='downloading' AND nzo_id IS NOT NULL")
-            if not live:
+            parts = self.store.all("SELECT * FROM romset_parts WHERE state='downloading' AND nzo_id IS NOT NULL")
+            if not live and not parts:
                 return False
-            jobs = self.sabnzbd.jobs([r["nzo_id"] for r in live])
+            jobs = self.sabnzbd.jobs([r["nzo_id"] for r in live] + [p["nzo_id"] for p in parts])
             now = time.time()
+            self._advance_sets(parts, jobs, now)
             for r in live:
                 j = jobs.get(r["nzo_id"])
                 if j is None:
@@ -2303,6 +2313,227 @@ class Service:
                               "WHERE id=? AND state='choose'", (time.time(), rid)):
             raise ValueError("That one is already being filed.")
         self._queue_import(rid, path)
+
+    # -- ROM sets (romsets.py) ------------------------------------------------------------------
+
+    def _set_for(self, sid: str) -> dict | None:
+        """The set a system's games come in, and how it is doing, when sets can be fetched."""
+        rs = romsets.for_system(sid)
+        if not rs or not self.downloads_on() or not self.dats:
+            return None
+        row = self.store.one("SELECT state, progress FROM romsets WHERE id=?", (rs.id,)) or {}
+        return {"id": rs.id, "name": " and ".join(systems.display(x) for x in rs.systems),
+                "state": row.get("state", ""), "progress": row.get("progress", 0)}
+
+    def romsets(self) -> list[dict]:
+        """Every set Liner Notes knows, with how it is doing and what its merge did."""
+        rows = {r["id"]: r for r in self.store.all("SELECT * FROM romsets")}
+        out = []
+        for rs in romsets.SETS:
+            r = rows.get(rs.id) or {}
+            marks = ",".join("?" * len(rs.systems))
+            waiting = self.store.one(f"SELECT COUNT(*) AS n FROM requests WHERE state='wanted' AND system IN ({marks})",
+                                     rs.systems)["n"]
+            out.append({"id": rs.id, "systems": list(rs.systems), "note": rs.note,
+                        "name": " and ".join(systems.display(x) for x in rs.systems),
+                        "state": r.get("state", ""), "detail": r.get("detail", ""),
+                        "progress": r.get("progress", 0), "size": r.get("size", 0),
+                        "release": r.get("release", ""), "report": json.loads(r.get("report") or "{}"),
+                        "updated_at": r.get("updated_at"), "waiting": waiting})
+        return out
+
+    def fetch_set(self, set_id: str, confirm: bool = False) -> dict:
+        """Fetch a system's ROM set to merge into the library. A set over romsets.BIG answers
+        {confirm, size} first and is fetched only when asked again with confirm. A set whose
+        download finished but whose merge failed is merged again without downloading."""
+        self._need_downloads()
+        rs = romsets.BY_ID.get(str(set_id))
+        if not rs:
+            raise ValueError("No such set.")
+        if not self.dats:
+            raise ValueError("Merging a set needs the No-Intro DATs (LINER_NOTES_DATS).")
+        row = self.store.one("SELECT * FROM romsets WHERE id=?", (rs.id,))
+        if row and row["state"] in ("downloading", "merging"):
+            raise ValueError("That set is already on its way.")
+        parts = self.store.all("SELECT * FROM romset_parts WHERE set_id=? ORDER BY part", (rs.id,))
+        if row and row["state"] == "failed" and parts and all(p["state"] == "done" for p in parts) and all(
+                downloads.local_folder(p["storage"], self.config.downloads, self.config.sab_downloads)
+                for p in parts):
+            self.store.run("UPDATE romsets SET state='merging', detail='Merging it again', updated_at=? WHERE id=?",
+                           (time.time(), rs.id))
+            self._queue_merge(rs.id)
+            return {"ok": True, "merging": True}
+        chosen = None
+        for release in rs.releases:
+            found = []
+            for part in release:
+                hit = romsets.pick(self.prowlarr.search(part.replace(".", " ")), part)
+                if not hit:
+                    break
+                found.append(hit)
+            else:
+                chosen = found
+                break
+        if not chosen:
+            raise ValueError(f"None of the {rs.id} sets Liner Notes knows is on your indexers now.")
+        size = sum(int(h.get("size") or 0) for h in chosen)
+        title = chosen[0]["title"] + (f" (and {len(chosen) - 1} more parts)" if len(chosen) > 1 else "")
+        if size > romsets.BIG and not confirm:
+            return {"confirm": True, "size": size, "release": title}
+        now = time.time()
+        with self.store._write_lock, self.store.connect() as db:
+            db.execute("INSERT OR REPLACE INTO romsets(id, state, release, size, detail, progress, report, updated_at) "
+                       "VALUES(?, 'downloading', ?, ?, 'Sent to SABnzbd', 0, '{}', ?)", (rs.id, title, size, now))
+            db.execute("DELETE FROM romset_parts WHERE set_id=?", (rs.id,))
+            db.executemany("INSERT INTO romset_parts(set_id, part, release, state) VALUES(?,?,?, 'downloading')",
+                           [(rs.id, i, h["title"]) for i, h in enumerate(chosen)])
+        for i, h in enumerate(chosen):
+            try:
+                nzo = self.sabnzbd.add(h["downloadUrl"], downloads.safe_stem(f"Set {h['title']}"))
+            except Exception as e:
+                why = str(e) if isinstance(e, downloads.DownloadError) else type(e).__name__
+                self._set_failed(rs.id, f"SABnzbd did not take it: {why}")
+                raise ValueError(f"SABnzbd did not take it: {why}") from e
+            self.store.run("UPDATE romset_parts SET nzo_id=? WHERE set_id=? AND part=?", (nzo, rs.id, i))
+        self.store.log("requests", f"Fetching the {rs.id} set: {title}")
+        self.notify(f"Fetching the **{_md(' and '.join(systems.display(x) for x in rs.systems))}** set "
+                    f"({size / 1e9:.2f} GB) to merge into the library.")
+        return {"ok": True, "size": size}
+
+    def _set_failed(self, set_id: str, why: str) -> None:
+        for p in self.store.all("SELECT nzo_id FROM romset_parts WHERE set_id=? AND state='downloading' "
+                                "AND nzo_id IS NOT NULL", (set_id,)):
+            try:
+                self.sabnzbd.delete(p["nzo_id"])
+            except Exception:
+                pass
+        self.store.run("UPDATE romset_parts SET state='failed' WHERE set_id=? AND state='downloading'", (set_id,))
+        self.store.run("UPDATE romsets SET state='failed', detail=?, updated_at=? WHERE id=?",
+                       (why[:500], time.time(), set_id))
+        self.store.log("requests", f"The {set_id} set failed: {why}")
+
+    def _advance_sets(self, parts: list[dict], jobs: dict, now: float) -> None:
+        """Move each set part along with its SABnzbd job; a set whose parts are all down is merged."""
+        touched = set()
+        for p in parts:
+            j = jobs.get(p["nzo_id"])
+            touched.add(p["set_id"])
+            if j is None:
+                continue
+            if j["where"] == "queue":
+                self.store.run("UPDATE romset_parts SET progress=? WHERE set_id=? AND part=?",
+                               (j["percentage"], p["set_id"], p["part"]))
+            elif j["status"] == "Completed":
+                self.store.run("UPDATE romset_parts SET state='done', progress=100, storage=? WHERE set_id=? AND part=?",
+                               (j.get("storage", ""), p["set_id"], p["part"]))
+            elif j["status"] == "Failed":
+                self.store.run("UPDATE romset_parts SET state='failed' WHERE set_id=? AND part=?",
+                               (p["set_id"], p["part"]))
+                self._set_failed(p["set_id"], f"SABnzbd: {j.get('fail') or 'the download failed'}")
+                self.notify(f"Could not fetch the {p['set_id']} set: {_md(j.get('fail') or 'the download failed')}")
+            else:
+                self.store.run("UPDATE romset_parts SET progress=100 WHERE set_id=? AND part=?",
+                               (p["set_id"], p["part"]))
+        for sid in touched:
+            row = self.store.one("SELECT state FROM romsets WHERE id=?", (sid,))
+            if not row or row["state"] != "downloading":
+                continue
+            ps = self.store.all("SELECT state, progress FROM romset_parts WHERE set_id=?", (sid,))
+            if ps and all(p["state"] == "done" for p in ps):
+                self.store.run("UPDATE romsets SET state='merging', progress=100, detail='Downloaded; merging it', "
+                               "updated_at=? WHERE id=?", (now, sid))
+                self._queue_merge(sid)
+            else:
+                pct = sum(p["progress"] or 0 for p in ps) / max(1, len(ps))
+                self.store.run("UPDATE romsets SET progress=?, detail=?, updated_at=? WHERE id=?",
+                               (pct, f"Downloading{f' {len(ps)} parts' if len(ps) > 1 else ''}", now, sid))
+
+    def _queue_merge(self, set_id: str):
+        return self.jobs.submit("library", f"set:{set_id}", "Merging a ROM set", lambda job: self._merge_set(set_id))
+
+    def _merge_set(self, set_id: str) -> dict:
+        """Merge a downloaded set into the library (romsets.merge), then delete what came."""
+        rs = romsets.BY_ID[set_id]
+        row = self.store.one("SELECT * FROM romsets WHERE id=?", (set_id,))
+        if not row or row["state"] != "merging":
+            return {"skipped": True}
+        parts = self.store.all("SELECT * FROM romset_parts WHERE set_id=? ORDER BY part", (set_id,))
+        try:
+            folders = [downloads.local_folder(p["storage"], self.config.downloads, self.config.sab_downloads)
+                       for p in parts]
+            if not parts or any(f is None for f in folders):
+                raise ValueError(downloads.why_not(parts[0]["storage"] if parts else "", self.config.downloads,
+                                                   self.config.sab_downloads))
+            lib = self.config.libraries[0]
+            targets, sys_folders = {}, {}
+            for sid in rs.systems:
+                sys_folder, dest = self._system_folder(sid)
+                sys_folders[sid] = sys_folder
+                rows = self.store.all("SELECT path, name FROM games WHERE system=?", (sid,))
+                exts = collections.Counter(os.path.splitext(r["path"])[1].lower() for r in rows
+                                           if os.path.splitext(r["path"])[1])
+                ext = exts.most_common(1)[0][0] if exts else romsets.DEFAULT_EXT.get(sid, ".bin")
+                known = self.store.all("SELECT key, qid, publisher FROM known_names WHERE system=? AND source='libretro'",
+                                       (sid,))
+                targets[sid] = romsets.Target(
+                    sid=sid, dest=dest, ext=ext,
+                    have_keys={names.name_key(r["name"]) for r in rows},
+                    have_qids={r["qid"] for r in self.store.all(
+                        "SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key=m.key "
+                        "WHERE g.system=? AND m.qid IS NOT NULL", (sid,))},
+                    qid_of={r["key"]: r["qid"] for r in known if r["qid"]},
+                    publisher_of={r["key"]: r["publisher"] or "" for r in known})
+                dest.mkdir(parents=True, exist_ok=True)
+            scratch = self.config.downloads / ".liner-sets"
+            scratch.mkdir(exist_ok=True)
+
+            def put(src: Path, target: Path) -> None:
+                tmp = downloads._part_for(target)
+                try:
+                    shutil.copyfile(src, tmp)
+                    downloads._put_new(tmp, target)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            try:
+                report = romsets.merge(rs, folders, targets, self.dats, names.readers(self.store)[0], scratch, put)
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+        except Exception as e:
+            why = str(e) if isinstance(e, (ValueError, OSError, RuntimeError)) else f"{type(e).__name__}: {e}"
+            self.store.run("UPDATE romsets SET state='failed', detail=?, updated_at=? WHERE id=?",
+                           (f"The merge failed: {why}"[:500], time.time(), set_id))
+            self.store.log("requests", f"The {set_id} set did not merge: {why}")
+            raise
+        for f in folders:
+            downloads.remove_job(f, self.config.downloads)
+        for p in parts:
+            try:
+                self.sabnzbd.delete(p["nzo_id"])  # its line in SABnzbd's history
+            except Exception:
+                pass
+        for sid in rs.systems:
+            library.save(self.store, lib.name, lib.path, folders=[sys_folders[sid]])
+            history.match_system(self.store, sid, only_new=True)
+        tot = collections.Counter()
+        for c in report["systems"].values():
+            tot.update(c)
+        detail = (f"Added {tot['added']:,} games; {tot['had']:,} you had; "
+                  f"{tot['language']:,} not in your language; "
+                  f"{tot['extras'] + report['unverified']:,} other versions, hacks, prototypes and "
+                  "unverified dumps left out. The download was deleted.")
+        try:
+            self.settle_wanted()  # the requests it filled, before it reads as merged
+        except Exception as e:
+            self.store.log("requests", f"Merged the {set_id} set, but filling requests failed: {e}")
+        self.store.run("UPDATE romsets SET state='merged', detail=?, report=?, updated_at=? WHERE id=?",
+                       (detail, json.dumps(report), time.time(), set_id))
+        self.store.log("requests", f"Merged the {set_id} set: {detail}")
+        try:
+            self.rerank()
+            self.notify(f"Merged the **{_md(' and '.join(systems.display(x) for x in rs.systems))}** set. {detail}")
+        except Exception as e:
+            self.store.log("requests", f"Merged the {set_id} set, but the follow-up failed: {type(e).__name__}: {e}")
+        return report
 
     def cancel_request(self, rid: int) -> None:
         """Take a request off the list, or, while its release is on its way, stop the fetch: the game

@@ -257,6 +257,28 @@ CREATE TABLE IF NOT EXISTS requests (
     updated_at REAL NOT NULL
 );
 
+-- A whole-system ROM set fetched to be merged into the library (romsets.py), and its parts.
+CREATE TABLE IF NOT EXISTS romsets (
+    id TEXT PRIMARY KEY,             -- romsets.SETS' id
+    state TEXT NOT NULL,             -- downloading, merging, merged, failed
+    release TEXT DEFAULT '',
+    size INTEGER DEFAULT 0,
+    detail TEXT DEFAULT '',
+    progress REAL DEFAULT 0,
+    report TEXT DEFAULT '{}',        -- what the merge did: romsets.merge's answer
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS romset_parts (
+    set_id TEXT NOT NULL,
+    part INTEGER NOT NULL,
+    release TEXT NOT NULL,
+    nzo_id TEXT,
+    state TEXT NOT NULL,             -- downloading, done, failed
+    storage TEXT DEFAULT '',
+    progress REAL DEFAULT 0,
+    PRIMARY KEY (set_id, part)
+);
+
 -- The name of every game libretro-database knows for a library system, and the catalogue
 -- games it has no name for (names.py), for search.
 CREATE TABLE IF NOT EXISTS known_names (

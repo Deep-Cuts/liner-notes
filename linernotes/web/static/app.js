@@ -1766,6 +1766,36 @@ function busyButton(attrs, label, fn) {
   return b;
 }
 
+// Fetch a system's ROM set to merge into the library; a big one asks first.
+async function getSet(id) {
+  let r = await api("/api/sets", { id });
+  if (r.confirm) {
+    if (!confirm(`${r.release} is ${fmtBytes(r.size)}. Download it and merge it into your library?`)) return false;
+    r = await api("/api/sets", { id, confirm: true });
+  }
+  toast(r.merging ? "Merging it again" : "Fetching the set");
+  return true;
+}
+
+// The sets Liner Notes can merge into the library, each with how it is doing and what it did.
+function setsPanel(sets, reload) {
+  if (!downloadsOn || !sets.length) return null;
+  const busy = (st) => ["downloading", "merging"].includes(st);
+  return h("div", { class: "panel", style: "margin-top:22px" },
+    h("h3", { style: "font:600 20px var(--serif);margin-bottom:6px" }, "Whole-system sets"),
+    h("p", { class: "note", style: "margin-bottom:10px" }, "For these systems Usenet has only sets of every game. A set is downloaded once and merged into your library: one verified copy of each game in your language that you lack, named as No-Intro names it. Nothing you have is replaced, and the set is deleted afterwards."),
+    h("table", { class: "list" }, h("tbody", {}, sets.map((x) => h("tr", {},
+      h("td", {}, h("b", {}, x.name), h("div", { class: "note" }, [x.note, x.waiting ? `${x.waiting} requested` : ""].filter(Boolean).join(" · "))),
+      h("td", {},
+        x.state ? h("span", { class: `state ${x.state === "merged" ? "done" : x.state}` }, x.state) : h("span", { class: "muted" }, "not fetched"),
+        x.detail ? h("div", { class: "note" }, x.detail) : null,
+        x.state === "downloading" ? h("div", { class: "progress", role: "progressbar", "aria-valuenow": Math.round(x.progress), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
+          h("i", { style: `width:${Math.max(2, Math.min(100, x.progress))}%` })) : null),
+      h("td", { class: "acts" }, busy(x.state) ? null :
+        busyButton({ class: "btn small", "aria-label": `Get the ${x.name} set` }, x.state === "merged" ? "Get it again" : x.state === "failed" ? "Try again" : "Get the set",
+          async () => { if (await getSet(x.id)) await reload(); })))))));
+}
+
 route(/^\/requests$/, async (_m, params) => {
   const [list, syslist] = await Promise.all([api("/api/requests"), api("/api/requests/systems")]);
   const sys = h("select", { name: "system", "aria-label": "System" },
@@ -1789,14 +1819,17 @@ route(/^\/requests$/, async (_m, params) => {
     h("label", { class: "field" }, "Game", title),
     ask);
   const listBox = h("div", {});
+  const setsBox = h("div", {});
   async function reload(rows) {
     rows = rows || await api("/api/requests");
+    const sets = downloadsOn ? await api("/api/sets") : [];
+    setsBox.replaceChildren(...[setsPanel(sets, reload)].filter(Boolean));
     listBox.replaceChildren(rows.length ? h("table", { class: "list" },
       h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, ""))),
       h("tbody", {}, rows.map((r) => requestRow(r, reload)))) :
       h("p", { class: "muted" }, "Nothing requested yet."));
     clearTimeout(requestsTimer);
-    if (rows.some((r) => ["downloading", "importing"].includes(r.state))) watchRequests(reload);
+    if (rows.some((r) => ["downloading", "importing"].includes(r.state)) || sets.some((x) => ["downloading", "merging"].includes(x.state))) watchRequests(reload);
   }
   await reload(list);
   return h("div", {},
@@ -1808,7 +1841,8 @@ route(/^\/requests$/, async (_m, params) => {
       h("p", { class: "note", style: "margin-top:10px" }, "Or open a system and choose ", h("b", {}, "Games you don't have"), " to pick from everything Wikidata lists for it.")),
     h("div", { class: "panel", style: "margin-top:22px" },
       h("h3", { style: "font:600 20px var(--serif);margin-bottom:10px" }, "Wanted, on the way and done"),
-      listBox));
+      listBox),
+    setsBox);
 });
 
 function requestRow(r, reload) {
@@ -1836,7 +1870,9 @@ function requestRow(r, reload) {
     h("td", { class: "acts" },
       finished ? act("Clear", "ghost", () => api("/api/requests/cancel", { id: r.id }))
       : r.state === "wanted" ? [
-        downloadsOn ? h("button", { class: "btn small", type: "button", "aria-label": `Find ${r.title}`,
+        r.set && ["downloading", "merging"].includes(r.set.state) ? h("span", { class: "note" }, `Waiting on the ${r.set.name} set${r.set.state === "downloading" ? ` · ${Math.round(r.set.progress)}%` : ", merging"}`)
+        : r.set && r.set.state !== "merged" ? act("Get the set", "", () => getSet(r.set.id)) : null,
+        downloadsOn && !(r.set && ["downloading", "merging"].includes(r.set.state)) ? h("button", { class: "btn small", type: "button", "aria-label": `Find ${r.title}`,
           onclick: () => findRelease({ system: r.system, title: r.title, qid: r.qid, devices: DEV.list, id: r.id }) }, "Find it") : null,
         act("Remove", "ghost", async () => {
           if (!confirm(`Take ${r.title} off your requests?`)) return false;
