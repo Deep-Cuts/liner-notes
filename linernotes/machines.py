@@ -271,7 +271,7 @@ def _machines(store) -> dict[str, dict]:
         if sold and s and any(o != sid and systems.get(o) and systems.get(o).maker == s.maker
                               and systems.get(o).year < s.year and x["facts"].get("sold") == sold
                               for o, x in out.items()):
-            m["facts"] = {k: v for k, v in m["facts"].items() if k != "sold"}
+            m["facts"] = {**{k: v for k, v in m["facts"].items() if k != "sold"}, "shared": True}
     return out
 
 
@@ -340,7 +340,7 @@ def summary(store, sid: str, m: dict | None = None, labels: dict | None = None) 
     chip = next((c["members"][sid] for c in CHIPS if sid in c["members"]), "")
     return {"system": sid, "name": s.name, "short": systems.short(sid), "maker": s.maker, "kind": s.kind,
             "start": s.year, "end": max(end, s.year),
-            "sold": f.get("sold") or _millions(_box(m, "Units sold", "Units shipped")),
+            "sold": f.get("sold") or (None if f.get("shared") else _millions(_box(m, "Units sold", "Units shipped"))),
             "price": f.get("price") or _usd(_box(m, "Introductory price", "Launch price")),
             "cpu": chip or ", ".join(labels[q] for q in f.get("cpu", []) if q in labels) or _box(m, "CPU"),
             "follows": [platform[q] for q in f.get("follows", []) if q in platform],

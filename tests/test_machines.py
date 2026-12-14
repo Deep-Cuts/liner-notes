@@ -167,7 +167,8 @@ class MachinesTest(unittest.TestCase):
     def test_a_successor_counted_with_its_forebear_keeps_no_figure_of_its_own(self):
         self.add("gbc")
         self.machine("gb", {"sold": 118690000})
-        self.machine("gbc", {"sold": 118690000})  # its follows name the Game Boy Pocket, not the Game Boy
+        self.machine("gbc", {"sold": 118690000},  # its follows name the Game Boy Pocket, not the Game Boy
+                     infobox=[("Units sold", "118.69 million (combined with the Game Boy)")])
         rows = {m["system"]: m for l in self.svc.machines_view()["tree"]["lanes"] for m in l["machines"]}
         self.assertEqual((rows["gb"]["sold"], rows["gbc"]["sold"]), (118690000, None))
 
