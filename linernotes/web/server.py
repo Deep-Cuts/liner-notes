@@ -228,6 +228,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.badges())
         if path == "/api/systems":
             return self._json(s.systems_list())
+        if path == "/api/machines":
+            # The Systems page's stories: the database only.
+            return self._json(s.machines_view())
+        if path == "/api/machine":
+            m = s.machine(q.get("system", ""))
+            return self._json(m) if m is not None else self._error(404, "No such system.")
         if path == "/api/games":
             decade = q.get("decade")
             return self._json(s.games(

@@ -1070,7 +1070,7 @@ class AppTest(unittest.TestCase):
     def ticks(self, day):
         """The schedule's clocks as of a tick on `day`, with nothing else due."""
         now = time.time()
-        self.svc._last = {"scan": now, "retry": now, "art": now, "day": day}
+        self.svc._last = {"scan": now, "retry": now, "art": now, "machines": now, "day": day}
 
     def test_the_first_sync_reads_and_pictures_the_games_on_this_day_first(self):
         self.on_this_day(n=0)

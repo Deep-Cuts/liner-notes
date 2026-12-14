@@ -199,6 +199,16 @@ CREATE TABLE IF NOT EXISTS cartridge (
     facts TEXT DEFAULT '{}'
 );
 
+-- Each machine on the shelf as Wikidata and its Wikipedia article describe it (machines.py).
+CREATE TABLE IF NOT EXISTS machines (
+    system TEXT PRIMARY KEY,
+    qid TEXT,
+    enwiki TEXT,                     -- its article's title, stored in articles
+    facts TEXT DEFAULT '{}',         -- maker, cpu, sold, price, ended, follows, followed
+    infobox TEXT DEFAULT '[]',       -- [[label, text]] from the article's infobox
+    fetched_at REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS devices (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,

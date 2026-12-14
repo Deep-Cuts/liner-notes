@@ -20,7 +20,8 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               library, match, names, needs, ranking, romsets, screen, spotlight, storage, systems, welcome)
+               library, machines, match, names, needs, ranking, romsets, screen, spotlight, storage, systems,
+               welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -45,6 +46,7 @@ CONTACT_MAX = 200  # characters in the Wikimedia contact
 OPEN_QUEUED = 3  # page-open reads kept waiting; older ones are for pages long since left
 DISK_FRESH = 300  # the pictures' room on disk is counted again at most this often, unless one changes
 FORGET_WAITS = 30.0  # how long forgetting pictures waits for a stopped hidden gems round to end
+MACHINES_EVERY = 3600  # how often the schedule looks for machines due a reading (machines.py)
 GEMS_EVERY = 600  # how often the schedule looks for hidden gems to search for or warm (gems.py)
 NAMES_EVERY = 3600  # how often the schedule looks for game names due a reading (names.py)
 NEEDS_EVERY = 3600  # how often the schedule looks for MAME's and Wikipedia's input facts due a reading
@@ -1669,6 +1671,59 @@ class Service:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("cartridges", "cartridges", "Reading cartridge headers", work)
+
+    def read_machines(self):
+        """Read the machines on the shelf that are due (machines.py): Wikidata, the article and its
+        infobox, and the engineers' articles. One job in its own lane, paced by Wikimedia's gate."""
+        def work(job):
+            client = self.client()
+            job.pause = client.gate.pause
+            with wclient.stop_on(job.stop):
+                try:
+                    return machines.read(self.store, client, stop=job.stop,
+                                         progress=lambda m: setattr(job, "progress", m))
+                except (wclient.Unavailable, wclient.Stopped) as e:
+                    return {"stopped": str(e) or type(e).__name__}
+        with self._background:
+            if self._paused:
+                raise Paused()
+            return self.jobs.submit("machines", "machines", "Reading about your machines", work)
+
+    def _read_machines_soon(self) -> None:
+        """Start ``read_machines`` when a machine is due and background reading may run."""
+        if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
+                or not self.contact() or self.paused or self.jobs.busy("machines"):
+            return
+        if machines.due(self.store):
+            try:
+                self.read_machines()
+            except Paused:
+                pass
+
+    def machines_view(self, now: float | None = None) -> dict:
+        """The Systems page's stories (machines.py): the Family tree and the bands, each with
+        something to tell. A part that fails is left out and logged. The database only."""
+        day = history.today_window(now)[0]
+        out: dict = {}
+        for name, fn in (("tree", lambda: machines.tree(self.store)),
+                         ("engineers", lambda: machines.engineers(self.store, day)),
+                         ("chips", lambda: machines.chips(self.store, day)),
+                         ("rivals", lambda: machines.rivals(self.store, day))):
+            try:
+                out[name] = fn()
+            except Exception as e:
+                self.store.log("history", f"The {name} story on Systems could not be told: {e}")
+        return out
+
+    def machine(self, system: str) -> dict | None:
+        """A system's page: its sleeve, Under the hood and What the carts carried (machines.py)."""
+        if not systems.get(system):
+            return None
+        try:
+            return machines.sleeve(self.store, system)
+        except Exception as e:
+            self.store.log("history", f"The {systems.display(system)} sleeve could not be told: {e}")
+            return {}
 
     def _read_cartridges_soon(self) -> None:
         """Start ``read_cartridges`` when some cartridge is unread and background work may run."""
@@ -3982,6 +4037,9 @@ class Service:
                     self.read_needs()
                 except Paused:
                     self._last["needs"] = 0.0  # stopped just now: look again once they resume
+        if ready and now - self._last.get("machines", 0) > MACHINES_EVERY:
+            self._last["machines"] = now
+            self._read_machines_soon()
         if ready and now - self._last.get("gems", 0) > GEMS_EVERY:
             self._last["gems"] = now
             self._warm_gems_soon()

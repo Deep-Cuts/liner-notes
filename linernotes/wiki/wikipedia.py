@@ -227,9 +227,81 @@ def reduce(page_html: str) -> dict:
     return {"lead": lead, "sections": kept, "words": words}
 
 
-def fetch(client, title: str) -> dict:
+class _Infobox(HTMLParser):
+    """The rows of a page's first infobox as (label, text): a th.infobox-label beside its
+    td.infobox-data. References, styles and hidden rows go; list items and line breaks become
+    "; " so a list of chips reads as one line."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.depth = 0  # tables deep inside the infobox; 0 before it, -1 after
+        self.cell: str | None = None  # "label" or "data" while inside one
+        self.skip = 0
+        self.label: list[str] = []
+        self.data: list[str] = []
+        self.rows: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: (v or "") for k, v in attrs}
+        cls = a.get("class", "").split()
+        if self.depth < 0:
+            return
+        if self.depth == 0:
+            if tag == "table" and "infobox" in cls:
+                self.depth = 1
+            return
+        if tag == "table":
+            self.depth += 1
+        if self.skip or tag in ("style", "script", "sup") or "reference" in cls or "infobox-hiddenrow" in cls \
+                or "display:none" in a.get("style", "").replace(" ", ""):
+            if tag not in VOID:
+                self.skip += 1
+            return
+        if tag == "th" and "infobox-label" in cls:
+            self.cell, self.label = "label", []
+        elif tag == "td" and "infobox-data" in cls:
+            self.cell, self.data = "data", []
+        elif tag in ("br", "li") and self.cell == "data":
+            self.data.append("; ")
+
+    def handle_endtag(self, tag):
+        if self.depth <= 0:
+            return
+        if self.skip:
+            if tag not in VOID:
+                self.skip -= 1
+            return
+        if tag == "table":
+            self.depth -= 1
+            if self.depth == 0:
+                self.depth = -1
+            return
+        if tag == "td" and self.cell == "data":
+            label = " ".join("".join(self.label).split())
+            text = re.sub(r"\s*;\s*(;\s*)*", "; ", " ".join("".join(self.data).split())).strip("; ")
+            if label and text:
+                self.rows.append((label, text))
+            self.cell = None
+
+    def handle_data(self, data):
+        if self.depth > 0 and not self.skip:
+            if self.cell == "label":
+                self.label.append(data)
+            elif self.cell == "data":
+                self.data.append(data)
+
+
+def infobox(page_html: str) -> list[tuple[str, str]]:
+    """The first infobox of a Parsoid page as [(label, text)], in order."""
+    p = _Infobox()
+    p.feed(page_html)
+    p.close()
+    return p.rows
+
+
+def fetch(client, title: str, with_infobox: bool = False) -> dict:
     """Fetch and reduce one article. Returns the reduced article plus title
-    and revid."""
+    and revid, and its infobox's rows when asked."""
     url = REST.format(urllib.parse.quote(title.replace(" ", "_"), safe=""))
     body, headers = client.get(url, accept="text/html; charset=utf-8")
     page = body.decode("utf-8", "replace")
@@ -240,6 +312,8 @@ def fetch(client, title: str) -> dict:
     m = re.search(r'<link rel="dc:isVersionOf" href="//en\.wikipedia\.org/wiki/([^"]+)"', page[:6000])
     final = urllib.parse.unquote(m.group(1)).replace("_", " ") if m else title
     doc = reduce(page)
+    if with_infobox:
+        doc["infobox"] = infobox(page)
     doc["title"] = final
     doc["revid"] = int(revid) if revid and str(revid).isdigit() else None
     return doc
