@@ -363,7 +363,8 @@ class Knulli:
         """Top-level entries of every system folder on the device: its ROM folder's and those of
         the other cards it has mounted. Each entry's ``root`` is "" for the ROM folder, else the
         other card's ``roms`` folder. One ``stat`` per system folder: a shell loop that starts one
-        per game took 116 s for an 18,000-game card, past the timeout."""
+        per game took 116 s for an 18,000-game card. The whole scan of that card took 72 s, so a
+        bigger card gets five minutes."""
         roms = shlex.quote(self.roms(device))
         out = self.run(device, (
             f"main={roms}; [ -d \"$main\" ] || exit 3;"
@@ -375,7 +376,7 @@ class Knulli:
             f" for r in {MEDIA}/*/[Rr][Oo][Mm][Ss]; do [ -d \"$r\" ] || continue;"
             # The card /userdata is on is mounted under /media too (SHARE): already listed.
             "  [ -n \"$m\" ] && [ \"$(src \"$r\")\" = \"$m\" ] && continue;"
-            "  (list \"$r\"); done"), timeout=120)
+            "  (list \"$r\"); done"), timeout=300)
         files, root, main = [], None, self.roms(device)
         for line in out.splitlines():
             if line.startswith("R\t"):
