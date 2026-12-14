@@ -55,6 +55,7 @@ press **Send to device** and the game is on your Knulli handheld.
   how many of your games each scored, and the opening of the Music or
   Soundtrack section). Each opens the full section below, and the
   techniques the article names (Mode 7, rotoscoping, pre-rendered 3D)
+  and the engine it was built with (SCUMM, the Doom engine, RenderWare)
   link to their own cards.
 - **Discover.** Shelves of covers in the manner of Seerr: what you added
   recently, your latest requests, what's on your handhelds, the games
@@ -69,6 +70,16 @@ press **Send to device** and the game is on your Knulli handheld.
   the first to the last. Searching a technique's name opens its card. The
   articles already read are indexed for it in the background, so it costs
   no requests; an article naming a technique is a mention, not proof.
+- **Built with.** A Discover band, one engine at a time from a list kept by
+  hand (the Z-machine, AGI, SCUMM, SCI, Freescape, the Doom engine, Build,
+  RenderWare, Unreal and more): who made it, what it did, your games built
+  with it, and how many games Wikipedia lists for it in all. A game was
+  built with an engine when its Wikidata item names it, or when its article
+  sits in Wikipedia's category for that engine's games; the categories are
+  read once a month in the background, about 35 requests. Most games of the
+  8- and 16-bit years ran on code written for them alone, so an engine
+  shows only with three of your games or more. Searching an engine's name
+  opens its card.
 - **On this day.** Under "Recently added", one game that came out on today's
   date, yours or not: the first lines of its article, a few credits, its cover
   and a screen. The better known a game, the likelier it comes up, and it stays
