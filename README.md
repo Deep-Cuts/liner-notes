@@ -83,6 +83,16 @@ press **Send to device** and the game is on your Knulli handheld.
   8- and 16-bit years ran on code written for them alone, so an engine
   shows only with three of your games or more. Searching an engine's name
   opens its card.
+- **Studio lineage.** A Discover band, one studio at a time: the games of
+  yours it made and a few lines on where it came from and where it went
+  (founded when, where and by whom, who owned it and from when, what it
+  grew out of, what it became or when it closed), from the Wikidata items
+  of the studios credited on two of your games or more. They are read in
+  the background in batches of 50, again every three months. Searching a
+  studio's exact name opens its card, with the studios it grew out of,
+  became or belonged to as links, and where its people went: the people
+  credited on its games of yours who later made games of yours at another
+  studio.
 - **On this day.** Under "Recently added", one game that came out on today's
   date, yours or not: the first lines of its article, a few credits, its cover
   and a screen. The better known a game, the likelier it comes up, and it stays

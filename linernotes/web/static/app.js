@@ -497,6 +497,7 @@ route(/^\/$/, async () => {
   slot("cartridge");
   slot("techniques");
   slot("engines");
+  slot("studios");
   slot("flops");
   api("/api/bands").then((r) => { for (const b of r.bands) { const box = $(`[data-band="${b.id}"]`, wrap); if (box && STORY[b.id]) box.replaceChildren(storyBand(b)); } }).catch(() => {});
   const show = async () => {
@@ -852,6 +853,15 @@ const STORY = {
       kicker: ["Built with", `${it.maker}, ${it.year}`],
       title: `${Cap(countWord(it.count))} of your games were built with ${it.name}`,
       text: engineText(it), href: `#/search?q=${encodeURIComponent(it.name)}`, action: "See them all",
+      media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
+    }),
+  },
+  studios: {
+    name: "Studio lineage", sub: "The studios that made your games, where they came from and where they went", again: "Another studio",
+    tell: (it) => ({
+      kicker: ["Studio lineage", studioYears(it)],
+      title: `${it.name} made ${countWord(it.count)} of your games`,
+      text: it.text, href: `#/search?q=${encodeURIComponent(it.name)}`, action: "See them all",
       media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
     }),
   },
@@ -1750,20 +1760,35 @@ function engineText(it) {
   return it.known && it.known > it.count ? `${it.text} Wikipedia lists ${it.known.toLocaleString()} games built with it.` : it.text;
 }
 
+// A studio's years as its item gives them: "1985 to 2003", "since 1969", or "".
+function studioYears(it) {
+  return it.founded && it.closed ? `${it.founded} to ${it.closed}` : it.founded ? `since ${it.founded}` : it.closed ? `until ${it.closed}` : "";
+}
+// The studios it grew out of, became or belonged to, as chips (those with games of yours open their
+// own card), then where its people went.
+function studioLinks(p) {
+  const chips = (p.links || []).map((l) => h(l.count >= 3 ? "a" : "span", { class: "chip", href: l.count >= 3 ? `#/search?q=${encodeURIComponent(l.name)}` : null },
+    h("small", {}, l.role), " ", l.name));
+  const moves = (p.moves || []).map((m) => h("li", {}, h("a", { href: `#/search?q=${encodeURIComponent(m.name)}` }, m.name),
+    ` went on to ${m.to_name}`, m.year ? ` (${m.year})` : ""));
+  return [chips.length ? h("div", { class: "studio-links" }, chips) : null,
+    moves.length ? h("div", { class: "studio-moves" }, h("small", {}, "Where its people went"), h("ul", {}, moves)) : null];
+}
+
 // The person a search names: who they are, then their games on your shelf along a line from the
 // first to the last. An engineer gets The engineers' band for them.
 function personCard(p) {
   if (p.kind === "engineer") {
     return storyBand({ id: "engineers", items: [{ ...p, games: p.machines.reduce((n, m) => n + (m.mine ? m.games : 0), 0) }] }, MACHINE_STORY);
   }
-  const tech = p.kind === "technique", engine = p.kind === "engine";
+  const tech = p.kind === "technique", engine = p.kind === "engine", studio = p.kind === "studio";
   const games = p.games, n = Math.min(games.length, 9);
   const shown = Array.from({ length: n }, (_, i) => games[Math.round((i * (games.length - 1)) / Math.max(1, n - 1))]);
-  const verb = tech || engine ? "" : ROLE_VERB[p.role] || "made";
-  const kicker = tech ? "How they did it" : engine ? "Built with" : p.role;
+  const verb = tech || engine ? "" : studio ? "made" : ROLE_VERB[p.role] || "made";
+  const kicker = tech ? "How they did it" : engine ? "Built with" : studio ? "Studio" : p.role;
   const title = tech ? `${Cap(countWord(p.count))} of your games used ${p.name}`
     : engine ? `${Cap(countWord(p.count))} of your games were built with ${p.name}` : `${p.name} ${verb} ${countWord(p.count)} of your games`;
-  const story = tech ? p.text : engine ? engineText(p)
+  const story = tech ? p.text : engine ? engineText(p) : studio ? p.text || `${Cap(countWord(p.count))} of your games name ${p.name} as their developer.`
     : p.lead || (p.reading ? "Reading about them…" : `${Cap(countWord(p.count))} of your games credit ${p.name}.`);
   const line = h("div", { class: "person-line" }, h("i", { class: "person-axis", "aria-hidden": "true" }),
     [...new Set(shown)].map((g, i, all) => h("a", { class: `person-game ${i % 2 ? "lo" : "hi"}`, href: cardHref(g) || null,
@@ -1773,9 +1798,10 @@ function personCard(p) {
   return h("section", { class: "story-band person-band", "aria-label": p.name },
     h("div", { class: "feature-glow", "aria-hidden": "true" }),
     h("div", { class: "feature-text" }, h("div", { class: "monogram", "aria-hidden": "true" }, initials(p.name)),
-      h("div", { class: "feature-kicker" }, h("span", {}, kicker), " ", engine ? `${p.maker}, ${p.year}` : p.first && p.last && p.last > p.first ? `${p.first} to ${p.last}` : p.first || ""),
+      h("div", { class: "feature-kicker" }, h("span", {}, kicker), " ", engine ? `${p.maker}, ${p.year}` : studio ? studioYears(p) : p.first && p.last && p.last > p.first ? `${p.first} to ${p.last}` : p.first || ""),
       h("h2", { class: "feature-title" }, title),
       h("p", { class: "feature-story" }, story),
+      studio ? studioLinks(p) : null,
       p.title ? h("div", { class: "feature-actions" }, h("a", { class: "btn ghost", href: `https://en.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, "_"))}`, target: "_blank", rel: "noopener" },
         svg(ICON.ext), h("span", {}, "Wikipedia"))) : null),
     h("div", { class: "story-media" }, line));
