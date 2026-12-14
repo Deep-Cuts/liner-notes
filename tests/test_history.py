@@ -422,7 +422,7 @@ class OnThisDayTest(unittest.TestCase):
         self.assertEqual(sorted(rows), ["Q1", "Q1003", "Q3"])
         self.assertEqual(rows["Q3"]["systems"], ["snes"])  # its pictures come from where it shows
         self.assertEqual(rows["Q1003"]["systems"], ["arcade"])
-        s.set_setting("show_japan", True)
+        s.set_setting("other_languages", True)
         self.assertIn("Q4", [r["qid"] for r in history.on_this_day(s, today)])
         # The cap counts only games that pass: switch the arcade back on and it fills the day.
         s.set_setting("quiet_systems", [])

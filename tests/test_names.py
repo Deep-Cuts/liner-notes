@@ -76,6 +76,22 @@ class ReadTest(unittest.TestCase):
         moth = rows["Lantern Moth"]
         self.assertEqual((moth["year"], moth["developer"], moth["publisher"], moth["genre"]),
                          (1991, "Moth Works", "Glowsoft", "Platform"))  # the prototype's 1990 doesn't count
+        self.assertEqual((moth["langs"], rows["The Hollow Family"]["langs"], rows["The Orbit"]["fan_langs"]),
+                         ("en", "ja", ""))
+
+    def test_languages_from_the_tags(self):
+        for name, want in (("Golden Axe III (Japan) (En)", ({"en"}, set())),
+                           ("Golden Axe III (Europe) (Virtual Console)", ({"en"}, set())),
+                           ("Pocket Monsters - Midori (Japan) (SGB Enhanced)", ({"ja"}, set())),
+                           ("Pocket Monsters - Midori Rev 0 (Japan)[tr en LandaR]", (set(), {"en"})),
+                           ("Dragon Quest V (Japan) [T-En by DeJap v2.01]", (set(), {"en"})),
+                           ("Bomberman GB 3 (J) [S][T+Eng1.00_Mako]", (set(), {"en"})),
+                           ("Pokemon - Red Version (USA, Europe)[h Rocket]", (set(), set())),
+                           ("Sonic (Europe) (En,Fr,De)", ({"en", "fr", "de"}, set())),
+                           ("Tin Knight (1990)(Acme)(de)", ({"de"}, set())),
+                           ("Zelda (UE) [!]", ({"en"}, set())),
+                           ("Orbit Relay", (set(), set()))):
+            self.assertEqual(names.languages(name), want, name)
 
     def test_words_alike_with_a_typo(self):
         self.assertGreater(names.alike(["latern", "moth"], ["lantern", "moth"]), names.FUZZY)
@@ -121,6 +137,39 @@ class SearchTest(unittest.TestCase):
         self.svc.store.run("UPDATE matches SET qid = NULL WHERE qid = 'Q200'")
         self.assertEqual(self.found("orbit"), [("Orbit Relay", "Q302")])  # unmatched, but there by its name
         self.assertEqual(self.found("tin knight"), [])  # only a demo
+
+    def test_games_in_a_language_you_dont_read(self):
+        self.data = rdb(GB_DUMPS + [{"name": "Midori Monsters (Japan)"}, {"name": "Midori Monsters (Japan) [tr en Fan]"},
+                                    {"name": "Golden Blade (Japan) (En)"}, {"name": "Monsters Deluxe (USA)"}])
+        st = self.svc.store
+        for qid, label in (("Q305", "Midori Monsters"), ("Q306", "Golden Blade")):
+            st.run("INSERT INTO catalog(system, qid, label, aliases, year, links, kind) VALUES('gb',?,?,'[]',1996,99,'')",
+                   (qid, label))
+        self.svc.refresh_names(["gb"])
+
+        def missing():
+            return [g["qid"] for g in self.svc.missing("gb", sort="name")["games"]]
+        self.assertNotIn("Q305", missing())  # Japanese only
+        self.assertIn("Q306", missing())  # a Japanese cartridge in English
+        self.assertEqual(self.svc.missing_counts()["gb"], len(missing()))
+        kept, _ = history.shown(st, [{"qid": "Q305", "systems": ["gb"]}, {"qid": "Q306", "systems": ["gb"]}])
+        self.assertEqual([r["qid"] for r in kept], ["Q306"])  # Discover too
+        # Search still finds it, after the games you can read, and says why.
+        found = self.svc.known("monsters")["games"]
+        self.assertEqual([(g["name"], g["language"]) for g in found],
+                         [("Monsters Deluxe", ""), ("Midori Monsters", "Japanese only: English fan translation")])
+        self.svc.update_settings({"fan_translations": True})
+        self.assertIn("Q305", missing())
+        self.assertEqual([g["name"] for g in self.svc.known("monsters")["games"]],
+                         ["Midori Monsters", "Monsters Deluxe"])  # by fame again, still with its note
+        self.svc.update_settings({"fan_translations": False, "other_languages": True})
+        self.assertIn("Q305", missing())
+        card = next(g for g in self.svc.missing("gb")["games"] if g["qid"] == "Q305")
+        self.assertEqual(card["language"], "Japanese only: English fan translation")
+        self.svc.update_settings({"other_languages": False, "languages": ["ja"]})
+        self.assertIn("Q305", missing())
+        with self.assertRaises(ValueError):
+            self.svc.update_settings({"languages": ["xx"]})
 
     def test_a_typo_still_finds_it(self):
         self.svc.refresh_names(["gb"])

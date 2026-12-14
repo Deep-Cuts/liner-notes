@@ -181,7 +181,7 @@ class SpotlightTest(unittest.TestCase):
         self.st.run("UPDATE boxart SET japan = 1 WHERE qid = 'Q3'")
         self.st.run("INSERT INTO catalog_state(system, fetched_at, count, reread) VALUES('gb', 1, 3, 0)")
         self.assertEqual(self.qids(), ["Q4"])
-        self.st.set_setting("show_japan", True)
+        self.st.set_setting("other_languages", True)
         self.assertEqual(sorted(self.qids()), ["Q3", "Q4"])
         # The shelf keeps to them too.
         shelf = self.svc.home(TODAY)["shelves"]

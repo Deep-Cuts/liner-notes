@@ -231,7 +231,8 @@ function wantCard(g) {
   const asked = !!rs;
   el.append(h("a", { href: itemHref(g.system, g.qid) }, art,
     h("div", { class: "t" }, g.name),
-    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · "))),
+    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · ")),
+    g.language ? h("div", { class: "s lang", title: "Going by the names of its known dumps" }, g.language) : null),
     h("div", { class: "over" }, h("div", { class: "box" },
       h("span", { class: "pill" }, g.short || g.system_name),
       st,
@@ -267,7 +268,8 @@ function nameCard(g) {
   const maker = g.developer && g.publisher && g.developer !== g.publisher ? `${g.developer} for ${g.publisher}` : g.developer || g.publisher;
   el.append(h("div", { class: "plain", tabindex: "0", "aria-label": [g.name, g.year, g.system_name, maker].filter(Boolean).join(", ") }, art,
     h("div", { class: "t" }, g.name),
-    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · "))),
+    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · ")),
+    g.language ? h("div", { class: "s lang", title: "Going by the names of its known dumps" }, g.language) : null),
     h("div", { class: "over" }, h("div", { class: "box" },
       h("span", { class: "pill" }, g.short || g.system_name),
       st,
@@ -2422,8 +2424,14 @@ route(/^\/settings$/, async () => {
   const [s, r, events] = await Promise.all([api("/api/settings"), api("/api/reading"), api("/api/events")]);
   const discord = h("input", { class: "text", type: "url", placeholder: s.discord ? "Saved (paste a new one to replace it)" : "https://discord.com/api/webhooks/…", style: "width:100%" });
   const hours = h("input", { class: "text", type: "number", min: "0", value: s.auto_library_hours, style: "width:100px" });
-  const japan = h("input", { type: "checkbox", checked: s.show_japan });
-  japan.addEventListener("change", () => save({ show_japan: japan.checked }));
+  const others = h("input", { type: "checkbox", checked: s.other_languages });
+  others.addEventListener("change", () => save({ other_languages: others.checked }));
+  const fan = h("input", { type: "checkbox", checked: s.fan_translations });
+  fan.addEventListener("change", () => save({ fan_translations: fan.checked }));
+  const names = s.language_names || {};
+  const lang = h("select", { class: "text" }, Object.keys(names).sort((a, b) => names[a].localeCompare(names[b]))
+    .map((code) => h("option", { value: code, selected: (s.languages || ["en"])[0] === code }, names[code])));
+  lang.addEventListener("change", () => save({ languages: [lang.value] }, `Games in ${names[lang.value]}`));
   const suggest = (s.suggest_systems || []).map((sy) => {
     const box = h("input", { type: "checkbox", checked: sy.on });
     box.addEventListener("change", () => save({ suggest: { [sy.id]: box.checked } }, box.checked ? `Suggesting ${sy.name} games` : `No more ${sy.name} suggestions`));
@@ -2447,7 +2455,10 @@ route(/^\/settings$/, async () => {
       h("div", { class: "panel" },
         h("h2", {}, "Games you don't have"),
         h("p", { class: "muted" }, "Discover suggests games from Wikidata's list for each of your systems. Their covers come from the same place as the pictures under Reading and pictures."),
-        h("label", { class: "toggle" }, japan, "Include games that only came out in Japan"),
+        h("label", { class: "field" }, "The language you play in", lang),
+        h("p", { class: "note" }, "A game that never came out in it is left off Discover and the missing lists, going by the names of its known dumps (or, when those say nothing, its cover's). Search still finds it, last, with a note."),
+        h("label", { class: "toggle" }, fan, "Count fan translations into it"),
+        h("label", { class: "toggle" }, others, "Include games in other languages anyway"),
         suggest.length ? h("p", { class: "note", style: "margin:14px 0 6px" }, "Suggest games from these systems on Discover. A system's own page still lists all of them.") : null,
         suggest.length ? h("div", { class: "suggest-systems" }, suggest) : null,
         h("div", { class: "row", style: "margin-top:12px" },

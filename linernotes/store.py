@@ -271,6 +271,8 @@ CREATE TABLE IF NOT EXISTS known_names (
     genre TEXT DEFAULT '',
     source TEXT NOT NULL,            -- 'libretro' or 'wikidata'
     qid TEXT,                        -- the catalogue game it is, once joined (names.link)
+    langs TEXT DEFAULT '',           -- languages it was sold in, from its dumps' tags ("en,ja"); '' unknown
+    fan_langs TEXT DEFAULT '',       -- languages only fan translations give it
     UNIQUE (system, key)
 );
 CREATE INDEX IF NOT EXISTS known_names_qid ON known_names(qid);
@@ -327,6 +329,11 @@ class Store:
                 # column and the marking are committed together or not at all.
                 db.execute("UPDATE catalog_state SET reread = 1")
                 db.execute("ALTER TABLE catalog ADD COLUMN released TEXT DEFAULT ''")
+            if "langs" not in {r[1] for r in db.execute("PRAGMA table_info(known_names)")}:
+                # Read every system's names again at the next sync, once, for their languages.
+                db.execute("UPDATE known_state SET fetched_at = 0")
+                db.execute("ALTER TABLE known_names ADD COLUMN langs TEXT DEFAULT ''")
+                db.execute("ALTER TABLE known_names ADD COLUMN fan_langs TEXT DEFAULT ''")
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")

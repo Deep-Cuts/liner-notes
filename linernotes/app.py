@@ -125,7 +125,10 @@ class Service:
             "discord": bool(self.store.setting("discord")),
             "auto_library_hours": int(self.store.setting("auto_library_hours", 6)),
             "auto_history": bool(self.store.setting("auto_history", True)),
-            "show_japan": bool(self.store.setting("show_japan", False)),
+            "other_languages": self._other_languages(),
+            "languages": names.readers(self.store)[0],
+            "fan_translations": names.readers(self.store)[1],
+            "language_names": names.LANGUAGE_NAMES,
             "first_systems": history.first_systems(self.store),
             "picture_kinds": art.kinds_on(self.store),
             "setup_done": welcome.done(self.store),
@@ -163,8 +166,15 @@ class Service:
             self.store.set_setting("auto_library_hours", max(0, int(body["auto_library_hours"])))
         if "auto_history" in body:
             self.store.set_setting("auto_history", bool(body["auto_history"]))
-        if "show_japan" in body:
-            self.store.set_setting("show_japan", bool(body["show_japan"]))
+        if "other_languages" in body:
+            self.store.set_setting("other_languages", bool(body["other_languages"]))
+        if "fan_translations" in body:
+            self.store.set_setting("fan_translations", bool(body["fan_translations"]))
+        if "languages" in body:
+            langs = body["languages"]
+            if not isinstance(langs, list) or not langs or not all(x in names.LANGUAGE_NAMES for x in langs):
+                raise ValueError("Pick at least one language from the list.")
+            self.store.set_setting("languages", list(dict.fromkeys(langs)))
         if isinstance(body.get("suggest"), dict):
             quiet = set(self.store.setting("quiet_systems", []) or [])
             for sid, on in body["suggest"].items():
@@ -768,6 +778,7 @@ class Service:
                                         "year": g["year"], "enwiki": g["enwiki"], "links": g["links"],
                                         "system": sid, "box": where.get(sid)}))
         self._add_request_state(out)
+        self._add_languages(out)
         return out
 
     def spotlight(self, now: float | None = None, pool: list[dict] | None = None) -> dict | None:
@@ -2577,15 +2588,36 @@ class Service:
                 "year": (systems.get(r["system"]).year if systems.get(r["system"]) else 9999)} for r in rows]
         return sorted(out, key=lambda x: (x["year"], x["name"]))
 
+    def _other_languages(self) -> bool:
+        """Whether Missing and Discover list games in languages you don't read too. Before
+        languages were read from the dumps this was "show_japan"."""
+        return bool(self.store.setting("other_languages", self.store.setting("show_japan", False)))
+
+    def _add_languages(self, games: list[dict]) -> None:
+        """Each card's ``language``: a note when the game never came out in a language you read
+        ("Japanese only: English fan translation"), else ''."""
+        said = names.language_of(self.store, [(g.get("system"), g.get("qid")) for g in games])
+        for g in games:
+            got = said.get((g.get("system"), g.get("qid")))
+            if got is None and g.get("langs") is not None:  # a name only libretro knows
+                got = {"langs": [x for x in g.pop("langs").split(",") if x],
+                       "fan": [x for x in g.pop("fan_langs", "").split(",") if x]}
+            g.pop("langs", None)
+            g.pop("fan_langs", None)
+            g["language"] = names.language_note(self.store, got["langs"], got["fan"]) if got else ""
+
     def _missing_where(self, sid: str = "", q: str = "") -> tuple[str, list]:
         """The catalogue games that count as missing: not owned on any system, a real release,
-        not passed on, and not Japan-only unless the settings ask for those. Across all systems,
+        not passed on, and in a language you read unless the settings ask for every game (names.
+        unreadable_sql). Across all systems,
         only the systems switched on for suggestions; a system's own page lists all of its games."""
         where = [f"c.qid NOT IN ({self.OWNED_SQL})", "COALESCE(c.kind, '') = ''",
                  "c.qid NOT IN (SELECT qid FROM not_interested)"]
         args: list = []
-        if not self.store.setting("show_japan", False):
-            where.append("COALESCE(b.japan, 0) = 0")
+        if not self._other_languages():
+            cond, more = names.unreadable_sql(self.store)
+            where.append(f"NOT {cond}")
+            args += more
         if sid:
             where.append("c.system = ?")
             args.append(sid)
@@ -2646,6 +2678,7 @@ class Service:
                               args + [max(1, min(limit, 200)), max(0, offset)])
         games = [self._want_card(r) for r in rows]
         self._add_request_state(games)
+        self._add_languages(games)
         return {"system": {"id": sysdef.id, "name": sysdef.name} if sysdef else None,
                 "total": total, "games": games,
                 "catalog": bool(self.store.one(
@@ -2663,9 +2696,19 @@ class Service:
             "WHERE g.hidden = 0 AND m.qid IS NOT NULL")}
         keep = [r for r in rows if (r["system"], r["key"]) not in owned_keys
                 and not (r["qid"] and (r["system"], r["qid"]) in owned)]
+        # Games in a language you don't read stay findable, after the rest, with a note on the card.
+        said = names.language_of(self.store, [(r["system"], r["qid"]) for r in keep])
+
+        def foreign(r: dict) -> bool:
+            got = said.get((r["system"], r["qid"])) or {
+                "langs": [x for x in (r.get("langs") or "").split(",") if x],
+                "fan": [x for x in (r.get("fan_langs") or "").split(",") if x]}
+            return not names.readable(self.store, got["langs"], got["fan"])
+        keep.sort(key=foreign)
         page = keep[max(0, offset):max(0, offset) + max(1, min(limit, 120))]
         games = [self._known_card(r) for r in page]
         self._add_request_state(games)
+        self._add_languages(games)
         return {"total": len(keep), "games": games, "source": names.SOURCE,
                 "read": bool(self.store.one("SELECT 1 AS x FROM known_state LIMIT 1"))}
 
@@ -2682,7 +2725,8 @@ class Service:
             "short": systems.short(r["system"]), "box": "", **self._rank_fields({})}
         card.update(year=card["year"] or r["year"], developer=r["developer"] or "",
                     publisher=r["publisher"] or "", genre=r["genre"] or "", source=r["source"],
-                    request=card.get("request"), requested=card.get("requested"))
+                    request=card.get("request"), requested=card.get("requested"),
+                    langs=r.get("langs") or "", fan_langs=r.get("fan_langs") or "")
         return card
 
     def _owned_keys(self) -> set[tuple[str, str]]:

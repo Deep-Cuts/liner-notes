@@ -174,6 +174,128 @@ def parse_name(name: str) -> str | None:
     return display(title)
 
 
+# The language a dump is in, from its tags, when it names no languages of its own ("(En,Fr,De)"):
+# the region's (No-Intro "(USA)", GoodTools "(U)", TOSEC "(US)"). Europe's dumps name their
+# languages when they have more than English.
+REGION_LANGS = {
+    "usa": "en", "europe": "en", "world": "en", "uk": "en", "united kingdom": "en", "australia": "en",
+    "canada": "en", "new zealand": "en", "japan": "ja", "korea": "ko", "china": "zh", "taiwan": "zh",
+    "hong kong": "zh", "germany": "de", "france": "fr", "spain": "es", "italy": "it", "brazil": "pt",
+    "portugal": "pt", "netherlands": "nl", "sweden": "sv", "russia": "ru", "denmark": "da",
+    "norway": "no", "finland": "fi", "poland": "pl", "greece": "el",
+    "u": "en", "e": "en", "w": "en", "j": "ja", "k": "ko", "g": "de", "f": "fr", "s": "es", "i": "it",
+    "b": "pt", "us": "en", "eu": "en", "jp": "ja", "kr": "ko", "de": "de", "fr": "fr", "es": "es",
+    "it": "it", "br": "pt", "nl": "nl",
+}
+LANG_CODES = {"en", "ja", "fr", "de", "es", "it", "pt", "nl", "sv", "no", "da", "fi", "pl", "ru", "ko",
+              "zh", "el", "ca", "cs", "hu", "tr", "ar", "he"}
+# Fan translations: libretro's "[tr en]", GoodTools' "[T+Eng]" and "[T-En by ...]".
+FAN_RE = re.compile(r"\[(?:tr\s+([a-z]{2})|T[+-]([A-Za-z]{2,3}))", re.I)
+FAN_LONG = {"eng": "en", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de", "spa": "es", "ita": "it",
+            "por": "pt", "rus": "ru", "chi": "zh", "kor": "ko", "dut": "nl", "swe": "sv", "pol": "pl",
+            "nor": "no", "dan": "da", "fin": "fi", "gre": "el", "cat": "ca"}
+HACK_RE = re.compile(r"\[h[\s\d\]]", re.I)
+
+
+def languages(name: str) -> tuple[set[str], set[str]]:
+    """What a dump's name says of its language: (official, fan). A fan translation or hack says
+    nothing of the game as sold; its translation's language is a fan one. A dump that names no
+    region nor language says nothing."""
+    fan = set()
+    for short, long in FAN_RE.findall(name):
+        code = (short or FAN_LONG.get(long.lower()[:3], long.lower()[:2])).lower()
+        if code in LANG_CODES:
+            fan.add(code)
+    if fan or HACK_RE.search(name):
+        return set(), fan
+    named, regional = set(), set()
+    for tag in TAGS_RE.findall(name):
+        if name[name.find(tag) - 1] != "(":
+            continue  # [brackets] are GoodTools flags, not regions
+        parts = [p.strip() for p in re.split(r"[,+]|\s-\s", tag) if p.strip()]
+        if parts and all(re.fullmatch(r"[A-Z][a-z]", p) and p.lower() in LANG_CODES for p in parts):
+            named |= {p.lower() for p in parts}  # No-Intro's "(En,Fr,De)"
+        elif parts and all(re.fullmatch(r"[a-z]{2}(-[a-z]{2})*", p) for p in parts):
+            named |= {c for p in parts for c in p.split("-") if c in LANG_CODES}  # TOSEC's "(en-de)"
+        else:
+            for p in parts:
+                low = p.lower()
+                if low in REGION_LANGS:
+                    regional.add(REGION_LANGS[low])
+                elif re.fullmatch(r"[UEJW]{2,4}", p):  # GoodTools' "(UE)", "(JU)"
+                    regional |= {REGION_LANGS[c.lower()] for c in p}
+    return (named or regional), set()
+
+
+LANGUAGE_NAMES = {"en": "English", "ja": "Japanese", "fr": "French", "de": "German", "es": "Spanish",
+                  "it": "Italian", "pt": "Portuguese", "nl": "Dutch", "sv": "Swedish", "no": "Norwegian",
+                  "da": "Danish", "fi": "Finnish", "pl": "Polish", "ru": "Russian", "ko": "Korean",
+                  "zh": "Chinese", "el": "Greek", "ca": "Catalan", "cs": "Czech", "hu": "Hungarian",
+                  "tr": "Turkish", "ar": "Arabic", "he": "Hebrew"}
+
+
+def readers(store) -> tuple[list[str], bool]:
+    """The languages you read (Settings, English unless changed) and whether a fan translation
+    into one of them counts as yours."""
+    langs = [x for x in (store.setting("languages", ["en"]) or []) if x in LANGUAGE_NAMES] or ["en"]
+    return langs, bool(store.setting("fan_translations", False))
+
+
+def unreadable_sql(store, sys_col: str = "c.system", qid_col: str = "c.qid",
+                   japan_col: str | None = "b.japan") -> tuple[str, list]:
+    """An SQL condition true for a catalogue game you can't read: its dumps say what languages it
+    came out in and none is yours (nor a fan translation's, when those count). A game no dump says
+    anything of falls back on its box art: Japan-only, unless you read Japanese."""
+    langs, fan = readers(store)
+    pair = f"k.system = {sys_col} AND k.qid = {qid_col}"
+    known = f"EXISTS (SELECT 1 FROM known_names k WHERE {pair} AND (k.langs != '' OR k.fan_langs != ''))"
+    listed = "',' || k.langs || ',' || " + ("k.fan_langs || ','" if fan else "','")
+    yours = (f"EXISTS (SELECT 1 FROM known_names k WHERE {pair} AND ("
+             + " OR ".join(f"({listed}) LIKE ?" for _ in langs) + "))")
+    args = [f"%,{x},%" for x in langs]
+    sql = f"({known} AND NOT {yours})"
+    if japan_col and "ja" not in langs:
+        sql = f"({sql} OR (NOT {known} AND COALESCE({japan_col}, 0) = 1))"
+    return sql, args
+
+
+def language_of(store, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], dict]:
+    """What the dumps say of each (system, qid)'s languages: {"langs": [...], "fan": [...]}, only
+    for those some dump says something of."""
+    out: dict[tuple[str, str], dict] = {}
+    pairs = list(dict.fromkeys(p for p in pairs if p[1]))
+    for i in range(0, len(pairs), 400):
+        batch = pairs[i:i + 400]
+        for r in store.all(f"""SELECT system, qid, langs, fan_langs FROM known_names
+                               WHERE (langs != '' OR fan_langs != '')
+                               AND (system, qid) IN (VALUES {",".join("(?,?)" for _ in batch)})""",
+                           [v for p in batch for v in p]):
+            got = out.setdefault((r["system"], r["qid"]), {"langs": set(), "fan": set()})
+            got["langs"] |= {x for x in r["langs"].split(",") if x}
+            got["fan"] |= {x for x in r["fan_langs"].split(",") if x}
+    return {k: {"langs": sorted(v["langs"]), "fan": sorted(v["fan"] - v["langs"])} for k, v in out.items()}
+
+
+def readable(store, langs: list[str], fan: list[str]) -> bool:
+    """Whether a game whose dumps say these languages is in one you read (a fan translation's
+    counting when Settings say so). With nothing said, it is."""
+    yours, fan_ok = readers(store)
+    return (not langs and not fan) or bool(set(yours) & (set(langs) | (set(fan) if fan_ok else set())))
+
+
+def language_note(store, langs: list[str], fan: list[str]) -> str:
+    """A card's note when the game didn't come out in a language you read: "Japanese only",
+    "Japanese only: English fan translation". '' when it did, or nothing says."""
+    yours, _ = readers(store)
+    if not langs and not fan or set(langs) & set(yours):
+        return ""
+    said = " and ".join(LANGUAGE_NAMES.get(x, x) for x in langs[:2]) + " only" if langs else "Not released in English"
+    if not langs and yours != ["en"]:
+        said = "No official release in your language"
+    tr = [LANGUAGE_NAMES.get(x, x) for x in fan if x in yours]
+    return f"{said}: {tr[0]} fan translation" if tr else said
+
+
 def name_key(title: str) -> str:
     """The key names are grouped and joined by: match.key, or for a name in another script
     (which match.key folds to nothing) the name itself, lower case, without spaces."""
@@ -186,8 +308,9 @@ def words(title: str) -> str:
 
 
 def collapse(recs) -> list[dict]:
-    """One row per game from a system's dumps: {key, title, year, developer, publisher, genre}.
-    The title most dumps carry, the earliest year, the maker most dumps agree on."""
+    """One row per game from a system's dumps: {key, title, year, developer, publisher, genre,
+    langs, fan_langs}. The title most dumps carry, the earliest year, the maker most dumps agree
+    on, the languages it was sold in and those fans translated it into ("en,ja")."""
     groups: dict[str, dict] = {}
     for r in recs:
         name = r.get("name")
@@ -201,8 +324,11 @@ def collapse(recs) -> list[dict]:
         if g is None:
             g = groups[key] = {"titles": collections.Counter(), "years": [],
                                "developer": collections.Counter(), "publisher": collections.Counter(),
-                               "genre": collections.Counter()}
+                               "genre": collections.Counter(), "langs": set(), "fan": set()}
         g["titles"][title] += 1
+        official, fan = languages(name)
+        g["langs"] |= official
+        g["fan"] |= fan
         year = r.get("releaseyear")
         if isinstance(year, int) and 1940 <= year <= 2100:
             g["years"].append(year)
@@ -214,6 +340,7 @@ def collapse(recs) -> list[dict]:
     for key, g in groups.items():
         out.append({"key": key, "title": g["titles"].most_common(1)[0][0],
                     "year": min(g["years"]) if g["years"] else None,
+                    "langs": ",".join(sorted(g["langs"])), "fan_langs": ",".join(sorted(g["fan"] - g["langs"])),
                     **{f: (g[f].most_common(1)[0][0] if g[f] else "") for f in ("developer", "publisher", "genre")}})
     return out
 
@@ -295,9 +422,9 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     with store._write_lock, store.connect() as db:
         db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
         db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
-                       "source) VALUES(?,?,?,?,?,?,?,?,'libretro')",
+                       "langs, fan_langs, source) VALUES(?,?,?,?,?,?,?,?,?,?,'libretro')",
                        [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
-                         r["publisher"], r["genre"]) for r in rows])
+                         r["publisher"], r["genre"], r["langs"], r["fan_langs"]) for r in rows])
         db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
                    (system_id, time.time(), len(rows)))
     link(store, system_id)

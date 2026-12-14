@@ -45,7 +45,7 @@ import json
 import threading
 import time
 
-from . import match, systems
+from . import match, names, systems
 from .wiki import wikidata, wikipedia
 from .wiki.client import Spent, Stopped, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 from .wiki.client import _day
@@ -233,13 +233,13 @@ def shown(store, rows: list[dict]) -> tuple[list[dict], set[str]]:
 
     A game in the library always counts. One you don't have counts only when not passed on
     (``not_interested``), and only on the systems suggestions are switched on for
-    (``quiet_systems``), less those where its box art names say Japan-only while ``show_japan`` is
-    off. A kept row's ``systems`` keep only those (the rows are changed in place). Reads the
+    (``quiet_systems``), less those in no language you read (names.unreadable_sql) unless
+    ``other_languages`` is on. A kept row's ``systems`` keep only those (the rows are changed in place). Reads the
     database only."""
     if not rows:
         return [], set()
     quiet = {s for s in (store.setting("quiet_systems", []) or []) if isinstance(s, str)}
-    japan_ok = bool(store.setting("show_japan", False))
+    others_ok = bool(store.setting("other_languages", store.setting("show_japan", False)))
     owned: set[str] = set()
     passed: set[str] = set()
     japan: set[tuple[str, str]] = set()
@@ -251,14 +251,16 @@ def shown(store, rows: list[dict]) -> tuple[list[dict], set[str]]:
             f"""SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key
                 WHERE g.hidden = 0 AND m.qid IN ({q})""", batch)}
         passed |= {r["qid"] for r in store.all(f"SELECT qid FROM not_interested WHERE qid IN ({q})", batch)}
-    if not japan_ok:  # by (system, qid), the table's key, so a big catalogue isn't read through
+    if not others_ok:  # by (system, qid), the table's key, so a big catalogue isn't read through
         pairs = [(s, r["qid"]) for r in rows for s in r["systems"]]
         for i in range(0, len(pairs), 400):
             batch = pairs[i:i + 400]
+            cond, more = names.unreadable_sql(store, "p.system", "p.qid", "b.japan")
             japan |= {(r["system"], r["qid"]) for r in store.all(
-                f"""SELECT system, qid FROM boxart WHERE japan = 1
-                    AND (system, qid) IN (VALUES {",".join("(?,?)" for _ in batch)})""",
-                [v for pair in batch for v in pair])}
+                f"""WITH p(system, qid) AS (VALUES {",".join("(?,?)" for _ in batch)})
+                    SELECT p.system, p.qid FROM p
+                    LEFT JOIN boxart b ON b.system = p.system AND b.qid = p.qid WHERE {cond}""",
+                [v for pair in batch for v in pair] + more)}
     out = []
     for r in rows:
         if r["qid"] not in owned:

@@ -86,7 +86,7 @@ class MissingTest(unittest.TestCase):
         self.assertEqual(self.names(), ["Lantern Moth", "Tin Knight"])
         self.assertEqual(self.names(covers_only=True), ["Lantern Moth"])
         self.assertEqual(self.svc.missing_counts()["gb"], 2)
-        self.svc.update_settings({"show_japan": True})
+        self.svc.update_settings({"other_languages": True})
         self.assertEqual(self.names(), ["Lantern Moth", "Hollow Family", "Tin Knight"])
         self.assertEqual(self.names(sort="name"), ["Hollow Family", "Lantern Moth", "Tin Knight"])
         self.assertEqual(self.svc.refresh_boxart(["gb"]), {"gb": 3})  # a month apart: no second call

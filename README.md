@@ -67,9 +67,12 @@ is on your Knulli handheld.
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from
   [libretro-thumbnails](https://github.com/libretro-thumbnails). Homebrew,
-  hacks, bootlegs, games that never came out and, unless you ask for them,
-  Japan-only releases are left out, and **Not interested** hides a game for
-  good. The cover's **Request** button adds it to your requests, and its
+  hacks, bootlegs and games that never came out are left out, and so are
+  games that never came out in the language you play in (English unless
+  Settings say otherwise), going by the region and language tags of their
+  known dumps in libretro-database: a Japanese cartridge tagged "(En)"
+  counts, and Settings can count fan translations too. **Not interested**
+  hides a game for good. The cover's **Request** button adds it to your requests, and its
   corner shows how the request is going.
 - **Pages for games you don't have.** A cover on Missing from your shelf
   opens the game's own page, laid out like one in your library: its box, a
@@ -86,7 +89,8 @@ is on your Knulli handheld.
   14,000 games for DOS alone. Words can come in any order, and a typo still
   finds the game. A name Wikidata knows opens its page; one only libretro
   knows shows its year, maker and genre, a link to look for it on Wikidata
-  and **Request**. Only names and facts are kept, never
+  and **Request**. Games in a language you don't play in come last, marked
+  "Japanese only" or "Japanese only: English fan translation". Only names and facts are kept, never
   pictures or text.
 - **Rank crests and wax stamps.** A matched game carries a crest from I
   (Footnote) to V (Canon) in its cover's bottom right corner. The rank is
