@@ -3083,7 +3083,8 @@ function diskMeters(disks, seenAt) {
       title: `${name(k)} (${k.path}): ${fmtBytes(k.used)} used, ${fmtBytes(k.free)} free of ${fmtBytes(k.size)}` },
       h("div", { class: "nm" }, svg(CARD_ICON),
         h("div", {}, k.card && k.known ? h("a", { class: "local", href: `#/storage/card/${k.card.id}` }, label) : label,
-          h("small", {}, [games || "No games", k.main && disks.length > 1 ? "ROM folder" : ""].filter(Boolean).join(" · ")))),
+          // A game on two cards is counted once, on the one it plays from: no count rather than "none".
+          ((t) => t ? h("small", {}, t) : null)([games, k.main && disks.length > 1 ? "ROM folder" : ""].filter(Boolean).join(" · ")))),
       h("div", { class: "bar", role: "meter", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(pct),
         "aria-label": `${name(k)}, ${Math.round(pct)}% used` }, h("i", { style: `width:${Math.max(pct, 1).toFixed(1)}%` })),
       h("div", { class: "fig" }, h("div", {}, h("b", {}, fmtBytes(k.free)), ` free of ${fmtBytes(k.size)}`),
