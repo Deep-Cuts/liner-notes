@@ -124,6 +124,11 @@ press **Send to device** and the game is on your Knulli handheld.
   why its music sounds the way it does, and names the composers credited on
   your games for it. The chips are a list kept by hand, from the SID and
   the 2A03 to the PlayStation's SPU; a game's music card names its chip.
+  *What the screen could hold* draws its palette as a field of swatches,
+  with its resolution, colours at once and sprites, and the trick or limit
+  that gave its games their look: the Spectrum's attribute clash, the
+  2600 racing the beam, NES flicker, Mode 7, the PlayStation's wobbling
+  textures. Also kept by hand.
 - **Missing from your shelf.** The games Wikidata lists for your systems that
   aren't on your server on any system, best known first (how many Wikipedias
   write about each), with box art from

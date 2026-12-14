@@ -1243,6 +1243,61 @@ function machineSound(m) {
         h("p", {}, v.text)))));
 }
 
+// What the screen could hold: the machine's palette as a field of swatches, its resolution, colours
+// and sprites, and the trick or limit that gave its games their look (screens.py).
+function paletteColours(d) {
+  if (d.list) return d.list;
+  const out = [];
+  if (d.ntsc) {
+    const [hues, levels] = d.ntsc; // the first hue is the greys
+    for (let l = 0; l < levels; l++) for (let h = 0; h < hues; h++) {
+      const light = 18 + (64 * l) / Math.max(1, levels - 1);
+      out.push(h === 0 ? `hsl(0 0% ${light}%)` : `hsl(${((h - 1) * 360) / (hues - 1)} 62% ${light}%)`);
+    }
+    return out;
+  }
+  const [r, g, b] = d.rgb, max = (bits) => (1 << bits) - 1;
+  const step = (bits) => Math.max(1, Math.ceil((1 << bits) / 10)); // past 4,096 colours, a sample
+  const every = r + g + b > 12;
+  for (let i = 0; i <= max(r); i += every ? step(r) : 1)
+    for (let j = 0; j <= max(g); j += every ? step(g) : 1)
+      for (let k = 0; k <= max(b); k += every ? step(b) : 1)
+        out.push(`rgb(${Math.round((255 * i) / max(r))} ${Math.round((255 * j) / max(g))} ${Math.round((255 * k) / max(b))})`);
+  return out;
+}
+function paletteCanvas(d) {
+  const cols = paletteColours(d), probe = document.createElement("canvas").getContext("2d");
+  const hsl = cols.map((c) => { // sort into a field: greys first, then by hue, dark to light
+    probe.fillStyle = c; const hex = probe.fillStyle, v = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const mx = Math.max(...v), mn = Math.min(...v), l = (mx + mn) / 2, dd = mx - mn;
+    let hue = 0;
+    if (dd) hue = mx === v[0] ? ((v[1] - v[2]) / dd) % 6 : mx === v[1] ? (v[2] - v[0]) / dd + 2 : (v[0] - v[1]) / dd + 4;
+    return { c: hex, grey: dd < 0.08, hue: Math.round(((hue * 60 + 360) % 360) / 30), l };
+  }).sort((a, b) => (b.grey - a.grey) || (a.hue - b.hue) || (a.l - b.l));
+  const n = hsl.length, across = Math.min(64, Math.max(4, Math.ceil(Math.sqrt(n * 2.4)))), down = Math.ceil(n / across);
+  const size = Math.max(6, Math.min(44, Math.floor(560 / across)));
+  const cv = h("canvas", { class: "palette", width: across * size, height: down * size, role: "img", "aria-label": `${n} colours` });
+  const ctx = cv.getContext("2d");
+  hsl.forEach((x, i) => { ctx.fillStyle = x.c; ctx.fillRect((i % across) * size, Math.floor(i / across) * size, size - (size > 10 ? 2 : 1), size - (size > 10 ? 2 : 1)); });
+  return cv;
+}
+const bigCount = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)} million` : n.toLocaleString());
+function machineScreen(m) {
+  const s = m.screen;
+  if (!s) return null;
+  const sample = s.palette > 4096;
+  return h("section", { class: "story-band machine-panel screen-band", "aria-label": "What the screen could hold" },
+    h("div", { class: "feature-text" },
+      h("div", { class: "feature-kicker" }, h("span", {}, "What the screen could hold"), " ", m.short),
+      h("h2", { class: "feature-title" }, s.colours === s.palette ? `${bigCount(s.colours)} colours` : `${bigCount(s.colours)} colours at once, from ${bigCount(s.palette)}`),
+      h("h3", { class: "screen-trick" }, s.trick),
+      h("p", { class: "feature-story" }, s.text),
+      h("dl", { class: "story-spec" }, [["Resolution", s.res], ["On screen", `${bigCount(s.colours)} colours`], ["Palette", `${bigCount(s.palette)} colours`], ["Sprites", s.sprites]]
+        .map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))))),
+    h("figure", { class: "screen-palette" }, paletteCanvas(s.draw),
+      h("figcaption", {}, s.draw.ntsc ? "Made from a TV signal, so these shades are approximate" : sample ? `A sample of the ${bigCount(s.palette)}` : `All ${bigCount(s.palette)}`)));
+}
+
 // -- systems ------------------------------------------------------------------------------------
 route(/^\/systems$/, async () => {
   // The stories come from the database alone; a page without them still lists every system.
@@ -1280,7 +1335,7 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   if (!m || !m.name) return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
   // The machine's sleeve on top, then its board and its carts side by side, then the games.
   const panels = [machineHood(m), machineCarts(m)].filter(Boolean);
-  return h("div", {}, machineSleeve(sys, m), machineSound(m),
+  return h("div", {}, machineSleeve(sys, m), machineSound(m), machineScreen(m),
     panels.length ? h("div", { class: `machine-pair${panels.length === 1 ? " one" : ""}` }, panels) : null,
     browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" }));
 });
