@@ -3,7 +3,7 @@ FROM python:3.13-slim
 # e.g. --build-arg UID=568 on TrueNAS, so filed games and sends work.
 ARG UID=1000
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-client tini \
+ && apt-get install -y --no-install-recommends openssh-client tini innoextract \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid "$UID" --create-home liner
 WORKDIR /app

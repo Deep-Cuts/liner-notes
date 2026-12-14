@@ -329,6 +329,7 @@ right owner.
 | `LINER_NOTES_DOWNLOADS` | | the folder SABnzbd puts each finished request in (its category's folder), as Liner Notes sees it |
 | `LINER_NOTES_SABNZBD_DOWNLOADS` | | that folder as SABnzbd names it, when the two differ |
 | `LINER_NOTES_SABNZBD_CATEGORY` | `liner-notes` | SABnzbd category for requests |
+| `LINER_NOTES_CLAMD` | | ClamAV's clamd as `host:port` (e.g. `clamav:3310`): fetched DOS games are scanned before they are filed |
 
 Or put them in `data/config.json`, where the environment still wins:
 
@@ -426,8 +427,31 @@ are folders of files are different. A fetched MS-DOS game is kept packed:
 its download's folder, without the par2, NFO and sample files, goes into the
 library as one `.zip`, so no program sits loose on the library's share. Sent
 to a device, it arrives unpacked as the game's folder, like any other DOS
-game there. If it holds a disc image or no program, the request says it may
-need installing in DOSBox first. The API keys
+game there. If it holds a disc image, the request says it may need
+installing in DOSBox first.
+
+Before a DOS game is filed, every file in it is looked at by what it is, not
+by its name:
+
+- Programs for Windows, Linux or macOS are left out (GOG releases bring a
+  Windows DOSBox and an uninstaller); DOSBox never runs them. A DOS
+  extender's program stays.
+- A shortcut, screen saver, script or Windows installer package (`.lnk`,
+  `.scr`, `.vbs`, `.msi` and the like), a `.pif` that is really a program, or
+  a password-locked zip means a fake post: the download is refused and
+  deleted.
+- A download with no DOS program left is refused too, and deleted when it
+  held programs for another system: it is not the game it says.
+- A Windows installer (GOG's Inno Setup) is unpacked with innoextract, which
+  never runs it, and the game inside is looked at the same way.
+- With `LINER_NOTES_CLAMD` set, ClamAV scans every file first; anything it
+  finds refuses and deletes the download, and nothing is filed while the
+  scanner can't be reached.
+
+SABnzbd aborts a download holding the extensions in its **Unwanted
+extensions** list (Config > Switches). Take `exe`, `com` and `bat` off it,
+or DOS games can't be fetched; Radarr and Sonarr import only video, so a
+stray program in a movie post never reaches their libraries. The API keys
 stay on the server: the page never sees them, nor Prowlarr's download links.
 
 ## Knulli devices

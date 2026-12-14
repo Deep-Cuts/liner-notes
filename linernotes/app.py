@@ -15,10 +15,10 @@ import time
 import urllib.parse
 import urllib.request
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import (art, boxart, cartridge, dat, devices, downloads, gems, history, library, names, ranking,
-               spotlight, systems, welcome)
+               screen, spotlight, systems, welcome)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -2207,14 +2207,38 @@ class Service:
         return sys_folder, dest
 
     def _file_packed(self, r: dict, folder: Path) -> dict:
-        """A folder game (DOS): the download's tree, kept as one .zip that a device gets unpacked."""
+        """A folder game (DOS): the download's tree, looked at file by file (screen.py), kept as one
+        .zip that a device gets unpacked. A download refused as a fake post or for a virus is
+        deleted, not kept."""
         sys_folder, dest = self._system_folder(r["system"])
-        about = downloads.pack_into(folder, dest, downloads.title_stem(r["title"], folder.name))
+        scanner = screen.Scanner(self.config.clamd) if self.config.clamd else None
+        try:
+            about = downloads.pack_into(folder, dest, downloads.title_stem(r["title"], folder.name), scanner)
+        except screen.Refused as e:
+            if e.delete:
+                downloads.remove_job(folder, self.config.downloads)
+            raise screen.Refused(f"Not filed: {e}" + (". The download was deleted." if e.delete else "."),
+                                 e.delete) from e
         notes = [f"Kept packed: {about['files']:,} files. A device gets it unpacked."]
+        if about["installer"]:
+            notes.append("Taken out of its Windows installer, which was never run.")
+        if about["left_out"]:
+            kinds = sorted({k for _, k in about["left_out"]})
+            shown = ", ".join(PurePosixPath(a).name for a, _ in about["left_out"][:3])
+            more = len(about["left_out"]) - 3
+            notes.append(f"Left out {len(about['left_out'])} "
+                         f"{'/'.join('macOS' if k == 'mac' else k.capitalize() for k in kinds)} "
+                         f"program{'s' if len(about['left_out']) != 1 else ''} DOSBox doesn't need ({shown}"
+                         f"{f' and {more} more' if more > 0 else ''}).")
+        if about["unsafe"]:
+            notes.append(f"Left out {about['unsafe']} file{'s' if about['unsafe'] != 1 else ''} whose "
+                         "names pointed outside the game's folder.")
+        if about["scanned"]:
+            notes.append(f"ClamAV scanned {about['scanned']:,} files and found nothing.")
+        if about["archives"]:
+            notes.append("It holds an archive inside that wasn't looked into.")
         if about["image"]:
             notes.append("It holds a disc image, so it may need installing in DOSBox first.")
-        elif not about["programs"]:
-            notes.append("It holds no program to start, so it may not be ready to play.")
         return self._filed(r, folder, sys_folder, about["name"], " ".join(notes), pin=True)
 
     def _file(self, r: dict, folder: Path, f: dict, by_hand: bool = False) -> dict:

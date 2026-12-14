@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-from . import library, match, releases, systems
+from . import library, match, releases, screen, systems
 
 # Prowlarr's top categories that are never a game.
 NOT_GAMES = {2000, 3000, 5000, 6000, 7000}  # movies, audio, TV, adult, books
@@ -533,51 +533,165 @@ def pack_root(job: Path) -> Path:
     return root
 
 
-def pack_into(job: Path, dest: Path, stem: str) -> dict:
+def _zip_name_ok(name: str) -> bool:
+    parts = name.replace("\\", "/").split("/")
+    return bool(name) and not name.startswith(("/", "\\")) and ":" not in parts[0] \
+        and ".." not in parts and "\0" not in name
+
+
+class _Entry:
+    """One file going into a packed game: its name there, its size, and how to read it."""
+
+    def __init__(self, arc: str, size: int, path: Path | None = None, zf=None, info=None):
+        self.arc, self.size, self.path, self.zf, self.info = arc, size, path, zf, info
+
+    def open(self):
+        return open(self.path, "rb") if self.path is not None else self.zf.open(self.info)
+
+
+def _entries(root: Path, opened: list) -> tuple[list[_Entry], list[str], int]:
+    """What the game at `root` holds: its files, its folders (names in the packed game) and how
+    many names were left out for leaving the game's folder. A download that is one zip is read
+    from inside."""
+    import zipfile
+    if root.is_file() and root.suffix.lower() == ".zip":
+        zf = zipfile.ZipFile(root)
+        opened.append(zf)
+        files, dirs, unsafe = [], [], 0
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if not _zip_name_ok(name.rstrip("/")):
+                unsafe += 1
+                continue
+            if info.flag_bits & 0x1:
+                raise screen.Refused("it is password-locked, as fake posts are", delete=True)
+            if info.is_dir():
+                dirs.append(name.rstrip("/"))
+            elif not (os.path.splitext(name.lower())[1] in PACK_SKIP_EXT or RAR_PART.search(name.lower())
+                      or any(part.lower() in PACK_SKIP_DIRS or part.startswith(".")
+                             for part in name.split("/"))):
+                files.append(_Entry(name, info.file_size, zf=zf, info=info))
+        return files, dirs, unsafe
+    if root.is_file():
+        return ([_Entry(root.name, root.stat().st_size, path=root)] if _packs(root) else []), [], 0
+    files, dirs = [], []
+    for dirpath, subdirs, names in os.walk(root, followlinks=False):
+        here = Path(dirpath)
+        subdirs[:] = sorted(d for d in subdirs if _packs(here / d))
+        dirs += [(here / d).relative_to(root).as_posix() for d in subdirs]
+        files += [_Entry((here / n).relative_to(root).as_posix(), (here / n).stat().st_size, path=here / n)
+                  for n in sorted(names) if _packs(here / n)]
+    if len(files) == 1 and files[0].path.suffix.lower() == ".zip":
+        return _entries(files[0].path, opened)  # the game came as one zip
+    return files, dirs, 0
+
+
+def _inner_zip(e: _Entry) -> None:
+    """A zip inside the game: refused if it is password-locked or holds what a game never does."""
+    import zipfile
+    try:
+        with e.open() as raw, zipfile.ZipFile(raw) as z:
+            for info in z.infolist():
+                if info.flag_bits & 0x1:
+                    raise screen.Refused(f"{e.arc} inside it is password-locked, as fake posts are", delete=True)
+                if os.path.splitext(info.filename.lower())[1] in screen.REFUSED_EXT:
+                    raise screen.Refused(f"{e.arc} inside it holds {info.filename}, a kind of file no "
+                                         "DOS game needs and fake posts use", delete=True)
+    except (zipfile.BadZipFile, OSError, EOFError):
+        pass  # not one Python can read: it goes in as it is
+
+
+def pack_into(job: Path, dest: Path, stem: str, scanner: "screen.Scanner | None" = None) -> dict:
     """File a folder game (a DOS game's tree) from a finished download as one .zip in the system
     folder `dest`, named `stem`.zip: its files and folders as the game has them, without what the
-    download brought along (par2, nfo, samples). A download that is one .zip is filed as it came.
-    Never overwrites. Returns its name, how many files it holds, and whether it holds a disc image
-    or any program."""
+    download brought along (par2, nfo, samples), after screen.py has looked at every file. A
+    download that is one zip is read from inside; a Windows installer is unpacked first. Never
+    overwrites. Returns its name, how many files it holds, whether it holds a disc image, what was
+    left out, and how many files the scanner read. Raises screen.Refused when it is not filed."""
     import zipfile
     name = safe_stem(stem, NAME_BYTES - 4) + ".zip"
     if not _name_ok(name):
         raise ValueError("That game's name cannot go in the library.")
-    root = pack_root(job)
-    if root.is_file():
-        files, dirs = ([root] if _packs(root) else []), []
-        base = root.parent
-    else:
-        files, dirs, base = [], [], root
-        for dirpath, subdirs, names in os.walk(root, followlinks=False):
-            here = Path(dirpath)
-            subdirs[:] = sorted(d for d in subdirs if _packs(here / d))
-            dirs += [here / d for d in subdirs]
-            files += [here / n for n in sorted(names) if _packs(here / n)]
-    if not files:
-        raise ValueError("No game files came in that download.")
-    exts = {os.path.splitext(f.name.lower())[1] for f in files}
-    about = {"name": name, "files": len(files), "image": bool(exts & DISC_EXT),
-             "programs": bool(exts & PROGRAM_EXT)}
-    dest.mkdir(parents=True, exist_ok=True)
-    _sweep(dest)
-    target = dest / name
-    if len(files) == 1 and files[0].suffix.lower() == ".zip":
-        _copy_new(files[0], target, job.resolve(), [])
-        return about | {"programs": True}
-    if target.exists() or target.is_symlink():
-        raise FileExistsError(f"{name} is already in the library")
-    tmp = _part_for(target)
+    opened: list = []
+    unpacked: Path | None = None
     try:
-        with zipfile.ZipFile(tmp, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
-            for d in dirs:
-                z.write(d, d.relative_to(base).as_posix() + "/")
-            for f in files:
-                z.write(f, f.relative_to(base).as_posix())
-        _put_new(tmp, target)
+        files, dirs, unsafe = _entries(pack_root(job), opened)
+        if not files:
+            raise ValueError("No game files came in that download.")
+        fates = {}
+        for e in files:
+            with e.open() as f:
+                fates[e.arc] = screen.judge(e.arc, f, e.size)
+        if not any(v == ("keep", "dos") for v in fates.values()):
+            # No DOS program: perhaps a Windows installer (GOG's) with the game inside.
+            for e in files:
+                if e.path is not None and fates[e.arc] == ("drop", "windows") and e.size > 256 * 1024 \
+                        and screen.installer(e.path):
+                    unpacked = screen.scratch(job if job.is_dir() else job.parent)
+                    screen.unpack_installer(e.path, unpacked)
+                    files, dirs, unsafe = _entries(pack_root(unpacked), opened)
+                    fates = {}
+                    for x in files:
+                        with x.open() as f:
+                            fates[x.arc] = screen.judge(x.arc, f, x.size)
+                    break
+        for arc, (fate, why) in fates.items():
+            if fate == "refuse":
+                raise screen.Refused(why, delete=True)
+        left = [e for e in files if fates[e.arc][0] == "drop"]
+        keep = [e for e in files if fates[e.arc][0] == "keep"]
+        if not any(fates[e.arc] == ("keep", "dos") for e in keep):
+            others = sorted({fates[e.arc][1] for e in left})
+            raise screen.Refused("it holds no DOS program" + (
+                f", only {' and '.join(o.capitalize() if o != 'mac' else 'macOS' for o in others)} ones: "
+                "not a DOS game, or not what it says" if others else ""), delete=bool(others))
+        for e in keep:
+            if os.path.splitext(e.arc.lower())[1] == ".zip":
+                _inner_zip(e)
+        scanned = 0
+        if scanner is not None:
+            for e in keep + left:
+                if e.size <= screen.SCAN_MAX:
+                    with e.open() as f:
+                        found = scanner.scan(f)
+                    scanned += 1
+                    if found:
+                        raise screen.Refused(f"the virus scanner found {found} in {e.arc}", delete=True)
+        exts = {os.path.splitext(e.arc.lower())[1] for e in keep}
+        about = {"name": name, "files": len(keep), "image": bool(exts & DISC_EXT), "programs": True,
+                 "left_out": [(e.arc, fates[e.arc][1]) for e in left], "unsafe": unsafe,
+                 "scanned": scanned, "installer": unpacked is not None,
+                 "archives": sum(1 for x in exts if x in screen.NESTED_EXT)}
+        dest.mkdir(parents=True, exist_ok=True)
+        _sweep(dest)
+        target = dest / name
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(f"{name} is already in the library")
+        tmp = _part_for(target)
+        try:
+            gone = {e.arc for e in left}
+            with zipfile.ZipFile(tmp, "x", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                for d in dirs:
+                    z.writestr(zipfile.ZipInfo(d.rstrip("/") + "/"), b"")
+                for e in keep:
+                    if e.arc in gone:
+                        continue
+                    if e.path is not None:
+                        z.write(e.path, e.arc)
+                    else:
+                        info = zipfile.ZipInfo(e.arc, e.info.date_time)
+                        info.compress_type = zipfile.ZIP_DEFLATED
+                        with e.open() as src, z.open(info, "w", force_zip64=e.size > 2**31) as out:
+                            shutil.copyfileobj(src, out, 1 << 20)
+            _put_new(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return about
     finally:
-        tmp.unlink(missing_ok=True)
-    return about
+        for zf in opened:
+            zf.close()
+        if unpacked is not None:
+            shutil.rmtree(unpacked, ignore_errors=True)
 
 
 def remove_job(folder: Path, downloads: Path) -> None:

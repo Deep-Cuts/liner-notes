@@ -32,6 +32,9 @@ Requests (optional; on only when all four of the first are set):
     LINER_NOTES_SABNZBD_DOWNLOADS the same folder as SABnzbd names it, when
                                   the two differ (containers)
     LINER_NOTES_SABNZBD_CATEGORY  SABnzbd category for requests (liner-notes)
+    LINER_NOTES_CLAMD             ClamAV's clamd as host:port (optional): every
+                                  file of a fetched DOS game is scanned first,
+                                  and nothing is filed while it can't be reached
 
 Requested games are filed into the first library, which must then be
 writable. Keys are read only from here, never from the web page.
@@ -69,6 +72,7 @@ class Config:
     sab_category: str = "liner-notes"
     downloads: Path | None = None
     sab_downloads: str = ""
+    clamd: str = ""
 
     @property
     def requests(self) -> bool:
@@ -127,6 +131,7 @@ def load(env=os.environ) -> Config:
         sab_category=opt("LINER_NOTES_SABNZBD_CATEGORY", "sabnzbd_category", "liner-notes"),
         downloads=Path(dl).resolve() if dl else None,
         sab_downloads=opt("LINER_NOTES_SABNZBD_DOWNLOADS", "sabnzbd_downloads"),
+        clamd=opt("LINER_NOTES_CLAMD", "clamd"),
     )
     check_downloads(cfg)
     return cfg

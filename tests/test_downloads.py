@@ -610,6 +610,25 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.svc.store.one("SELECT game_key FROM device_files WHERE device_id=?", (d,))
                          ["game_key"], "lib/dos/Cave Crawler.zip")
 
+    def test_a_fake_dos_post_is_refused_and_deleted(self):
+        found = self.svc.find_releases("dos", "Lantern Moth")
+        rid = self.svc.request({"token": found[0]["token"], "title": "Cave Crawler", "qid": "Q500"})["id"]
+        job = self.dl / "DOS.games.Cave.Crawler.1993"
+        job.mkdir()
+        stub = bytearray(0x200)
+        stub[0:2] = b"MZ"
+        stub[0x18], stub[0x3C] = 0x40, 0x80
+        stub[0x80:0x84] = b"PE\0\0"
+        (job / "Cave Crawler Setup.exe").write_bytes(bytes(stub))  # a Windows program, nothing else
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed",
+                                  "storage": "/sab/complete/DOS.games.Cave.Crawler.1993"}
+        self.svc.poll_requests()
+        r = self.wait(rid, ("done", "wanted"))
+        self.assertEqual(r["state"], "wanted")
+        self.assertIn("Not filed: it holds no DOS program, only Windows ones", r["detail"])
+        self.assertFalse(job.exists())
+        self.assertFalse((self.lib / "dos").exists() and any((self.lib / "dos").iterdir()))
+
     def test_packing_takes_the_game_and_never_overwrites(self):
         job = self.dl / "job"
         (job / "Game").mkdir(parents=True)
@@ -627,12 +646,15 @@ class ServiceTest(unittest.TestCase):
         (empty / "x.nfo").write_text("n")
         with self.assertRaises(ValueError):
             downloads.pack_into(empty, dest, "Nothing")
-        # A download that is one zip is filed as it came.
+        # A download that is one zip is read from inside (test_screen has more).
+        import zipfile
         one = self.dl / "one"
         one.mkdir()
-        (one / "game.zip").write_bytes(b"PK\x05\x06" + b"\0" * 18)
+        with zipfile.ZipFile(one / "game.zip", "w") as z:
+            z.writestr("GAME.EXE", b"MZ" + b"\0" * 100)
         self.assertEqual(downloads.pack_into(one, dest, "Zipped")["name"], "Zipped.zip")
-        self.assertEqual((dest / "Zipped.zip").read_bytes(), (one / "game.zip").read_bytes())
+        with zipfile.ZipFile(dest / "Zipped.zip") as z:
+            self.assertEqual(z.namelist(), ["GAME.EXE"])
 
     def test_missing_lists_what_the_library_lacks(self):
         history.sync(self.svc.store, FakeWiki(), ["gb"])
