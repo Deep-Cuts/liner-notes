@@ -1,8 +1,10 @@
 <p align="center">
-  <img src="docs/assets/mark.svg" width="34" alt="">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Deep-Cuts/brand/main/lockups/liner-notes-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Deep-Cuts/brand/main/lockups/liner-notes-light.svg">
+    <img alt="Liner Notes" src="https://raw.githubusercontent.com/Deep-Cuts/brand/main/lockups/liner-notes-dark.svg" width="360">
+  </picture>
 </p>
-
-<h1 align="center">Liner Notes</h1>
 
 <p align="center">
   <img src="docs/assets/hero.svg" width="100%" alt="Liner Notes in a browser window. Discover opens on Spacewar! from 1962: two ships circle the star on a round PDP-1 screen beside its credits and a button to read the liner notes. Below is the Long liner notes shelf with Spacewar!, Tennis for Two, Comet Garden, Lantern Moth and Orbit Relay. The cursor picks Tennis for Two. Its page opens with the ball bouncing over the net on its oscilloscope, links to Wikipedia, Wikidata and MobyGames, and the Wikipedia lead appearing line by line, signed with its revision number and CC BY-SA 4.0. Credits and facts from Wikidata land in the side panel: designed by William Higinbotham, built with Robert V. Dvorak, Brookhaven National Laboratory, first shown 18 October 1958. A search for comet opens Comet Garden, a made-up Game Boy homebrew, with three screenshots and its cartridge header: MBC1 with battery, 64 KiB, header checksum OK. Send to device opens a menu with Knulli handheld, online. A click on it fills a progress bar, the page says On Knulli handheld, the devices panel shows the folder it went to, and a toast says the handheld's games list was reloaded.">

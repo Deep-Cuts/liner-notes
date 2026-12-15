@@ -316,7 +316,7 @@ def chrome():
     rx, ry = WX, WY + 37
     add(f'<path d="M{rx} {ry}H{rx + RAIL}V{WY + WH}H{rx + 14}a14 14 0 0 1 -14 -14z" fill="{BG2}"/>')
     add(f'<path d="M{rx + RAIL} {ry}V{WY + WH}" stroke="{LINE}"/>')
-    add(f'<g transform="translate({rx + 20} {ry + 18}) scale(.5)">{MARK}</g>')
+    add(f'<g transform="translate({rx + 20} {ry + 18}) scale(.25)">{MARK}</g>')
     text(rx + 60, ry + 40, "Liner Notes", size=17, weight=700, family=SERIF)
     items = ["Discover", "Systems", "Timeline", "Devices", "Settings"]
     icons = [
