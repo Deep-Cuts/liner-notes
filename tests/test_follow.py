@@ -91,6 +91,17 @@ class FollowedSystemsTest(unittest.TestCase):
         self.assertEqual(st.all(sql, args), [{"system": "gb", "qid": "Q9", "year": None}])
 
 
+    def test_the_bands_tell_no_game_no_dump_backs(self):
+        st = self.store
+        follow.set_picked(st, ["snes"])
+        st.run("INSERT INTO catalog(system, qid, label, links, dumped) VALUES('snes', 'Q1', 'Dumped', 9, 1), "
+               "('snes', 'Q2', 'Never on it', 8, 0), ('snes', 'Q3', 'Not decided', 7, NULL), "
+               "('snes', 'Q4', 'On a compilation', 6, 2)")
+        st.run("INSERT INTO items(qid, label, fetched_at) VALUES('Q1', 'a', 0), ('Q2', 'b', 0), ('Q3', 'c', 0), ('Q4', 'd', 0)")
+        sql, args = follow.games_sql(st)
+        self.assertEqual(sorted(r["qid"] for r in st.all(sql, args)), ["Q1", "Q3", "Q4"])
+
+
 class ExploreReadingTest(unittest.TestCase):
     """The systems picked to explore are read from their catalogues, best known first."""
 
@@ -125,6 +136,14 @@ class ExploreReadingTest(unittest.TestCase):
         self.store.run("INSERT INTO matches(key, qid, method, matched_at) VALUES('lib/snes/a', 'Qsnes2', 'title', 0)")
         follow.set_picked(self.store, ["snes"])
         self.assertEqual([r["qid"] for r in history.explore_order(self.store)], ["Qsnes1", "Qsnes3"])
+
+    def test_games_no_dump_backs_are_not_read(self):
+        self.catalogue("snes", 4)
+        self.store.run("UPDATE catalog SET dumped = CASE qid WHEN 'Qsnes2' THEN 0 WHEN 'Qsnes3' THEN 1 END")
+        follow.set_picked(self.store, ["snes"])
+        order = history.explore_order(self.store)
+        self.assertEqual([r["qid"] for r in order], ["Qsnes1", "Qsnes3", "Qsnes4"])  # NULL: not decided, read
+        self.assertEqual(history.explore_todo(self.store)[0], ["Qsnes1", "Qsnes3", "Qsnes4"])
 
     def test_a_game_on_two_followed_systems_is_read_once(self):
         self.catalogue("gb", 2)
@@ -225,6 +244,16 @@ class NoLibraryTest(unittest.TestCase):
         self.assertEqual({l["id"] for l in svc.timeline()["launches"]}, {"snes", "megadrive"})
         b = svc.badges()
         self.assertEqual([f["id"] for f in b["followed"]], ["megadrive", "snes"])
+
+    def test_the_timeline_counts_only_games_a_dump_backs(self):
+        svc, st = self.svc, self.svc.store
+        svc.update_settings({"followed_systems": ["snes"]})
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year, links, dumped) VALUES"
+               "('snes', 'Q1', 'Dumped', '[]', 1992, 9, 1), ('snes', 'Q2', 'Pitfall', '[]', 1982, 8, 0), "
+               "('snes', 'Q3', 'Undecided', '[]', 1992, 7, NULL)")
+        self.assertEqual([(y["year"], y["games"]) for y in svc.timeline()["years"]], [(1992, 2)])
+        self.assertEqual([g["qid"] for g in svc.year(1982)["games"]], [])
+        self.assertEqual([g["qid"] for g in svc.year(1992)["games"]], ["Q1", "Q3"])
 
     def test_a_refused_body_changes_nothing(self):
         svc = self.svc

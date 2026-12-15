@@ -600,7 +600,8 @@ def explore_order(store, system_ids: list[str] | None = None) -> list[dict]:
     `system_ids` when given), in the order to read them: the best-known 15% of each system first,
     then the rest, and within each the systems keep pace by share of their own list, as in
     ``reading_order``. Games the library has are left out: the library's reading has them. Only
-    real releases (no ``catalog.kind``). Each row is ``{qid, system, title, links, band, share}``,
+    real releases (no ``catalog.kind``) that a dump backs on that system (``catalog.dumped`` not 0;
+    NULL, a system whose dumps don't decide, counts). Each row is ``{qid, system, title, links, band, share}``,
     ``title`` the catalogue's English article (None for a game without one); a game listed on
     two followed systems comes once, at its earlier place."""
     picked = follow.picked(store)
@@ -614,7 +615,7 @@ def explore_order(store, system_ids: list[str] | None = None) -> list[dict]:
                ROW_NUMBER() OVER (PARTITION BY c.system ORDER BY COALESCE(c.links, 0) DESC, c.label, c.qid) AS rn,
                COUNT(*) OVER (PARTITION BY c.system) AS n
         FROM catalog c
-        WHERE c.system IN ({marks}) AND COALESCE(c.kind, '') = ''
+        WHERE c.system IN ({marks}) AND COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0
           AND c.qid NOT IN (SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
                             WHERE m.qid IS NOT NULL)""", picked)
     place = {s: n for n, s in enumerate(picked)}

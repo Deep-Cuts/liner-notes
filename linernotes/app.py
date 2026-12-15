@@ -1411,11 +1411,12 @@ class Service:
 
     def _explored(self) -> tuple[str, list]:
         """The catalogue games of the systems picked to explore, one row per game (its best-known
-        system's): SQL over ``catalog c`` and its arguments, for the Timeline with no library."""
+        system's): SQL over ``catalog c`` and its arguments, for the Timeline with no library. Only
+        those a dump backs there (``catalog.dumped`` not 0), as everywhere games are told of."""
         ids = follow.picked(self.store) or [""]
         return (f"""SELECT * FROM (SELECT c.*, ROW_NUMBER() OVER (PARTITION BY c.qid ORDER BY c.links DESC, c.system) AS one
                     FROM catalog c WHERE c.system IN ({','.join('?' * len(ids))}) AND COALESCE(c.kind, '') = ''
-                    AND c.year IS NOT NULL) c WHERE c.one = 1""", ids)
+                    AND c.dumped IS NOT 0 AND c.year IS NOT NULL) c WHERE c.one = 1""", ids)
 
     def _explored_years(self) -> list[dict]:
         """The Timeline's years with no library: the followed systems' games by year, those with an

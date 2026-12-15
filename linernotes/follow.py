@@ -96,7 +96,8 @@ def games_sql(store) -> tuple[str, list]:
     """The games the page tells about as yours, as SQL giving ``(system, qid, year)`` rows (a row
     per copy: one qid may come more than once), and its arguments: the library's matched games when there is a library, else the catalogue games of the
     followed systems whose credits have been read (the reading goes best known first, so these are
-    the best-known games)."""
+    the best-known games), less those no dump backs on that system (``catalog.dumped`` 0: filed
+    under a system they never came out on)."""
     if has_library(store):
         return ("SELECT g.system AS system, m.qid AS qid, g.year AS year FROM matches m JOIN games g "
                 "ON g.key = m.key WHERE g.hidden = 0 AND m.qid IS NOT NULL", [])
@@ -105,7 +106,7 @@ def games_sql(store) -> tuple[str, list]:
         return "SELECT NULL AS system, NULL AS qid, NULL AS year WHERE 0", []
     return (f"""SELECT c.system AS system, c.qid AS qid, c.year AS year FROM catalog c JOIN items i ON i.qid = c.qid
                 WHERE c.system IN ({','.join('?' * len(ids))}) AND COALESCE(c.kind, '') = ''
-                AND i.label IS NOT NULL""", ids)
+                AND c.dumped IS NOT 0 AND i.label IS NOT NULL""", ids)
 
 
 def view(store) -> dict:
