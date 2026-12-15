@@ -20,24 +20,9 @@ data are, and where to listen.
                            a password (anyone on the network can then send
                            games to and delete games from your devices)
 
-Requests (optional; on only when all four of the first are set):
-
-    LINER_NOTES_PROWLARR          Prowlarr's address, one SABnzbd can reach too
-                                  (its download links point back at it)
-    LINER_NOTES_PROWLARR_KEY      Prowlarr's API key
-    LINER_NOTES_SABNZBD           SABnzbd's address
-    LINER_NOTES_SABNZBD_KEY       SABnzbd's API key
-    LINER_NOTES_DOWNLOADS         the folder SABnzbd puts each finished request
-                                  in (its category's folder), as seen from here
-    LINER_NOTES_SABNZBD_DOWNLOADS the same folder as SABnzbd names it, when
-                                  the two differ (containers)
-    LINER_NOTES_SABNZBD_CATEGORY  SABnzbd category for requests (liner-notes)
-    LINER_NOTES_CLAMD             ClamAV's clamd as host:port (optional): every
-                                  file of a fetched DOS game is scanned first,
-                                  and nothing is filed while it can't be reached
-
-Requested games are filed into the first library, which must then be
-writable. Keys are read only from here, never from the web page.
+Plugins: Python packages in the data folder's plugins/ folder, loaded at
+start (plugins.py). A plugin reads its own settings from the environment and
+this file through its host.
 
 Pictures from IGDB (optional; can also be given during setup or on Settings,
 where the page saves them but never shows the secret again):
@@ -71,21 +56,9 @@ class Config:
     contact: str = ""
     hostnames: list[str] = field(default_factory=list)
     open: bool = False
-    prowlarr: str = ""
-    prowlarr_key: str = ""
-    sabnzbd: str = ""
-    sabnzbd_key: str = ""
-    sab_category: str = "liner-notes"
-    downloads: Path | None = None
-    sab_downloads: str = ""
-    clamd: str = ""
     igdb_id: str = ""
     igdb_secret: str = ""
-
-    @property
-    def requests(self) -> bool:
-        return bool(self.prowlarr and self.prowlarr_key and self.sabnzbd and self.sabnzbd_key
-                    and self.downloads)
+    file: dict = field(default_factory=dict)  # config.json as read, for plugins' settings
 
     @property
     def db(self) -> Path:
@@ -118,7 +91,6 @@ def load(env=os.environ) -> Config:
     if len(set(names)) != len(names) or any("/" in n for n in names):
         raise ValueError("library names must be unique and contain no '/'")
     dats = env.get("LINER_NOTES_DATS") or file.get("dats")
-    dl = env.get("LINER_NOTES_DOWNLOADS") or file.get("downloads")
 
     def opt(name: str, key: str, default: str = "") -> str:
         return str(env.get(name) or file.get(key) or default).strip()
@@ -132,31 +104,11 @@ def load(env=os.environ) -> Config:
         contact=env.get("LINER_NOTES_CONTACT") or file.get("contact") or "",
         hostnames=_names(env.get("LINER_NOTES_HOSTNAMES") or file.get("hostnames") or []),
         open=str(env.get("LINER_NOTES_OPEN") or file.get("open") or "").lower() in ("1", "true", "yes"),
-        prowlarr=opt("LINER_NOTES_PROWLARR", "prowlarr"),
-        prowlarr_key=opt("LINER_NOTES_PROWLARR_KEY", "prowlarr_key"),
-        sabnzbd=opt("LINER_NOTES_SABNZBD", "sabnzbd"),
-        sabnzbd_key=opt("LINER_NOTES_SABNZBD_KEY", "sabnzbd_key"),
-        sab_category=opt("LINER_NOTES_SABNZBD_CATEGORY", "sabnzbd_category", "liner-notes"),
-        downloads=Path(dl).resolve() if dl else None,
-        sab_downloads=opt("LINER_NOTES_SABNZBD_DOWNLOADS", "sabnzbd_downloads"),
-        clamd=opt("LINER_NOTES_CLAMD", "clamd"),
         igdb_id=opt("LINER_NOTES_IGDB_ID", "igdb_id"),
         igdb_secret=opt("LINER_NOTES_IGDB_SECRET", "igdb_secret"),
+        file=file,
     )
-    check_downloads(cfg)
     return cfg
-
-
-def check_downloads(cfg: "Config") -> None:
-    """The downloads folder is emptied job by job, so it must never be, hold,
-    or sit inside a library."""
-    if not cfg.downloads:
-        return
-    from .downloads import overlaps
-    for lib in cfg.libraries:
-        if overlaps(cfg.downloads, lib.path):
-            raise ValueError(f"LINER_NOTES_DOWNLOADS ({cfg.downloads}) overlaps the library "
-                             f"{lib.path}: point it at SABnzbd's own folder for these downloads.")
 
 
 def _names(value) -> list[str]:

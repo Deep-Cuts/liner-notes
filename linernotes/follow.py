@@ -8,8 +8,8 @@ with no library at all has systems too. With no picks, ``followed`` is the shelf
 as before exploring existed.
 
 ``has_library`` says whether the server has games of its own: the page says "your shelf" and
-offers Request and Send only then (or when downloads are set up), and the bands tell the games
-read for the followed systems in its place (``games_sql``).
+offers Request and Send only then (Request also when a plugin acts on requests), and the bands
+tell the games read for the followed systems in its place (``games_sql``).
 
 ``exploring`` is the setup's choice, "From my library" or "Just explore" (the setting
 ``explore``): which path setup takes and how Discover introduces itself. Before anyone has

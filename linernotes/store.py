@@ -314,42 +314,13 @@ CREATE TABLE IF NOT EXISTS requests (
     title TEXT NOT NULL,
     qid TEXT,                        -- the Wikidata game asked for, when known
     sha1 TEXT,                       -- else one of its dumps', for a game only the dump lists know
-    release TEXT DEFAULT '',         -- the release chosen in Prowlarr
-    indexer TEXT DEFAULT '',
-    size INTEGER DEFAULT 0,
-    nzo_id TEXT,                     -- SABnzbd's id for the download
-    state TEXT NOT NULL,             -- wanted, downloading, importing, choose, done (failed, cancelled: before 2026-12-13)
+    state TEXT NOT NULL,             -- wanted, done, or a state a plugin claims (failed, cancelled: before 2026-12-13)
     detail TEXT DEFAULT '',
-    progress REAL DEFAULT 0,
-    storage TEXT DEFAULT '',         -- the finished folder, as SABnzbd names it
-    files TEXT DEFAULT '[]',         -- when several games arrived: [{path, size, dat}]
+    progress REAL DEFAULT 0,         -- how far a plugin working on it has got
     device_id INTEGER,               -- send it here once it is in the library
     game_key TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
-);
-
--- A whole-system ROM set fetched to be merged into the library (romsets.py), and its parts.
-CREATE TABLE IF NOT EXISTS romsets (
-    id TEXT PRIMARY KEY,             -- romsets.SETS' id
-    state TEXT NOT NULL,             -- downloading, merging, merged, failed
-    release TEXT DEFAULT '',
-    size INTEGER DEFAULT 0,
-    detail TEXT DEFAULT '',
-    progress REAL DEFAULT 0,
-    report TEXT DEFAULT '{}',        -- what the merge did: romsets.merge's answer
-    updated_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS romset_parts (
-    set_id TEXT NOT NULL,
-    part INTEGER NOT NULL,
-    release TEXT NOT NULL,
-    nzo_id TEXT,
-    state TEXT NOT NULL,             -- downloading, done, failed
-    storage TEXT DEFAULT '',
-    progress REAL DEFAULT 0,
-    note TEXT DEFAULT '',            -- why a part arrived incomplete
-    PRIMARY KEY (set_id, part)
 );
 
 -- The IGDB game each library game is (igdb.py), when IGDB is set up.
@@ -604,8 +575,6 @@ class Store:
                 db.execute("UPDATE dumps SET grp = (SELECT t.grp FROM titles t WHERE t.id = dumps.title)")
             if "fixed" not in {r[1] for r in db.execute("PRAGMA table_info(titles)")}:
                 db.execute("ALTER TABLE titles ADD COLUMN fixed TEXT DEFAULT '{}'")
-            if "note" not in {r[1] for r in db.execute("PRAGMA table_info(romset_parts)")}:
-                db.execute("ALTER TABLE romset_parts ADD COLUMN note TEXT DEFAULT ''")
             self.trigram = _trigram(db)
 
     @contextmanager

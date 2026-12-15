@@ -121,8 +121,8 @@ function toast(msg) {
 
 // The devices a card's hover can send to; read once at start and again on the Devices page.
 // How the page presents itself (Service.mode, in /api/badges): whether the server has a library, so the
-// page says "your shelf" and offers Send; whether Request is offered (a library or downloads); whether
-// the setup chose to explore; and the systems followed. Kept current by pollBadges.
+// page says "your shelf" and offers Send; whether Request is offered (a library, or a plugin that acts on
+// requests); whether the setup chose to explore; and the systems followed. Kept current by pollBadges.
 const MODE = { library: true, send: true, request: true, exploring: false, followed: [], picked: [] };
 function applyMode(b) {
   for (const k of Object.keys(MODE)) if (k in b) MODE[k] = b[k];
@@ -208,24 +208,28 @@ function cover(el, src, g) {
   return art;
 }
 
-// How the last request for a game you don't have is going: wanted (a bell), downloading or being filed
-// (a ring that fills), needing you (a warning) or filed. Null when there is none, or it failed.
-function requestState(r) {
+// How the last request for a game you don't have is going: wanted (a bell), filed, or in a state a plugin
+// is moving it through, in the plugin's words (its requestState hook, else the label the server gives).
+// `where.card` asks for Discover's card, which may show a bar. Null when there is none, or it failed.
+function requestState(r, where = {}) {
   if (!r || r.state === "failed") return null;
+  if (r.state === "done") return { cls: "have", icon: ICON.check, label: "Requested and filed", pct: 0 };
+  if (r.state === "wanted") return { cls: "req", icon: ICON.bell, label: "Requested", pct: 0 };
+  const own = pluginOne("requestState", r, where);
+  if (own) return own;
   const pct = Math.round(r.progress || 0);
-  const [cls, icon, label] = r.state === "choose" ? ["need", ICON.alert, "Needs you: pick a file"]
-    : r.state === "done" ? ["have", ICON.check, "Requested and filed"]
-    : r.state === "importing" ? ["dl", null, "Filing into the library"]
-    : r.state === "downloading" && pct > 0 ? ["dl", null, `Downloading · ${pct}%`] : ["req", ICON.bell, "Requested"];
-  return { cls, icon, label, pct: r.state === "importing" ? 100 : pct };
+  return { cls: "dl", icon: null, label: r.label ? r.label[0].toUpperCase() + r.label.slice(1) : "Being worked on", pct };
 }
 
-// Put a game you don't have on the list of games you want. Needs no downloader: the request waits until the
-// game turns up in the library, or until a release is fetched for it from the Requests page.
+// Whether a plugin is working on a request: the page keeps watching it until it is wanted or done again.
+const requestBusy = (r) => !!r && !["wanted", "done", "failed", "cancelled"].includes(r.state);
+
+// Put a game you don't have on the list of games you want. The request waits until the game turns up in
+// the library, however it gets there.
 async function wantGame(g) {
   const r = await api("/api/requests", { system: g.system, title: g.name, qid: g.qid || null, ref: g.qid ? null : g.ref || null });
   toast(r.already ? `${g.name} is already requested` : `Requested ${g.name}`);
-  return { id: r.id, state: r.state, progress: 0, fetchable: downloadsOn };
+  return { id: r.id, state: r.state, progress: 0, ext: {} };
 }
 
 // A game you don't have: its box from libretro-thumbnails, no badge until it is asked for, then how the
@@ -542,7 +546,7 @@ route(/^\/$/, async () => {
     const rows = (await api("/api/requests")).filter((r) => r.state !== "cancelled").slice(0, 12);
     requested.replaceChildren(...(rows.length ? [shelf("Recent requests", rows, { link: "#/requests", all: "All requests", make: reqCard, row: "reqs" })] : []));
     clearTimeout(requestsTimer);
-    if (rows.some((r) => ["downloading", "importing"].includes(r.state))) watchRequests(show, () => ["", "#", "#/"].includes(location.hash));
+    if (rows.some(requestBusy)) watchRequests(show, () => ["", "#", "#/"].includes(location.hash));
   };
   show().catch(() => {});
   return wrap;
@@ -3496,15 +3500,16 @@ function itemNote(g) {
 }
 
 // Request in place of Send: the button while nothing is asked for, then how the request is going, kept up to
-// date while it downloads. A wanted game offers Find it (with Prowlarr and SABnzbd set up) and can be taken
-// off the list. "Needs you" leads to the Requests page, where the file is picked. Once the game is filed
-// under this item, the page gives way to the game's own.
+// date while a plugin works on it. A wanted game offers what plugins add (requestActions) and can be taken
+// off the list. "Needs you" leads to the Requests page. Once the game is filed under this item, the page
+// gives way to the game's own.
 function itemActions(g) {
   const box = h("div", { class: "actions" });
   const paint = (r) => {
     const rs = requestState(r);
     if (!rs) {
-      // Without a library or downloads there is nowhere for a request to go: reading is the one action.
+      // Without a library or a plugin that acts on requests there is nowhere for a request to go: reading is
+      // the one action.
       // Nor for a game no dump list has on this system: nothing could fill it.
       const ask = !MODE.request ? [] : g.dumped === 0
         ? [h("span", { class: "nodump-note", title: "Wikidata files it here, but no verified dump of it is known for this system." },
@@ -3516,8 +3521,7 @@ function itemActions(g) {
     box.replaceChildren(h(rs.cls === "need" ? "a" : "span", { class: `spill ${rs.cls}`, href: rs.cls === "need" ? "#/requests" : null, title: r.detail || null },
       svg(rs.icon || ICON.down), rs.label));
     if (r.state === "wanted") {
-      if (downloadsOn) box.append(h("button", { class: "btn primary", type: "button",
-        onclick: () => findRelease({ system: g.system, title: g.name, qid: g.qid, devices: DEV.list, id: r.id }) }, svg(ICON.down), h("span", {}, "Find it")));
+      box.append(...pluginAll("requestActions", r, { system: g.system, title: g.name, qid: g.qid, id: r.id, item: true }));
       box.append(busyButton({ class: "btn ghost", type: "button" }, "Remove request", async () => {
         await api("/api/requests/cancel", { id: r.id });
         toast(`${g.name} is off your requests`);
@@ -3525,7 +3529,7 @@ function itemActions(g) {
       }));
       if (r.detail) box.append(h("p", { class: "note", style: "flex-basis:100%" }, r.detail));
     }
-    if (r.state === "downloading" || r.state === "importing") watch();
+    if (requestBusy(r)) watch();
   };
   // Asked every few seconds while the page shows it, and no longer once the page has gone.
   const watch = () => watchRequests(async () => {
@@ -3552,9 +3556,8 @@ function notInterested(g) {
 }
 
 // -- requests ---------------------------------------------------------------------------------------
-// Requests are a list of the games you want and always on. Fetching a release for one needs the server's
-// own Prowlarr and SABnzbd; the page asks once whether they are set up.
-let downloadsOn = false;
+// Requests are a list of the games you want and always on. A plugin may work on one (plugins.py); its
+// script adds its buttons and details through the hooks below.
 let requestsTimer = null;
 
 // One timer for the Requests page: while something is on its way it
@@ -3571,14 +3574,10 @@ function watchRequests(reload, still = () => location.hash.split("?")[0] === "#/
 
 // A request on Discover, after Seerr's request cards: what was asked for, when, and how it is going.
 function reqCard(r) {
-  const queued = r.state === "downloading" && /^(Queued|Paused|Grabbing|Fetching)/i.test(r.detail || "");
+  const rs = r.state === "done" ? { cls: "have", icon: ICON.check, label: "In your library" }
+    : r.state === "failed" ? { cls: "failed", icon: ICON.alert, label: r.detail ? `Failed: ${r.detail}` : "Failed" }
+    : requestState(r, { card: true });
   const pct = Math.round(r.progress || 0);
-  const [cls, icon, label] = r.state === "choose" ? ["need", ICON.alert, "Needs you: pick a file"]
-    : r.state === "importing" ? ["dl", ICON.down, "Filing into the library"]
-    : r.state === "done" ? ["have", ICON.check, "In your library"]
-    : r.state === "failed" ? ["failed", ICON.alert, r.detail ? `Failed: ${r.detail}` : "Failed"]
-    : r.state === "wanted" ? ["req", ICON.bell, "Requested"]
-    : queued ? ["req", ICON.bell, "Waiting in SABnzbd"] : ["dl", ICON.down, `Downloading · ${pct}%`];
   const pic = r.game_key ? media({ key: r.game_key, art: r.art }) : r.box ? boxSrc(r) : null;
   const img = pic ? h("img", { src: pic, alt: "", loading: "lazy" }) : null;
   if (img) img.addEventListener("error", () => img.parentElement.remove());
@@ -3589,8 +3588,8 @@ function reqCard(r) {
         h("span", { class: "yy" }, r.system_name),
         h("span", { class: "tt" }, r.game || r.title),
         h("span", { class: "by" }, `Requested ${ago(r.created_at)}${r.device ? ` · then to ${r.device}` : ""}`),
-        h("span", { class: `spill ${cls}` }, svg(icon), label),
-        r.state === "downloading" && !queued ? h("div", { class: "pb", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
+        h("span", { class: `spill ${rs.cls}` }, svg(rs.icon || ICON.down), rs.label),
+        rs.bar ? h("div", { class: "pb", role: "progressbar", "aria-valuenow": pct, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Progress" },
           h("i", { style: `width:${Math.max(2, Math.min(100, pct))}%` })) : null),
       img ? h("div", { class: "thumb" }, img) : null));
 }
@@ -3603,36 +3602,6 @@ function busyButton(attrs, label, fn) {
     try { await fn(); } catch (e) { toast(e.message); } finally { b.disabled = false; }
   } }, label);
   return b;
-}
-
-// Fetch a system's ROM set to merge into the library; a big one asks first.
-async function getSet(id) {
-  let r = await api("/api/sets", { id });
-  if (r.confirm) {
-    if (!confirm(`${r.release} is ${fmtBytes(r.size)}. Download it and merge it into your library?`)) return false;
-    r = await api("/api/sets", { id, confirm: true });
-  }
-  toast(r.merging ? "Merging it again" : "Fetching the set");
-  return true;
-}
-
-// The sets Liner Notes can merge into the library, each with how it is doing and what it did.
-function setsPanel(sets, reload) {
-  if (!downloadsOn || !sets.length) return null;
-  const busy = (st) => ["downloading", "merging"].includes(st);
-  return h("div", { class: "panel", style: "margin-top:22px" },
-    h("h3", { style: "font:600 20px var(--serif);margin-bottom:6px" }, "Whole-system sets"),
-    h("p", { class: "note", style: "margin-bottom:10px" }, "For these systems Usenet has only sets of every game. A set is downloaded once and merged into your library: one verified copy of each game in your language that you lack, named as No-Intro names it. Nothing you have is replaced, and the set is deleted afterwards."),
-    h("table", { class: "list" }, h("tbody", {}, sets.map((x) => h("tr", {},
-      h("td", {}, h("b", {}, x.name), h("div", { class: "note" }, [x.note, x.waiting ? `${x.waiting} requested` : ""].filter(Boolean).join(" · "))),
-      h("td", {},
-        x.state ? h("span", { class: `state ${x.state === "merged" ? "done" : x.state}` }, x.state) : h("span", { class: "muted" }, "not fetched"),
-        x.detail ? h("div", { class: "note" }, x.detail) : null,
-        x.state === "downloading" ? h("div", { class: "progress", role: "progressbar", "aria-valuenow": Math.round(x.progress), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
-          h("i", { style: `width:${Math.max(2, Math.min(100, x.progress))}%` })) : null),
-      h("td", { class: "acts" }, busy(x.state) ? null :
-        busyButton({ class: "btn small", "aria-label": `Get the ${x.name} set` }, x.state === "merged" ? "Get it again" : x.state === "failed" ? "Try again" : "Get the set",
-          async () => { if (await getSet(x.id)) await reload(); })))))));
 }
 
 route(/^\/requests$/, async (_m, params) => {
@@ -3658,67 +3627,58 @@ route(/^\/requests$/, async (_m, params) => {
     h("label", { class: "field" }, "Game", title),
     ask);
   const listBox = h("div", {});
-  const setsBox = h("div", {});
+  const panelsBox = h("div", {});
   async function reload(rows) {
     rows = rows || await api("/api/requests");
-    const sets = downloadsOn ? await api("/api/sets") : [];
-    setsBox.replaceChildren(...[setsPanel(sets, reload)].filter(Boolean));
+    // What plugins show under the list, each {node, busy}; one that fails is left out.
+    const panels = (await Promise.all(pluginAll("requestsPanel", reload).map((p) => Promise.resolve(p).catch((e) => {
+      console.error(e);
+      return null;
+    })))).filter(Boolean);
+    panelsBox.replaceChildren(...panels.map((p) => p.node).filter(Boolean));
     listBox.replaceChildren(rows.length ? h("table", { class: "list" },
       h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, ""))),
       h("tbody", {}, rows.map((r) => requestRow(r, reload)))) :
       h("p", { class: "muted" }, "Nothing requested yet."));
     clearTimeout(requestsTimer);
-    if (rows.some((r) => ["downloading", "importing"].includes(r.state)) || sets.some((x) => ["downloading", "merging"].includes(x.state))) watchRequests(reload);
+    if (rows.some(requestBusy) || panels.some((p) => p.busy)) watchRequests(reload);
   }
   await reload(list);
   return h("div", {},
     h("h1", { class: "page-title" }, "Requests"),
-    h("p", { class: "lede" }, downloadsOn
-      ? "The games you want. A request waits here until the game is in your library. Find it looks for a release with your Prowlarr and fetches it with your SABnzbd; Liner Notes checks it against the No-Intro DATs, files it, and sends it on to a device if you like."
-      : "The games you want. A request waits here until the game turns up in your library, however it gets there. With your own Prowlarr and SABnzbd set up (see the README), Liner Notes can fetch them too."),
+    h("p", { class: "lede" }, "The games you want. A request waits here until the game turns up in your library, however it gets there, and then goes on to a device if you picked one."),
     h("div", { class: "panel" }, form,
       h("p", { class: "note", style: "margin-top:10px" }, "Or open a system and choose ", h("b", {}, "Games you don't have"), " to pick from everything Wikidata lists for it.")),
     h("div", { class: "panel", style: "margin-top:22px" },
       h("h3", { style: "font:600 20px var(--serif);margin-bottom:10px" }, "Wanted, on the way and done"),
       listBox),
-    setsBox);
+    panelsBox);
 });
 
 function requestRow(r, reload) {
   const act = (label, cls, fn) => busyButton({ class: `btn small ${cls}`, "aria-label": `${label} ${r.title}` }, label,
     async () => { if (await fn() !== false) await reload(); });
   const finished = ["done", "failed", "cancelled"].includes(r.state);
-  const label = { choose: "pick a file", wanted: "requested" }[r.state] || r.state;
+  const label = { wanted: "requested" }[r.state] || r.label || r.state;
   return h("tr", {},
     h("td", {},
       r.game_key ? h("a", { href: gameHref(r.game_key) }, r.game || r.title) : r.qid ? h("a", { href: itemHref(r.system, r.qid) }, h("b", {}, r.title)) : h("b", {}, r.title),
-      h("div", { class: "note" }, [r.system_name, r.device ? `then to ${r.device}` : ""].filter(Boolean).join(" · ")),
-      r.release && r.state !== "wanted" ? h("div", { class: "note" }, `${r.release}${r.size ? " · " + fmtBytes(r.size) : ""}${r.indexer ? " · " + r.indexer : ""}`) : null),
+      h("div", { class: "note" }, [r.system_name, r.device ? `then to ${r.device}` : ""].filter(Boolean).join(" · "))),
     h("td", {},
-      h("span", { class: `state ${r.state}` }, label),
+      h("span", { class: `state ${requestBusy(r) ? "busy" : r.state}` }, label),
       r.detail ? h("div", { class: "note" }, r.detail) : null,
-      r.state === "downloading" ? h("div", { class: "progress", role: "progressbar", "aria-valuenow": Math.round(r.progress), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Downloaded" },
-        h("i", { style: `width:${Math.max(2, Math.min(100, r.progress))}%` })) : null,
-      r.state === "choose" ? h("div", { style: "margin-top:8px" }, r.files.map((f) => h("div", { class: "cand" },
-        h("div", { class: "grow" }, h("b", {}, f.dat || f.path), h("div", { class: "note" }, [f.dat ? f.path : "", fmtBytes(f.size), f.dat ? "verified dump" : ""].filter(Boolean).join(" · "))),
-        busyButton({ class: "btn small", "aria-label": `Take ${f.dat || f.path}` }, "Take this", async () => {
-          await api("/api/requests/choose", { id: r.id, path: f.path });
-          toast("Filing it"); pollJobs(true); await reload();
-        })))) : null,
+      ...pluginAll("requestDetail", r, reload),
       h("div", { class: "note" }, ago(r.updated_at))),
     h("td", { class: "acts" },
       finished ? act("Clear", "ghost", () => api("/api/requests/cancel", { id: r.id }))
       : r.state === "wanted" ? [
-        r.set && ["downloading", "merging"].includes(r.set.state) ? h("span", { class: "note" }, `Waiting on the ${r.set.name} set${r.set.state === "downloading" ? ` · ${Math.round(r.set.progress)}%` : ", merging"}`)
-        : r.set && r.set.state !== "merged" ? act("Get the set", "", () => getSet(r.set.id)) : null,
-        downloadsOn && !(r.set && ["downloading", "merging"].includes(r.set.state)) ? h("button", { class: "btn small", type: "button", "aria-label": `Find ${r.title}`,
-          onclick: () => findRelease({ system: r.system, title: r.title, qid: r.qid, devices: DEV.list, id: r.id }) }, "Find it") : null,
+        ...pluginAll("requestActions", r, { system: r.system, title: r.title, qid: r.qid, id: r.id, reload }),
         act("Remove", "ghost", async () => {
           if (!confirm(`Take ${r.title} off your requests?`)) return false;
           await api("/api/requests/cancel", { id: r.id });
         })]
       : act("Stop", "ghost", async () => {
-        if (!confirm(`Stop fetching ${r.title}? What was downloaded is deleted, and the game stays requested.`)) return false;
+        if (!confirm(`Stop working on ${r.title}? The game stays requested.`)) return false;
         await api("/api/requests/cancel", { id: r.id });
       })));
 }
@@ -3814,93 +3774,6 @@ async function wantPage(system) {
   noMore.addEventListener("click", () => loadNo(false).catch((e) => toast(e.message)));
   await load(true);
   return h("div", {}, title, lede, h("div", { class: "filters" }, search, stampSel, sort, h("span", { class: "spacer" }), count), grid, more, noBox);
-}
-
-// Find it: Prowlarr's releases for a requested game, read for people by default (the game's name, the system
-// it is for, region, what kind of download it is, and what the acronyms in its name mean), or as the raw
-// release names with "Show release names". Releases that fit the system come first; those for another
-// system, or wrapped in another system's package, fold away below.
-const RAW_KEY = "liner-notes.release-names";
-function findRelease({ system, title, qid, devices, id }) {
-  const results = h("div", {}, h("p", { class: "muted" }, "Asking Prowlarr… this can take a minute."));
-  const q = h("input", { class: "text", type: "search", value: title, "aria-label": "Search for", style: "flex:1" });
-  const dev = h("select", { "aria-label": "Then send it to" }, h("option", { value: "" }, "Just the library"),
-    (devices || []).map((d) => h("option", { value: d.id }, `Then send it to ${d.name}`)));
-  let raw = localStorage.getItem(RAW_KEY) === "1";
-  const rawBox = h("input", { type: "checkbox", checked: raw, onchange: () => {
-    raw = rawBox.checked;
-    localStorage.setItem(RAW_KEY, raw ? "1" : "0");
-    if (list) paint();
-  } });
-  const close = modal(
-    h("h2", {}, `Find ${title}`),
-    h("p", { class: "muted" }, "Pick the release that is this one game for this system."),
-    h("form", { class: "row", style: "margin:14px 0", onsubmit: (e) => { e.preventDefault(); load(); } }, q, h("button", { class: "btn" }, "Search")),
-    h("div", { class: "row", style: "margin-bottom:6px" }, dev, h("span", { class: "spacer" }),
-      h("label", { class: "toggle small" }, rawBox, "Show release names")),
-    results,
-    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => close() }, "Close")));
-  let seq = 0, list = null;
-  // A folder system's games (MS-DOS, Windows) can be looked for but not filed from a download.
-  const take = (r) => r.fetchable === false ? null : busyButton({ class: "btn small", "aria-label": `Fetch ${r.title}` }, "Fetch", async () => {
-    await api("/api/requests", { token: r.token, title, qid, device: dev.value || null, id: id || null });
-    close();
-    toast(`Fetching ${title}`);
-    if (location.hash === "#/requests") render({ quiet: true }); else location.hash = "#/requests";
-  });
-  const meta = (r) => [fmtBytes(r.size), r.indexer, r.age ? `${r.age} days old` : ""].filter(Boolean).join(" · ");
-  function row(r) {
-    if (raw) return h("div", { class: "cand" },
-      h("div", { class: "grow" }, h("b", {}, r.title),
-        h("div", { class: "note" }, [meta(r), r.category].filter(Boolean).join(" · ")),
-        r.warnings.map((w) => h("div", { class: "warn" }, w))),
-      take(r));
-    const a = r.about;
-    const sysChip = a.origin_name && a.host_name ? `${a.origin_name} → ${a.host_name}${a.package ? ` (${a.package})` : ""}`
-      : a.host_name || a.origin_name ? `${a.host_name || a.origin_name}${a.package ? ` (${a.package})` : ""}` : "No system named";
-    const kind = { collection: "Several games", compilation: "Compilation", addon: "Not the game" }[a.kind];
-    return h("div", { class: `cand rel ${r.verdict}`, title: r.title },
-      h("div", { class: "grow" },
-        h("b", {}, a.name), a.year ? h("span", { class: "muted" }, ` ${a.year}`) : null,
-        h("div", { class: "rchips" },
-          h("span", { class: `rchip sys ${r.verdict}` }, sysChip),
-          a.regions.map((x) => h("span", { class: "rchip" }, x)),
-          kind ? h("span", { class: "rchip kind" }, kind) : null,
-          a.formats.map((x) => h("span", { class: "rchip" }, x)),
-          a.group ? h("span", { class: "rchip faint", title: "The group that posted it" }, `by ${a.group}`) : null),
-        h("div", { class: "says" }, r.says),
-        a.glossary.length ? h("div", { class: "note gloss" }, a.glossary.map((g, i) => [i ? " · " : "", h("b", {}, g.word), `: ${g.means}`])) : null,
-        r.warnings.filter((w) => !/^Large for one|collection/.test(w)).map((w) => h("div", { class: "warn" }, w)),
-        h("div", { class: "note" }, meta(r))),
-      take(r));
-  }
-  function paint() {
-    const good = list.filter((r) => ["fits", "unknown", "collection"].includes(r.verdict));
-    const rest = list.filter((r) => !good.includes(r));
-    const name = list[0] && list[0].system_name;
-    const fits = list.some((r) => r.verdict === "fits");
-    results.replaceChildren(...[
-      list[0] && list[0].fetchable === false ? h("p", { class: "muted" }, `${name} games are folders of files, and Liner Notes can't file one from a download yet. These are what's out there; fetch one by hand.`) : null,
-      !fits ? h("p", { class: "verdict-none" }, `Nothing here is clearly a ${name} release.`,
-        good.length ? " The ones below don't say their system, or hold several games: read them before you take one." : "") : null,
-      ...good.map(row),
-      rest.length ? h("details", { class: "rel-rest", open: !good.length && raw }, h("summary", {},
-        `${plural(rest.length, "other release")}: for another system, wrapped for one, or not the game`), ...rest.map(row)) : null,
-    ].filter(Boolean));
-  }
-  async function load() {
-    const mine = ++seq;
-    list = null;
-    results.replaceChildren(h("p", { class: "muted" }, "Asking Prowlarr… this can take a minute."));
-    try {
-      const found = await api("/api/requests/search", { system, title: q.value });
-      if (mine !== seq) return;
-      list = found;
-      if (!list.length) return results.replaceChildren(h("p", { class: "muted" }, "Nothing that looks like this game. Try a shorter or different name."));
-      paint();
-    } catch (e) { if (mine === seq) results.replaceChildren(h("p", { class: "muted" }, e.message)); }
-  }
-  load();
 }
 
 // -- devices ----------------------------------------------------------------------------------------
@@ -5418,8 +5291,7 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
       readingPanel(s, r, save),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
-        h("p", { class: "muted" }, "Liner Notes adds to the library only what it lacks, and never replaces a file or a field that is there.",
-          s.requests.fetch ? " Requested games are filed into the first library below." : ""),
+        h("p", { class: "muted" }, "Liner Notes adds to the library only what it lacks, and never replaces a file or a field that is there."),
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path),
           (s.writable || {})[l.name] ? null : h("span", { class: "muted" }, " (read-only: nothing is written here)"))),
         anyWritable ? h("label", { class: "toggle" }, writes, "Write pictures and history into the library") : null,
@@ -5447,15 +5319,8 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
       correctionsPanel(s),
       h("div", { class: "panel" },
         h("h2", {}, "Requests"),
-        h("p", { class: "muted" }, "Request a game you don't have and it waits on the Requests page until it is in your library."),
-        s.requests.fetch ? [
-          h("p", { class: "muted" }, "Fetching is on. Searches go to your Prowlarr, downloads to your SABnzbd; the keys stay on the server."),
-          h("p", { class: "note" }, `Prowlarr ${s.requests.prowlarr} · SABnzbd ${s.requests.sabnzbd}, category `, h("code", {}, s.requests.category)),
-          h("p", { class: "note" }, "Finished downloads: ", h("code", {}, s.requests.downloads)),
-        ] : [
-          h("p", { class: "muted" }, "Fetching is off. To fetch requested games, give Liner Notes your own Prowlarr and SABnzbd (see the README)."),
-          s.requests.missing.length < 5 ? h("p", { class: "note" }, "Still missing: ", s.requests.missing.join(", ")) : null,
-        ]),
+        h("p", { class: "muted" }, "Request a game you don't have and it waits on the Requests page until it is in your library.")),
+      pluginsPanel(s),
       h("div", { class: "panel" },
         h("h2", {}, "Discord"),
         h("p", { class: "muted" }, "A webhook to tell a channel when a game reaches a device, or a request arrives."),
@@ -5632,10 +5497,71 @@ document.addEventListener("click", (e) => {
 });
 $(".skip").addEventListener("click", (e) => { e.preventDefault(); $("#main").focus(); });
 window.addEventListener("hashchange", () => { document.title = "Liner Notes"; render(); });
-// Find it shows only when the server can fetch: it has Prowlarr and SABnzbd set up.
-api("/api/settings").then((s) => {
-  downloadsOn = !!(s.requests && s.requests.fetch);
-  if (downloadsOn && /^#\/(requests|item\/)/.test(location.hash)) render({ quiet: true });
-}).catch(() => {});
+// -- plugins ----------------------------------------------------------------------------------------
+// A plugin's script comes from this same server, out of the folder its owner put it in, and registers
+// hooks by name: requestState(r, where), requestActions(r, ctx), requestDetail(r, reload),
+// requestsPanel(reload) giving {node, busy}, and settings(info). The page calls them at those places and
+// names no plugin itself. A hook that throws is logged and skipped (docs/design/plugins.md).
+const PLUGINS = new Map();
+
+function pluginHooks(hook) {
+  return [...PLUGINS.entries()].filter(([, hooks]) => typeof hooks[hook] === "function");
+}
+
+function pluginCall(name, hooks, hook, args) {
+  try { return hooks[hook](...args); } catch (e) { console.error(`plugin ${name}: ${hook}`, e); return null; }
+}
+
+// The first answer a plugin gives.
+function pluginOne(hook, ...args) {
+  for (const [name, hooks] of pluginHooks(hook)) {
+    const out = pluginCall(name, hooks, hook, args);
+    if (out) return out;
+  }
+  return null;
+}
+
+// Every plugin's answers, flattened, without the empty ones: safe to spread into append().
+function pluginAll(hook, ...args) {
+  return pluginHooks(hook).flatMap(([name, hooks]) => [pluginCall(name, hooks, hook, args)].flat()).filter(Boolean);
+}
+
+// The plugins the server loaded, each with its panel, and those it couldn't load and why.
+function pluginsPanel(s) {
+  const loaded = s.plugins || [], failed = s.plugins_failed || [];
+  if (!loaded.length && !failed.length) return null;
+  return h("div", { class: "panel" },
+    h("h2", {}, "Plugins"),
+    h("p", { class: "muted" }, "Installed on this server by its owner, from the data folder's plugins folder."),
+    loaded.map((p) => h("div", { class: "plugin" },
+      h("p", {}, h("b", {}, p.title || p.name), p.version ? h("span", { class: "muted" }, ` ${p.version}`) : null),
+      ...(PLUGINS.has(p.name) && typeof PLUGINS.get(p.name).settings === "function"
+        ? [pluginCall(p.name, PLUGINS.get(p.name), "settings", [p.settings])].flat().filter(Boolean) : []))),
+    failed.map((p) => h("p", { class: "note" }, h("b", {}, p.name), ` was not loaded: ${p.why}`)));
+}
+
+let pluginsAsked = false;
+function loadPlugins(s) {
+  if (pluginsAsked) return;
+  pluginsAsked = true;
+  for (const p of s.plugins || []) {
+    if (p.style) document.head.append(h("link", { rel: "stylesheet", href: p.style }));
+    if (p.script) document.head.append(h("script", { src: p.script, defer: true }));
+  }
+}
+
+// What a plugin's script gets: registration, and the page's own helpers so its controls look like the rest.
+window.LinerNotes = {
+  register(name, hooks) {
+    PLUGINS.set(String(name), hooks || {});
+    // Draw a page that has request controls again, so the plugin's appear.
+    if (/^#\/(requests|item\/|settings)/.test(location.hash)) render({ quiet: true });
+  },
+  h, svg, ICON, api, toast, modal, busyButton, fmtBytes, ago, plural, render, pollJobs, watchRequests,
+  requestState, itemHref, gameHref, DEV,
+};
+
+// Plugins' scripts and stylesheets, once, from this same server (docs/design/plugins.md).
+api("/api/settings").then(loadPlugins).catch(() => {});
 render();
 pollJobs();

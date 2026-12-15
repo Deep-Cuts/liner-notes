@@ -16,7 +16,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import app, history, library
+from linernotes import app, history, library, plugins
 from linernotes.wiki import wikidata
 from linernotes.app import Service
 from linernotes.config import Config, Library
@@ -27,6 +27,13 @@ from test_art import GB, PNG, FakeGitHub, raw
 from test_history import DayWiki
 
 FIX = Path(__file__).parent / "fixtures"
+
+
+def claim(svc, states):
+    """A plugin that claims these request states, as a plugin's register would."""
+    host = plugins.Host(svc, "fake", Path("."))
+    host.requests(states, cancel=lambda r: None, fields=lambda r: {"system": r["system"]})
+    svc.plugins.loaded["fake"] = host
 
 
 class FakeWiki:
@@ -462,9 +469,11 @@ class AppTest(unittest.TestCase):
         st.run(ask, ("nes", "downloading", 40, "Downloading"))
         st.run(ask, ("gb", "choose", 100, "2 games came in that download: pick one."))
         st.run(ask, ("gb", "cancelled", 0, "Cancelled"))  # the last one, but cancelled: it doesn't count
+        claim(self.svc, {"downloading": "downloading", "choose": "pick a file"})  # a plugin's states
         r = self.svc.item("nes", "Q100")["request"]
-        self.assertEqual({k: r[k] for k in ("state", "progress", "detail", "fetchable")},
-                         {"state": "downloading", "progress": 40, "detail": "Downloading", "fetchable": False})
+        self.assertEqual({k: r[k] for k in ("state", "progress", "detail", "label", "ext")},
+                         {"state": "downloading", "progress": 40, "detail": "Downloading", "label": "downloading",
+                          "ext": {"fake": {"system": "nes"}}})
         self.assertEqual(self.svc.item("gb", "Q100")["request"]["state"], "choose")
         self.assertEqual(self.svc.item_request("gb", "Q100")["request"]["state"], "choose")
         self.assertIsNone(self.svc.item_request("snes", "Q100")["request"])
@@ -1418,7 +1427,7 @@ console.log(JSON.stringify(seen));
         # Cards for games you don't have open their page, and keep Request on the hover.
         want = self.piece("function wantCard(")
         self.assertIn('h("a", { href: itemHref(g.system, g.qid) }', want)
-        self.assertIn("wantGame(g)", want)  # Request puts it on the list; Find it fetches later
+        self.assertIn("wantGame(g)", want)  # Request puts it on the list
 
     def test_a_game_you_have_opens_its_own_page_in_place(self):
         i = self.src.index("route(/^\\/item\\/")
@@ -1444,62 +1453,68 @@ const gameSkeleton = () => "skeleton";
 const timers = [];
 globalThis.setTimeout = (fn) => { timers.push(fn); return timers.length; };
 globalThis.clearTimeout = () => {};
-let requestsTimer = null, downloadsOn = true, editingNow = false, refreshed = 0;
+let requestsTimer = null, editingNow = false, refreshed = 0;
 const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
 const svg = (x) => x, $ = () => ({ hidden: true }), editing = () => editingNow;
-const refreshInPlace = async () => { refreshed++; }, notInterested = () => "ni", findRelease = () => {};
+const refreshInPlace = async () => { refreshed++; }, notInterested = () => "ni";
 const h = (tag, attrs, ...kids) => ({ tag, attrs, kids, isConnected: true, replaceChildren(...k) { this.kids = k; } });
 const answers = [], asked = [];
 const unasked = async (fn) => fn();
 const api = async (path) => { asked.push(path); return { request: answers.shift() }; };
-""" + self.piece("function watchRequests(") + self.piece("function requestState(") + self.piece("function itemActions(") + """
+const PLUGINS = new Map();
+""" + self.piece("function watchRequests(") + self.piece("function pluginHooks(") + self.piece("function pluginCall(")
+            + self.piece("function pluginOne(") + self.piece("function pluginAll(") + self.piece("function requestState(")
+            + self.src[self.src.index("const requestBusy = "):].split("\n", 1)[0] + "\n" + self.piece("function itemActions(") + """
 const tick = async () => { timers.shift()(); await new Promise((r) => setImmediate(r)); };
 const label = (box) => box.kids[0].kids[1];
 const log = [];
 const note = (box) => log.push([label(box), timers.length, asked.length, refreshed]);
 (async () => {
-  const box = itemActions({ system: "gb", qid: "Q1", name: "X", request: { state: "downloading", progress: 10 } });
+  const box = itemActions({ system: "gb", qid: "Q1", name: "X", request: { state: "working", label: "working on it", progress: 10 } });
   note(box);
-  answers.push({ state: "downloading", progress: 50 }); await tick(); note(box);
+  answers.push({ state: "working", label: "working on it", progress: 50 }); await tick(); note(box);
   editingNow = true; answers.push({ state: "done" }); await tick(); note(box);   // busy reader: wait
   editingNow = false; answers.push({ state: "done" }); await tick(); note(box);  // then give way
-  const gone = itemActions({ system: "gb", qid: "Q1", name: "X", request: { state: "importing" } });
+  PLUGINS.set("p", { requestState: (r) => r.state === "filing" ? { cls: "dl", label: "Filing" } : null });
+  const gone = itemActions({ system: "gb", qid: "Q1", name: "X", request: { state: "filing" } });
   gone.isConnected = false; await tick(); note(gone);                            // the page left
   console.log(JSON.stringify({ log, asked: asked[0] }));
 })();
 """)
         self.assertEqual(out["asked"], "/api/requests/item?system=gb&qid=Q1")
-        self.assertEqual(out["log"], [["Downloading · 10%", 1, 0, 0], ["Downloading · 50%", 1, 1, 0],
-                                      ["Downloading · 50%", 1, 2, 0], ["Downloading · 50%", 0, 3, 1],
-                                      ["Filing into the library", 0, 3, 1]])
+        self.assertEqual(out["log"], [["Working on it", 1, 0, 0], ["Working on it", 1, 1, 0],
+                                      ["Working on it", 1, 2, 0], ["Working on it", 0, 3, 1],
+                                      ["Filing", 0, 3, 1]])
 
-
-    def test_a_wanted_game_offers_find_it_while_fetching_is_on(self):
+    def test_a_wanted_game_offers_what_plugins_add(self):
         out = self.node("""
-let requestsTimer = null, downloadsOn = true;
+let requestsTimer = null;
 const MODE = { request: true };
 const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
 const svg = (x) => x, editing = () => false, refreshInPlace = async () => {}, notInterested = () => "ni";
-const findRelease = () => {}, watchRequests = () => {}, toast = () => {}, api = async () => ({});
+const watchRequests = () => {}, toast = () => {}, api = async () => ({});
 const busyButton = (attrs, label) => ({ tag: "button", kids: [label] });
 const h = (tag, attrs, ...kids) => ({ tag, attrs, kids, isConnected: true,
   replaceChildren(...k) { this.kids = k; }, append(...k) { this.kids.push(...k); } });
 const text = (x) => typeof x === "string" ? x : (x.kids || []).flat().map(text).join("");
-""" + self.piece("function requestState(") + self.piece("function itemActions(") + """
+const PLUGINS = new Map();
+globalThis.console.error = () => {};
+""" + self.piece("function pluginHooks(") + self.piece("function pluginCall(") + self.piece("function pluginOne(")
+            + self.piece("function pluginAll(") + self.piece("function requestState(")
+            + self.src[self.src.index("const requestBusy = "):].split("\n", 1)[0] + "\n" + self.piece("function itemActions(") + """
 const g = { system: "gb", qid: "Q1", name: "X" };
 const labels = (r) => itemActions({ ...g, request: r }).kids.map(text);
-const out = { none: labels(null), wanted: labels({ id: 4, state: "wanted", detail: "Last fetch failed: gone" }),
-  folder: labels({ id: 4, state: "wanted", fetchable: false }) };
-downloadsOn = false;
-out.off = labels({ id: 4, state: "wanted" });
-MODE.request = false;  // no library and no downloads: nowhere for a request to go
+const out = { none: labels(null), plain: labels({ id: 4, state: "wanted", detail: "Last try failed: gone" }) };
+PLUGINS.set("a", { requestActions: (r, ctx) => ctx.item ? h("button", {}, "Look") : null });
+PLUGINS.set("b", { requestActions: () => { throw new Error("broken"); } });  // skipped, never the page
+out.plugin = labels({ id: 4, state: "wanted" });
+MODE.request = false;  // no library and no plugin acting on requests: nowhere for a request to go
 out.nowhere = labels(null);
 console.log(JSON.stringify(out));
 """)
         self.assertEqual(out, {"none": ["Request", "ni"],
-                               "wanted": ["bRequested", "dFind it", "Remove request", "Last fetch failed: gone"],
-                               "folder": ["bRequested", "dFind it", "Remove request"],  # to look, not fetch
-                               "off": ["bRequested", "Remove request"],
+                               "plain": ["bRequested", "Remove request", "Last try failed: gone"],
+                               "plugin": ["bRequested", "Look", "Remove request"],
                                "nowhere": ["ni"]})
 
 
@@ -1678,7 +1693,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, json.loads(body)["request"]["progress"]), (200, 30))
         self.assertIsNone(json.loads(self.get("/api/requests/item?system=nes&qid=Q301")[1])["request"])
         self.assertEqual(self.get("/api/requests/item?system=gb&qid=x")[0], 404)
-        # Without a found release's token, a request puts the game on the list: no downloader needed.
+        # A request puts the game on the list.
         status, body = self.post("/api/requests", {"system": "gb", "title": "Orbit Relay", "qid": "Q302"})
         self.assertEqual((status, body["state"]), (200, "wanted"))
         self.assertEqual(self.post("/api/requests", {"system": "gb", "title": "Orbit Relay"})[1]["already"], True)

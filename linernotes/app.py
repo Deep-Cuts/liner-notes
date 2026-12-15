@@ -19,8 +19,8 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, downloads, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
-               engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, newitem, ranking, romsets, screen, spotlight, storage, studios, systems,
+from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
+               engines, fits, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, ranking, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -28,10 +28,10 @@ from .store import Store
 from .wiki import client as wclient
 from .wiki import wikidata, wikipedia
 
-# A request's states. Wanted: on the list, nothing fetched. Fetching: a release is on its way or
-# being filed. A failed or stopped fetch goes back to wanted; done means it is in the library.
-FETCHING = ("downloading", "importing", "choose")
-OPEN_REQUEST = ("wanted", *FETCHING)
+# A request's states. Wanted: on the list; done: the game is in the library. A plugin may move a
+# request through states of its own while it works on it (plugins.py); failed and cancelled are
+# from before 2026-12-13 and read as closed.
+CLOSED_REQUEST = ("done", "failed", "cancelled")
 
 FACT_ORDER = list(wikidata.FACTS)
 ART_EVERY = 3600  # how often the schedule looks for pictures to fill in the background
@@ -84,8 +84,7 @@ class Paused(ValueError):
 
 
 class Service:
-    def __init__(self, config: Config, store: Store | None = None, knulli=None,
-                 prowlarr=None, sabnzbd=None):
+    def __init__(self, config: Config, store: Store | None = None, knulli=None):
         self.config = config
         self.store = store or Store(config.db)
         welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
@@ -124,17 +123,7 @@ class Service:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
-        self.prowlarr = prowlarr
-        self.sabnzbd = sabnzbd
-        if config.requests:
-            self.prowlarr = prowlarr or downloads.Prowlarr(config.prowlarr, config.prowlarr_key)
-            self.sabnzbd = sabnzbd or downloads.Sabnzbd(config.sabnzbd, config.sabnzbd_key,
-                                                        config.sab_category)
-        self._found: dict[str, tuple[float, dict]] = {}  # search token -> (expires, result)
         self._opened: dict[str, float] = {}  # read_key(qid) -> when opening a page last asked Wikimedia
-        self._poll_lock = threading.Lock()
-        self._polled = 0.0
-        self._poll_error = ("", 0.0)  # last SABnzbd error logged, and when
         self._rank_lock = threading.Lock()
         # "Stop for now" lives only in memory, so the next start clears it. The lock makes stopping
         # and starting background work one step each, so a stop never misses a job just queued and
@@ -151,6 +140,7 @@ class Service:
         self._era = era if isinstance(era, int) and era > 0 else 0
         self._disk: tuple[float, dict] | None = None  # (when, sizes): the pictures counted on disk
         self._said_missing: set[Path] = set()  # library folders the log has said are missing
+        self.plugins = plugins.load(self)  # last: a plugin's register may use any of the above
 
     # -- settings ----------------------------------------------------------------------
 
@@ -183,7 +173,7 @@ class Service:
             "suggest_systems": self.suggest_systems(),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
             "dats": str(self.config.dats) if self.config.dats else "",
-            "requests": self._requests_info(),
+            **self.plugins.view(),
             "version": __import__("linernotes").__version__,
         }
 
@@ -1136,7 +1126,9 @@ class Service:
 
     def badges(self) -> dict:
         """The counts beside Requests and Devices in the sidebar."""
-        open_ = self.store.one("SELECT COUNT(*) AS n FROM requests WHERE state IN ('downloading', 'importing', 'choose')")
+        busy = list(self.plugins.claimed())
+        open_ = self.store.one(f"SELECT COUNT(*) AS n FROM requests WHERE state IN ({','.join('?' * len(busy))})",
+                               busy) if busy else {"n": 0}
         online = sum(1 for d in self.store.all("SELECT status FROM devices")
                      if (d["status"] or "").startswith("{") and json.loads(d["status"]).get("online"))
         return {"requests": open_["n"], "devices": online, "setup": not welcome.done(self.store),
@@ -1144,10 +1136,11 @@ class Service:
 
     def mode(self) -> dict:
         """How the page presents itself: ``library`` (the server has games of its own), ``send``
-        (Send and Devices, which need games), ``request`` (Request and Requests: a library to file
-        into or downloads set up), ``exploring`` (the setup's choice) and the systems you follow."""
+        (Send and Devices, which need games), ``request`` (Request and Requests: a library for a game
+        to turn up in, or a plugin that acts on requests), ``exploring`` (the setup's choice) and the
+        systems you follow."""
         v = follow.view(self.store)
-        return {**v, "send": v["library"], "request": v["library"] or self.downloads_on()}
+        return {**v, "send": v["library"], "request": v["library"] or self.plugins.requests_on()}
 
     def on_devices_summary(self) -> dict:
         """How many library games are on devices, in all and per device."""
@@ -1695,24 +1688,23 @@ class Service:
 
     def _item_request(self, system: str, qid: str) -> dict | None:
         """The last request for this game on this system that wasn't cancelled: its state, progress
-        and what SABnzbd last said."""
-        r = self.store.one("SELECT id, state, progress, detail FROM requests WHERE system=? AND qid=? "
+        and what was last said of it."""
+        r = self.store.one("SELECT id, system, state, progress, detail FROM requests WHERE system=? AND qid=? "
                            "AND state != 'cancelled' ORDER BY id DESC LIMIT 1", (system, qid))
-        return {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0, "detail": r["detail"] or "",
-                "fetchable": self._fetchable(system)} if r else None
+        return self._request_view(r, full=True) if r else None
 
     def item_request(self, system: str, qid: str, ref: str = "") -> dict:
-        """How the request on an item page is going, for the page to watch while it downloads. Asks
-        SABnzbd in the background, as the Requests page does. `ref` names a dump-only game's page."""
+        """How the request on an item page is going, for the page to watch while a plugin works on
+        it. `ref` names a dump-only game's page."""
         if ref:
             t = dumps.resolve(self.store, system, ref)
             if not t:
                 raise KeyError(ref)
-            self._poll_soon()
+            self.plugins.emit("requests.viewed")
             return {"request": self._dump_request(system, t)}
         if not re.fullmatch(r"Q\d+", qid or ""):
             raise KeyError(qid)
-        self._poll_soon()
+        self.plugins.emit("requests.viewed")
         return {"request": self._item_request(system, qid)}
 
     def _dump_request(self, system: str, t: dict) -> dict | None:
@@ -1720,11 +1712,10 @@ class Service:
         one made by its name alone."""
         shas = dumps.sha1s(self.store, t["id"])
         r = self.store.one(
-            f"""SELECT id, state, progress, detail FROM requests WHERE system = ? AND state != 'cancelled'
+            f"""SELECT id, system, state, progress, detail FROM requests WHERE system = ? AND state != 'cancelled'
                 AND (sha1 IN ({",".join("?" * len(shas))}) OR (qid IS NULL AND sha1 IS NULL AND lower(title) = lower(?)))
                 ORDER BY id DESC LIMIT 1""", (system, *shas, names.display(t["name"])))
-        return {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0, "detail": r["detail"] or "",
-                "fetchable": self._fetchable(system)} if r else None
+        return self._request_view(r, full=True) if r else None
 
     # What a dump-only game's page says it is, when it is no game as sold (titles.kind).
     DUMP_KINDS = {"proto": "A prototype: every known dump of it is unreleased.",
@@ -2761,93 +2752,36 @@ class Service:
                ORDER BY t.id DESC LIMIT 50""")
 
     # -- requests -----------------------------------------------------------------------------
-
-    def downloads_on(self) -> bool:
-        """Whether requests can be fetched: Prowlarr, SABnzbd and a downloads folder are set up.
-        Requests themselves, a list of the games you want, need none of them."""
-        return bool(self.prowlarr and self.sabnzbd and self.config.downloads)
-
-    def _requests_info(self) -> dict:
-        import urllib.parse as up
-        c = self.config
-        missing = [n for n, v in (("LINER_NOTES_PROWLARR", c.prowlarr),
-                                  ("LINER_NOTES_PROWLARR_KEY", c.prowlarr_key),
-                                  ("LINER_NOTES_SABNZBD", c.sabnzbd),
-                                  ("LINER_NOTES_SABNZBD_KEY", c.sabnzbd_key),
-                                  ("LINER_NOTES_DOWNLOADS", c.downloads)) if not v]
-        def where(url: str) -> str:
-            try:
-                u = up.urlparse(url)
-                return f"{u.hostname}{':' + str(u.port) if u.port else ''}" if u.hostname else ""
-            except ValueError:
-                return ""
-        return {"fetch": self.downloads_on(), "missing": missing,
-                "prowlarr": where(c.prowlarr), "sabnzbd": where(c.sabnzbd),
-                "category": c.sab_category, "downloads": str(c.downloads or ""),
-                "library": c.libraries[0].name if c.libraries else ""}
-
-    def _need_downloads(self) -> None:
-        if not self.downloads_on():
-            raise ValueError("Fetching is off: set up Prowlarr and SABnzbd first (see the README).")
+    # A list of the games you want. A request waits until the game turns up in the library, however
+    # it gets there (settle_wanted). A plugin may work on one through states of its own (plugins.py).
 
     def requestable_systems(self) -> list[dict]:
-        """Every system can be asked for; `fetch` says whether a release can be fetched for it."""
-        return [{"id": s.id, "name": s.name, "year": s.year, "fetch": _files_requests(s.id)}
+        """Every system a game can be asked for on."""
+        return [{"id": s.id, "name": s.name, "year": s.year}
                 for s in sorted(systems.SYSTEMS, key=lambda s: (s.year, s.name))]
 
-    def _fetchable(self, sid: str) -> bool:
-        return self.downloads_on() and _files_requests(sid)
-
-    def _request_system(self, sid: str) -> systems.System:
-        sysdef = systems.get(sid)
-        if not sysdef:
-            raise ValueError("Pick a system.")
-        if not _files_requests(sysdef.id):
-            raise ValueError(f"{sysdef.name} games are folders of files; requests can't file one.")
-        return sysdef
-
-    def find_releases(self, sid: str, title: str) -> list[dict]:
-        """Releases of a game for one system, read for people. Any system can be searched, to see
-        what is out there; a fetch (request) takes only those whose games are single files."""
-        self._need_downloads()
-        sysdef = systems.get(sid)
-        if not sysdef:
-            raise ValueError("Pick a system.")
-        fetchable = self._fetchable(sysdef.id)
-        title = " ".join(str(title or "").split())[:120]
-        if len(title) < 2:
-            raise ValueError("Type the game's name.")
-        results = downloads.rank(self.prowlarr.search(downloads.search_words(title)), title, sysdef.id)
-        now = time.time()
-        with self._lock:
-            for k in [k for k, (exp, _r) in self._found.items() if exp < now]:
-                del self._found[k]
-            while len(self._found) > 2000:
-                self._found.pop(next(iter(self._found)))
-            out = []
-            for r in results:
-                token = secrets.token_urlsafe(12)
-                self._found[token] = (now + 3600, {**r, "system": sysdef.id})
-                out.append({k: v for k, v in r.items() if not k.startswith("_")}
-                           | {"token": token, "system_name": sysdef.name, "fetchable": fetchable})
-        return out
-
-    def _open_request(self, sid: str, title: str, qid: str | None, states: tuple[str, ...]) -> dict | None:
-        """The request for this game on this system in one of these states: the same Wikidata item,
-        or for a game asked for by name alone, the same name."""
-        marks = ",".join("?" * len(states))
+    def _open_request(self, sid: str, title: str, qid: str | None,
+                      states: tuple[str, ...] | None = None) -> dict | None:
+        """The request for this game on this system in one of these states (default: any not
+        closed): the same Wikidata item, or for a game asked for by name alone, the same name."""
+        if states:
+            marks = ",".join("?" * len(states))
+            where, args = f"state IN ({marks})", tuple(states)
+        else:
+            marks = ",".join("?" * len(CLOSED_REQUEST))
+            where, args = f"state NOT IN ({marks})", CLOSED_REQUEST
         if qid:
-            hit = self.store.one(f"SELECT * FROM requests WHERE system=? AND qid=? AND state IN ({marks}) "
-                                 "ORDER BY id DESC LIMIT 1", (sid, qid, *states))
+            hit = self.store.one(f"SELECT * FROM requests WHERE system=? AND qid=? AND {where} "
+                                 "ORDER BY id DESC LIMIT 1", (sid, qid, *args))
             if hit:
                 return hit
         return self.store.one(f"SELECT * FROM requests WHERE system=? AND lower(title)=lower(?) "
-                              f"AND (qid IS NULL OR ? IS NULL OR qid=?) AND state IN ({marks}) "
-                              "ORDER BY id DESC LIMIT 1", (sid, title, qid, qid, *states))
+                              f"AND (qid IS NULL OR ? IS NULL OR qid=?) AND {where} "
+                              "ORDER BY id DESC LIMIT 1", (sid, title, qid, qid, *args))
 
     def want(self, body: dict) -> dict:
-        """Put a game on the list of games you want. Needs no Prowlarr or SABnzbd: the request stays
-        until the game turns up in the library (settle_wanted), a fetch files it, or you take it off."""
+        """Put a game on the list of games you want. The request stays until the game turns up in
+        the library (settle_wanted), a plugin files it, or you take it off."""
         sysdef = systems.get(str(body.get("system") or ""))
         if not sysdef:
             raise ValueError("Pick a system.")
@@ -2870,11 +2804,10 @@ class Service:
         if have:
             raise ValueError(f"{title} is already in your library.")
         open_ = self._dump_request(sysdef.id, dumped) if dumped else None
-        open_ = open_ if open_ and open_["state"] in OPEN_REQUEST else None
-        open_ = open_ or self._open_request(sysdef.id, title, qid, OPEN_REQUEST)
+        open_ = open_ if open_ and open_["state"] not in CLOSED_REQUEST else None
+        open_ = open_ or self._open_request(sysdef.id, title, qid)
         if open_:
-            return {"id": open_["id"], "state": open_["state"], "already": True,
-                    "fetchable": self._fetchable(sysdef.id)}
+            return {"id": open_["id"], "state": open_["state"], "already": True}
         self._need_dump(sysdef.id, qid, title)
         now = time.time()
         rid = self.store.insert(
@@ -2882,69 +2815,7 @@ class Service:
             "VALUES(?,?,?,?, 'wanted', '', ?,?,?)", (sysdef.id, title, qid, sha1, device_id, now, now))
         self.store.log("requests", f"Requested {title} ({sysdef.name})")
         self.notify(f"Requested **{_md(title)}** ({systems.display(sysdef.id)}).")
-        return {"id": rid, "state": "wanted", "fetchable": self._fetchable(sysdef.id)}
-
-    def request(self, body: dict) -> dict:
-        """Fetch a release found by find_releases (its token) for a game. The release is fetched for the
-        request named by `id`, else for the game's wanted request, else for a new request."""
-        self._need_downloads()
-        token = str(body.get("token") or "")
-        with self._lock:
-            hit = self._found.get(token)
-        if not hit or hit[0] < time.time():
-            raise ValueError("That search result has expired: search again.")
-        r = hit[1]
-        sysdef = self._request_system(r["system"])
-        title = " ".join(str(body.get("title") or "").split())[:120] or r["title"]
-        qid = str(body.get("qid") or "") or None
-        if qid and not re.fullmatch(r"Q\d+", qid):
-            raise ValueError("That is not a Wikidata id.")
-        device_id = int(body["device"]) if body.get("device") else None
-        if device_id is not None:
-            self._device(device_id)
-        if self._open_request(sysdef.id, title, qid, FETCHING):
-            raise ValueError("That game is already on its way.")
-        wanted = None
-        if body.get("id"):
-            wanted = self.store.one("SELECT * FROM requests WHERE id=? AND system=? AND state='wanted'",
-                                    (int(body["id"]), sysdef.id))
-            if not wanted:
-                raise ValueError("That request is no longer waiting for a release.")
-        wanted = wanted or self._open_request(sysdef.id, title, qid, ("wanted",))
-        if not wanted:  # a request already made is fetched whatever the dumps say
-            self._need_dump(sysdef.id, qid, title)
-        now = time.time()
-        if wanted:
-            rid = wanted["id"]
-            title, qid = wanted["title"], wanted["qid"] or qid
-            if not self.store.run(
-                    "UPDATE requests SET release=?, indexer=?, size=?, state='downloading', "
-                    "detail='Sent to SABnzbd', progress=0, storage='', files='[]', nzo_id=NULL, qid=?, "
-                    "device_id=coalesce(?, device_id), updated_at=? WHERE id=? AND state='wanted'",
-                    (r["title"], r["indexer"], r["size"], qid, device_id, now, rid)):
-                raise ValueError("That game is already on its way.")
-        else:
-            rid = self.store.insert(
-                "INSERT INTO requests(system, title, qid, release, indexer, size, state, detail, "
-                "device_id, created_at, updated_at) VALUES(?,?,?,?,?,?, 'downloading', 'Sent to SABnzbd', ?,?,?)",
-                (sysdef.id, title, qid, r["title"], r["indexer"], r["size"], device_id, now, now))
-        try:
-            nzo = self.sabnzbd.add(r["_url"], downloads.safe_stem(f"{title} ({sysdef.name})"))
-        except Exception as e:  # never leave a row "downloading" with nothing behind it
-            why = str(e) if isinstance(e, downloads.DownloadError) else type(e).__name__
-            self._fetch_failed(rid, why)
-            raise ValueError(f"SABnzbd did not take it: {why}") from e
-        self.store.run("UPDATE requests SET nzo_id=?, updated_at=? WHERE id=?", (nzo, time.time(), rid))
-        with self._lock:
-            self._found.pop(token, None)
-        self.store.log("requests", f"Fetching {title} ({sysdef.name}): {r['title']}")
-        self.notify(f"Fetching **{_md(title)}** ({systems.display(sysdef.id)}).")
-        return {"id": rid}
-
-    def _fetch_failed(self, rid: int, why: str) -> None:
-        """A fetch that came to nothing: the game goes back on the list of games you want, saying why."""
-        self._request_state(rid, "wanted", f"Last fetch failed: {why}", progress=0, nzo_id=None,
-                            storage="", files="[]")
+        return {"id": rid, "state": "wanted"}
 
     def _need_dump(self, sid: str, qid: str | None, title: str) -> None:
         """A request is made only for a game some dump backs on the system: no dump list has one it
@@ -3002,634 +2873,53 @@ class Service:
                                f"{type(e).__name__}: {e}")
         return done
 
-    def _request_state(self, rid: int, state: str, detail: str = "", **more) -> None:
-        cols = ", ".join(f"{k}=?" for k in more)
-        self.store.run(f"UPDATE requests SET state=?, detail=?, updated_at=?{', ' + cols if cols else ''} "
-                       "WHERE id=?", (state, detail[:500], time.time(), *more.values(), rid))
+    def _request_view(self, r: dict, full: bool = False, claimed: dict | None = None) -> dict:
+        """A request as the page sees it. A state a loaded plugin claims carries the plugin's
+        `label`; one no plugin claims (its plugin is gone) reads as wanted. With `full`, what each
+        plugin adds for the page, under `ext`."""
+        claimed = self.plugins.claimed() if claimed is None else claimed
+        out = {"id": r["id"], "state": r["state"], "progress": r.get("progress") or 0,
+               "detail": r.get("detail") or ""}
+        if r["state"] in claimed:
+            out["label"] = claimed[r["state"]][1]
+        elif r["state"] not in ("wanted", *CLOSED_REQUEST):
+            out["state"] = "wanted"
+        if full:
+            out["ext"] = self.plugins.fields({**r, **out, "state": r["state"]}) if r["state"] in claimed \
+                or out["state"] == "wanted" else {}
+        return out
 
     def requests(self) -> list[dict]:
-        self._poll_soon()
+        self.plugins.emit("requests.viewed")
+        claimed = self.plugins.claimed()
         rows = self.store.all(
-            """SELECT r.*, d.name AS device, g.name AS game, g.cover AS game_cover, b.name AS box FROM requests r
+            """SELECT r.id, r.system, r.title, r.qid, r.sha1, r.state, r.detail, r.progress, r.device_id,
+                      r.game_key, r.created_at, r.updated_at,
+                      d.name AS device, g.name AS game, g.cover AS game_cover, b.name AS box FROM requests r
                LEFT JOIN devices d ON d.id=r.device_id LEFT JOIN games g ON g.key=r.game_key
                LEFT JOIN boxart b ON b.system=r.system AND b.qid=r.qid
                ORDER BY r.id DESC LIMIT 100""")
         for r in rows:
-            r["files"] = json.loads(r["files"] or "[]")
+            r.update(self._request_view(r, full=True, claimed=claimed))
             r["system_name"] = systems.display(r["system"])
             own = r.pop("game_cover", None)
             r["art"] = _art(own, era=0 if own else self._era)
             r["box"] = self._box_tag(r["box"])
-            r["fetchable"] = self._fetchable(r["system"])
-            r["set"] = self._set_for(r["system"])
         return rows
 
-    def _poll_soon(self) -> None:
-        """The page asks often while something is on its way; SABnzbd is asked
-        in the background, so a slow or absent SABnzbd never holds the page."""
-        if self.downloads_on() and time.time() - self._polled > 4 and not self._poll_lock.locked():
-            threading.Thread(target=self._poll_quietly, daemon=True, name="requests-poll").start()
-
-    def _poll_quietly(self) -> None:
-        """The page's and the schedule's poll: skipped while another poll is under way."""
-        if not self.downloads_on() or not self._poll_lock.acquire(blocking=False):
-            return
-        try:
-            if self._poll_held():
-                self._poll_error = ("", 0.0)
-        except Exception as e:  # a down SABnzbd: say so now and then, try again later
-            why = str(e) if isinstance(e, downloads.DownloadError) else f"{type(e).__name__}: {e}"
-            self._polled = time.time() + 60
-            last, at = self._poll_error
-            if why != last or time.time() - at > 3600:
-                self._poll_error = (why, time.time())
-                self.store.log("requests", f"Could not ask SABnzbd: {why}")
-        finally:
-            self._poll_lock.release()
-
-    def _recover_imports(self) -> None:
-        """Requests left "importing" by a restart or a stopped job: file them again. Sets left
-        "merging": merge them again."""
-        running = {j["name"] for j in self.jobs.list() if j["state"] in ("queued", "running")}
-        for r in self.store.all("SELECT id, updated_at FROM romsets WHERE state='merging'"):
-            if f"set:{r['id']}" not in running and time.time() - r["updated_at"] > 60:
-                self._queue_merge(r["id"])
-        live = {j["name"].split(":")[1] for j in self.jobs.list()
-                if j["name"].startswith("import:") and j["state"] in ("queued", "running")}
-        for r in self.store.all("SELECT id, updated_at FROM requests WHERE state='importing'"):
-            if str(r["id"]) not in live and time.time() - r["updated_at"] > 60:
-                self._queue_import(r["id"])
-
-    def poll_requests(self) -> bool:
-        """Ask SABnzbd how the downloads are doing; file the finished ones.
-        True when SABnzbd was asked and answered. A poll already under way may hold an answer
-        from before a download finished, so this waits for it and then asks again."""
-        if not self.downloads_on():
-            return False
-        with self._poll_lock:
-            return self._poll_held()
-
-    def _poll_held(self) -> bool:
-        """poll_requests, for a caller holding _poll_lock."""
-        self._polled = time.time()
-        live = self.store.all("SELECT * FROM requests WHERE state='downloading' AND nzo_id IS NOT NULL")
-        parts = self.store.all("SELECT * FROM romset_parts WHERE state='downloading' AND nzo_id IS NOT NULL")
-        if not live and not parts:
-            return False
-        jobs = self.sabnzbd.jobs([r["nzo_id"] for r in live] + [p["nzo_id"] for p in parts])
-        now = time.time()
-        self._advance_sets(parts, jobs, now)
-        for r in live:
-            j = jobs.get(r["nzo_id"])
-            if j is None:
-                if now - r["updated_at"] > 600:
-                    self._fetch_failed(r["id"], "SABnzbd no longer has this download.")
-                continue
-            if j["where"] == "queue":
-                left = f", {j['timeleft']} left" if j.get("timeleft") and j["status"] == "Downloading" else ""
-                self.store.run("UPDATE requests SET progress=?, detail=?, updated_at=? WHERE id=?",
-                               (j["percentage"], f"{j['status']}{left}", now, r["id"]))
-            elif j["status"] == "Completed":
-                self._request_state(r["id"], "importing", "Downloaded; filing it", progress=100,
-                                    storage=j.get("storage", ""))
-                self._queue_import(r["id"])
-            elif j["status"] == "Failed":
-                why = j.get("fail") or "the download failed"
-                self._fetch_failed(r["id"], f"SABnzbd: {why}")
-                self.notify(f"Could not fetch **{_md(r['title'])}**: {_md(why)}")
-            else:  # verifying, repairing, extracting, moving
-                self.store.run("UPDATE requests SET progress=100, detail=?, updated_at=? WHERE id=?",
-                               (j["status"], now, r["id"]))
-        return True
-
-    def _queue_import(self, rid: int, chosen: str | None = None):
-        def work(job):
-            return self._import(rid, chosen)
-        # A pick is its own job: the look that asked for it may still be finishing.
-        name = f"import:{rid}" if chosen is None else f"import:{rid}:{chosen}"
-        return self.jobs.submit("library", name, "Filing a requested game", work)
-
-    def _import(self, rid: int, chosen: str | None) -> dict:
-        r = self.store.one("SELECT * FROM requests WHERE id=?", (rid,))
-        if not r or r["state"] != "importing":
-            return {"skipped": True}  # cancelled, or already filed
-        sysdef = systems.get(r["system"])
-        folder = downloads.local_folder(r["storage"], self.config.downloads, self.config.sab_downloads)
-        if folder is None:
-            self._fetch_failed(rid, downloads.why_not(
-                r["storage"], self.config.downloads, self.config.sab_downloads))
-            return {"failed": True}
-        if r["system"] in library.PACKED_SYSTEMS:
-            try:
-                return self._file_packed(r, folder)
-            except Exception as e:
-                self._fetch_failed(rid, str(e) if isinstance(e, (ValueError, OSError)) else
-                                   f"{type(e).__name__}: {e}")
-                self.notify(f"Could not file **{_md(r['title'])}**: {_md(str(e))}")
-                raise
-        try:
-            names = downloads.game_files(folder)
-            files = []
-            for rel in names[:200]:
-                p = folder / rel if folder.is_dir() else folder
-                dat_name = None
-                if self.dats and sysdef and sysdef.dat and len(names) <= 60:
-                    with self._cartridges:
-                        facts = cartridge.describe(p, sysdef.header)
-                    if facts.get("crc32"):
-                        dat_name = self.dats.lookup(sysdef.dat, facts)
-                files.append({"path": rel, "size": p.stat().st_size, "dat": dat_name})
-            if not files:
-                self._fetch_failed(rid, f"No {sysdef.name if sysdef else ''} game files came "
-                                   "in that download.")
-                self.notify(f"**{_md(r['title'])}** arrived with no game files in it.")
-                return {"failed": True}
-            choice = chosen or downloads.pick(files, r["title"])
-            if choice is None:
-                self._request_state(rid, "choose", f"{len(files)} games came in that download: pick one.",
-                                    files=json.dumps(files))
-                self.notify(f"**{_md(r['title'])}** arrived with {len(files)} games in it: "
-                            "pick the one you wanted on the Requests page.")
-                return {"choose": len(files)}
-            f = next((x for x in files if x["path"] == choice), None)
-            if f is None:
-                raise ValueError("That file is not in the download.")
-            return self._file(r, folder, f, by_hand=chosen is not None)
-        except Exception as e:
-            self._fetch_failed(rid, f"{type(e).__name__}: {e}" if not isinstance(
-                e, (ValueError, OSError)) else str(e))
-            self.notify(f"Could not file **{_md(r['title'])}**: {_md(str(e))}")
-            raise
-
-    def _system_folder(self, sid: str) -> tuple[str, Path]:
-        """Where a filed game of system `sid` goes: the library folder most of its games are in."""
-        lib = self.config.libraries[0]
-        row = self.store.one("SELECT folder, COUNT(*) n FROM games WHERE library=? AND system=? "
-                             "GROUP BY folder ORDER BY n DESC LIMIT 1", (lib.name, sid))
-        sys_folder = row["folder"] if row else sid
-        dest = lib.path / sys_folder
-        try:
-            dest.resolve().relative_to(lib.path.resolve())
-        except ValueError as e:
-            raise ValueError("The system folder is outside the library.") from e
-        return sys_folder, dest
-
-    def _file_packed(self, r: dict, folder: Path) -> dict:
-        """A folder game (DOS): the download's tree, looked at file by file (screen.py), kept as one
-        .zip that a device gets unpacked. A download refused as a fake post or for a virus is
-        deleted, not kept."""
-        sys_folder, dest = self._system_folder(r["system"])
-        scanner = screen.Scanner(self.config.clamd) if self.config.clamd else None
-        try:
-            about = downloads.pack_into(folder, dest, downloads.title_stem(r["title"], folder.name), scanner)
-        except screen.Refused as e:
-            if e.delete:
-                downloads.remove_job(folder, self.config.downloads)
-            raise screen.Refused(f"Not filed: {e}" + (". The download was deleted." if e.delete else "."),
-                                 e.delete) from e
-        notes = [f"Kept packed: {about['files']:,} files. A device gets it unpacked."]
-        if about["installer"]:
-            notes.append("Taken out of its Windows installer, which was never run.")
-        if about["left_out"]:
-            kinds = sorted({k for _, k in about["left_out"]})
-            shown = ", ".join(PurePosixPath(a).name for a, _ in about["left_out"][:3])
-            more = len(about["left_out"]) - 3
-            notes.append(f"Left out {len(about['left_out'])} "
-                         f"{'/'.join('macOS' if k == 'mac' else k.capitalize() for k in kinds)} "
-                         f"program{'s' if len(about['left_out']) != 1 else ''} DOSBox doesn't need ({shown}"
-                         f"{f' and {more} more' if more > 0 else ''}).")
-        if about["unsafe"]:
-            notes.append(f"Left out {about['unsafe']} file{'s' if about['unsafe'] != 1 else ''} whose "
-                         "names pointed outside the game's folder.")
-        if about["scanned"]:
-            notes.append(f"ClamAV scanned {about['scanned']:,} files and found nothing.")
-        if about["archives"]:
-            notes.append("It holds an archive inside that wasn't looked into.")
-        if about["image"]:
-            notes.append("It holds a disc image, so it may need installing in DOSBox first.")
-        return self._filed(r, folder, sys_folder, about["name"], " ".join(notes), pin=True)
-
-    def _file(self, r: dict, folder: Path, f: dict, by_hand: bool = False) -> dict:
-        sid = r["system"]
-        sys_folder, dest = self._system_folder(sid)
-        # Named after its No-Intro entry, else after the game asked for: a
-        # download's own file names are often scene shorthand or scrambled.
-        # A file picked by hand from several keeps its own name: it may well
-        # be another game than the one asked for.
-        stem = f["dat"] or (None if by_hand else downloads.title_stem(r["title"], f["path"]))
-        name = downloads.file_into(folder, f["path"], dest, stem=stem)
-        verdict = ("A verified No-Intro dump." if f["dat"] else
-                   "Not in the No-Intro DAT." if self.dats and systems.get(sid).dat else "")
-        return self._filed(r, folder, sys_folder, name, verdict, pin=not by_hand)
-
-    def _filed(self, r: dict, folder: Path, sys_folder: str, name: str, verdict: str, pin: bool) -> dict:
-        """A game is in the library: scan its folder, match and pin it, close the request, tidy the
-        download, and tell people (and its device)."""
-        lib = self.config.libraries[0]
-        sid = r["system"]
-        library.save(self.store, lib.name, lib.path, folders=[sys_folder])
-        key = f"{lib.name}/{sys_folder}/{name}"
-        if not self.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)):
-            key = None  # filed, but the scan does not see it as a game on its own
-        history.match_system(self.store, sid, only_new=True)
-        if key and r.get("qid") and pin:
-            history.pin(self.store, key, r["qid"])
-        if not self.store.run("UPDATE requests SET state='done', detail=?, game_key=?, files='[]', "
-                              "updated_at=? WHERE id=? AND state='importing'",
-                              (verdict, key, time.time(), r["id"])):
-            self.store.log("requests", f"Filed {name}, though its request was cancelled meanwhile")
-            return {"filed": name, "key": key}
-        if not self.store.one("SELECT 1 AS x FROM requests WHERE storage=? AND id<>? AND state IN "
-                              "('downloading','importing','choose')", (r["storage"], r["id"])):
-            downloads.remove_job(folder, self.config.downloads)
-        self.store.log("requests", f"Filed {name} in {sys_folder}")
-        # The game is filed: nothing from here on may turn that into "failed".
-        try:
-            self.notify(f"**{_md(r['title'])}** ({systems.display(sid)}) is in the library. {verdict}".strip())
-            self.rerank()  # its crest and stamp, before any sync
-            if self.contact() and not self.jobs.busy("wiki"):
-                try:
-                    self.sync_history([sid])
-                except Paused:
-                    self._restart("history")  # stopped for now: its history comes on resume
-            if key and r.get("device_id"):
-                self.send(key, r["device_id"])
-        except KeyError:
-            pass  # the device was forgotten meanwhile
-        except Exception as e:
-            self.store.log("requests", f"Filed {name}, but the follow-up failed: {type(e).__name__}: {e}")
-        return {"filed": name, "key": key}
-
-    def choose_file(self, rid: int, path: str) -> None:
-        r = self.store.one("SELECT * FROM requests WHERE id=?", (rid,))
-        if not r or r["state"] != "choose":
-            raise KeyError(rid)
-        if path not in {f["path"] for f in json.loads(r["files"] or "[]")}:
-            raise ValueError("That file is not in the download.")
-        # Claimed in one step: a second click, or a Cancel, finds it taken.
-        if not self.store.run("UPDATE requests SET state='importing', detail='Filing it', updated_at=? "
-                              "WHERE id=? AND state='choose'", (time.time(), rid)):
-            raise ValueError("That one is already being filed.")
-        self._queue_import(rid, path)
-
-    # -- ROM sets (romsets.py) ------------------------------------------------------------------
-
-    def _set_for(self, sid: str) -> dict | None:
-        """The set a system's games come in, and how it is doing, when sets can be fetched."""
-        rs = romsets.for_system(sid)
-        if not rs or not self.downloads_on() or not self.dats:
-            return None
-        row = self.store.one("SELECT state, progress FROM romsets WHERE id=?", (rs.id,)) or {}
-        return {"id": rs.id, "name": " and ".join(systems.display(x) for x in rs.systems),
-                "state": row.get("state", ""), "progress": row.get("progress", 0)}
-
-    def romsets(self) -> list[dict]:
-        """Every set Liner Notes knows, with how it is doing and what its merge did."""
-        rows = {r["id"]: r for r in self.store.all("SELECT * FROM romsets")}
-        out = []
-        for rs in romsets.SETS:
-            r = rows.get(rs.id) or {}
-            marks = ",".join("?" * len(rs.systems))
-            waiting = self.store.one(f"SELECT COUNT(*) AS n FROM requests WHERE state='wanted' AND system IN ({marks})",
-                                     rs.systems)["n"]
-            out.append({"id": rs.id, "systems": list(rs.systems), "note": rs.note,
-                        "name": " and ".join(systems.display(x) for x in rs.systems),
-                        "state": r.get("state", ""), "detail": r.get("detail", ""),
-                        "progress": r.get("progress", 0), "size": r.get("size", 0),
-                        "release": r.get("release", ""), "report": json.loads(r.get("report") or "{}"),
-                        "updated_at": r.get("updated_at"), "waiting": waiting})
-        return out
-
-    def fetch_set(self, set_id: str, confirm: bool = False) -> dict:
-        """Fetch a system's ROM set to merge into the library. A set over romsets.BIG answers
-        {confirm, size} first and is fetched only when asked again with confirm. A set whose
-        download finished but whose merge failed is merged again without downloading."""
-        self._need_downloads()
-        rs = romsets.BY_ID.get(str(set_id))
-        if not rs:
-            raise ValueError("No such set.")
-        if not self.dats:
-            raise ValueError("Merging a set needs the No-Intro DATs (LINER_NOTES_DATS).")
-        row = self.store.one("SELECT * FROM romsets WHERE id=?", (rs.id,))
-        if row and row["state"] in ("downloading", "merging"):
-            raise ValueError("That set is already on its way.")
-        parts = self.store.all("SELECT * FROM romset_parts WHERE set_id=? ORDER BY part", (rs.id,))
-        if row and row["state"] == "failed" and parts and all(p["state"] == "done" for p in parts) and all(
-                downloads.local_folder(p["storage"], self.config.downloads, self.config.sab_downloads)
-                for p in parts):
-            self.store.run("UPDATE romsets SET state='merging', detail='Merging it again', updated_at=? WHERE id=?",
-                           (time.time(), rs.id))
-            self._queue_merge(rs.id)
-            return {"ok": True, "merging": True}
-        if row and row["state"] == "failed" and parts and self._resume_set(rs.id, parts):
-            return {"ok": True, "merging": True}
-        chosen = None
-        for release in rs.releases:
-            found = []
-            for part in release:
-                hit = romsets.pick(self.prowlarr.search(part.replace(".", " ")), part)
-                if not hit:
-                    break
-                found.append(hit)
-            else:
-                chosen = found
-                break
-        if not chosen:
-            raise ValueError(f"None of the {rs.id} sets Liner Notes knows is on your indexers now.")
-        size = sum(int(h.get("size") or 0) for h in chosen)
-        title = chosen[0]["title"] + (f" (and {len(chosen) - 1} more parts)" if len(chosen) > 1 else "")
-        if size > romsets.BIG and not confirm:
-            return {"confirm": True, "size": size, "release": title}
-        now = time.time()
-        with self.store._write_lock, self.store.connect() as db:
-            db.execute("INSERT OR REPLACE INTO romsets(id, state, release, size, detail, progress, report, updated_at) "
-                       "VALUES(?, 'downloading', ?, ?, 'Sent to SABnzbd', 0, '{}', ?)", (rs.id, title, size, now))
-            db.execute("DELETE FROM romset_parts WHERE set_id=?", (rs.id,))
-            db.executemany("INSERT INTO romset_parts(set_id, part, release, state) VALUES(?,?,?, 'downloading')",
-                           [(rs.id, i, h["title"]) for i, h in enumerate(chosen)])
-        for i, h in enumerate(chosen):
-            try:
-                nzo = self.sabnzbd.add(h["downloadUrl"], downloads.safe_stem(f"Set {h['title']}"))
-            except Exception as e:
-                why = str(e) if isinstance(e, downloads.DownloadError) else type(e).__name__
-                self._set_failed(rs.id, f"SABnzbd did not take it: {why}")
-                raise ValueError(f"SABnzbd did not take it: {why}") from e
-            self.store.run("UPDATE romset_parts SET nzo_id=? WHERE set_id=? AND part=?", (nzo, rs.id, i))
-        self.store.log("requests", f"Fetching the {rs.id} set: {title}")
-        self.notify(f"Fetching the **{_md(' and '.join(systems.display(x) for x in rs.systems))}** set "
-                    f"({size / 1e9:.2f} GB) to merge into the library.")
-        return {"ok": True, "size": size}
-
-    def _set_failed(self, set_id: str, why: str) -> None:
-        for p in self.store.all("SELECT nzo_id FROM romset_parts WHERE set_id=? AND state='downloading' "
-                                "AND nzo_id IS NOT NULL", (set_id,)):
-            try:
-                self.sabnzbd.delete(p["nzo_id"])
-            except Exception:
-                pass
-        self.store.run("UPDATE romset_parts SET state='failed' WHERE set_id=? AND state='downloading'", (set_id,))
-        self.store.run("UPDATE romsets SET state='failed', detail=?, updated_at=? WHERE id=?",
-                       (why[:500], time.time(), set_id))
-        self.store.log("requests", f"The {set_id} set failed: {why}")
-
-    def _advance_sets(self, parts: list[dict], jobs: dict, now: float) -> None:
-        """Move each set part along with its SABnzbd job; a set whose parts are all down is merged."""
-        touched = set()
-        for p in parts:
-            j = jobs.get(p["nzo_id"])
-            touched.add(p["set_id"])
-            if j is None:
-                continue
-            if j["where"] == "queue":
-                self.store.run("UPDATE romset_parts SET progress=? WHERE set_id=? AND part=?",
-                               (j["percentage"], p["set_id"], p["part"]))
-            elif j["status"] == "Completed":
-                self.store.run("UPDATE romset_parts SET state='done', progress=100, storage=? WHERE set_id=? AND part=?",
-                               (j.get("storage", ""), p["set_id"], p["part"]))
-            elif j["status"] == "Failed" and self._arrived(j.get("storage", "")):
-                # SABnzbd fails a whole job for one stray file it couldn't join or unpack; what
-                # did arrive is merged, since every ROM is checked against the DAT anyway.
-                why = j.get("fail") or "the download failed"
-                self.store.run("UPDATE romset_parts SET state='done', progress=100, storage=?, note=? "
-                               "WHERE set_id=? AND part=?", (j["storage"], why, p["set_id"], p["part"]))
-                self.store.log("requests", f"Part {p['part'] + 1} of the {p['set_id']} set came incomplete "
-                                           f"(SABnzbd: {why}); merging what arrived")
-            elif j["status"] == "Failed":
-                self.store.run("UPDATE romset_parts SET state='failed' WHERE set_id=? AND part=?",
-                               (p["set_id"], p["part"]))
-                self._set_failed(p["set_id"], f"SABnzbd: {j.get('fail') or 'the download failed'}")
-                self.notify(f"Could not fetch the {p['set_id']} set: {_md(j.get('fail') or 'the download failed')}")
-            else:
-                self.store.run("UPDATE romset_parts SET progress=100 WHERE set_id=? AND part=?",
-                               (p["set_id"], p["part"]))
-        for sid in touched:
-            row = self.store.one("SELECT state FROM romsets WHERE id=?", (sid,))
-            if not row or row["state"] != "downloading":
-                continue
-            ps = self.store.all("SELECT state, progress FROM romset_parts WHERE set_id=?", (sid,))
-            if ps and all(p["state"] == "done" for p in ps):
-                self.store.run("UPDATE romsets SET state='merging', progress=100, detail='Downloaded; merging it', "
-                               "updated_at=? WHERE id=?", (now, sid))
-                self._queue_merge(sid)
-            else:
-                pct = sum(p["progress"] or 0 for p in ps) / max(1, len(ps))
-                self.store.run("UPDATE romsets SET progress=?, detail=?, updated_at=? WHERE id=?",
-                               (pct, f"Downloading{f' {len(ps)} parts' if len(ps) > 1 else ''}", now, sid))
-
-    def _resume_set(self, set_id: str, parts: list[dict]) -> bool:
-        """Take up a failed set whose parts SABnzbd still holds, done or with files that arrived,
-        rather than fetch it again. True when it is merging."""
-        todo = [p for p in parts if p["state"] != "done"]
-        try:
-            jobs = self.sabnzbd.jobs([p["nzo_id"] for p in todo if p["nzo_id"]])
-        except Exception:
-            return False
-        for p in todo:
-            j = jobs.get(p["nzo_id"] or "")
-            if not j or j["where"] != "history" or not (
-                    j["status"] == "Completed" or (j["status"] == "Failed" and self._arrived(j.get("storage", "")))):
-                return False
-        self.store.run("UPDATE romsets SET state='downloading', detail='Picking up its parts', updated_at=? "
-                       "WHERE id=?", (time.time(), set_id))
-        self._advance_sets([dict(p) for p in todo], jobs, time.time())
-        return True
-
-    def _arrived(self, storage: str) -> bool:
-        """Whether a failed SABnzbd job left a folder with files in it."""
-        folder = downloads.local_folder(storage, self.config.downloads, self.config.sab_downloads)
-        try:
-            return bool(folder and folder.is_dir() and any(f.is_file() for f in folder.rglob("*")))
-        except OSError:
-            return False
-
-    def _queue_merge(self, set_id: str):
-        return self.jobs.submit("library", f"set:{set_id}", "Merging a ROM set", lambda job: self._merge_set(set_id))
-
-    def _unverified(self, sid: str, folder: Path, paths: list[str]) -> set[str]:
-        """The library's files of a system no DAT knows. A file named as the DAT names a dump is
-        taken as that dump (the library was renamed to No-Intro's names); the rest are read."""
-        sd = systems.get(sid)
-        if not (self.dats and sd and sd.dat):
-            return set()
-        known = set(self.dats._for(sd.dat).values())
-        if not known:
-            return set()
-        out = set()
-        for rel in paths:
-            if Path(rel).stem in known:
-                continue
-            facts = cartridge.describe(folder / rel, sd.header)
-            if facts.get("crc32") and not self.dats.lookup(sd.dat, facts):
-                out.add(rel)
-        return out
-
-    def _sure_qids(self, sid: str) -> set[str]:
-        """The Wikidata items of a system's games matched by an exact title or alias, pinned, or named
-        by their verified dump: a near match ("International Superstar Soccer" for ISS Advance) is no
-        proof of a game."""
-        out = set()
-        for r in self.store.all("SELECT m.qid, m.method, m.candidates FROM matches m JOIN games g ON g.key=m.key "
-                                "WHERE g.system=? AND m.qid IS NOT NULL", (sid,)):
-            try:
-                top = (json.loads(r["candidates"] or "[]") or [{}])[0]
-            except ValueError:
-                top = {}
-            if r["method"] in ("pinned", "dump") or (top.get("qid") == r["qid"] and top.get("exact")):
-                out.add(r["qid"])
-        return out
-
-    def _catalog_qid(self, sid: str):
-        """No-Intro name -> (Wikidata item or None, its catalogue kind), as the library's games
-        are matched (history.match_system)."""
-        cat = history.load_catalog(self.store, sid)
-        if not cat:
-            return None
-        index = match.Index(cat)
-        kinds = {r["qid"]: r["kind"] or "" for r in self.store.all(
-            "SELECT qid, kind FROM catalog WHERE system=?", (sid,))}
-
-        def qid_for(name: str) -> tuple[str | None, str, bool]:
-            best, _ = index.match({"name": names.parse_name(name) or name, "path": name, "year": None})
-            return (best["qid"], kinds.get(best["qid"], ""), bool(best.get("exact"))) if best else (None, "", False)
-        return qid_for
-
-    def _merge_set(self, set_id: str) -> dict:
-        """Merge a downloaded set into the library (romsets.merge), then delete what came."""
-        rs = romsets.BY_ID[set_id]
-        row = self.store.one("SELECT * FROM romsets WHERE id=?", (set_id,))
-        if not row or row["state"] != "merging":
-            return {"skipped": True}
-        parts = self.store.all("SELECT * FROM romset_parts WHERE set_id=? ORDER BY part", (set_id,))
-        try:
-            folders = [downloads.local_folder(p["storage"], self.config.downloads, self.config.sab_downloads)
-                       for p in parts]
-            if not parts or any(f is None for f in folders):
-                raise ValueError(downloads.why_not(parts[0]["storage"] if parts else "", self.config.downloads,
-                                                   self.config.sab_downloads))
-            lib = self.config.libraries[0]
-            targets, sys_folders = {}, {}
-            for sid in rs.systems:
-                sys_folder, dest = self._system_folder(sid)
-                sys_folders[sid] = sys_folder
-                rows = self.store.all("SELECT path, name FROM games WHERE system=?", (sid,))
-                exts = collections.Counter(os.path.splitext(r["path"])[1].lower() for r in rows
-                                           if os.path.splitext(r["path"])[1])
-                ext = exts.most_common(1)[0][0] if exts else romsets.DEFAULT_EXT.get(sid, ".bin")
-                known = self.store.all("SELECT key, qid, year, developer, publisher FROM known_names "
-                                       "WHERE system=? AND source='libretro'", (sid,))
-                groups = clones.load(systems.get(sid).dat, self.config.data / "clonelists", self.clones_fetch)
-                have, holders = set(), collections.defaultdict(set)
-                for r in rows:
-                    have |= romsets.library_keys(groups, r["path"], r["name"] or "")
-                    # Which file a verified dump may replace goes by file names alone: a scraper's
-                    # name, wrong, would point it at another game.
-                    for k in romsets.library_keys(groups, r["path"]):
-                        holders[k].add(r["path"])
-                targets[sid] = romsets.Target(
-                    sid=sid, dest=dest, ext=ext, have_keys=have,
-                    have_qids=self._sure_qids(sid),
-                    qid_of={r["key"]: r["qid"] for r in known if r["qid"]},
-                    publisher_of={r["key"]: r["publisher"] or "" for r in known},
-                    groups=groups,
-                    described={r["key"] for r in known if r["year"] or r["developer"] or r["publisher"]}
-                    if known else None,
-                    qid_for=self._catalog_qid(sid),
-                    holders=dict(holders), weak=self._unverified(sid, dest, [r["path"] for r in rows]))
-                dest.mkdir(parents=True, exist_ok=True)
-            scratch = self.config.downloads / ".liner-sets"
-            scratch.mkdir(exist_ok=True)
-
-            def put(src: Path, target: Path) -> None:
-                tmp = downloads._part_for(target)
-                try:
-                    shutil.copyfile(src, tmp)
-                    downloads._put_new(tmp, target)
-                finally:
-                    tmp.unlink(missing_ok=True)
-            def replace(sid: str, old: str, src: Path, new: str) -> None:
-                folder = targets[sid].dest
-                if old == new:  # a bad dump under the verified one's name
-                    tmp = downloads._part_for(folder / new)
-                    try:
-                        shutil.copyfile(src, tmp)
-                        os.replace(tmp, folder / new)
-                    finally:
-                        tmp.unlink(missing_ok=True)
-                    return
-                put(src, folder / new)
-                romsets.carry_over(folder, old, new)
-                (folder / old).unlink(missing_ok=True)
-            try:
-                report = romsets.merge(rs, folders, targets, self.dats, names.readers(self.store)[0], scratch, put,
-                                       replace)
-            finally:
-                shutil.rmtree(scratch, ignore_errors=True)
-        except Exception as e:
-            why = str(e) if isinstance(e, (ValueError, OSError, RuntimeError)) else f"{type(e).__name__}: {e}"
-            self.store.run("UPDATE romsets SET state='failed', detail=?, updated_at=? WHERE id=?",
-                           (f"The merge failed: {why}"[:500], time.time(), set_id))
-            self.store.log("requests", f"The {set_id} set did not merge: {why}")
-            raise
-        for f in folders:
-            downloads.remove_job(f, self.config.downloads)
-        for p in parts:
-            try:
-                self.sabnzbd.delete(p["nzo_id"])  # its line in SABnzbd's history
-            except Exception:
-                pass
-        for sid in rs.systems:
-            library.save(self.store, lib.name, lib.path, folders=[sys_folders[sid]])
-            history.match_system(self.store, sid, only_new=True)
-        tot = collections.Counter()
-        for c in report["systems"].values():
-            tot.update(c)
-        detail = (f"Added {tot['added']:,} games; "
-                  + (f"put verified dumps in place of {tot['upgraded']:,} unverified ones; " if tot["upgraded"] else "")
-                  + f"{tot['had']:,} you had; "
-                  f"{tot['language']:,} not in your language; "
-                  f"{tot['extras'] + report['unverified']:,} other versions, hacks, prototypes, homebrew and "
-                  "unverified dumps left out. The download was deleted.")
-        short = [p for p in parts if p["note"]]
-        if short:
-            detail += (f" {len(short)} of its {len(parts)} parts came incomplete (SABnzbd: {short[0]['note']}); "
-                       "what arrived was merged.")
-        try:
-            self.settle_wanted()  # the requests it filled, before it reads as merged
-        except Exception as e:
-            self.store.log("requests", f"Merged the {set_id} set, but filling requests failed: {e}")
-        self.store.run("UPDATE romsets SET state='merged', detail=?, report=?, updated_at=? WHERE id=?",
-                       (detail, json.dumps(report), time.time(), set_id))
-        self.store.log("requests", f"Merged the {set_id} set: {detail}")
-        try:
-            self.rerank()
-            self.notify(f"Merged the **{_md(' and '.join(systems.display(x) for x in rs.systems))}** set. {detail}")
-        except Exception as e:
-            self.store.log("requests", f"Merged the {set_id} set, but the follow-up failed: {type(e).__name__}: {e}")
-        return report
-
     def cancel_request(self, rid: int) -> None:
-        """Take a request off the list, or, while its release is on its way, stop the fetch: the game
-        stays wanted and what was downloaded is deleted."""
+        """Take a request off the list. One a plugin is working on is handed to the plugin to stop
+        (the game stays wanted); one in a state no loaded plugin claims goes back to wanted."""
         r = self.store.one("SELECT * FROM requests WHERE id=?", (rid,))
         if not r:
             raise KeyError(rid)
-        if r["state"] not in FETCHING:
+        if r["state"] in ("wanted", *CLOSED_REQUEST):
             self.store.run("DELETE FROM requests WHERE id=?", (rid,))  # clears it from the list
             return
-        if r["state"] == "importing" and any(
-                j["name"].startswith("import:") and j["name"].split(":")[1] == str(rid)
-                and j["state"] in ("queued", "running") for j in self.jobs.list()):
-            raise ValueError("It is being filed right now; wait a moment.")
-        if not self.store.run("UPDATE requests SET state='wanted', detail='Fetch stopped', progress=0, "
-                              "nzo_id=NULL, storage='', files='[]', updated_at=? "
-                              "WHERE id=? AND state IN ('downloading','choose','importing')",
-                              (time.time(), rid)):
+        if self.plugins.cancel(r):
             return
-        if r["nzo_id"] and self.sabnzbd:
-            try:
-                self.sabnzbd.delete(r["nzo_id"])  # also removes what it downloaded
-            except downloads.DownloadError as e:
-                self.store.log("requests", f"Could not tell SABnzbd to drop {r['title']}: {e}")
+        self.store.run("UPDATE requests SET state='wanted', progress=0, updated_at=? WHERE id=? AND state=?",
+                       (time.time(), rid, r["state"]))
 
     # -- pictures (art.py) -------------------------------------------------------------------------
 
@@ -4220,24 +3510,24 @@ class Service:
         """What became of the last request for each game, if any: by its Wikidata item, or for a game
         only a name list knows, by system and name."""
         qids = [g["qid"] for g in games if g.get("qid")]
+        claimed = self.plugins.claimed()
         asked: dict[str, dict] = {}
         for i in range(0, len(qids), 400):
             chunk = qids[i:i + 400]
             for r in self.store.all(
                     f"SELECT id, qid, state, progress FROM requests WHERE qid IN ({','.join('?' * len(chunk))}) "
                     "AND state != 'cancelled' ORDER BY id", chunk):
-                asked[r["qid"]] = {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0}
+                asked[r["qid"]] = self._request_view(r, claimed=claimed)
         by_sha: dict[tuple[str, str], dict] = {}
         if any(g.get("sha1") for g in games):
             for r in self.store.all("SELECT id, system, sha1, state, progress FROM requests "
                                     "WHERE sha1 IS NOT NULL AND state != 'cancelled' ORDER BY id"):
-                by_sha[(r["system"], r["sha1"])] = {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0}
+                by_sha[(r["system"], r["sha1"])] = self._request_view(r, claimed=claimed)
         by_name: dict[tuple[str, str], dict] = {}
         if any(not g.get("qid") for g in games):
             for r in self.store.all("SELECT id, system, title, state, progress FROM requests "
                                     "WHERE qid IS NULL AND state != 'cancelled' ORDER BY id"):
-                by_name[(r["system"], names.name_key(r["title"]))] = {
-                    "id": r["id"], "state": r["state"], "progress": r["progress"] or 0}
+                by_name[(r["system"], names.name_key(r["title"]))] = self._request_view(r, claimed=claimed)
         for g in games:
             g["request"] = asked.get(g["qid"]) if g.get("qid") else \
                 by_sha.get((g.get("system"), g.get("sha1"))) or \
@@ -4835,6 +4125,7 @@ class Service:
                 self._tick()
             except Exception as e:  # the schedule must outlive any one bad pass
                 self.store.log("schedule", f"Scheduled work failed: {type(e).__name__}: {e}")
+            self.plugins.tick()  # each plugin's own work, each in its own try
 
     def _tick(self) -> None:
         # Times live on self, so a pass that fails half way still counts.
@@ -4853,11 +4144,6 @@ class Service:
                     pass
                 except Paused:
                     self._restart("history")  # held: this sync comes when they resume
-        if self.downloads_on() and now - self._polled > 50:
-            self._poll_quietly()
-        if self.downloads_on() and now - self._last.get("recover", 0) > 60:
-            self._last["recover"] = now
-            self._recover_imports()
         if now - self._last.get("wanted", 0) > 60 and not self.jobs.busy("library"):
             self._last["wanted"] = now
             self.settle_wanted()
@@ -4943,9 +4229,7 @@ class Service:
         test calls before its temporary folder is removed."""
         self.stop()
         drained = self.jobs.drain(timeout)
-        if self._poll_lock.acquire(timeout=timeout):  # a requests poll started by the page
-            self._poll_lock.release()
-        else:
+        if not self.plugins.close(timeout):  # a plugin's own work, started by the page
             drained = False
         return drained
 
@@ -4962,11 +4246,6 @@ def _lowest_priority() -> None:
         os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
     except (AttributeError, OSError):
         pass
-
-
-def _files_requests(sid: str) -> bool:
-    """Whether a fetch can file this system's games: single files, or a folder game kept packed."""
-    return sid not in library.FOLDER_GAME_SYSTEMS or sid in library.PACKED_SYSTEMS
 
 
 def _scope_id(scope: str, system: str | None = None) -> str:

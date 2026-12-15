@@ -4,7 +4,7 @@ A top-level function declared twice: the browser silently keeps the last one, wh
 a merge once left the game page calling the jobs rail's helper.
 
 `x ? h(...) : null` handed straight to the DOM's replaceChildren, append or prepend: h()
-skips a null child, but the DOM writes it out as the text "null", which is how Find it once
+skips a null child, but the DOM writes it out as the text "null", which is how a search dialog once
 showed "nullnull" above its results. Filter such a list (`.filter(Boolean)`) or wrap it in h().
 """
 

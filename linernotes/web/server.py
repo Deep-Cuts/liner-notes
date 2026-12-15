@@ -31,7 +31,7 @@ from .. import config as configmod
 from .. import corrections
 from ..app import Service
 from ..devices import DeviceError
-from ..downloads import DownloadError
+from ..plugins import Upstream
 from ..wiki.client import ContactMissing, Unavailable, WikiError
 
 STATIC = Path(__file__).parent / "static"
@@ -206,7 +206,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(409, str(e))
         if isinstance(e, Unavailable):
             return self._error(503, str(e))
-        if isinstance(e, DownloadError):
+        if isinstance(e, Upstream):
             return self._error(502, str(e))
         if isinstance(e, (ValueError, DeviceError, WikiError)):
             return self._error(400, str(e))
@@ -215,8 +215,26 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- GET ------------------------------------------------------------------------------
 
+    def _plugin(self, method: str, path: str, args: dict) -> bool:
+        """/api/plugins/<name>/<path>: a plugin's route or page file (plugins.py). False when the
+        path is not a plugin's."""
+        m = re.fullmatch(r"/api/plugins/([a-z][a-z0-9_]{0,31})/([a-z0-9][a-zA-Z0-9._/-]{0,79})", path)
+        if not m:
+            return False
+        answer = self.service.plugins.handle(method, m.group(1), m.group(2), args)
+        if answer[0] == "file":
+            self._headers(200, answer[2], len(answer[1]), {"Cache-Control": "no-cache"})
+            self.wfile.write(answer[1])
+        else:
+            self._json(answer[1])
+        return True
+
     def route_get(self, path: str, q: dict):
         s = self.service
+        if path.startswith("/api/plugins/"):
+            if self._plugin("GET", path, q):
+                return
+            return self._error(404, "No such API.")
         if path == "/health":
             return self._json({"ok": True})
         if path == "/api/home":
@@ -339,8 +357,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.item_request(q.get("system", ""), q.get("qid", ""), q.get("ref", "")[:44]))
         if path == "/api/requests/systems":
             return self._json(s.requestable_systems())
-        if path == "/api/sets":
-            return self._json(s.romsets())
         if path == "/api/known":
             return self._json(s.known(q.get("q", "")[:120], int(q.get("offset", "0") or 0)
                                       if q.get("offset", "0").isdigit() else 0))
@@ -429,6 +445,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def route_post(self, path: str, b: dict):
         s = self.service
+        if path.startswith("/api/plugins/"):
+            if self._plugin("POST", path, b):
+                return
+            return self._error(404, "No such API.")
         if path == "/api/settings":
             return self._json(s.update_settings(b))
         if path == "/api/scan":
@@ -485,16 +505,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/transfers/cancel":
             s.cancel_transfer(int(b.get("id", 0)))
             return self._json({"ok": True})
-        if path == "/api/requests/search":
-            return self._json(s.find_releases(str(b.get("system", "")), str(b.get("title", ""))))
         if path == "/api/requests":
-            # With a found release's token, fetch it; else put the game on the list.
-            return self._json(s.request(b) if b.get("token") else s.want(b))
-        if path == "/api/sets":
-            return self._json(s.fetch_set(str(b.get("id", "")), bool(b.get("confirm"))))
-        if path == "/api/requests/choose":
-            s.choose_file(int(b.get("id", 0)), str(b.get("path", "")))
-            return self._json({"ok": True})
+            return self._json(s.want(b))
         if path == "/api/not-interested":
             return self._json(s.not_interested(str(b.get("qid", "") or ""), bool(b.get("on", True)),
                                                str(b.get("system", "") or ""), str(b.get("ref", "") or "")[:44]))

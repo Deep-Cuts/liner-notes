@@ -734,7 +734,6 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(dict(st.one("SELECT qid, method FROM matches WHERE key = ?", (key,))),
                              {"qid": "Q1", "method": "dump"})
             self.assertEqual(svc.cartridge(key)["dump"], {"name": "Lantern Moth (Japan)", "source": "no-intro"})
-            self.assertIn("Q1", svc._sure_qids("pcengine"))
 
 
 def hx(n: int) -> str:

@@ -8,7 +8,7 @@ from linernotes import boxart, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.wiki import wikidata
-from test_app import FakeWiki
+from test_app import FakeWiki, claim
 from test_library import make_library
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32 + b"\0\0\0\0IEND\xaeB`\x82"
@@ -204,7 +204,11 @@ class MissingTest(unittest.TestCase):
         st.run("INSERT INTO requests(system, title, qid, state, progress, created_at, updated_at) "
                "VALUES('gb', 'Lantern Moth', 'Q301', 'downloading', 42, 0, 0)")
         card = self.svc.missing("gb")["games"][0]
-        self.assertEqual(card["request"], {"id": 1, "state": "downloading", "progress": 42})
+        self.assertEqual(card["request"], {"id": 1, "state": "wanted", "progress": 42, "detail": ""})  # no plugin
+        claim(self.svc, {"downloading": "downloading"})
+        card = self.svc.missing("gb")["games"][0]
+        self.assertEqual(card["request"], {"id": 1, "state": "downloading", "progress": 42, "detail": "",
+                                           "label": "downloading"})
         home = self.svc.home()
         self.assertEqual(home["missing"]["total"], 3)
 

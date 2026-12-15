@@ -25,7 +25,7 @@ Nothing the library has is replaced: a field is written only when it is empty,
 and a picture tag only when it is missing or names a file that isn't there. The
 gamelist is written whole to a temporary file and renamed into place (keeping
 its permissions), so a reader never sees half of one; one that can't be read as
-XML is left alone. ``LOCK`` keeps this and a set merge (romsets.carry_over) from
+XML is left alone. ``LOCK`` keeps this and anything else that edits a gamelist (a plugin) from
 writing one at the same time.
 
 Each game is written once for what is known of it. The ``written`` table keeps
