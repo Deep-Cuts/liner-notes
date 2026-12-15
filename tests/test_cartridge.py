@@ -4,7 +4,9 @@ import struct
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
+from unittest import mock
 
 from linernotes import cartridge, dat
 
@@ -186,6 +188,34 @@ class DescribeTest(unittest.TestCase):
             out = cartridge.describe(p, "nes")
             import zlib
             self.assertEqual(out["headerless_crc32"], f"{zlib.crc32(body) & 0xFFFFFFFF:08x}")
+
+
+    def test_a_famicom_disk_without_its_fwnes_header(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "x.fds"
+            body = bytes(range(256)) * 256
+            p.write_bytes(b"FDS\x1a\x01" + bytes(11) + body)
+            out = cartridge.describe(p, "")
+            self.assertEqual((out["headerless_crc32"], out["headerless_size"]),
+                             (f"{zlib.crc32(body) & 0xFFFFFFFF:08x}", len(body)))
+
+    def test_too_large_to_read_is_hashed_in_pieces(self):
+        with tempfile.TemporaryDirectory() as d:
+            rom = gb_rom() * 3
+            p = Path(d) / "Big (World).nds"
+            p.write_bytes(rom)
+            z = Path(d) / "Big (World).zip"
+            with zipfile.ZipFile(z, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Big (World).nds", rom)
+            whole = cartridge.describe(p, "gb")
+            with mock.patch.object(cartridge, "READ_LIMIT", 1024), mock.patch.object(cartridge, "ZIP_MEMBER_LIMIT", 1024), \
+                    mock.patch.object(cartridge, "PIECE", 4096):
+                for f in (p, z):
+                    out = cartridge.describe(f, "gb")
+                    self.assertEqual((out["facts"], out["size"], out["crc32"], out["sha1"]),
+                                     ([], len(rom), whole["crc32"], whole["sha1"]))
+                with mock.patch.object(cartridge, "HASH_LIMIT", 1024):
+                    self.assertIn("note", cartridge.describe(p, "gb"))
 
 
 class DatTest(unittest.TestCase):

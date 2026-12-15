@@ -22,8 +22,10 @@ import zipfile
 import zlib
 from pathlib import Path
 
-READ_LIMIT = 96 * 1024 * 1024  # files above this are not hashed or parsed
+READ_LIMIT = 96 * 1024 * 1024  # files above this are not parsed ...
 ZIP_MEMBER_LIMIT = 64 * 1024 * 1024
+HASH_LIMIT = 1024 * 1024 * 1024  # ... but hashed a piece at a time up to this (a Nintendo DS card is 512 MB)
+PIECE = 1024 * 1024
 
 
 def _ascii(b: bytes) -> str:
@@ -432,13 +434,46 @@ def _load(path: Path) -> tuple[bytes, str] | None:
         return None
 
 
+def _hashes(path: Path) -> dict | None:
+    """{size, file, crc32, sha1} of a file too large to read at once, or of a .zip's single ROM
+    member, read a piece at a time: no header is read. None past HASH_LIMIT, or for an archive with
+    more than one file."""
+    try:
+        if path.suffix.lower() == ".zip":
+            with zipfile.ZipFile(path) as z:
+                members = [i for i in z.infolist() if not i.is_dir()]
+                if len(members) != 1 or members[0].file_size > HASH_LIMIT:
+                    return None
+                with z.open(members[0]) as f:
+                    return _hash_pieces(f, members[0].filename)
+        if path.stat().st_size > HASH_LIMIT:
+            return None
+        with open(path, "rb") as f:
+            return _hash_pieces(f, path.name)
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, NotImplementedError,
+            zlib.error, EOFError):
+        return None
+
+
+def _hash_pieces(f, name: str) -> dict:
+    crc, sha, size = 0, hashlib.sha1(), 0
+    while piece := f.read(PIECE):
+        crc = zlib.crc32(piece, crc)
+        sha.update(piece)
+        size += len(piece)
+    return {"facts": [], "size": size, "file": name, "crc32": f"{crc & 0xFFFFFFFF:08x}", "sha1": sha.hexdigest()}
+
+
 def describe(path: Path, parser: str) -> dict:
-    """{facts: [[label, value]], crc32, sha1, size, headerless_crc32}."""
+    """{facts: [[label, value]], crc32, sha1, size, headerless_crc32, headerless_size}: the header
+    read and the file hashed, or only hashed when it is too large to read at once. A file holding
+    a header the dump lists leave out (iNES, a copier's, the Lynx's, the 7800's, fwNES's for the
+    Famicom Disk System) has its body's crc32 too, and a byte-swapped N64 file its big-endian one."""
     if not path.is_file():
         return {}
     loaded = _load(path)
     if loaded is None:
-        return {"facts": [], "note": "Too large to read, or an archive with more than one file."}
+        return _hashes(path) or {"facts": [], "note": "Too large to read, or an archive with more than one file."}
     data, name = loaded
     size = len(data)
     facts: list[tuple[str, str]] = []
@@ -459,6 +494,8 @@ def describe(path: Path, parser: str) -> dict:
     skip = HEADER_BYTES.get(parser)
     if parser == "snes" and size % 1024 == 512:
         skip = 512
+    elif data[:4] == b"FDS\x1a":  # fwNES: No-Intro lists the Famicom Disk System's disks without it
+        skip = 16
     if skip and size > skip:
         body = data[skip:]
         out["headerless_crc32"] = f"{zlib.crc32(body) & 0xFFFFFFFF:08x}"
