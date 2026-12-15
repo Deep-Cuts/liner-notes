@@ -953,6 +953,23 @@ class AppTest(unittest.TestCase):
         labels = [l["label"] for l in g["links"]]
         self.assertIn("MobyGames (search)", labels)
         self.assertNotIn("Spectrum Computing (search)", labels)
+        self.assertNotIn("MyAbandonware (search)", labels)  # a console game: not on the site
+        # A computer game MyAbandonware covers links to its search, after MobyGames.
+        labels = [l["label"] for l in self.svc.game("lib/c64/Comet Garden.d64")["links"]]
+        self.assertEqual(labels.index("MyAbandonware (search)"), labels.index("MobyGames (search)") + 1)
+
+    def test_dos_and_other_computer_games_link_myabandonware_search(self):
+        for system in ("dos", "amiga", "c64", "amstradcpc", "macintosh", "zxspectrum"):
+            links: list[dict] = []
+            Service._further_reading(links, None, "Prince of Persia: The Shadow & the Flame", system)
+            urls = {l["label"]: l["url"] for l in links}
+            self.assertEqual(urls["MyAbandonware (search)"],
+                             "https://www.myabandonware.com/search?q=Prince%20of%20Persia%3A%20"
+                             "The%20Shadow%20%26%20the%20Flame", system)
+        for system in ("nes", "gb", "arcade", "pdp1"):
+            links = []
+            Service._further_reading(links, None, "Comet Garden", system)
+            self.assertNotIn("MyAbandonware (search)", [l["label"] for l in links], system)
 
     def test_second_sync_asks_for_nothing_new(self):
         self.sync()

@@ -41,6 +41,9 @@ WRITE_EVERY = 600  # how often the schedule looks for pictures and history to wr
 WRITE_FIRST = 300  # and how long after a start it first looks
 PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
+# Computers whose games MyAbandonware lists (its platform menu, checked 2026-12-14): their pages
+# link to its search.
+MYABANDONWARE_SYSTEMS = {"dos", "amiga", "c64", "amstradcpc", "macintosh", "zxspectrum"}
 NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
 OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retried sooner
 CONTACT_MAX = 200  # characters in the Wikimedia contact
@@ -1424,6 +1427,9 @@ class Service:
         quoted = urllib.request.quote(title)
         if not any(l["label"] == "MobyGames" for l in links):
             links.append({"label": "MobyGames (search)", "url": "https://www.mobygames.com/search/?q=" + quoted})
+        if system in MYABANDONWARE_SYSTEMS:  # a link only: Liner Notes never fetches the site
+            links.append({"label": "MyAbandonware (search)",
+                          "url": "https://www.myabandonware.com/search?q=" + quoted})
         if system == "zxspectrum":
             links.append({"label": "Spectrum Computing (search)",
                           "url": "https://spectrumcomputing.co.uk/list?title=" + quoted})
