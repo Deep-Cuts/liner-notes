@@ -321,7 +321,10 @@ each one with its game, what it says, whose it is and its state, with
 **Undo**, **Share**, **Set aside** or **Bring it back**; those whose game a
 verified dump joins all the same come first, to check. Under each cover in
 **No known dump**, **Not on the Super NES** says the game never came out
-there in one click, and turns into **Undo**.
+there in one click, and turns into **Undo**. With IGDB set up (below), a dot
+and "IGDB lists it here" mark the games there that IGDB lists on that system
+too: a hint that one may be in the dump lists under another name. It is only
+shown, never kept, and nothing from IGDB goes into a correction.
 
 Your corrections are the part of the database worth keeping when you delete
 it to rebuild. After each change Liner Notes writes them, set-asides
@@ -756,7 +759,9 @@ once its Wikidata item is read again. IGDB allows four requests a second;
 Liner Notes sends at most three, and fetches pictures one every quarter
 second, each once. Screenshots come as they were uploaded, since IGDB's own
 sizes crop them to 16:9 and smooth the pixels; one over 6 MB, or not a PNG or
-JPEG, comes at IGDB's 1080p size instead. IGDB is free for personal,
+JPEG, comes at IGDB's 1080p size instead. The same platform lists mark the
+games of a system's **No known dump** group that IGDB lists there, a platform
+read the first time its group is shown. IGDB is free for personal,
 non-commercial use.
 
 ## Requests

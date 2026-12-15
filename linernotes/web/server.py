@@ -352,6 +352,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
                                         int(q.get("offset", "0") or 0), q.get("sort", "mixed"),
                                         stamp=q.get("stamp", "")[:12], nodump=q.get("nodump") == "1"))
+        if path == "/api/igdb_hint":
+            # Which games of the "No known dump" group IGDB lists on their system (igdb_hint.py).
+            return self._json(s.igdb_hint([x for x in q.get("games", "")[:4000].split(",") if x]))
         if path == "/media":
             return self._image(s.media(q.get("key", ""), q.get("i", "cover")), bool(q.get("v")))
         if path == "/media/box":

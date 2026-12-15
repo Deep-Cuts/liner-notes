@@ -3233,6 +3233,30 @@ function noDumpCard(g) {
   return el;
 }
 
+// On an install with IGDB set up, the "No known dump" group marks the games IGDB lists on their system
+// (igdb_hint.py): a hint while reviewing that one may be there under another name, never stored. Asked
+// for a few dozen cards at a time after they are drawn, since working out a name takes a moment; `on`
+// runs once IGDB answers at all.
+async function markIgdb(games, cards, on) {
+  for (let i = 0; i < games.length; i += 40) {
+    const part = games.slice(i, i + 40);
+    let d;
+    try { d = await api(`/api/igdb_hint?games=${encodeURIComponent(part.map((g) => `${g.system}:${g.qid}`).join(","))}`); }
+    catch (e) { return; }
+    if (!d.on) return;
+    on();
+    part.forEach((g, j) => {
+      const name = d.known[`${g.system}:${g.qid}`];
+      if (!name || !cards[i + j].isConnected) return;
+      cards[i + j].querySelector(".not-on").before(h("span", { class: "igdb-hint",
+        title: `IGDB lists ${name} on the ${g.system_name}. It may be in the dump lists under another name, or only on a compilation: a hint to look again, not proof.` },
+        "IGDB lists it here"));
+    });
+  }
+}
+
+const igdbLede = (system) => ` A dot marks the ones IGDB lists ${system ? `on the ${system.name}` : "on their system"} too: a hint to look for another name before you say it never came out.`;
+
 // What a value a correction replaced says on hover, under its faint dotted underline (.fixed): who
 // corrected it, when, and what the source has. null when no correction holds for it.
 function fixedTitle(g, field) {
@@ -3688,7 +3712,7 @@ async function wantPage(system) {
   const noBox = h("section", { class: "nodump", style: "display:none" },
     h("div", { class: "shelf-head" }, h("h2", {}, "No known dump"), noCount), noLede, noGrid, noMore);
   const query = (offset) => `/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`;
-  let offset = 0, seq = 0, noOffset = 0, noSeq = 0;
+  let offset = 0, seq = 0, noOffset = 0, noSeq = 0, igdbOn = false;
   async function loadNo(reset) {
     const mine = ++noSeq;
     if (reset) noOffset = 0;
@@ -3697,7 +3721,14 @@ async function wantPage(system) {
     if (reset) noGrid.replaceChildren();
     const where = d.system ? `the ${d.system.name}` : "your systems";
     noLede.textContent = `Wikidata files these under ${where}, but no verified dump of them is known there. Most came out on another system or never came out at all; a few go by another name in the dump lists, or only came out on a compilation. They aren't suggested, and can't be requested. When you know one never came out ${d.system ? "here" : "on its system"}, say so under its cover and it leaves this list.`;
-    noGrid.append(...d.games.map(noDumpCard));
+    if (igdbOn) noLede.append(igdbLede(d.system));
+    const cards = d.games.map(noDumpCard);
+    noGrid.append(...cards);
+    markIgdb(d.games, cards, () => {
+      if (igdbOn || mine !== noSeq) return;
+      igdbOn = true;
+      noLede.append(igdbLede(d.system));
+    });
     noOffset += d.games.length;
     noCount.textContent = plural(d.total, "game");
     noMore.style.display = noOffset < d.total ? "flex" : "none";

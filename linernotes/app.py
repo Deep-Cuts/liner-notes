@@ -19,7 +19,7 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, downloads, dumps, follow, gamelists, gems, history, igdb,
+from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, downloads, dumps, follow, gamelists, gems, history, igdb, igdb_hint,
                engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, newitem, ranking, romsets, screen, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
@@ -4650,6 +4650,15 @@ class Service:
         if not (cid and secret) or self.store.setting("igdb_refused") == cid:
             return None
         return igdb.Client(self.store, cid, secret, post=self.igdb_post)
+
+    def igdb_hint(self, games: list[str]) -> dict:
+        """For the "No known dump" group, on an install with IGDB set up: the name IGDB lists each of
+        these games (``system:qid``) by on its system, for those it lists (igdb_hint.py). Shown as a
+        hint while reviewing, never stored."""
+        client = self.igdb_client()
+        if client is None:
+            return {"on": False, "known": {}}
+        return {"on": True, "known": igdb_hint.known(self.store, client, self.config.data, games)}
 
     def igdb_info(self) -> dict:
         """For the page: whether IGDB is set up, by whom, and whether Twitch refused the keys. Never the

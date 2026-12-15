@@ -46,7 +46,7 @@ here changes code.
   Redump page, or a prefilled GitHub issue in the user's own browser and
   account, showing exactly what will be sent: IDs, the value and the
   evidence, never a path or another game.
-- **Nine phases**, filed as Waybill tasks (listed at the end). The first two
+- **Nine phases**, filed as Waybill tasks (listed at the end), all built by 2026-12-15. The first two
   need nothing from the catalogue phases: with them, Plants vs. Zombies on
   the PSP can be corrected the day they land.
 
@@ -503,10 +503,10 @@ and leaves the app working. Ids are the tasks filed with this note.
 8. (58b143d5, done) **Pins on known dumps save a correction.** Pinning a file whose hash
    is a known dump saves `is` for that dump. Depends on 6 and 989bd0d6. As
    built, below.
-9. (b58536f7) **IGDB hint while reviewing (owner's install).** With IGDB set up, the
+9. (b58536f7, done) **IGDB hint while reviewing (owner's install).** With IGDB set up, the
    "No known dump" review list marks games IGDB knows on that system, as a
    hint only; nothing from IGDB is stored in a correction or the shared list.
-   Depends on 7.
+   Depends on 7. As built, below.
 
 Phases 2, 4 and 5 can go in any order once 1 is in. Catalogue phases 4
 (explore, 36bf06c5), 7 (arcade, e8a86eb4) and 8 (search, aa3ca526) need
@@ -949,6 +949,58 @@ by a body's crc32, and not for a file changed since it was hashed;
 when the join agrees, an `is` with the copy's evidence, the rejoin moving the
 dump and `dumped`, the same pin twice, Let Liner Notes decide and Not on
 Wikidata taking it back, and a pin from before left alone.
+
+### Phase 9 as built
+
+`linernotes/igdb_hint.py`, behind `GET /api/igdb_hint?games=snes:Q1,...`
+(`Service.igdb_hint`), which answers `{on, known}`: `on` false and nothing
+read when IGDB isn't set up or Twitch refused the keys, else the name IGDB
+lists each game by, for those it lists. At most 60 games a request.
+
+- **What counts as the system on IGDB.** Its own platform and the twins
+  `igdb.PLATFORMS` lists beside it that are no other system's own: the
+  Famicom with the NES, the Super Famicom with the SNES, the MVS with the Neo
+  Geo, but not the Game Boy Color with the Game Boy, since a game filed on
+  the wrong one of two siblings is what the review is for. The disk system
+  alone is set by hand (`OWN`): the Famicom is the NES's twin, not its.
+- **Which game.** The Wikidata label or an alias that is an IGDB name on
+  those platforms once both are normalized (`igdb.canon`), else the label by
+  igdb.py's name rules (`igdb.best`), so "Lantern Moth" finds "Lantern Moth:
+  The Long Night" as the library's matching would.
+- **The lists** are igdb.py's own `igdb/platform-<id>.json`, read with
+  `Client.platform_list`. The library's matching reads a platform's list only
+  for library games it can't find by their Wikidata IGDB id, so on rime on
+  2026-12-15 the PS2, PSP and PlayStation, three of the four longest review
+  lists, had none, nor the Saturn or Dreamcast: a missing or month-old list is read the first time its group is
+  shown (about ten requests for the PS2). A month-old list serves while IGDB
+  can't give a new one, and a list IGDB couldn't give isn't asked for again
+  for an hour.
+- **Cost.** A label held against a system's list takes about 50 ms on rime
+  (the SNES's 185 games of the group took 10.6 s of CPU in all, the Atari
+  2600's 52 took 0.6 s), so the answers are kept in memory until a list file
+  changes, and the page asks 40 cards at a time after it has drawn them. The
+  group itself is not slowed: it is drawn before the hint is asked for.
+  Nothing is kept across a restart, in the database or anywhere else.
+- **On screen** (`markIgdb`, `igdbLede` in `app.js`): a faint line with an
+  accent dot, **IGDB lists it here**, above **Not on the ...**, whose title
+  gives IGDB's name for it and says it is a hint to look again, not proof.
+  The group's lede gains a sentence once IGDB answers.
+
+How much it tells apart, read on rime on 2026-12-15 with the lists then kept:
+IGDB lists 113 of the SNES's 185 games of the group there, 51 of the NES's
+88, 37 of the Mega Drive's 163 and 31 of the Game Boy Color's 202. Most it
+doesn't list on the Mega Drive are arcade or other systems' games filed
+there (Virtua Fighter, Final Fight, Space Ace, Nintendo World Cup); on the
+Game Boy Advance, the NES games of the Classic NES Series (Ice Climber, Kid
+Icarus) and remakes under their original names (Super Mario World 2:
+Yoshi's Island). Those are the ones to check by hand before **Not on the ...**:
+the hint never saves anything itself.
+
+Tests: `tests/test_igdb_hint.py`, nothing asked without IGDB, the games IGDB
+lists on the SNES by name, by its name rules and by an alias on the Super
+Famicom, a Game Boy Color game not counted on the Game Boy, the lists read
+once and kept, bad and too many games refused, a list IGDB can't give and
+the month-old one serving, and the route.
 
 ## Left open
 

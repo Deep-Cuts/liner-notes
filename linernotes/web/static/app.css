@@ -652,6 +652,11 @@ a.local:hover { text-decoration: underline; }
 .card .not-on { text-decoration-color: var(--line2); text-underline-offset: 3px; }
 .card .not-on:hover { color: var(--text); text-decoration-color: currentColor; }
 .card.set-off > a, .card.set-off > .over { opacity: .38; }
+/* IGDB lists it here, above Not on the ... when IGDB is set up (markIgdb): a hint, quieter than the link. */
+.card .igdb-hint { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--faint);
+                   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: default; }
+.card .igdb-hint::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .8; }
+.card .igdb-hint + .not-on { margin-top: 2px; }
 /* Something wrong? (corrections): the dialog's one-line choices, and a value a correction replaced. */
 .wrong-list { list-style: none; margin: 16px 0 4px; padding: 0; display: flex; flex-direction: column; }
 .wrong-list li { padding: 8px 0; border-bottom: 1px solid var(--line); }
