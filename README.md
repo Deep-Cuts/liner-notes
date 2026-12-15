@@ -403,7 +403,15 @@ Discover (the spotlight, the games released on this day, the story bands,
 **The best-known games** in place of Missing from your shelf, hidden gems),
 the Systems page and each system's page, the Timeline and the year pages.
 Bands that count your games count the best-known games of the systems you
-follow instead ("nine of the best-known games used Mode 7"). Request, Send,
+follow instead ("nine of the best-known games used Mode 7"), and so do the
+Systems page's engineers, chips and rivals. Rank crests and stamps count
+those games' credits and articles as they would a library's. **Inside the
+cartridge** has no headers to read, so it tells the enhancement chips
+libretro-database lists for Super NES and Mega Drive games (Super FX, Cx4,
+S-DD1, Sega's SVP). Title screens and snaps come from libretro-thumbnails in
+the background as each game is read, best known first, one every two
+seconds, of the kinds switched on under Pictures; covers come when a page
+first shows a game. Request, Send,
 Requests, Devices and Storage stay hidden until there's a library to file
 into or send from, or until downloads are set up.
 
