@@ -2431,7 +2431,7 @@ function gameFoot(g, why) {
   const find = h("button", { class: "linkish", onclick: () => picker(g) }, g.match.qid ? "Wrong game?" : "Find it");
   const line = g.match.qid
     ? h("p", { class: "provenance" }, `Matched to Wikidata as ${g.match.label || g.match.qid}`,
-        g.match.method === "pinned" ? " (chosen by hand)" : "", ". ", find)
+        g.match.method === "pinned" ? " (chosen by hand)" : g.match.method === "dump" ? " (known by its verified dump)" : "", ". ", find)
     : h("p", { class: "provenance" }, "Not matched to Wikidata. ", find, " · ",
         h("button", { class: "linkish", onclick: () => newItem(`key=${encodeURIComponent(g.key)}`, g.name) }, "Not there? Add it"));
   return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line,
@@ -2466,6 +2466,7 @@ async function loadCartridge(g, el) {
     const c = await api(`/api/cartridge?key=${encodeURIComponent(g.key)}`);
     const rows = (c.facts || []).map(([k, v]) => [k, v]);
     if (c.dat) rows.unshift(["No-Intro", c.dat]);
+    else if (c.dump) rows.unshift([c.dump.source === "redump" ? "Redump" : "No-Intro", c.dump.name]);
     if (c.size) rows.push(["File size", fmtBytes(c.size)]);
     if (c.crc32) rows.push(["CRC32", c.crc32]);
     if (c.sha1) rows.push(["SHA-1", c.sha1]);

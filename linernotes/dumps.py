@@ -22,8 +22,10 @@ other systems of the pass); a system's files are fetched again only when one of 
 moved since they were read. Otherwise its games are grouped again from the dumps already kept,
 which costs no request but the clone lists' own monthly one. The DAT text is not kept.
 
-Nothing on screen reads these tables yet; the per-system count of games with no known dump is
-logged for review.
+The per-system count of games with no known dump is logged for review. A library cartridge whose
+hashes (the cartridge table, cartridge.describe) are a verified dump's is that dump's game
+(``identify``): history.match_system takes its Wikidata game from there before it guesses from the
+file's name (``chosen``).
 """
 
 from __future__ import annotations
@@ -527,3 +529,95 @@ def link(store, system_id: str) -> dict | None:
               f"{len(cat):,} Wikidata games ({len(elsewhere):,} of them dumped on another system); "
               f"{counts['joined']:,} of its {len(titles):,} dumped games joined Wikidata")
     return counts
+
+
+# -- naming library files by their hashes ----------------------------------------------------------
+
+# How a game joined Wikidata (titles.how) firmly enough that its dumps name the item a library file
+# is: by its label or an alias. A join by a name in another language or by its main title alone is
+# looser, and leaves a file to its name when the name finds an item (``chosen``).
+FIRM = ("label", "alias")
+
+
+def _index(store, system_id: str) -> tuple[dict, dict]:
+    """The system's dumps, with their game: by sha1, and by (crc32, size)."""
+    rows = store.all("SELECT d.sha1, d.crc32, d.size, d.name, d.source, d.title, t.qid, t.work_qid, t.how "
+                     "FROM dumps d JOIN titles t ON t.id = d.title WHERE d.system = ? AND t.gone_at IS NULL",
+                     (system_id,))
+    by_crc: dict[tuple, list[dict]] = collections.defaultdict(list)
+    for r in rows:
+        if r["crc32"]:
+            by_crc[(r["crc32"], r["size"])].append(r)
+    return {r["sha1"]: r for r in rows}, by_crc
+
+
+def _match(index: tuple[dict, dict], sha1: str | None, facts: dict) -> dict | None:
+    """The dump a file is: by its sha1, else by the crc32 and size of the whole file or of its body
+    (a header the lists leave out: iNES, a copier's, a byte-swapped N64 file's order), when that
+    names one game."""
+    by_sha, by_crc = index
+    if sha1 and sha1 in by_sha:
+        return by_sha[sha1]
+    for crc, size in (("crc32", "size"), ("headerless_crc32", "headerless_size")):
+        hits = by_crc.get((facts.get(crc), facts.get(size))) if facts.get(crc) else None
+        if hits and len({h["title"] for h in hits}) == 1:
+            return hits[0]
+    return None
+
+
+def find(store, system_id: str, facts: dict) -> dict | None:
+    """The verified dump a file's cartridge.describe names on the system: {sha1, name, source, title,
+    qid, work_qid, how}, or None."""
+    if not facts.get("crc32"):
+        return None
+    return _match(_index(store, system_id), facts.get("sha1"), facts)
+
+
+def identify(store, system_id: str) -> dict[str, dict]:
+    """{game key: its dump (as ``find``)} for the system's library files whose hashes were read
+    (the cartridge table) while the file is as the library last read it, and are a verified dump's.
+    Reads the database only: nothing is hashed here."""
+    rows = store.all("SELECT c.key, c.sha1, c.facts FROM cartridge c JOIN games g ON g.key = c.key "
+                     "WHERE g.system = ? AND c.sha1 IS NOT NULL AND c.size = g.size AND c.mtime = g.mtime",
+                     (system_id,))
+    if not rows:
+        return {}
+    index = _index(store, system_id)
+    if not index[0]:
+        return {}
+    out = {}
+    for r in rows:
+        d = index[0].get(r["sha1"])
+        if d is None:  # only then are its other hashes read
+            try:
+                facts = json.loads(r["facts"] or "{}")
+            except ValueError:
+                continue
+            d = _match(index, None, facts if isinstance(facts, dict) else {})
+        if d is not None:
+            out[r["key"]] = d
+    return out
+
+
+def chosen(dump: dict | None, best: str | None) -> str | None:
+    """The Wikidata game a library file is, by its dump, given the item its name found (`best`, or
+    None): the dump's game's item when it joined firmly (FIRM), or when the name found nothing; the
+    name's own when it found the dump's game or its broader item. None leaves the file to its name:
+    its dump's game joined no item, or joined loosely and the name found one."""
+    if not dump or not dump["qid"]:
+        return None
+    if best and best in (dump["qid"], dump["work_qid"]):
+        return best
+    if dump["how"] in FIRM or best is None:
+        return dump["qid"]
+    return None
+
+
+def settled(dump: dict | None, qid: str | None, method: str) -> bool:
+    """Whether a file's match (`qid` and `method`, matches') already says what its dump does
+    (``chosen``), so that matching only what is new leaves it."""
+    if not dump or not dump["qid"]:
+        return method != "dump"
+    if qid and qid in (dump["qid"], dump["work_qid"]):
+        return method == "dump"
+    return method != "dump" and qid is not None and dump["how"] not in FIRM

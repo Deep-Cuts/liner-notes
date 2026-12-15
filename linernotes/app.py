@@ -19,7 +19,7 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, follow, gamelists, gems, history, igdb,
+from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, dumps, follow, gamelists, gems, history, igdb,
                engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, newitem, ranking, romsets, screen, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
@@ -61,6 +61,12 @@ SLEEVE_CREDITS = 5  # credits in the wide spotlight's side panel
 SPOT_STORY = 1600  # characters of the article's lead the wide spotlight may set in columns
 SPOT_PLACES = 4
 CARTRIDGE_ROUND = 300  # cartridge headers read per background round
+# The background reading of cartridges keeps out of the way of the library's own use and its pages: it
+# rests after each file at least this long, and three times as long as the file took to read ...
+CARTRIDGE_REST = 0.05
+CARTRIDGE_SHARE = 0.25
+CARTRIDGE_REST_ACTIVE = 1.0  # ... and this long while someone uses the page (wclient.ACTIVE_FOR)
+CARTRIDGE_READING = 2  # raised when what is read of a file changes, to read the files it left out again
 BANDS_CARDS_FOR = 300  # seconds the story bands' cards are kept while nothing they show changes  # regions in the wide spotlight's release dates
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
@@ -68,7 +74,7 @@ WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is re
 # hidden gems' search and warm-up. Reads a person waits on (NOW_LANE, pins, searches, pictures fetched
 # on view) never stop.
 BACKGROUND = {"wiki": ("history", "today", "spotlight"), "art": ("pictures",), "gems": ("gems",),
-              "names": ("names",), "needs": ("needs",), "write": ("write",)}
+              "names": ("names",), "needs": ("needs",), "write": ("write",), "cartridges": ("cartridges",)}
 
 
 class Paused(ValueError):
@@ -85,6 +91,10 @@ class Service:
         self.store = store or Store(config.db)
         welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
         names.settle(self.store)  # names read by an older reading of their tags are read again
+        if int(self.store.setting("cartridge_reading", 1) or 1) < CARTRIDGE_READING:
+            # Files too large to read whole were left unhashed: read_cartridges hashes them now.
+            self.store.run("DELETE FROM cartridge WHERE crc32 IS NULL AND size IS NOT NULL")
+            self.store.set_setting("cartridge_reading", CARTRIDGE_READING)
         self.jobs = Runner(self.store)
         self.keys = devices.Keys(config.data)
         self.knulli = knulli or devices.Knulli(self.keys)
@@ -371,6 +381,7 @@ class Service:
             self.rerank()
             self.settle_wanted()
             self.manifests.forget()
+            self._read_cartridges_soon()  # the new files' headers and hashes
             return report
         return self.jobs.submit("library", "scan", "Reading the library", work)
 
@@ -666,8 +677,8 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems", "names", "needs"
-        or "write")
+        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems", "names", "needs",
+        "write" or "cartridges")
         now, or hold it for resume while stopped; one step under the lock, so it is never lost between
         the two."""
         with self._background:
@@ -692,6 +703,8 @@ class Service:
                     self.read_needs()
                 elif name == "write":
                     self.write_library()
+                elif name == "cartridges":
+                    self._read_cartridges_soon()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -1842,6 +1855,10 @@ class Service:
             hit = self.dats.lookup(sysdef.dat, out)
             if hit:
                 out["dat"] = hit
+        if out.get("crc32") and not out.get("dat"):
+            d = dumps.find(self.store, g["system"], out)  # the verified lists the names pass read
+            if d:
+                out["dump"] = {"name": d["name"], "source": d["source"]}
         return out
 
     def _cartridge_facts(self, g: dict) -> dict | None:
@@ -1865,14 +1882,18 @@ class Service:
         return out
 
     def read_cartridges(self, limit: int = CARTRIDGE_ROUND):
-        """Read the headers of the cartridges no one has opened yet, `limit` at a time until none is
-        left, for Inside the cartridge (bands.py), which reads only the cartridge table. One job in
-        its own lane; a file that won't read is remembered as read, with no facts."""
-        heads = [s.id for s in systems.SYSTEMS if s.header]
+        """Read the headers of the cartridges no one has opened yet, and hash them, `limit` at a time
+        until none is left: for Inside the cartridge (bands.py), which reads only the cartridge table,
+        and for knowing a cartridge by its verified dump (dumps.identify), which a round's systems are
+        matched by again. One job in its own lane, at the lowest CPU priority and resting between
+        files (CARTRIDGE_REST): the library's own use comes first. It only reads the library. A file
+        that won't read is remembered as read, with no facts."""
+        heads = _hashed_systems()
 
         def work(job):
+            _lowest_priority()
             marks = ",".join("?" * len(heads))
-            done = 0
+            done = matched = 0
             while not job.stop.is_set():  # a round at a time until every header is read
                 rows = self.store.all(f"""SELECT g.* FROM games g LEFT JOIN cartridge c ON c.key = g.key
                                           WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks})
@@ -1883,17 +1904,31 @@ class Service:
                     if job.stop.is_set():
                         break
                     job.progress = f"{done:,} read"
+                    began = time.monotonic()
                     try:
                         self._cartridge_facts(g)
                     except OSError as e:
                         self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, ?)",
                                        (g["key"], json.dumps({"facts": [], "note": str(e)})))
                     done += 1
-            return {"read": done}
+                    took = time.monotonic() - began
+                    rest = max(CARTRIDGE_REST, took * (1 / CARTRIDGE_SHARE - 1))
+                    job.stop.wait(max(rest, CARTRIDGE_REST_ACTIVE) if self._someone_here() else rest)
+                for sid in dict.fromkeys(g["system"] for g in rows):
+                    matched += history.match_system(self.store, sid, only_new=True).get("dumps", 0)
+            if matched:
+                self.rerank()
+            return {"read": done, **({"by_dump": matched} if matched else {})}
         with self._background:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("cartridges", "cartridges", "Reading cartridge headers", work)
+
+    def _someone_here(self) -> bool:
+        """Whether someone used the page in the last couple of minutes (wclient.ACTIVE_FOR)."""
+        client = self._client
+        gate = client.gate if client is not None else wclient.GATE
+        return time.monotonic() - gate.active_at < wclient.ACTIVE_FOR
 
     def read_machines(self):
         """Read the machines on the shelf that are due (machines.py): Wikidata, the article and its
@@ -2050,7 +2085,7 @@ class Service:
         """Start ``read_cartridges`` when some cartridge is unread and background work may run."""
         if self.paused or self.jobs.busy("cartridges") or not welcome.done(self.store):
             return
-        heads = [s.id for s in systems.SYSTEMS if s.header]
+        heads = _hashed_systems()
         marks = ",".join("?" * len(heads))
         if self.store.one(f"""SELECT 1 AS x FROM games g LEFT JOIN cartridge c ON c.key = g.key
                               WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks}) LIMIT 1""", heads):
@@ -3246,8 +3281,9 @@ class Service:
         return out
 
     def _sure_qids(self, sid: str) -> set[str]:
-        """The Wikidata items of a system's games matched by an exact title or alias, or pinned:
-        a near match ("International Superstar Soccer" for ISS Advance) is no proof of a game."""
+        """The Wikidata items of a system's games matched by an exact title or alias, pinned, or named
+        by their verified dump: a near match ("International Superstar Soccer" for ISS Advance) is no
+        proof of a game."""
         out = set()
         for r in self.store.all("SELECT m.qid, m.method, m.candidates FROM matches m JOIN games g ON g.key=m.key "
                                 "WHERE g.system=? AND m.qid IS NOT NULL", (sid,)):
@@ -3255,7 +3291,7 @@ class Service:
                 top = (json.loads(r["candidates"] or "[]") or [{}])[0]
             except ValueError:
                 top = {}
-            if r["method"] == "pinned" or (top.get("qid") == r["qid"] and top.get("exact")):
+            if r["method"] in ("pinned", "dump") or (top.get("qid") == r["qid"] and top.get("exact")):
                 out.add(r["qid"])
         return out
 
@@ -3645,6 +3681,8 @@ class Service:
                 out[sid] = names.refresh(self.store, sid, self.names_fetch, gate=self.github, since=since,
                                          force=force, clonelists=self.config.data / "clonelists",
                                          dumps_fetch=self.dumps_fetch)
+                if dumps.trusted(sid) and history.match_system(self.store, sid, only_new=True).get("dumps"):
+                    self.rerank()  # a cartridge's dump joined another Wikidata game
             except boxart.RateLimited:
                 break  # the rest wait for the next pass
             except Exception as e:  # GitHub down, or a file that would not read: the next pass tries again
@@ -4447,6 +4485,20 @@ class Service:
         else:
             drained = False
         return drained
+
+
+def _hashed_systems() -> list[str]:
+    """The systems whose library files are read in the background (read_cartridges): those with a
+    header to read (cartridge.py), and the cartridges whose verified dump lists are read (dumps.py)."""
+    return [s.id for s in systems.SYSTEMS if s.header or (s.dat and dumps.trusted(s.id))]
+
+
+def _lowest_priority() -> None:
+    """Run this thread at the lowest CPU priority, where the system allows it (Linux: per thread)."""
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+    except (AttributeError, OSError):
+        pass
 
 
 def _files_requests(sid: str) -> bool:

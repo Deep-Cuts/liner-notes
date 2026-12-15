@@ -356,26 +356,40 @@ def read_on_this_day(store, client, now: float | None = None, stop=None, progres
 # -- 2. match -----------------------------------------------------------------
 
 def match_system(store, system_id: str, only_new: bool = False) -> dict:
-    cat = load_catalog(store, system_id)
+    """Match the system's library games to its Wikidata catalogue, a pinned game never. A cartridge
+    whose hashes are a verified dump's takes the Wikidata game the dump's joined (dumps.chosen;
+    method "dump"); every other game, the item its names find (match.Index; "title", or "none").
+    `only_new` matches only the games never matched, and those whose dump says otherwise than their
+    match (dumps.settled): a cartridge hashed or a dump joined since. Returns the counts."""
+    from . import dumps
     games = store.all("SELECT key, name, path, year FROM games WHERE system=?", (system_id,))
-    pinned = {r["key"] for r in store.all(
-        "SELECT m.key FROM matches m JOIN games g ON g.key=m.key WHERE g.system=? AND m.method='pinned'",
+    now_ = {r["key"]: r for r in store.all(
+        "SELECT m.key, m.qid, m.method FROM matches m JOIN games g ON g.key=m.key WHERE g.system=?",
         (system_id,))}
-    if only_new:
-        done = {r["key"] for r in store.all(
-            "SELECT m.key FROM matches m JOIN games g ON g.key=m.key WHERE g.system=?", (system_id,))}
-    else:
-        done = set()
+    known = dumps.identify(store, system_id)
+    todo = []
+    for g in games:
+        m = now_.get(g["key"])
+        if m and m["method"] == "pinned":
+            continue
+        if only_new and m and dumps.settled(known.get(g["key"]), m["qid"], m["method"]):
+            continue
+        todo.append(g)
+    cat = load_catalog(store, system_id) if todo else []
     if not cat:
-        return {"matched": 0, "unmatched": 0}
+        return {"matched": 0, "unmatched": 0, "dumps": 0}
     index = match.Index(cat)
     rows = []
-    matched = unmatched = 0
+    matched = unmatched = by_dump = 0
     now = time.time()
-    for g in games:
-        if g["key"] in pinned or g["key"] in done:
-            continue
+    for g in todo:
         best, cands = index.match(g)
+        qid = dumps.chosen(known.get(g["key"]), best["qid"] if best else None)
+        if qid:
+            matched += 1
+            by_dump += 1
+            rows.append((g["key"], qid, "dump", 1.0, json.dumps(cands[:5], ensure_ascii=False), now))
+            continue
         if best:
             matched += 1
         else:
@@ -389,7 +403,7 @@ def match_system(store, system_id: str, only_new: bool = False) -> dict:
                       score=excluded.score, candidates=excluded.candidates,
                       matched_at=excluded.matched_at
                   WHERE matches.method != 'pinned'""", rows)
-    return {"matched": matched, "unmatched": unmatched}
+    return {"matched": matched, "unmatched": unmatched, "dumps": by_dump}
 
 
 def pin(store, key: str, qid: str | None) -> None:

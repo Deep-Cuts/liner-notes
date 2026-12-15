@@ -62,7 +62,7 @@ CREATE INDEX IF NOT EXISTS games_year ON games(year);
 CREATE TABLE IF NOT EXISTS matches (
     key TEXT PRIMARY KEY,            -- games.key
     qid TEXT,                        -- NULL: no Wikidata item
-    method TEXT NOT NULL,            -- title, pinned, none
+    method TEXT NOT NULL,            -- title, dump (its file is a verified dump: dumps.chosen), pinned, none
     score REAL DEFAULT 0,
     candidates TEXT DEFAULT '[]',    -- near misses, for the picker
     matched_at REAL NOT NULL

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import time
@@ -8,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import boxart, dat, dumps, history, names, systems
+from linernotes import boxart, dat, dumps, history, library, names, systems
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
@@ -456,6 +457,113 @@ class CatalogueTest(unittest.TestCase):
             self.assertEqual(lists.dat_reads(), 1)  # joined again, not read again
 
 
+class IdentifyTest(unittest.TestCase):
+    """A library cartridge whose hashes are a verified dump's is that dump's game (dumps.identify), and
+    matched to Wikidata through it before its name is (history.match_system)."""
+
+    game = LinkTest.game
+    lists = LinkTest.lists
+
+    def setUp(self):
+        self.st = Store(":memory:")
+        self.addCleanup(self.st._memory.close)
+        self.n = 0
+
+    def dump(self, name: str) -> dict:
+        return dict(self.st.one("SELECT * FROM dumps WHERE name = ?", (name,)))
+
+    def own(self, path: str, sha1: str | None, system: str = "nes", facts: dict | None = None, stale: bool = False):
+        key = f"lib/{system}/{path}"
+        name = names.parse_name(path.rsplit(".", 1)[0]) or path
+        self.st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, size, mtime, added_at, "
+                    "seen_at) VALUES(?, 'lib', ?, ?, ?, ?, ?, 1024, 5, 0, 0)",
+                    (key, system, system, path, name, name.lower()))
+        self.st.run("INSERT INTO cartridge(key, size, mtime, crc32, sha1, facts) VALUES(?, 1024, ?, ?, ?, ?)",
+                    (key, 6 if stale else 5, (facts or {}).get("crc32", "00000000"), sha1,
+                     json.dumps({"facts": [], **(facts or {})})))
+        return key
+
+    def matched(self, key: str) -> tuple:
+        m = self.st.one("SELECT qid, method FROM matches WHERE key = ?", (key,))
+        return (m["qid"], m["method"]) if m else None
+
+    def test_a_file_is_found_by_sha1_or_by_crc32_and_size(self):
+        self.game("Q1", "Lantern Moth")
+        self.lists("nes", {"Lantern Moth": {"dumps": ["Lantern Moth (USA)", "Lantern Moth (Japan)"]}})
+        self.st.run("UPDATE dumps SET crc32 = 'aabbccdd', size = 40960 WHERE name = 'Lantern Moth (Japan)'")
+        dumps.link(self.st, "nes")
+        usa, japan = self.dump("Lantern Moth (USA)"), self.dump("Lantern Moth (Japan)")
+        self.assertEqual(dumps.find(self.st, "nes", {"crc32": "0", "sha1": usa["sha1"]})["name"], "Lantern Moth (USA)")
+        # An iNES header the lists leave out: the body's crc32 and size name the dump.
+        hit = dumps.find(self.st, "nes", {"crc32": "01020304", "sha1": sha(99), "size": 40976,
+                                          "headerless_crc32": "aabbccdd", "headerless_size": 40960})
+        self.assertEqual((hit["name"], hit["qid"], hit["how"]), ("Lantern Moth (Japan)", "Q1", "label"))
+        self.assertIsNone(dumps.find(self.st, "nes", {"crc32": "aabbccdd", "sha1": sha(99), "size": 1}))
+        self.assertIsNone(dumps.find(self.st, "snes", {"crc32": "0", "sha1": usa["sha1"]}))  # another system's
+        self.assertEqual(japan["title"], usa["title"])
+
+    def test_a_cartridge_is_matched_by_its_dump_before_its_name(self):
+        # Lantern Moth, filed under another game's name: the dump says what the cartridge is.
+        self.game("Q1", "Lantern Moth", year=1994)
+        self.game("Q2", "Glow Kit", year=1993)
+        self.lists("nes", {"Lantern Moth": {"dumps": ["Lantern Moth (USA)"]},
+                           "Glow Kit": {"dumps": ["Glow Kit (USA)"]}})
+        dumps.link(self.st, "nes")
+        moth = self.own("Glow Kit (USA).nes", self.dump("Lantern Moth (USA)")["sha1"])
+        kit = self.own("Glow Kit (Europe).nes", sha(99))  # no dump: by its name
+        stale = self.own("Lantern Moth (Europe).nes", self.dump("Glow Kit (USA)")["sha1"],
+                         stale=True)  # the file changed since it was hashed: by its name
+        res = history.match_system(self.st, "nes")
+        self.assertEqual((self.matched(moth), self.matched(kit), self.matched(stale)),
+                         (("Q1", "dump"), ("Q2", "title"), ("Q1", "title")))
+        self.assertEqual(res, {"matched": 3, "unmatched": 0, "dumps": 1})
+
+    def test_a_loose_join_leaves_a_file_to_a_name_that_finds_a_game(self):
+        # The dumps' game joined Wikidata only by its main title: firm enough when the name finds
+        # nothing, not to overrule a name that does.
+        self.game("Q1", "Spider-Man: Return of the Sinister Six", system="mastersystem")
+        self.game("Q2", "Spider-Man vs. The Kingpin", system="mastersystem")
+        self.game("Q3", "Moth Patrol", system="mastersystem")
+        self.lists("mastersystem", {"Spider-Man": {"dumps": ["Spider-Man (USA)"]},
+                                    "Moth Patrol": {"dumps": ["Moth Patrol (Europe)"]}})
+        self.st.run("UPDATE titles SET qid = 'Q1', how = 'main' WHERE name = 'Spider-Man'")
+        self.st.run("UPDATE titles SET qid = 'Q3', how = 'other' WHERE name = 'Moth Patrol'")
+        spidey = self.own("Spider-Man vs. The Kingpin (USA).sms", self.dump("Spider-Man (USA)")["sha1"], "mastersystem")
+        moth = self.own("Kaiju Keibitai (Japan).sms", self.dump("Moth Patrol (Europe)")["sha1"], "mastersystem")
+        history.match_system(self.st, "mastersystem")
+        self.assertEqual((self.matched(spidey), self.matched(moth)), (("Q2", "title"), ("Q3", "dump")))
+
+    def test_a_name_that_finds_the_broader_item_keeps_it(self):
+        self.game("Q71910", "Tetris", year=1984, links=95)
+        self.game("Q67387683", "Tetris", year=1989, links=7)
+        self.lists("nes", {"Tetris": {"dumps": ["Tetris (USA)"], "year": 1989}})
+        dumps.link(self.st, "nes")
+        self.st.run("UPDATE catalog SET enwiki = 'Tetris' WHERE qid = 'Q71910'")  # the name finds the work
+        key = self.own("Tetris (USA).nes", self.dump("Tetris (USA)")["sha1"])
+        self.st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?, 'Q71910', 'title', 0)", (key,))
+        history.match_system(self.st, "nes", only_new=True)
+        self.assertEqual(self.matched(key), ("Q71910", "dump"))  # the dump agrees: it says so, and keeps it
+
+    def test_only_what_is_new_is_matched_again(self):
+        self.game("Q1", "Lantern Moth")
+        self.game("Q2", "Glow Kit")
+        self.lists("nes", {"Lantern Moth": {"dumps": ["Lantern Moth (USA)"]}})
+        dumps.link(self.st, "nes")
+        key = self.own("Glow Kit (USA).nes", None)  # not hashed yet
+        pinned = self.own("Glow Kit (Europe).nes", self.dump("Lantern Moth (USA)")["sha1"])
+        history.pin(self.st, pinned, "Q2")
+        history.match_system(self.st, "nes", only_new=True)
+        self.assertEqual(self.matched(key), ("Q2", "title"))
+        self.st.run("UPDATE cartridge SET sha1 = ? WHERE key = ?", (self.dump("Lantern Moth (USA)")["sha1"], key))
+        self.assertEqual(history.match_system(self.st, "nes", only_new=True)["dumps"], 1)  # hashed since
+        self.assertEqual((self.matched(key), self.matched(pinned)), (("Q1", "dump"), ("Q2", "pinned")))
+        self.assertEqual(history.match_system(self.st, "nes", only_new=True), {"matched": 0, "unmatched": 0, "dumps": 0})
+        # Its dump joined no game after all (the catalogue changed): its name decides again.
+        self.st.run("UPDATE titles SET qid = NULL, how = ''")
+        history.match_system(self.st, "nes", only_new=True)
+        self.assertEqual(self.matched(key), ("Q2", "title"))
+
+
 class ServiceTest(unittest.TestCase):
     def test_the_names_pass_reads_them(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -468,6 +576,41 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(svc.refresh_names(["gb"]), {"gb": 2})
             self.assertEqual(svc.store.one("SELECT count FROM dump_state WHERE system = 'gb'")["count"], 9)
             self.assertTrue((root / "data" / "clonelists" / "Nintendo - Game Boy.json").is_file())
+
+
+    def test_a_cartridge_read_in_the_background_is_matched_by_its_dump(self):
+        # The PC Engine has no header to read: its cartridges are read for their hashes alone.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lib" / "pcengine").mkdir(parents=True)
+            rom = b"moth" * 2048
+            (root / "lib" / "pcengine" / "Glow Kit (Japan).pce").write_bytes(rom)
+            svc = Service(Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0))
+            st = svc.store
+            library.save(st, "lib", root / "lib")
+            for qid, label in (("Q1", "Lantern Moth"), ("Q2", "Glow Kit")):
+                st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('pcengine', ?, ?, ?)",
+                       (qid, label, json.dumps([label])))
+            st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('pcengine', ?, 2)", (time.time(),))
+            history.match_system(st, "pcengine")
+            key = "lib/pcengine/Glow Kit (Japan).pce"
+            self.assertEqual(st.one("SELECT qid FROM matches WHERE key = ?", (key,))["qid"], "Q2")  # by its name
+            d = {"sha1": hashlib.sha1(rom).hexdigest(), "name": "Lantern Moth (Japan)", "crc32": None, "size": None,
+                 "serial": "", "region": "Japan", "langs": "ja", "flags": "", "source": "no-intro"}
+            dumps._keep(st, "pcengine", [{"grp": "lantern moth", "name": "Lantern Moth", "sort_name": "lantern moth",
+                                          "year": None, "month": None, "developer": "", "publisher": "", "genre": "",
+                                          "kind": "", "dumps": [d], "parts": []}], {})
+            dumps.link(st, "pcengine")
+            job = svc.read_cartridges()
+            for _ in range(250):
+                if job.state not in ("queued", "running"):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(job.result, {"read": 1, "by_dump": 1})
+            self.assertEqual(dict(st.one("SELECT qid, method FROM matches WHERE key = ?", (key,))),
+                             {"qid": "Q1", "method": "dump"})
+            self.assertEqual(svc.cartridge(key)["dump"], {"name": "Lantern Moth (Japan)", "source": "no-intro"})
+            self.assertIn("Q1", svc._sure_qids("pcengine"))
 
 
 if __name__ == "__main__":
