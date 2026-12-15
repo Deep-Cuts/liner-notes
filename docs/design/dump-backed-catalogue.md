@@ -225,11 +225,17 @@ Additions, each cheap and local:
    title's `work_qid`, not a "No known dump" game. The page reads the
    version's article when it has one, else the work's.
 3. **"Unreleased" never takes a retail dump.** In the snapshot, the SNES
-   dumps of SimCity join Q106936768, an item typed "unreleased" (a
+   dumps of SimCity joined Q106936768, an item typed "unreleased" (a
    prototype), on the year tie-break, leaving the real SimCity (Q7798922) with
-   no dump. The joiner should prefer an item with no `kind` over one marked
-   unreleased, and only let an unreleased item take dumps flagged proto or
-   beta (a bug today, filed separately).
+   no dump. Fixed under ad3bbb59: `names.link` ranks a game with no `kind`
+   before one marked unreleased, by name and by main title. An unreleased
+   item still takes a name no other item has. The plan was to let it take only
+   dumps flagged proto or beta, but `names.parse_name` already drops those,
+   and on live data that rule left six names with no game: Spy vs. Spy: The
+   Island Caper (Amiga, C64, Spectrum) and The Berlin Wall (Game Gear), both
+   sold but typed unreleased in Wikidata; Ultimate Brain Games (Jaguar); and
+   Dan-Ku-Ga, a prototype MAME names without a proto tag. The ranking moved
+   SimCity and nothing else. Phase 2 keeps the ranking over titles.
 4. **Platforms Liner Notes merges.** `systems.py` reads the Game Boy's
    platform (Q186437) into the Game Boy Color's catalogue, because GBC games
    are often filed under the Game Boy. That is why 569 of GBC's 991 Wikidata
@@ -410,8 +416,8 @@ and leaves the app working.
 
 Two bugs found on the way, filed on their own since they matter today:
 GoodTools' `[h]` and `[p]` tags were not skipped by `names.parse_name` (fixed),
-and an "unreleased" Wikidata item can take a retail game's dumps (6f3225a5 and
-ad3bbb59).
+and an "unreleased" Wikidata item could take a retail game's dumps (fixed);
+6f3225a5 and ad3bbb59.
 
 ## Left open
 
