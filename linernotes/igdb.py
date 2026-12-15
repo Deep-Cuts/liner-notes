@@ -62,7 +62,7 @@ from . import __version__
 API = "https://api.igdb.com/v4"
 TOKEN = "https://id.twitch.tv/oauth2/token"
 IMAGES = "https://images.igdb.com/igdb/image/upload"
-AGENT = f"LinerNotes/{__version__} (+https://github.com/NathanielInman/liner-notes)"
+AGENT = f"LinerNotes/{__version__} (+https://github.com/Deep-Cuts/liner-notes)"
 GAP = 0.35  # seconds between API requests: IGDB allows 4 a second
 IMAGE_GAP = 0.25  # and between pictures
 TIMEOUT = 30

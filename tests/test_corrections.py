@@ -278,7 +278,7 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(r["line"], "gbc\tnot_on\tQ301\t\tMy copy: SHA-1 " + "a" * 40 + ".\t\t2026-12-15")
         self.assertEqual(r["title"], "Correction: Lantern Moth never came out on the Game Boy Color")
         url = urllib.parse.urlsplit(r["url"])
-        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "github.com", "/NathanielInman/liner-notes/issues/new"))
+        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "github.com", "/Deep-Cuts/liner-notes/issues/new"))
         q = urllib.parse.parse_qs(url.query)
         self.assertEqual((q["title"], q["labels"], q["body"]), ([r["title"]], ["corrections"], [r["body"]]))
         self.assertIn("```\n" + corrections.LIST_HEADER + "\n" + r["line"] + "\n```", r["body"])

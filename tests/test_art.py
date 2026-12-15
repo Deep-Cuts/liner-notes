@@ -181,7 +181,7 @@ class ArtTest(unittest.TestCase):
     def test_user_agent_names_the_version_and_project(self):
         import linernotes
         self.assertEqual(boxart.AGENT, f"LinerNotes/{linernotes.__version__} "
-                                       "(+https://github.com/NathanielInman/liner-notes)")
+                                       "(+https://github.com/Deep-Cuts/liner-notes)")
 
     # -- library wins ------------------------------------------------------------------------------
 

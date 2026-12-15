@@ -783,7 +783,7 @@ CLASSES = {"hack": "Q64139617", "bootleg": "Q2910554", "homebrew": "Q123002395",
            "unreleased": "Q61475894"}  # the instance of (P31) classes wikidata.py reads as kinds
 CLASS_NAMES = {"hack": "video game hack", "bootleg": "bootleg video game", "homebrew": "homebrew video game",
                "unreleased": "unreleased video game"}
-ISSUES = "https://github.com/NathanielInman/liner-notes/issues/new"  # an issue, never a pull request
+ISSUES = "https://github.com/Deep-Cuts/liner-notes/issues/new"  # an issue, never a pull request
 ISSUE_LABEL = "corrections"
 LIST_HEADER = "# Liner Notes corrections, format 1: system, kind, subject, value, evidence, ref, day"
 # Where each dump list takes reports. Neither site is ever fetched: these are only links.
@@ -974,7 +974,7 @@ def label_or(it: dict | None, qid: str) -> str:
 # replaces that system's shared rows; yours still win, and any of them can be set aside.
 
 BUNDLED = Path(__file__).resolve().parent.parent / "corrections"  # the repository's corrections/
-REPO = "NathanielInman/liner-notes"
+REPO = "Deep-Cuts/liner-notes"
 LIST_LISTING = f"https://api.github.com/repos/{REPO}/contents/corrections"
 LIST_RAW = f"https://raw.githubusercontent.com/{REPO}/main/corrections/{{name}}"
 LIST_FORMAT = 1

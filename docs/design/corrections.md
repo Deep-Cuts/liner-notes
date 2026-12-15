@@ -371,7 +371,7 @@ reads their DATs only through libretro-database on GitHub).
 
 For `is`, `same`, `apart`, and anything Wikidata can't express, **Report**
 opens a prefilled GitHub issue on Liner Notes' repository:
-`https://github.com/NathanielInman/liner-notes/issues/new` with a title,
+`https://github.com/Deep-Cuts/liner-notes/issues/new` with a title,
 the `corrections` label, and a body holding the line itself in a code block,
 the evidence, and the app's version. No server of Liner Notes, no accounts.
 

@@ -565,7 +565,7 @@ Python 3.11 or later, standard library only. `ssh` and `ssh-keygen` for
 devices.
 
 ```sh
-git clone https://github.com/NathanielInman/liner-notes
+git clone https://github.com/Deep-Cuts/liner-notes
 cd liner-notes
 LINER_NOTES_LIBRARY=/path/to/roms LINER_NOTES_CONTACT=you@example.org python3 -m linernotes
 ```

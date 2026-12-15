@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from linernotes import corrections, dumps, systems  # noqa: E402
 
-AGENT = ("LinerNotes-corrections-check/1.0 (+https://github.com/NathanielInman/liner-notes; "
+AGENT = ("LinerNotes-corrections-check/1.0 (+https://github.com/Deep-Cuts/liner-notes; "
          "checks the IDs of its shared list of corrections)")
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 BATCH = 50  # wbgetentities takes at most 50 ids a request
