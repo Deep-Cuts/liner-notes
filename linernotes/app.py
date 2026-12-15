@@ -114,6 +114,7 @@ class Service:
         self.igdb_post = igdb.post  # IGDB's API and Twitch's tokens (igdb.py); tests swap in fakes
         self.igdb_get = igdb.get  # and IGDB's pictures
         self._owned_keys_cache: tuple = (None, set())
+        self._owned_titles_cache: dict[str, tuple] = {}  # system -> (what it was worked out from, title ids)
         self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
                                   on_change=lambda state: self.store.set_setting("github_gate", state))
         self.github.restore(self.store.setting("github_gate", {}))  # a 429's pause outlives a restart
@@ -4017,16 +4018,19 @@ class Service:
                 "foreign": sum(foreign), "promos": promos, "games": games}
 
     def known(self, q: str = "", offset: int = 0, limit: int = 60) -> dict:
-        """Games you don't have whose names match the text: every name libretro-database and the
-        Wikidata catalogues know for the library's systems (names.search), best match first,
-        without the games the library has on that system. One Wikidata knows opens its page."""
+        """Games you don't have whose names match the text: every name the dump lists (or, on a
+        computer, libretro-database) and the Wikidata catalogues know for the library's systems
+        (names.search), best match first, without the games the library has on that system. One
+        Wikidata knows opens its page, and one only the dump lists know opens its own."""
         rows = names.search(self.store, q)
         owned_keys = self._owned_keys()
         owned = {(r["system"], r["qid"]) for r in self.store.all(
             "SELECT g.system, m.qid FROM matches m JOIN games g ON g.key = m.key "
             "WHERE g.hidden = 0 AND m.qid IS NOT NULL")}
+        have = {s: self._owned_titles(s) for s in {r["system"] for r in rows if r["title_id"] and not r["qid"]}}
         keep = [r for r in rows if (r["system"], r["key"]) not in owned_keys
-                and not (r["qid"] and (r["system"], r["qid"]) in owned)]
+                and not (r["qid"] and (r["system"], r["qid"]) in owned)
+                and not (r["title_id"] and not r["qid"] and r["title_id"] in have[r["system"]])]
         # Games in a language you don't read stay findable, after the rest, with a note on the card.
         said = names.language_of(self.store, [(r["system"], r["qid"]) for r in keep])
 
@@ -4054,11 +4058,29 @@ class Service:
             "qid": None, "name": r["title"], "label": r["title"], "year": r["year"], "enwiki": None,
             "links": 0, "system": r["system"], "system_name": systems.display(r["system"]),
             "short": systems.short(r["system"]), "box": "", **self._rank_fields({})}
+        if not c and r.get("title_id"):  # a game only the dump lists know: its page, and its request by sha1
+            d = self.store.one("SELECT MIN(sha1) AS sha1 FROM dumps WHERE title = ?", (r["title_id"],))
+            if d and d["sha1"]:
+                card.update(ref=dumps.ref(d["sha1"]), sha1=d["sha1"])
         card.update(year=card["year"] or r["year"], developer=r["developer"] or "",
                     publisher=r["publisher"] or "", genre=r["genre"] or "", source=r["source"],
                     request=card.get("request"), requested=card.get("requested"),
                     langs=r.get("langs") or "", fan_langs=r.get("fan_langs") or "")
         return card
+
+    def _owned_titles(self, sid: str) -> set[int]:
+        """The games of the system's dump lists a library file is one of (dumps.owned_titles), worked
+        out again only when the library, its hashes or the lists change."""
+        mark = (tuple(self.store.one("SELECT COUNT(*) AS n, MAX(seen_at) AS s, MAX(added_at) AS a "
+                                     "FROM games WHERE system = ? AND hidden = 0", (sid,)).values()),
+                tuple(self.store.one("SELECT COUNT(*) AS n, MAX(rowid) AS r FROM cartridge").values()),
+                tuple((self.store.one("SELECT fetched_at, linked_at FROM dump_state WHERE system = ?", (sid,))
+                       or {}).values()))
+        seen, ids = self._owned_titles_cache.get(sid, (None, set()))
+        if seen != mark:
+            ids = dumps.owned_titles(self.store, sid)
+            self._owned_titles_cache[sid] = (mark, ids)
+        return ids
 
     def _owned_keys(self) -> set[tuple[str, str]]:
         """(system, names.name_key) of every game in the library, worked out again only when the

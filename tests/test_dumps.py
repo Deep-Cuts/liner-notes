@@ -427,6 +427,7 @@ class LinkTest(unittest.TestCase):
     def test_joined_again_once_for_a_new_joining(self):
         self.game("Q1", "Tetris")
         self.lists("nes", {"Tetris": {"dumps": ["Tetris (USA)"]}})
+        names.settle(self.st)
         dumps.link(self.st, "nes")
         names.settle(self.st)
         self.assertFalse(dumps.link_due(self.st, "nes"))
@@ -459,6 +460,93 @@ class CatalogueTest(unittest.TestCase):
                           clonelists=root / "clonelists", dumps_fetch=lists)
             self.assertEqual(marks(), {"Q100": 0, "Q200": 1})
             self.assertEqual(lists.dat_reads(), 1)  # joined again, not read again
+
+
+class SearchTest(unittest.TestCase):
+    """Search's names, on a system whose dump lists are read, are its games' there (dumps.search_names)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.store = Store(self.root / "db.sqlite")
+        self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 0)", (time.time(),))
+        self.store.run("INSERT INTO catalog(system, qid, label, links) VALUES('gb', 'Q301', 'Lantern Moth', 12)")
+        self.lists = Lists()
+        self.rdb_urls = []
+        # A fan translation's name gives its game's name a fan language; a name only the rdb has
+        # (a GoodTools bad dump of a game no verified list holds) is no game to find.
+        self.recs = RECS + [{"name": "Hotaru Ga (Japan) [T+Eng]"}, {"name": "Moth Racer (USA) [b1]"},
+                            {"name": "Hollow Family, The (Japan)", "sha1": bytes.fromhex(sha(7)), "enhancement_hw": "SA-1"}]
+
+    def refresh(self):
+        def rdb_fetch(url, timeout=None):
+            self.rdb_urls.append(url)
+            return rdb(self.recs)
+        return names.refresh(self.store, "gb", rdb_fetch, gate=boxart.Gate(), clonelists=self.root / "clonelists",
+                             dumps_fetch=self.lists)
+
+    def rows(self) -> dict[str, dict]:
+        return {r["title"]: r for r in self.store.all("SELECT * FROM known_names WHERE system = 'gb'")}
+
+    def test_names_are_the_games_in_the_lists(self):
+        self.assertEqual(self.refresh(), 5)
+        rows = self.rows()
+        # Not the utility, the demo, the prototype, nor the name only the rdb has.
+        self.assertEqual(set(rows), {"Lantern Moth", "Hotaru Ga", "Glow Kit", "The Hollow Family",
+                                     "Snow Ward & Star Courier"})
+        moth, hotaru, hollow = rows["Lantern Moth"], rows["Hotaru Ga"], rows["The Hollow Family"]
+        self.assertEqual((moth["qid"], hotaru["qid"], moth["title_id"]), ("Q301", "Q301", hotaru["title_id"]))
+        self.assertEqual((moth["langs"], hotaru["langs"], hotaru["fan_langs"]), ("en", "ja", "en"))
+        self.assertEqual((hotaru["year"], hotaru["developer"], hotaru["publisher"]), (1991, "Moth Works", "Glowsoft"))
+        self.assertEqual((hollow["qid"], hollow["chip"], hollow["source"]), (None, "SA-1", "libretro"))
+        self.assertIsNotNone(hollow["title_id"])
+        # A game with two names shows once, by the name searched for; a game only the lists know is found.
+        self.assertEqual([r["title"] for r in names.search(self.store, "moth")], ["Lantern Moth"])
+        self.assertEqual([r["title"] for r in names.search(self.store, "hotaru ga")], ["Hotaru Ga"])
+        self.assertEqual([(r["title"], r["qid"]) for r in names.search(self.store, "hollow")],
+                         [("The Hollow Family", None)])
+        self.assertEqual(names.search(self.store, "racer"), [])
+
+    def test_made_again_when_the_games_are_joined_again(self):
+        self.refresh()
+        # The catalogue read again, with an item for The Hollow Family: its names follow the joining,
+        # with no rdb read; what only the rdb said stays.
+        self.store.run("INSERT INTO catalog(system, qid, label) VALUES('gb', 'Q302', 'The Hollow Family')")
+        self.store.run("UPDATE catalog_state SET fetched_at = ?", (time.time(),))
+        self.refresh()
+        rows = self.rows()
+        self.assertEqual(len(self.rdb_urls), 1)
+        self.assertEqual((rows["The Hollow Family"]["qid"], rows["The Hollow Family"]["chip"]), ("Q302", "SA-1"))
+        self.assertEqual(rows["Hotaru Ga"]["fan_langs"], "en")
+        self.assertEqual(self.store.one("SELECT count FROM known_state WHERE system = 'gb'")["count"], 5)
+        self.assertFalse(names.due(self.store, "gb"))
+        self.assertEqual([r["qid"] for r in names.search(self.store, "hollow")], ["Q302"])
+
+    def test_names_the_rdb_gave_are_made_from_the_lists_once_with_no_download(self):
+        self.refresh()
+        # As an install read them before: the rdb's names, joined by name.
+        names._keep(self.store, "gb", names.collapse(list(names.records(rdb(self.recs)))), read=True)
+        names.link(self.store, "gb")
+        self.assertIn("Moth Racer", self.rows())
+        self.store.set_setting("names_reading", names.READING)
+        self.store.set_setting("dumps_linking", 1)
+        names.settle(self.store)
+        self.assertTrue(names.due(self.store, "gb"))
+        self.refresh()
+        rows = self.rows()
+        self.assertEqual(len(self.rdb_urls), 1)
+        self.assertNotIn("Moth Racer", rows)
+        self.assertEqual((rows["Hotaru Ga"]["fan_langs"], rows["The Hollow Family"]["chip"]), ("en", "SA-1"))
+        self.assertTrue(all(r["title_id"] for r in rows.values()))
+        self.assertFalse(names.due(self.store, "gb"))
+
+    def test_a_system_whose_lists_are_not_read_keeps_the_rdbs_names(self):
+        self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('c64', ?, 0)", (time.time(),))
+        names.refresh(self.store, "c64", lambda url, timeout=None: rdb(self.recs), gate=boxart.Gate(),
+                      clonelists=self.root / "clonelists", dumps_fetch=self.lists)
+        got = {r["title"]: r["title_id"] for r in self.store.all("SELECT * FROM known_names WHERE system = 'c64'")}
+        self.assertEqual(got, {"Lantern Moth": None, "Hotaru Ga": None, "The Hollow Family": None, "Moth Racer": None})
 
 
 class IdentifyTest(unittest.TestCase):
@@ -577,7 +665,9 @@ class ServiceTest(unittest.TestCase):
             svc.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 0)", (time.time(),))
             svc.names_fetch = lambda url: rdb(RECS)
             svc.dumps_fetch = Lists()
-            self.assertEqual(svc.refresh_names(["gb"]), {"gb": 2})
+            # Its names are its games' in the lists: Lantern Moth and Hotaru Ga, Glow Kit, The Hollow
+            # Family, and the compilation; not the utility, the demo or the prototype.
+            self.assertEqual(svc.refresh_names(["gb"]), {"gb": 5})
             self.assertEqual(svc.store.one("SELECT count FROM dump_state WHERE system = 'gb'")["count"], 9)
             self.assertTrue((root / "data" / "clonelists" / "Nintendo - Game Boy.json").is_file())
 
@@ -731,6 +821,26 @@ class PageTest(unittest.TestCase):
         self.assertEqual(svc.dump_item("nes", self.moth), {"owned": "lib/nes/m.nes"})
         self.assertEqual(svc.game("lib/nes/m.nes")["dumps"]["releases"],
                          [{"region": "Japan", "names": [], "serials": []}])
+
+    def test_search_finds_a_dump_only_game_and_opens_its_page(self):
+        svc, st = self.svc, self.st
+        names._keep(st, "nes", dumps.search_names(st, "nes"))
+        names.link(st, "nes")
+        got = svc.known("moth lantern")
+        self.assertEqual([(g["name"], g["qid"], g["ref"], g["sha1"]) for g in got["games"]],
+                         [("Moth Lantern", None, self.moth, hx(0x10))])
+        self.assertEqual([g["qid"] for g in svc.known("secret command")["games"]], ["Q1"])  # Ashura's European name
+        dumps._keep(st, "gamecube", [{"grp": "ar", "name": "Action Replay Ultimate Codes for Moth Lantern",
+                                      "sort_name": "action replay", "year": None, "month": None, "developer": "",
+                                      "publisher": "", "genre": "", "kind": "", "parts": [], "dumps": [
+            {"sha1": hx(0x40), "name": "Action Replay Ultimate Codes for Moth Lantern (USA)", "crc32": None,
+             "size": None, "serial": "", "region": "USA", "langs": "en", "flags": "", "source": "redump"}]}], {})
+        self.assertEqual(dumps.search_names(st, "gamecube"), [])  # a cheat disc is no game
+        st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, size, mtime, added_at, seen_at) "
+               "VALUES('lib/nes/h.nes', 'lib', 'nes', 'nes', 'h.nes', 'H', 'h', 9, 9, 0, 0)")
+        st.run("INSERT INTO cartridge(key, size, mtime, crc32, sha1, facts) VALUES('lib/nes/h.nes', 9, 9, '0', ?, '{}')",
+               (hx(0x20),))
+        self.assertEqual(svc.known("moth lantern")["total"], 0)  # a file of yours is one of its dumps
 
     def test_a_headered_file_is_its_dump_by_its_body(self):
         st = self.st

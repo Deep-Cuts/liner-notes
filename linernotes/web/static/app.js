@@ -311,7 +311,7 @@ function nameCard(g) {
 }
 
 // Below a search's library results: the games you don't have whose names match, from every name
-// libretro-database and Wikidata know for your systems. Hidden while nothing matches.
+// the dump lists, libretro-database and Wikidata know for your systems. Hidden while nothing matches.
 function knownSection(q) {
   const grid = h("div", { class: "grid" });
   const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
@@ -332,9 +332,11 @@ function knownSection(q) {
     more.style.display = offset < d.total ? "flex" : "none";
     sec.style.display = d.total ? "" : "none";
     const src = d.source;
-    credit.replaceChildren("Names, years and makers from ",
-      h("a", { href: src.url, target: "_blank", rel: "noopener noreferrer" }, src.name), " (",
-      h("a", { href: src.license_url, target: "_blank", rel: "noopener noreferrer" }, src.license), ") and Wikidata.");
+    const out = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+    credit.replaceChildren("Names from the ", out("https://no-intro.org", "No-Intro"), ", ",
+      out("http://redump.org", "Redump"), " and ", out("https://www.mamedev.org", "MAME"),
+      " dump lists; names, years and makers from ", out(src.url, src.name), " (",
+      out(src.license_url, src.license), ") and Wikidata.");
   }
   more.addEventListener("click", () => { if (!more.disabled) load(false).catch((e) => toast(e.message)); });
   load(true).catch((e) => toast(e.message));

@@ -368,8 +368,9 @@ CREATE TABLE IF NOT EXISTS written (
     at REAL NOT NULL
 );
 
--- The name of every game libretro-database knows for a library system, and the catalogue
--- games it has no name for (names.py), for search.
+-- The name of every game a followed system had, and the catalogue games no name joined (names.py),
+-- for search: the names of the games its verified dump lists hold where they are read (dumps.names),
+-- else libretro-database's (its rdb).
 CREATE TABLE IF NOT EXISTS known_names (
     id INTEGER PRIMARY KEY,
     system TEXT NOT NULL,
@@ -380,12 +381,13 @@ CREATE TABLE IF NOT EXISTS known_names (
     developer TEXT DEFAULT '',
     publisher TEXT DEFAULT '',
     genre TEXT DEFAULT '',
-    source TEXT NOT NULL,            -- 'libretro' or 'wikidata'
+    source TEXT NOT NULL,            -- 'libretro' (a system's names, either way) or 'wikidata'
     qid TEXT,                        -- the catalogue game it is, once joined (names.link)
     langs TEXT DEFAULT '',           -- languages it was sold in, from its dumps' tags ("en,ja"); '' unknown
     fan_langs TEXT DEFAULT '',       -- languages only fan translations give it
     chip TEXT DEFAULT '',            -- the enhancement chip on its board ("Super FX"), '' for none
     size INTEGER,                    -- the size of most of its dumps, in bytes
+    title_id INTEGER,                -- the game (titles.id) a name from the dump lists is one of; else NULL
     UNIQUE (system, key)
 );
 CREATE INDEX IF NOT EXISTS known_names_qid ON known_names(qid);
@@ -556,6 +558,9 @@ class Store:
                            "AND NOT EXISTS (SELECT 1 FROM games WHERE hidden = 0)")
                 db.execute("ALTER TABLE known_names ADD COLUMN chip TEXT DEFAULT ''")
                 db.execute("ALTER TABLE known_names ADD COLUMN size INTEGER")
+            if "title_id" not in {r[1] for r in db.execute("PRAGMA table_info(known_names)")}:
+                # Filled when each system's names are read again (names.READING).
+                db.execute("ALTER TABLE known_names ADD COLUMN title_id INTEGER")
             if "sha1" not in {r[1] for r in db.execute("PRAGMA table_info(not_interested)")}:
                 db.execute("ALTER TABLE not_interested ADD COLUMN system TEXT")
                 db.execute("ALTER TABLE not_interested ADD COLUMN sha1 TEXT")

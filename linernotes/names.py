@@ -1,4 +1,4 @@
-"""The name of every game a system had, for search, from libretro-database.
+"""The name of every game a system had, for search, from its dump lists or libretro-database.
 
 libretro-database (github.com/libretro/libretro-database, CC BY-SA 4.0)
 compiles what it knows of each system's dumps into one file,
@@ -12,6 +12,13 @@ pictures. The dumps of one game ("(USA)", "(Europe) (Rev 1)", "[b]") become
 one name per system in ``known_names``, with the year, developer, publisher
 and genre most of its dumps agree on. Prototypes, demos, hacks and pirate
 copies are left out.
+
+Where a system's verified dump lists are read (dumps.py: the consoles,
+handhelds and arcade), its names are its games' there instead
+(dumps.search_names): every name each was sold under, joined to the Wikidata
+game its game joined, so only games someone has dumped are found, and a game
+only the lists know opens its own page. The rdb still gives what the lists
+don't: years, makers and genres, fan translations and enhancement chips.
 
 ``link`` joins each name to the system's Wikidata catalogue by name, so a
 search result Wikidata knows opens the page for a game you don't have, and
@@ -444,7 +451,9 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     (dumps.read) when they are due, through `dumps_fetch` (else `fetch`): their years and makers
     come from the records read here, so the names are read again with them. Their trouble is
     logged and waits on its own; it never stops the names. The dumps' games are joined to the
-    catalogue (dumps.link) when they or the catalogue were read since they last were."""
+    catalogue (dumps.link) when they or the catalogue were read since they last were. A system
+    whose lists hold dumps takes its names from their games (dumps.search_names), made again
+    whenever those are joined again; any other, from the rdb's records (collapse)."""
     from . import dumps, systems
     names = databases(system_id)
     if not names or not _catalogued(store, system_id):
@@ -461,9 +470,11 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
         except Exception as e:
             store.log("history", f"Dump lists failed: {e}")
     if not names_due and listed is None:
-        if state is not None and _link_due(store, state):
+        if _link_dumps(store, system_id) and dumps.kept(store, system_id):
+            _keep(store, system_id, dumps.search_names(store, system_id))  # their games joined again
             link(store, system_id)
-        _link_dumps(store, system_id)
+        elif state is not None and _link_due(store, state):
+            link(store, system_id)
         return state["count"] if state else None
     recs: list[dict] = []
     try:
@@ -481,16 +492,6 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
         _failure(store, system_id, e)
         raise
     store.run("DELETE FROM wiki_failures WHERE kind = ? AND key = ?", (FAILED, system_id))
-    rows = collapse(recs)
-    with store._write_lock, store.connect() as db:
-        db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
-        db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
-                       "langs, fan_langs, chip, size, source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'libretro')",
-                       [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
-                         r["publisher"], r["genre"], r["langs"], r["fan_langs"], r["chip"], r["size"]) for r in rows])
-        db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
-                   (system_id, time.time(), len(rows)))
-    link(store, system_id)
     if listed is not None:
         try:
             dumps.read(store, system_id, recs, listed, dumps_fetch or fetch, clonelists, gate, force=force)
@@ -499,17 +500,41 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
         except Exception as e:
             store.log("history", f"Dump lists for {systems.display(system_id)} failed: {e}")
     _link_dumps(store, system_id)
+    rows = dumps.search_names(store, system_id, recs) if dumps.kept(store, system_id) else collapse(recs)
+    _keep(store, system_id, rows, read=True)
+    link(store, system_id)
     return len(rows)
 
 
-def _link_dumps(store, system_id: str) -> None:
-    """Join the system's dumped games to its catalogue when due (dumps.link). Trouble is logged."""
+def _keep(store, system_id: str, rows: list[dict], read: bool = False) -> None:
+    """Write the system's names (collapse's rows, or dumps.search_names' with their game and its
+    Wikidata game), in place of every name it had; `read`, as read from libretro-database now."""
+    with store._write_lock, store.connect() as db:
+        db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
+        db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
+                       "langs, fan_langs, chip, size, qid, title_id, source) "
+                       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'libretro')",
+                       [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
+                         r["publisher"], r["genre"], r["langs"], r["fan_langs"], r["chip"], r["size"],
+                         r.get("qid"), r.get("title_id")) for r in rows])
+        if read:
+            db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
+                       (system_id, time.time(), len(rows)))
+        else:
+            db.execute("UPDATE known_state SET count = ?, linked_at = 0 WHERE system = ?", (len(rows), system_id))
+
+
+def _link_dumps(store, system_id: str) -> bool:
+    """Join the system's dumped games to its catalogue when due (dumps.link); whether they were.
+    Trouble is logged."""
     from . import dumps, systems
     if dumps.link_due(store, system_id):
         try:
             dumps.link(store, system_id)
+            return True
         except Exception as e:
             store.log("history", f"Joining the dump lists for {systems.display(system_id)} failed: {e}")
+    return False
 
 
 # -- joining names to the catalogue --------------------------------------------------------------
@@ -676,16 +701,18 @@ def join(cat: list[dict], rows: list[dict]) -> tuple[list[dict], dict]:
 
 def link(store, system_id: str) -> int:
     """Join the system's names to its Wikidata catalogue (join). A game takes every name that is
-    its own: its Japanese release's, its European one's. Joined names search by the game's names
-    too. Catalogue games no name matched are added as names of their own, in the languages of where
-    Wikidata says they came out (place_langs).
+    its own: its Japanese release's, its European one's. A name from the dump lists keeps the
+    Wikidata game its game joined (dumps.link). Joined names search by the game's names too. Catalogue games no name matched are added as names of
+    their own, in the languages of where Wikidata says they came out (place_langs).
     Returns how many names were joined."""
     cat = store.all("SELECT qid, label, aliases, others, places, year, kind FROM catalog WHERE system=?",
                     (system_id,))
-    rows = store.all("SELECT id, key, title, search, qid, langs, year FROM known_names "
+    rows = store.all("SELECT id, key, title, search, qid, langs, year, title_id FROM known_names "
                      "WHERE system=? AND source='libretro'", (system_id,))
-    games, found = join(cat, [{**r, "names": [(r["key"], r["title"])]} for r in rows])
+    games, found = join(cat, [{**r, "names": [(r["key"], r["title"])]} for r in rows if r["title_id"] is None])
     joined = {i: gi for i, (gi, _) in found.items()}
+    at = {g["qid"]: gi for gi, g in enumerate(games)}
+    joined.update({r["id"]: at[r["qid"]] for r in rows if r["title_id"] is not None and r["qid"] in at})
     has = set(joined.values())
     extra = []
     for gi, g in enumerate(games):
@@ -699,7 +726,7 @@ def link(store, system_id: str) -> int:
     changes = []
     for r in rows:
         gi = joined.get(r["id"])
-        qid, search = None, words(r["title"])
+        qid, search = (r["qid"] if r["title_id"] is not None else None), words(r["title"])
         if gi is not None:
             qid = games[gi]["qid"]
             more = " ".join(w for w in dict.fromkeys(words(n) for n in games[gi]["names"]) if w != search)
@@ -725,7 +752,7 @@ def _strings(raw: str | None) -> list[str]:
 # -- search ---------------------------------------------------------------------------------------
 
 def search(store, q: str) -> list[dict]:
-    """Names for the text, best first, at most ``WIDE``: each known_names row with ``tier``
+    """Names for the text, best first, at most ``WIDE``: each known_names row (a game's, once) with ``tier``
     (0 the name itself, 1 a name that starts with it, 2 one with every word in it, 3 one alike
     with a typo), ``score`` (how alike, for tier 3) and ``links`` (its catalogue game's fame)."""
     toks = match.tokens(q)
@@ -772,16 +799,17 @@ def search(store, q: str) -> list[dict]:
     # The name itself first; then, of those with every word, the games Wikidata knows, best known
     # first (how many Wikipedias write about them), so "zelda" leads with Nintendo's and not a fan's;
     # then the rest; names alike only with a typo last. A game with several names (its Japanese
-    # release's, its European one's) shows once, by its best.
+    # release's, its European one's) shows once, by its best: a Wikidata game's, or the dump lists'.
     ranked = sorted(found.values(), key=lambda r: (r["tier"] > 0, r["tier"] == 3, -r["links"], r["tier"],
                                                    -r["score"], len(r["search"]), r["title"].lower()))
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple] = set()
     out = []
     for r in ranked:
-        if r["qid"]:
-            if (r["system"], r["qid"]) in seen:
+        game = (r["system"], r["qid"]) if r["qid"] else (r["system"], r["title_id"]) if r["title_id"] else None
+        if game:
+            if game in seen:
                 continue
-            seen.add((r["system"], r["qid"]))
+            seen.add(game)
         out.append(r)
     return out
 

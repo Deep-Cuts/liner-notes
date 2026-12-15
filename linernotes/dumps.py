@@ -15,7 +15,8 @@ machines instead (mame.py), read with what games need (needs.py), and are joined
 
 ``link`` then joins the games to the system's Wikidata catalogue, by the names of every dump in
 their clone group (names.join), and marks each catalogue game ``catalog.dumped``: dumped, only on
-a compilation, or with no known dump.
+a compilation, or with no known dump. The games' names are then what search finds on the system
+(``search_names``, kept by names.refresh in ``known_names``).
 
 Fetching is polite: every request goes through the GitHub gate the pictures and names use. A
 pass first lists the two folders through GitHub's contents API (two requests, kept a day for the
@@ -68,8 +69,9 @@ FROM_MAME = ("arcade", "neogeo")
 # Raised when what is kept from the lists changes, so every system's are read again once.
 READING = 1
 # Raised when how games are joined to the catalogue changes (link), so every system's are joined
-# again once, without reading them again.
-LINKING = 1
+# again once, without reading them again. 2: their names for search are made from them then
+# (search_names), with no download.
+LINKING = 2
 
 
 def flags(name: str) -> set[str]:
@@ -557,6 +559,76 @@ def link(store, system_id: str) -> dict | None:
               f"{counts['joined']:,} of its {len(titles):,} dumped games joined Wikidata")
     return counts
 
+
+
+# -- names for search ------------------------------------------------------------------------------
+
+def kept(store, system_id: str) -> bool:
+    """Whether the system's games come from its dump lists: trusted, and its lists read with dumps."""
+    if not trusted(system_id):
+        return False
+    state = store.one("SELECT count FROM dump_state WHERE system=?", (system_id,))
+    return bool(state and state["count"])
+
+
+# Games of these kinds are no game to search for: every dump a prototype, a demo, or no game at all.
+UNSEARCHED = ("proto", "demo", "not_game")
+# Cheat discs and cartridges the lists keep as sold, as they do promotional discs (PROMO_RE): "Action
+# Replay Ultimate Codes for Use with The Legend of Zelda - Twilight Princess".
+CHEATS_RE = re.compile(r"\b(Action Replay|Game ?Shark|Code ?Breaker|Xploder|Ultimate (Cheats|Codes))\b")
+
+
+def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[dict]:
+    """The system's names for search (known_names, names.refresh) from its games in the dump lists:
+    one row per name a game was sold under, as names.collapse gives the rdb's, with ``qid`` the
+    Wikidata game it joined (``link``) and ``title_id`` the game. A game still in the lists, of a
+    kind sold (not ``UNSEARCHED``), and not a promotional or cheat disc unless Wikidata knows it; its names
+    are its dumps' (``_names``), each with the languages and size of the dumps that carry it.
+
+    The rdb's records `recs`, collapsed by name, give what the lists don't: the languages fans
+    translated a name into and its board's enhancement chip, and the year and makers when the game
+    has none of its own. Without them those come from the names kept now, by name. Where two games
+    share a name, the one Wikidata knows, then the one sold as is (not aftermarket or unlicensed),
+    then the one with more dumps, keeps it."""
+    if recs is not None:
+        extra = {r["key"]: r for r in names.collapse(recs)}
+    else:
+        extra = {r["key"]: r for r in store.all(
+            "SELECT key, year, developer, publisher, genre, fan_langs, chip, size FROM known_names "
+            "WHERE system = ? AND source = 'libretro'", (system_id,))}
+    marks = ",".join("?" * len(UNSEARCHED))
+    titles = store.all(f"SELECT id, name, year, developer, publisher, genre, kind, qid FROM titles "
+                       f"WHERE system = ? AND gone_at IS NULL AND kind NOT IN ({marks})", (system_id, *UNSEARCHED))
+    held: dict[int, list[dict]] = collections.defaultdict(list)
+    for d in store.all("SELECT title, name, langs, size, source FROM dumps WHERE system = ?", (system_id,)):
+        held[d["title"]].append(d)
+    titles.sort(key=lambda t: (t["qid"] is None, t["kind"] != "", -len(held[t["id"]]), t["id"]))
+    out, taken = [], set()
+    for t in titles:
+        if not t["qid"] and (PROMO_RE.search(t["name"]) or CHEATS_RE.search(t["name"])):
+            continue
+        by_key: dict[str, dict] = {}
+        for d in held[t["id"]]:
+            if not names.parse_name(d["name"]):
+                continue
+            for key, title in _names([d]):
+                n = by_key.setdefault(key, {"title": title, "langs": set(), "size": collections.Counter()})
+                n["langs"] |= {x for x in (d["langs"] or "").split(",") if x}
+                if d["size"]:
+                    n["size"][d["size"]] += 1
+        for key, n in by_key.items():
+            if key in taken:
+                continue
+            taken.add(key)
+            e = extra.get(key) or {}
+            langs = ",".join(sorted(n["langs"]))
+            fan = sorted({x for x in (e.get("fan_langs") or "").split(",") if x} - n["langs"])
+            out.append({"key": key, "title": n["title"], "year": t["year"] or e.get("year"),
+                        **{f: t[f] or e.get(f) or "" for f in ("developer", "publisher", "genre")},
+                        "langs": langs, "fan_langs": ",".join(fan), "chip": e.get("chip") or "",
+                        "size": n["size"].most_common(1)[0][0] if n["size"] else e.get("size"),
+                        "qid": t["qid"], "title_id": t["id"]})
+    return out
 
 
 # Discs the lists keep as sold that are no game: a magazine's or a shop's demo disc, a kiosk's, a
