@@ -283,7 +283,9 @@ function nameCard(g) {
               try { g.request = await wantGame(g); el.replaceWith(nameCard(g)); } catch (e) { toast(e.message); }
             } }, svg(ICON.bell), h("span", {}, "Request")) : null,
           h("a", { class: "btn ghost icon", href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer",
-            title: "Find it on Wikidata", "aria-label": `Find ${g.name} on Wikidata` }, svg(ICON.ext)))))));
+            title: "Find it on Wikidata", "aria-label": `Find ${g.name} on Wikidata` }, svg(ICON.ext)),
+          h("button", { class: "btn ghost icon", type: "button", title: "Add it to Wikidata", "aria-label": `Add ${g.name} to Wikidata`,
+            onclick: () => newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name) }, svg(ICON.plus)))))));
   return el;
 }
 
@@ -2276,7 +2278,8 @@ function gameFoot(g, why) {
   const line = g.match.qid
     ? h("p", { class: "provenance" }, `Matched to Wikidata as ${g.match.label || g.match.qid}`,
         g.match.method === "pinned" ? " (chosen by hand)" : "", ". ", find)
-    : h("p", { class: "provenance" }, "Not matched to Wikidata. ", find);
+    : h("p", { class: "provenance" }, "Not matched to Wikidata. ", find, " · ",
+        h("button", { class: "linkish", onclick: () => newItem(`key=${encodeURIComponent(g.key)}`, g.name) }, "Not there? Add it"));
   return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line,
     readLine(g, { scope: "game", key: g.key }),
     g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
@@ -2546,6 +2549,44 @@ async function picker(g) {
     } catch (e) { list.replaceChildren(h("p", { class: "muted" }, e.message)); }
   }
   load("");
+}
+
+// A game Wikidata has no item for: the item drafted from what Liner Notes knows (newitem.py), opened in
+// QuickStatements for the owner to check and run under their own Wikidata account. Liner Notes edits nothing.
+async function newItem(query, name) {
+  const body = h("div", {}, h("p", { class: "muted" }, "Drafting it…"));
+  const close = modal(h("h2", {}, `Add ${name} to Wikidata`), body,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => close() }, "Close")));
+  let d;
+  try { d = await api(`/api/new_item?${query}`); }
+  catch (e) { body.replaceChildren(h("p", { class: "muted" }, e.message)); return; }
+  if (d.exists) {
+    body.replaceChildren(h("p", {}, "Wikidata has it already, as ",
+      h("a", { href: `https://www.wikidata.org/wiki/${d.exists}`, target: "_blank", rel: "noopener noreferrer" }, d.exists),
+      ". It needs matching, not making: use Find it on the game's page."));
+    return;
+  }
+  const from = (s) => s.source ? h("span", { class: "faint" }, ` · from ${s.source}`) : null;
+  const rows = [
+    h("dt", {}, "Label"), h("dd", {}, d.label),
+    h("dt", {}, "Description"), h("dd", {}, d.description),
+    ...d.statements.flatMap((s) => [h("dt", {}, s.what), h("dd", {}, s.shown, from(s))]),
+  ];
+  const cited = d.statements.some((s) => s.cited);
+  const unsourced = d.statements.some((s) => s.source && !s.cited);
+  body.replaceChildren(h("div", {},
+    h("p", { class: "muted" }, "Wikidata has no item for this game yet. You can make one under your own Wikidata account: QuickStatements opens with it filled in from what Liner Notes knows. Check it there, change what you like, then run it. Once the item is there, the next catalogue read finds it and the game matches as usual."),
+    h("dl", { class: "facts", style: "margin:16px 0" }, ...rows),
+    d.todo.length ? h("p", { class: "note" }, "Left for you, as Liner Notes doesn't know their Wikidata items: ",
+      ...d.todo.flatMap((t, i) => [i ? "; " : "", `${t.what.toLowerCase()} ${t.name} (${t.prop}, `,
+        h("a", { href: t.search, target: "_blank", rel: "noopener noreferrer" }, "find its item"), ")"]),
+      ". Add each in QuickStatements as one more line: LAST, the property and the item's Q-number, with a tab between.") : null,
+    cited ? h("p", { class: "note" }, "Facts from ", h("a", { href: d.source.file, target: "_blank", rel: "noopener noreferrer" }, d.source.name),
+      " carry it as their reference, with the day it was read.") : null,
+    unsourced ? h("p", { class: "note" }, "Your library's gamelist has no public page to cite, so its facts go in without a reference. Add one if you can.") : null,
+    h("details", { class: "file", style: "margin-top:12px" }, h("summary", {}, "The commands it runs"), h("pre", { class: "key" }, d.commands)),
+    h("div", { class: "row", style: "margin-top:14px" },
+      h("a", { class: "btn primary", href: d.url, target: "_blank", rel: "noopener noreferrer" }, svg(ICON.ext), h("span", {}, "Open in QuickStatements")))));
 }
 
 // -- a game you don't have ---------------------------------------------------------------------------

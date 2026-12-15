@@ -274,6 +274,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.cartridge(q.get("key", "")))
         if path == "/api/candidates":
             return self._json(s.candidates(q.get("key", ""), q.get("q", "")[:120]))
+        if path == "/api/new_item":
+            # A Wikidata item drafted for QuickStatements: nothing is asked of Wikimedia.
+            return self._json(s.new_item(q.get("key", ""), q.get("system", "")[:40], q.get("title", "")[:200]))
         if path == "/api/settings":
             return self._json(s.settings())
         if path == "/api/welcome":

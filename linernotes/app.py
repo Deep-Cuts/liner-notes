@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
-               engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, ranking, romsets, screen, spotlight, storage, studios, systems,
+               engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, newitem, ranking, romsets, screen, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -1991,6 +1991,22 @@ class Service:
         cat = history.load_catalog(self.store, g["system"])
         from . import match
         return match.Index(cat).candidates(dict(g), limit=8) if cat else []
+
+    def new_item(self, key: str = "", system: str = "", title: str = "") -> dict:
+        """A Wikidata item drafted for a game Wikidata doesn't have (newitem.py), for its owner to make
+        in QuickStatements: a game of yours by its key, or one libretro-database names by system and
+        title. ``exists`` instead when it has an item after all."""
+        if key:
+            g = self.store.one("SELECT * FROM games WHERE key=?", (key,))
+            if not g:
+                raise KeyError(key)
+            m = self.store.one("SELECT qid FROM matches WHERE key=?", (key,))
+            if m and m["qid"]:
+                return {"exists": m["qid"]}
+            return newitem.draft(self.store, g["system"], g["name"], g)
+        if not title.strip():
+            raise KeyError(title)
+        return newitem.draft(self.store, systems.canonical(system) or system, title.strip())
 
     def pin(self, key: str, qid: str | None) -> dict:
         if not self.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)):

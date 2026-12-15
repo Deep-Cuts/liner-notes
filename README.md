@@ -191,8 +191,8 @@ press **Send to device** and the game is on your Knulli handheld.
   [libretro-database](https://github.com/libretro/libretro-database), about
   14,000 games for DOS alone. Words can come in any order, and a typo still
   finds the game. A name Wikidata knows opens its page; one only libretro
-  knows shows its year, maker and genre, a link to look for it on Wikidata
-  and **Request**. Games in a language you don't play in come last, marked
+  knows shows its year, maker and genre, a link to look for it on Wikidata,
+  **Add it to Wikidata** and **Request**. Games in a language you don't play in come last, marked
   "Japanese only" or "Japanese only: English fan translation". Only names and facts are kept, never
   pictures or text. A search that names someone credited on your games
   (Koji Kondo, Hideo Kojima) or one of the hardware engineers opens with
@@ -252,6 +252,16 @@ press **Send to device** and the game is on your Knulli handheld.
 Matching uses names, years and the system. When it guesses wrong, **Wrong
 game?** shows the candidates from Wikidata and you pin the right one; pins
 are never overwritten.
+
+A game Wikidata has no item for can get one from you. **Not there? Add it**
+on its page (or the + on a search card) drafts the item from what Liner
+Notes knows: its name, video game, the system's platform, the year, and the
+developer and publisher when their Wikidata items are already known by name.
+Facts from libretro-database cite the file they were read from and the day.
+It opens in [QuickStatements](https://quickstatements.toolforge.org), where
+you check it and run it under your own Wikidata account; Liner Notes never
+edits Wikidata. The next catalogue read finds the new item and the game
+matches as usual.
 
 ## Being a good guest on Wikimedia
 
