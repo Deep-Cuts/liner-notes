@@ -373,7 +373,8 @@ body.setup main { padding: 0; }
   .welcome-flow h1 { font-size: 34px; }
   .wf-foot { flex-wrap: wrap; padding: 16px; }
   .wf-say { flex: 1 1 100%; order: -1; }
-  .wf-sleeve { transform: scale(.62); transform-origin: top left; height: 300px; }
+  .wf-sleeve { zoom: .6; }
+  .wf-foot .btn.primary { margin-left: auto; }
   .wf-postcard { transform: none; align-items: stretch; }
   .wf-postcard .pc, .wf-postcard .wire { width: 100%; }
   .wf-fetch .tiles { grid-template-columns: 1fr 1fr; }
