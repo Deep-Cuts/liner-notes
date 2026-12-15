@@ -371,7 +371,10 @@ from one.
   No-Intro sets, the Jaguar CD) is kept as empty for the month, not asked for
   each pass; the PSP's No-Intro dumps group by its Redump list.
 - **MAME** comes from the machine list `needs.py` already downloads monthly
-  (about 20 MB zipped); phase 7 reads it once for both.
+  (about 20 MB zipped); phase 7 reads it once for both. As built, the monthly
+  reading first asks GitHub's API for the newest release (one request) and
+  downloads the list only when its tag moved since the last reading, so a
+  month with no MAME release costs one small request where it cost 20 MB.
 - **Wikidata and Wikipedia:** no new requests. Explore mode sends fewer:
   games with no known dump are left out of `explore_order`, so their credits
   and articles are not read.
@@ -546,7 +549,8 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   which a NULL would make false for every game: a dump-only game's row keeps
   `system` and `sha1` and puts `'<system>:<sha1>'` in `qid`. Requests keep the
   sha1 beside the title, and a wanted one settles when a library file is one of
-  its dumps. The dump-only list leaves out the games you passed on. Timed on
+  its dumps. The dump-only list leaves out the games you passed on, and since
+phase 7 the ones you have (a library file is one of their dumps). Timed on
   rime's data on 2026-12-15: a page's facts take under half a millisecond
   (Tetris on the NES, 20 dumps in 7 regions), the owned check scans a system's
   hashed cartridges in 4 ms (955 on the NES), and the dump-only list with its
@@ -616,9 +620,66 @@ and leaves the app working.
    the joins of phase 2 too: a dump names its game, and the game its item.
 7. (e8a86eb4) **Arcade from MAME's machine list.** Parents as titles, clones as their
    dumps, BIOS and devices skipped; arcade and Neo Geo become trusted. Depends
-   on 2.
+   on 2. As built (`linernotes/mame.py`), below.
 8. (aa3ca526) **Search from titles, and the README.** `known_names` from `titles` and
    `dumps`, the README's sources and Roadmap. Depends on 3 and 4.
+
+### Phase 7 as built
+
+`needs.read_mame` reads MAME's `-listxml` in one pass for both what games need
+and the arcade's games, only when MAME published a release since the last
+reading (`needs.MAME_READING` rose with this phase, so the first reading after
+it downloads once). `mame.keep` writes the Arcade's and the Neo Geo's `dumps`
+and `titles`; the names pass joins them with `dumps.link` as it does a
+console's, and `systems.TRUSTED_KINDS` now includes the arcade kind. The names
+pass never reads No-Intro or Redump lists for them (`dumps.listed`).
+
+What counts as an arcade game, from the list alone (it has no genres; counts
+from the 0.289 list of 50,368 machines): runnable and not a BIOS or device
+(7,398 are not); not mechanical, which drops pinball, reels and medal pushers
+(15,851); a raster or vector screen, which drops LCD handhelds and chess
+computers (5,644); a coin slot, which drops consoles, computers, TV games and
+terminals (5,349), except on six boards whose games MAME runs too little of to
+know their coins (Namco System 246 and 256, Triforce, Lindbergh, Python 2,
+System Y2: Tekken 4, Time Crisis 3, Mario Kart Arcade GP); no gambling, by a
+gambling control, a folder of fruit machine and casino makers (Barcrest, BFM,
+JPM, Maygay, IGT, Aristocrat) or a name (slots, poker, keno, bingo, pachinko,
+Japan's medal games), 4,148; no updater, test ROM, multigame kit or Neo Geo
+cabinet (64); no bootleg or hack by name or maker (1,605), though MAME's unsure
+"(bootleg?)" stays. That leaves 4,698 games and 5,604 clones; a clone of a game
+left out goes with it, and a bootleg clone of a game kept is left out too, so
+the doc's "clones as their dumps" holds for the clones that are the game as
+sold. A Neo Geo game is one on the `neogeo` BIOS (155), also on the Arcade.
+
+Where the doc's data model assumed a hash per dump, a machine has a romset of
+many files: its `sha1` is the sha1 of `mame/<machine>`, the same on every
+install, and a dump-only arcade page is `#/item/arcade/d-<12 of it>`. A library
+file's name without its extension is its machine (as `needs.machine` always
+read it), so the arcade gets phase 6 without hashing: `dumps.identify`,
+`of_file` and `owned` find a file's game by its name. A set's region comes from
+its tags ("(World 910522)", "(US set 1)"); its name is the parent's unless a
+set sold worldwide, in America or in Europe has one. MAME's names that give a
+game several ways ("Gran Trak 10/Trak 10/Formula K") join by each part longer
+than a numeral.
+
+Trial on rime's data on 2026-12-15, read-only, with the 0.289 list: on the
+Arcade 1,686 of the 4,698 games joined Wikidata (1,532 by label, 94 by alias,
+36 by another language's name, 24 by main title); 1,579 of the 2,008 Wikidata
+arcade games are dumped and 429 have no known dump. The best known of those
+are PC-based and recent machines MAME doesn't list (Tekken 7, Street Fighter
+IV, BlazBlue), early discrete-logic games it doesn't run (Computer Space, Space
+Race, Death Race), Sonic Blast Man, which MAME marks mechanical, and ports
+Wikidata files under arcade (Doodle Jump, Tux Racer, Um Jammer Lammy). Neo
+Geo: 139 of 148 dumped; of the 8 left, 5 are homebrew (Last Hope, Gunlord, NEO
+XYX, Razion, Fast Striker), MAME has Battle Flip Shot as Flip Shot and Idol
+Mahjong Final Romance 2 only as a bootleg, and its Neo Geo has no Magical Drop
+(only II and III). Of rime's 2,456 arcade files, 1,099 were already
+matched to the game their machine names; 50 unmatched gain one (Killer
+Instinct, Puzzle Bobble 4, Street Fighter Alpha 2) and 8 move, all to the right
+game (Super Pac-Man from Ms. Pac-Man, Puzz Loop from Ballistics, PlayChoice-10
+Contra from the PlayChoice-10 item); none lose theirs. Writing the games takes
+0.25 s, joining the Arcade 0.56 s, and its dump-only list 51 ms, 26 of them
+leaving out the 2,227 games you have.
 
 Two bugs found on the way, filed on their own since they matter today:
 GoodTools' `[h]` and `[p]` tags were not skipped by `names.parse_name` (fixed),
