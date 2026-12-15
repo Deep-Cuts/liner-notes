@@ -41,7 +41,7 @@ here changes code.
   **Something wrong?**; a corrected value carries a faint dotted underline
   that says what it was; the footer says "Corrected by you" with **Undo** and
   **Share**. The system page lists its corrections in one line, and the "No
-  known dump" group gets a one-click **Not on the SNES**.
+  known dump" group gets a one-click **Not on the SNES** (phase 7, as built).
 - **Share opens, never posts.** It opens QuickStatements, a No-Intro or
   Redump page, or a prefilled GitHub issue in the user's own browser and
   account, showing exactly what will be sent: IDs, the value and the
@@ -497,9 +497,9 @@ and leaves the app working. Ids are the tasks filed with this note.
    Report. Depends on 3; the catalogue tasks it named (b7cb8966, 2687f3dd and
    7df45ec8) are done. Brings `kind`, `name` and `year` on sha1s too. As
    built, below.
-7. (6063d9fc) **Corrections on the system page.** The one-line list and its dialog,
+7. (6063d9fc, done) **Corrections on the system page.** The one-line list and its dialog,
    **Not on the …** on the "No known dump" group. Depends on 2 and
-   f13f31d9.
+   f13f31d9. As built, below.
 8. (58b143d5) **Pins on known dumps save a correction.** Pinning a file whose hash
    is a known dump saves `is` for that dump. Depends on 6 and 989bd0d6.
 9. (b58536f7) **IGDB hint while reviewing (owner's install).** With IGDB set up, the
@@ -843,6 +843,60 @@ then `is`, a dump build, undo), `same` on two items and on two dumps, `kind`,
 `name` and `year` on a dump, waiting, an item the catalogue doesn't list, a
 shared `is` and its rejoin, Share, the migration, and the HTTP round trip on
 a dump-only page with its rejoin job.
+
+### Phase 7 as built
+
+`corrections.of_system(store, system, who, q, offset, limit)` counts a
+system's corrections, yours and the shared list's (a set-aside of yours is
+not one: it shows on the shared row it sets aside), and those to check: a
+`not_on` that applies while a verified dump joins the game all the same
+(`catalog.dumped = 1`), the "a dump joins it, check" of section 3. With a
+`limit` it lists them too, those to check first, then yours, the newest
+first, then the shared list's by name; `who` keeps yours, the shared list's
+or those to check, and `q` those whose game's name or what they say holds
+every word. Each row carries the game's name as its source gives it (not the
+corrected one, so "Comet Garden: is called "Comet Garden DX"" reads right),
+its page key (the qid, or `d-` and 12 hex digits for a dump, none when
+nothing here knows it), what it says, its state, and for the shared list's,
+`beaten` when one of yours on the same kind and subject wins and `aside_id`,
+your set-aside, for **Bring it back**. `GET /api/corrections/system` serves
+it; with `limit=0` only the counts, two small queries, so a system with none
+costs its page almost nothing.
+
+On screen (`systemFixes`, `systemFixesList` and `noDumpCard` in `app.js`):
+
+- **The line** sits under the system's games, after the page is drawn, in
+  the footer's voice: "4 corrections on the Super NES: 3 yours, 1 shared.
+  See them", ", all yours" or ", all from the shared list" when there is one
+  source, and "2 to check." before **See them** when any are. It is hidden
+  when there are none.
+- **The list** is a dialog, one row a correction: the game (a link to its
+  page), what it says, whose and when ("Yours, 14 December", "Shared list
+  #12"), and a state only when it isn't simply applied (a dump joins it,
+  sources agree now, waiting, set aside, yours wins), with **Undo** and
+  **Share**, **Set aside** or **Bring it back**. Rows set aside or agreed
+  with are dimmed. For a long list (the Game Boy Color's 359 shared lines)
+  chips filter by whose and to check, each with its count, and a name filter
+  shows past a dozen; 60 rows a page. A chip that would be the only one is
+  not shown, so a system with two of yours is just the list. Each action
+  counts the list and the line again; one of the dumps starts the rejoin job
+  as a game's page does.
+- **Not on the …** is a faint line under each cover of the "No known dump"
+  group, on a system's Missing page and on the page across all systems (the
+  card's own system there). It saves a `not_on` of yours and dims the card,
+  and turns into **Undo**, which deletes that row. The game leaves the group
+  the next time the page is drawn. The group's lede says the line is there.
+
+Where the code differs from section 4: the line is on the system's own page,
+and the "No known dump" group is on its Missing page, not the same page, so
+the two are linked only through the games themselves. Section 4 named the
+system's full name in the button; a cover is narrow, so the line is cut with
+an ellipsis and its title says the whole of it.
+
+Tests: `tests/test_corrections.py`, counts with none, the order (to check,
+yours newest first, the shared list's), the source's name and page keys, a
+dump's correction, `beaten` and `aside_id`, the filters, a page of them, a
+game nothing knows any more, and the HTTP route's counts, list and refusals.
 
 ## Left open
 
