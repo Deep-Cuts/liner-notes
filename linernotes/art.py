@@ -58,6 +58,11 @@ screen and a snap the same way, under the name boxart.py picked for the item
 background only for the games on this day; ``picture_kinds`` doesn't hold
 them back: like Discover's covers, they are for games outside the library.
 Its box is boxart.py's.
+
+With no library, the games read for the systems you follow (follow.games_sql)
+stand in for the library's in the background fill (``explored``): their title
+screens and snaps, as items, best known first, at the same pace and of the
+kinds ``picture_kinds`` switches on. Their boxes still wait for a view.
 """
 
 from __future__ import annotations
@@ -70,7 +75,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from . import boxart, history
+from . import boxart, follow, history
 
 KINDS = {"box": "Named_Boxarts", "title": "Named_Titles", "snap": "Named_Snaps"}
 BACKGROUND = ("title", "snap")  # what the background fill fetches; box waits for a view
@@ -402,7 +407,8 @@ def background(store, kinds=None) -> list[str]:
 
 
 def order(store, kinds=None) -> list[dict]:
-    """Library games that still want a title screen or snap, best known first.
+    """Library games that still want a title screen or snap, best known first; with no library,
+    the games read for the systems you follow (``explored``).
 
     Only kinds switched on count (``background``): with none, nothing does.
     The ranking is the history sync's (``history.reading_order``): fame
@@ -417,7 +423,7 @@ def order(store, kinds=None) -> list[dict]:
                          WHERE g.hidden = 0 AND g.screenshots IN ('', '[]')""")
     games = [g for g in games if g["system"] in boxart.REPOS]
     if not games:
-        return []
+        return [] if follow.has_library(store) else explored(store, kinds)
     have: dict[tuple[str, str], dict] = {(r["key"], r["kind"]): r for r in store.all(
         "SELECT key, kind, file, via, retry_at, error FROM art")}
     vias = {(r["system"], r["qid"]): f"{r['repo']}/{r['name']}" for r in store.all(
@@ -436,6 +442,37 @@ def order(store, kinds=None) -> list[dict]:
     return todo
 
 
+def explored(store, kinds) -> list[dict]:
+    """``order`` with no library: the games read so far for the systems you follow
+    (follow.games_sql) that still want a picture of `kinds` libretro has a name for, as items
+    (``item_game``) on the system the explore reading puts them first on, best known first
+    (``history.explore_order``). Only title screens and snaps: a box waits for a view."""
+    kinds = [k for k in kinds if k in ITEM_KINDS]
+    if not kinds:
+        return []
+    sql, args = follow.games_sql(store)
+    read = {(r["system"], r["qid"]) for r in store.all(f"SELECT DISTINCT system, qid FROM ({sql})", args)}
+    ids = sorted({s for s, _ in read if s in boxart.REPOS})
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
+    vias = {(r["system"], r["qid"]): f"{r['repo']}/{r['name']}" for r in store.all(
+        f"SELECT system, qid, repo, name FROM boxart WHERE system IN ({marks})", ids)}
+    have: dict[tuple[str, str], dict] = {(r["key"], r["kind"]): r for r in store.all(
+        "SELECT key, kind, file, via, retry_at, error FROM art WHERE key LIKE 'item:%'")}
+    now = time.time()
+    todo = []
+    for r in history.explore_order(store, ids):
+        pair = (r["system"], r["qid"])
+        via = vias.get(pair, "")
+        if pair not in read or not via:
+            continue
+        g = {**item_game(*pair), "via": via}
+        if any(not settled(have.get((g["key"], k)), via, now) for k in kinds):
+            todo.append(g)
+    return todo
+
+
 def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, progress=None,
          pace: float = PACE, kinds=None) -> dict:
     """Fetch title screens and snaps for games without screenshots, one picture every `pace` s.
@@ -449,7 +486,8 @@ def fill(store, root: Path, fetch=boxart.fetch_bytes, gate=None, stop=None, prog
     fill goes on. "fetched" counts pictures downloaded, not those already here."""
     kinds = background(store, kinds)
     todo = [(g["key"], [(kind, functools.partial(get, store, root, g, kind, fetch, gate, pace, FLOOR))
-                        for kind in kinds]) for g in order(store, kinds)]
+                        for kind in kinds if kind in ITEM_KINDS or not g["key"].startswith("item:")])
+            for g in order(store, kinds)]
     return _fill(store, todo, stop, progress, "Pictures")
 
 

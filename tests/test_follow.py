@@ -354,6 +354,40 @@ class ExploreStoriesTest(unittest.TestCase):
         ranking.rerank(st)
         self.assertIsNone(st.one("SELECT stamp FROM ranks WHERE qid = 'Qsnes31'")["stamp"])
 
+    def test_pictures_follow_the_explored_reading_best_known_first(self):
+        st = self.store
+        follow.set_picked(st, ["snes"])
+        self.read("snes", 3)
+        st.run("INSERT INTO catalog(system, qid, label, links) VALUES('snes', 'Qunread', 'Unread', 999)")
+        for qid in ("Qsnes1", "Qsnes2", "Qunread"):
+            st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('snes', ?, 'Nintendo_-_Super_Nintendo_Entertainment_System', ?)",
+                   (qid, f"{qid}.png"))  # Qsnes3 has no libretro name: nothing to ask
+        st.run("INSERT INTO art(key, kind, file, via, tried_at) VALUES(?, 'title', 'x.png', '', 0), (?, 'snap', 'y.png', '', 0)",
+               (art.item_key("snes", "Qsnes2"), art.item_key("snes", "Qsnes2")))  # both here already
+        todo = art.order(st)
+        self.assertEqual([g["key"] for g in todo], [art.item_key("snes", "Qsnes1")])
+        self.assertEqual(art.order(st, ["box"]), [])  # boxes wait for a view
+        st.set_setting("picture_kinds", ["box"])
+        self.assertEqual(art.order(st), [])  # switched off on Settings
+        st.set_setting("picture_kinds", ["title", "snap"])
+        self.shelf("gb")  # a library fills its own games' pictures only
+        self.assertEqual([g["key"] for g in art.order(st)], ["lib/gb/a.bin"])
+
+    def test_the_fill_fetches_them_as_an_item_page_would_find_them(self):
+        from test_art import PNG, FakeGitHub
+        from linernotes import boxart
+        st, repo = self.store, "Nintendo_-_Super_Nintendo_Entertainment_System"
+        follow.set_picked(st, ["snes"])
+        self.read("snes", 1)
+        st.run("INSERT INTO boxart(system, qid, repo, name) VALUES('snes', 'Qsnes1', ?, 'Star Glider (USA).png')", (repo,))
+        github = FakeGitHub([(repo, "Named_Titles/Star Glider (USA).png", PNG)])
+        with tempfile.TemporaryDirectory() as tmp:
+            report = art.fill(st, Path(tmp), github, boxart.Gate(sleep=lambda s: None), pace=0)
+            self.assertEqual((report["fetched"], report["missing"]), (1, 1))  # libretro has no snap
+            self.assertEqual(art.item_view(st, "snes", "Qsnes1"), {"fill": ["title"]})  # its page shows it
+            self.assertFalse(any("Named_Boxarts" in u for u in github.urls))
+            self.assertEqual(art.order(st), [])  # nothing more to ask
+
     def test_an_older_store_takes_the_chips_and_rereads_two_systems_with_no_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "old.db"

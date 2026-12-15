@@ -3911,8 +3911,8 @@ function copyingParts() {
 // -- welcome -----------------------------------------------------------------------------------------
 // The first run, one question a screen, over the whole window with the rail hidden: welcome (from my
 // library, or just explore), which systems, the contact, which pictures, IGDB's keys (optional), and why
-// it is slow. Exploring goes welcome, what to explore, the contact and the pace: no pictures to fill in
-// without a library. Each screen has its picture beside the words (the sleeve, the postcard, the three
+// it is slow. Exploring goes welcome, what to explore, the contact and the pace: its pictures follow the
+// reading, of the kinds Settings has on (art.explored). Each screen has its picture beside the words (the sleeve, the postcard, the three
 // kinds of picture, IGDB with and without, the two reading lanes), and a named step track runs along the
 // top, redrawn when the welcome's choice changes. Next saves a screen's answer at once; Skip leaves it as
 // it was; Back and the browser's Back return. The contact screen is left out when the server sets one
@@ -4368,8 +4368,9 @@ function welcomePace(w) {
   const pace = every(w.interval) + (slows ? ` while nobody is using the page and 1 every ${w.active_pace} seconds while someone is` : "");
   const games = (w.counts && w.counts.games) || 0;
   const reading = !!w.contact && e.requests > 0;
-  // Exploring fills in no pictures in the background: covers come when a page shows a game.
-  const kinds = w.explore ? [] : w.picture_kinds || [];
+  // Exploring fills in title screens and snaps behind the reading; covers come when a page shows a game.
+  const kinds = w.picture_kinds || [];
+  const lane = w.explore ? kinds.some((k) => k !== "box") : kinds.length > 0;
   const kindNames = { title: "title screens", snap: "snaps" };
   const finish = async (start) => {
     await api("/api/settings", { setup_done: true });
@@ -4411,7 +4412,8 @@ function welcomePace(w) {
   const pictures = [];
   if (e.pictures) pictures.push(`Pictures come from GitHub, 1 every ${w.picture_pace} seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
   if (!kinds.length && !w.explore) pictures.push("No pictures are fetched. Your library's own still show.");
-  if (w.explore) pictures.push("Covers come from libretro-thumbnails when a page first shows a game.");
+  if (w.explore) pictures.push(lane ? "Title screens and snaps come from libretro-thumbnails as each game is read, the best-known first. Covers come when a page first shows a game."
+    : "Covers come from libretro-thumbnails when a page first shows a game.");
   // The lanes: history at the idle pace, then a game opened (asked for at once) and the slower pace after it.
   const marks = [];
   for (let t = w.interval; t < 9.5; t += w.interval) marks.push([t, ""]);
@@ -4426,7 +4428,7 @@ function welcomePace(w) {
         slows ? `; for ${plural(minutes, "minute")} after, the background slows to 1 every ${w.active_pace} seconds.` : "."),
       paceRuler(marks, slows ? { from: 9.5, label: `For ${plural(minutes, "minute")} after you use the page` } : null),
       h("div", { class: "key", "aria-hidden": "true" }, h("span", {}, h("i"), "Background request"), h("span", {}, h("i", { class: "o" }), "The game you opened"))),
-    kinds.length ? h("div", { class: "lane" },
+    lane ? h("div", { class: "lane" },
       h("h3", {}, "Pictures", h("small", {}, "libretro-thumbnails on GitHub")),
       h("p", {}, `1 every ${w.picture_pace} seconds, in the background.`, kinds.includes("box") ? " A box comes when a page first shows the game." : ""),
       paceRuler(Array.from({ length: Math.floor(20 / w.picture_pace) }, (_, i) => [(i + 1) * w.picture_pace, "g"]))) : null);
