@@ -6,8 +6,9 @@ otherwise download libretro-database), finds no libretro picture (an HTTP 404, a
 libretro lacks), no clone list and no dump list for any system (dumps.py), and any other request
 to a host that is not this machine fails at once. A test that wants names, dumps or pictures sets
 ``svc.names_fetch``, ``svc.dumps_fetch``, ``svc.boxart_fetch`` or ``svc.boxart_bytes`` itself.
-The schedule never finds MAME's or Wikipedia's input facts due (needs.py), so it starts no job a
-test didn't ask for; a test of that reading deletes ``svc._needs_due``.
+The schedule never finds MAME's or Wikipedia's input facts due (needs.py), nor GitHub's copy of
+the shared list of corrections, so it starts no job a test didn't ask for; a test of that reading
+deletes ``svc._needs_due`` or ``svc._shared_due``.
 
 A temporary folder is never removed under a Service still writing to it. A job a test started (a
 send, a sync, a read) runs on its own thread and may write after the test's last line; removing
@@ -22,13 +23,23 @@ import urllib.request
 import weakref
 from pathlib import Path
 
-from linernotes import names
+from linernotes import corrections, names
 from linernotes.app import Service
 
 EMPTY = b"RARCHDB\0" + b"\0" * 8 + b"\xc0"
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 
 names.fetch_bytes = lambda url, timeout=None: EMPTY
+
+
+def _no_shared_list(url, timeout=None):
+    """GitHub's listing of the shared list of corrections, empty (corrections.fetch_shared)."""
+    if url.startswith("https://api.github.com/"):
+        return b"[]"
+    return _not_found(url)
+
+
+corrections.fetch_bytes = _no_shared_list
 
 
 def _not_found(url, timeout=None):
@@ -64,6 +75,7 @@ def _remembered(self, *args, **kwargs):
     self.boxart_fetch = self.boxart_bytes = self.clones_fetch = _not_found
     self.dumps_fetch = _no_dumps
     self._needs_due = lambda: False
+    self._shared_due = lambda: False  # the shared list of corrections, likewise
     _services.add(self)
 
 

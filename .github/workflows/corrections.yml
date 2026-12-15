@@ -1,0 +1,30 @@
+name: Shared corrections
+
+# The IDs the shared list names exist: Wikidata's items and No-Intro's and Redump's dumps.
+# Its form is checked offline by make check on every push (tests/test_shared_list.py).
+on:
+  push:
+    branches: [main]
+    paths: ["corrections/**"]
+  pull_request:
+    paths: ["corrections/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corrections-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ids:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Every item and dump the list names exists
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_corrections.py --online

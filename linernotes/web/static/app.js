@@ -2927,9 +2927,31 @@ function correctedLine(g) {
   const share = (x) => (x.state === "agrees" ? null : [" · ", h("button", { class: "linkish", onclick: () => shareCorrection(x) }, "Share")]);
   const yours = list.filter((x) => x.source === "yours");
   const shared = list.filter((x) => x.source === "shared");
+  // A shared one you set aside reads so, with Bring it back (the undo of your set-aside); one of
+  // yours on the same thing already wins, so it gets no button.
+  const asides = ((g.corrected || {}).list || []).filter((x) => x.source === "yours" && x.aside);
+  const setAside = (x) => busyButton({ class: "linkish" }, "Set aside", async () => {
+    await api("/api/corrections", { aside: x.id });
+    toast("Set aside on this install.");
+    refreshInPlace();
+  });
+  const sharedOne = (x) => {
+    const by = `Liner Notes' shared list${x.ref ? ` (${x.ref})` : ""}`;
+    const aside = asides.find((y) => y.kind === x.kind);
+    if (aside) {
+      return [h("span", { title: `Set aside on ${fmtDay(aside.at)}` }, `Set aside: ${by} says it ${x.says}. `),
+        busyButton({ class: "linkish" }, "Bring it back", async () => {
+          await api("/api/corrections", { undo: aside.id });
+          toast("Brought back.");
+          refreshInPlace();
+        })];
+    }
+    const mine = yours.some((y) => y.kind === x.kind);
+    return [`Corrected by ${by}: `, one(x), mine ? null : setAside(x)];
+  };
   return h("p", { class: "provenance" },
     yours.length ? ["Corrected by you: ", ...yours.flatMap((x, i) => [i ? " · " : "", one(x), undo(x), share(x)])] : null,
-    shared.map((x, i) => [i || yours.length ? " · " : "", `Corrected by Liner Notes' shared list${x.ref ? ` (${x.ref})` : ""}: `, one(x)]));
+    shared.map((x, i) => [i || yours.length ? " · " : "", ...sharedOne(x)]));
 }
 
 // Share: the correction drafted for the source that has it wrong, shown exactly as it will be sent, then opened

@@ -22,12 +22,15 @@ has it wrong, to open in the user's own browser and account (section 6 of the de
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import time
+import urllib.error
 import urllib.parse
+from pathlib import Path
 
-from . import newitem, systems
+from . import boxart, names, newitem, systems
 
 KINDS = ("not_on", "kind", "name", "year")  # the kinds this version applies
 # What `kind` may say a game is, and the catalog.kind each writes ('' is a game as sold).
@@ -54,6 +57,11 @@ def check(system: str, kind: str, subject: str, value) -> str:
         raise ValueError("Corrections to a dump come later: name its Wikidata game.")
     if not QID_RE.fullmatch(subject or ""):
         raise ValueError("Not a Wikidata item.")
+    return _value(kind, value)
+
+
+def _value(kind: str, value) -> str:
+    """A not_on's, kind's, name's or year's value as it is stored, or ValueError."""
     value = "" if value is None else str(value).strip()
     if kind == "not_on":
         return ""
@@ -135,8 +143,9 @@ def apply_catalog(db, system: str) -> None:
     """Put back what corrections replaced in the system's catalogue, then apply the ones that hold:
     for each game and column, yours (unless it only sets aside the shared one), else the shared
     list's, the newer first. Each correction's state says whether it applies (''), waits for its
-    game (``waiting``: not in the catalogue, or the catalogue not read) or is what the sources say
-    now (``agrees``: a game Wikidata no longer files here, for ``not_on``)."""
+    game (``waiting``: not in the catalogue, or the catalogue not read), is what the sources say
+    now (``agrees``: a game Wikidata no longer files here, for ``not_on``) or, for the shared
+    list's, is set aside by you (``aside``)."""
     for r in db.execute("SELECT qid, fixed FROM catalog WHERE system = ? AND fixed != '{}'", (system,)).fetchall():
         _put(db, system, r[0], _json(r[1]), "{}")
     rows = [dict(zip(("id", "source", "kind", "subject", "value", "aside", "at", "state"), r)) for r in db.execute(
@@ -152,7 +161,7 @@ def apply_catalog(db, system: str) -> None:
         if c["kind"] not in KINDS:  # a later pass's
             continue
         if c["aside"] or (c["source"] == "shared" and (c["kind"], c["subject"]) in aside):
-            states[c["id"]] = ""
+            states[c["id"]] = "" if c["aside"] else "aside"
             continue
         row = db.execute("SELECT label, aliases, year, kind, released FROM catalog WHERE system = ? AND qid = ?",
                          (system, c["subject"])).fetchone()
@@ -232,8 +241,10 @@ def save(store, system: str, kind: str, subject: str, value="", evidence: str = 
         gone = [_row(r) for r in db.execute(
             f"SELECT * FROM corrections WHERE source = 'yours' AND system = ? AND subject = ? AND aside = 0 "
             f"AND kind IN ({','.join('?' * len(rival))})", (system, subject, *rival)).fetchall()]
+        # A set-aside of the shared list's rival stays: undoing this doesn't bring that one back.
         db.execute(f"DELETE FROM corrections WHERE source = 'yours' AND system = ? AND subject = ? "
-                   f"AND kind IN ({','.join('?' * len(rival))})", (system, subject, *rival))
+                   f"AND kind IN ({','.join('?' * len(rival))}) AND (aside = 0 OR kind = ?)",
+                   (system, subject, *rival, kind))
         cid = db.execute("INSERT INTO corrections(source, system, kind, subject, value, evidence, at) "
                          "VALUES('yours', ?, ?, ?, ?, ?, ?)",
                          (system, kind, subject, value, evidence, time.time())).lastrowid
@@ -254,8 +265,42 @@ def undo(store, cid: int) -> dict:
         db.execute("DELETE FROM corrections WHERE id = ?", (cid,))
         apply(db, c["system"])
         name = _name(db, c["system"], c["subject"])
-    store.log("corrections", f"Took back the correction of {name} ({systems.display(c['system'])}): {says(c)}.")
+        if c["aside"]:  # bringing the shared list's back: say what it says
+            shared = db.execute("SELECT value FROM corrections WHERE source = 'shared' AND system = ? AND kind = ? "
+                                "AND subject = ?", (c["system"], c["kind"], c["subject"])).fetchone()
+            c = {**c, "value": shared[0] if shared else c["value"]}
+    if c["aside"]:
+        store.log("corrections", f"Brought back the shared list's correction of {name} "
+                  f"({systems.display(c['system'])}): {says(c)}.")
+    else:
+        store.log("corrections", f"Took back the correction of {name} ({systems.display(c['system'])}): {says(c)}.")
     return {"undone": c}
+
+
+def set_aside(store, cid: int) -> dict:
+    """Set aside a correction of the shared list on this install: a row of yours with ``aside`` says
+    so, and what the shared one replaced is put back at once. Undo on that row brings it back.
+    KeyError when there is no such shared correction; ValueError when one of yours already wins
+    over it."""
+    with store._write_lock, store.connect() as db:
+        r = db.execute("SELECT * FROM corrections WHERE id = ? AND source = 'shared'", (cid,)).fetchone()
+        if not r:
+            raise KeyError(cid)
+        s = _row(r)
+        mine = db.execute("SELECT aside FROM corrections WHERE source = 'yours' AND system = ? AND kind = ? "
+                          "AND subject = ?", (s["system"], s["kind"], s["subject"])).fetchone()
+        if mine and not mine[0]:
+            raise ValueError("Your own correction of it already wins over the shared list's.")
+        if not mine:
+            db.execute("INSERT INTO corrections(source, system, kind, subject, aside, at) "
+                       "VALUES('yours', ?, ?, ?, 1, ?)", (s["system"], s["kind"], s["subject"], time.time()))
+        apply(db, s["system"])
+        c = _row(db.execute("SELECT * FROM corrections WHERE source = 'yours' AND system = ? AND kind = ? "
+                            "AND subject = ?", (s["system"], s["kind"], s["subject"])).fetchone())
+        name = _name(db, s["system"], s["subject"])
+    store.log("corrections", f"Set aside the shared list's correction of {name} "
+              f"({systems.display(s['system'])}): {says(s)}.")
+    return {"correction": c, "shared": s}
 
 
 def _row(r) -> dict:
@@ -447,3 +492,266 @@ def share(store, cid: int, version: str = "", now: float | None = None) -> dict:
     if c["kind"] == "kind":
         out["dumps"] = dump_lists(store, system)
     return out
+
+
+# -- the shared list --------------------------------------------------------------------------------
+# What no source will take (how dumps join items, a game a system's catalogue reads in from another
+# platform) is kept in the repository, one file a system: corrections/<system>.tsv, a header naming
+# the format, then one tab-separated line a correction. It ships with the app (BUNDLED, read at
+# start when it changed) and each install reads GitHub's copy monthly for lines added since. Either
+# replaces that system's shared rows; yours still win, and any of them can be set aside.
+
+BUNDLED = Path(__file__).resolve().parent.parent / "corrections"  # the repository's corrections/
+REPO = "NathanielInman/liner-notes"
+LIST_LISTING = f"https://api.github.com/repos/{REPO}/contents/corrections"
+LIST_RAW = f"https://raw.githubusercontent.com/{REPO}/main/corrections/{{name}}"
+LIST_FORMAT = 1
+LIST_FIELDS = ("system", "kind", "subject", "value", "evidence", "ref", "day")
+LIST_KINDS = ("is", "same", "apart", "not_on", "kind", "name", "year")  # what a line may say
+LIST_HEADER_RE = re.compile(r"# Liner Notes corrections, format (\d+)\b.*")
+REF_RE = re.compile(r"#[1-9]\d{0,6}")
+DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+SHARED = "shared corrections"  # the setting that keeps what was read, and the wiki_failures kind
+fetch_bytes = names.fetch_bytes  # GitHub's listing and files; tests swap in a fake (tests/offline.py)
+
+
+class UnknownKind(ValueError):
+    """A line of a kind this version doesn't know: skipped and counted, never an error at home."""
+
+
+def list_line(fields: list[str], system: str) -> dict:
+    """One line of corrections/<system>.tsv as a correction, or ValueError saying what is wrong:
+    seven fields, the file's system, a known kind, and a subject and value of the forms its kind
+    takes (a Wikidata item, 'sha1:' and 40 hex digits, a kind of game, a name, a year), a ref
+    that is an issue number ('#12') or empty, and the day it was added."""
+    if len(fields) != len(LIST_FIELDS):
+        raise ValueError(f"{len(fields)} fields, not {len(LIST_FIELDS)}")
+    line_system, kind, subject, value, evidence, ref, day = fields
+    if line_system != system:
+        raise ValueError(f"the system is {line_system!r}, not the file's {system!r}")
+    if not systems.get(system) or not systems.get(system).platforms:
+        raise ValueError(f"{system[:40]!r} is no system Liner Notes reads a catalogue for")
+    if kind not in LIST_KINDS:
+        raise UnknownKind(f"not a kind of correction: {kind[:40]!r}")
+    qid, sha = QID_RE.fullmatch(subject), SHA1_RE.fullmatch(subject)
+    if kind == "not_on" and not qid:
+        raise ValueError("not_on names a Wikidata item")
+    if kind in ("is", "apart") and not sha:
+        raise ValueError(f"{kind} names a dump: 'sha1:' and 40 lower-case hex digits")
+    if not (qid or sha):
+        raise ValueError(f"not a Wikidata item or a dump: {subject[:60]!r}")
+    if kind == "is":
+        if not QID_RE.fullmatch(value):
+            raise ValueError("is says which Wikidata item the dump is")
+    elif kind == "same":
+        if not (QID_RE if qid else SHA1_RE).fullmatch(value) or value == subject:
+            raise ValueError("same names another of the subject's form: an item for an item, a dump for a dump")
+    elif kind == "apart":
+        if value:
+            raise ValueError("apart takes no value")
+    elif kind == "not_on" and value:
+        raise ValueError("not_on takes no value")
+    else:
+        value = _value(kind, value)
+        if kind == "name" and value != fields[3]:
+            raise ValueError("a name with spaces at its ends or doubled")
+    if ref and not REF_RE.fullmatch(ref):
+        raise ValueError(f"the ref is an issue number ('#12') or empty, not {ref[:20]!r}")
+    if not DAY_RE.fullmatch(day):
+        raise ValueError(f"the day is YYYY-MM-DD, not {day[:20]!r}")
+    try:
+        at = calendar.timegm(time.strptime(day, "%Y-%m-%d"))
+    except ValueError:
+        raise ValueError(f"no such day: {day}") from None
+    if evidence != _cell(evidence):
+        raise ValueError("the evidence has a tab, a new line or doubled spaces")
+    return {"system": system, "kind": kind, "subject": subject, "value": value, "evidence": evidence,
+            "ref": ref, "at": float(at)}
+
+
+def read_list(text: str, system: str) -> tuple[list[dict], list[str], int]:
+    """(the corrections a system's file says, its problems by line number, how many lines were of a
+    kind this version doesn't know). The first line is the header; blank lines and lines starting
+    with '#' are skipped. Of two lines on one kind and subject, or two that can't both hold (not_on
+    and kind on one item; not_on an item a dump is said to be), the first is kept and the other
+    counted as a problem. A file of a newer format is all one problem."""
+    lines = text.splitlines()
+    head = LIST_HEADER_RE.fullmatch(lines[0].rstrip("\r")) if lines else None
+    if not head:
+        return [], ["line 1: not the list's header, " + repr(LIST_HEADER)], 0
+    if int(head.group(1)) > LIST_FORMAT:
+        return [], [f"line 1: format {head.group(1)}, newer than this version reads ({LIST_FORMAT})"], 0
+    rows, problems, unknown = [], [], 0
+    seen: dict[tuple, int] = {}  # (kind, subject): the line that said it
+    joined: dict[str, int] = {}  # an item a dump is said to be: the line that said it
+    for n, raw in enumerate(lines[1:], 2):
+        line = raw.rstrip("\r")
+        if not line.strip() or line.startswith("#"):
+            continue
+        try:
+            c = list_line(line.split("\t"), system)
+        except UnknownKind:
+            unknown += 1
+            continue
+        except ValueError as e:
+            problems.append(f"line {n}: {e}")
+            continue
+        rival = {"kind": "not_on", "not_on": "kind"}.get(c["kind"])
+        clash = seen.get((c["kind"], c["subject"])) or seen.get((rival, c["subject"]))
+        if c["kind"] == "is":  # a dump of an item said never to have come out here
+            clash = clash or seen.get(("not_on", c["value"]))
+        elif c["kind"] == "not_on":
+            clash = clash or joined.get(c["subject"])
+        if clash:
+            problems.append(f"line {n}: {c['kind']} {c['subject']} can't stand beside line {clash}")
+            continue
+        seen[(c["kind"], c["subject"])] = n
+        if c["kind"] == "is":
+            joined.setdefault(c["value"], n)
+        rows.append(c)
+    return rows, problems, unknown
+
+
+def check_file(path: Path) -> list[str]:
+    """What is wrong with one file of the shared list, for make check: its name, its header (exactly
+    LIST_HEADER), and every line (read_list). [] when nothing is."""
+    system = path.stem
+    if path.suffix != ".tsv" or not systems.get(system) or not systems.get(system).platforms:
+        return [f"{path.name}: not <system>.tsv for a system Liner Notes reads a catalogue for"]
+    text = path.read_text(encoding="utf-8")
+    out = [] if text.split("\n", 1)[0] == LIST_HEADER else [f"{path.name} line 1: not exactly {LIST_HEADER!r}"]
+    if text and not text.endswith("\n"):
+        out.append(f"{path.name}: no new line at the end")
+    rows, problems, unknown = read_list(text, system)
+    out += [f"{path.name} {p}" for p in problems]
+    if unknown:
+        out.append(f"{path.name}: {unknown} line(s) of a kind this version doesn't know")
+    return out
+
+
+def load_shared(store, system: str, text: str) -> dict:
+    """Make a system's shared rows what its file says, in one write, and apply them at once.
+    {lines: kept, skipped: lines that would not read, unknown: lines of a kind this version
+    doesn't know}."""
+    rows, problems, unknown = read_list(text, system)
+    with store._write_lock, store.connect() as db:
+        db.execute("DELETE FROM corrections WHERE source = 'shared' AND system = ?", (system,))
+        db.executemany("INSERT INTO corrections(source, system, kind, subject, value, evidence, ref, at) "
+                       "VALUES('shared', ?, ?, ?, ?, ?, ?, ?)",
+                       [(c["system"], c["kind"], c["subject"], c["value"], c["evidence"], c["ref"], c["at"])
+                        for c in rows])
+        apply(db, system)
+    return {"lines": len(rows), "skipped": len(problems), "unknown": unknown}
+
+
+def drop_shared(store, system: str) -> None:
+    """A system's file left the list: its shared rows go, and what they replaced comes back."""
+    with store._write_lock, store.connect() as db:
+        db.execute("DELETE FROM corrections WHERE source = 'shared' AND system = ?", (system,))
+        apply(db, system)
+
+
+def _kept(store) -> dict:
+    kept = store.setting(SHARED) or {}
+    if not isinstance(kept, dict):
+        kept = {}
+    return {"files": dict(kept.get("files") or {}), "bundled": dict(kept.get("bundled") or {}),
+            "at": float(kept.get("at") or 0)}
+
+
+def _said(store, system: str, out: dict, where: str) -> None:
+    n = out["lines"]
+    extra = [f"{out['skipped']} that would not read"] if out["skipped"] else []
+    extra += [f"{out['unknown']} of a kind this version doesn't know"] if out["unknown"] else []
+    store.log("corrections", f"Liner Notes' shared list for the {systems.display(system)}, {where}: "
+              f"{n:,} correction{'' if n == 1 else 's'}" + (f" ({', '.join(extra)} left out)" if extra else "") + ".")
+
+
+def settle_shared(store, folder: Path | None = None) -> list[str]:
+    """Read the shared list that came with this version, for each system whose file is new to this
+    install (its blob sha unlike the one the last version brought). A list read from GitHub since
+    that is the same file is not read again; a file this version no longer brings goes, unless
+    GitHub's copy was read over it. The systems whose shared rows changed."""
+    from . import dumps  # which imports this module
+    folder = BUNDLED if folder is None else folder
+    kept = _kept(store)
+    now: dict[str, bytes] = {}
+    if folder.is_dir():
+        for p in sorted(folder.glob("*.tsv")):
+            if systems.get(p.stem) and systems.get(p.stem).platforms:
+                now[p.stem] = p.read_bytes()
+    changed = []
+    for system, data in now.items():
+        sha = dumps.blob_sha(data)
+        if kept["bundled"].get(system) == sha:
+            continue
+        if kept["files"].get(system) != sha:
+            _said(store, system, load_shared(store, system, data.decode("utf-8", "replace")), "as this version brings it")
+            kept["files"][system] = sha
+            changed.append(system)
+    for system, sha in kept["bundled"].items():
+        if system not in now and kept["files"].get(system) == sha:
+            drop_shared(store, system)
+            kept["files"].pop(system, None)
+            changed.append(system)
+    kept["bundled"] = {s: dumps.blob_sha(d) for s, d in now.items()}
+    store.set_setting(SHARED, kept)
+    return changed
+
+
+def shared_due(store, now: float | None = None) -> bool:
+    """Whether GitHub's copy of the shared list is due a reading: monthly (names.REREAD_DAYS), and
+    not while a failure waits (names._failure's backoff)."""
+    now = time.time() if now is None else now
+    return _kept(store)["at"] < now - names.REREAD_DAYS * 86400 and not names._failed(store, "", SHARED)
+
+
+def fetch_shared(store, followed: list[str], fetch=None, gate=None, now: float | None = None) -> list[str]:
+    """Read GitHub's copy of the shared list: one listing of corrections/ through the contents API,
+    then, through the same gate, each file of a followed system (or one already read) whose blob sha
+    moved since it was read. A file whose bytes don't hash to the listing's sha (a cache not caught
+    up) waits for the next reading. A file gone from the listing takes its shared rows with it. A
+    404 means the list isn't published: what came with this version stays, and it is asked again
+    in a month. The systems whose shared rows changed."""
+    from . import dumps  # which imports this module
+    now = time.time() if now is None else now
+    fetch, gate = fetch or fetch_bytes, gate or boxart.GATE
+    kept = _kept(store)
+    try:
+        listing = json.loads(gate.get(fetch, LIST_LISTING))
+    except boxart.NotNow:
+        raise
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            names._failure(store, "", e, SHARED)
+            raise
+        listing = None
+    except Exception as e:
+        names._failure(store, "", e, SHARED)
+        raise
+    changed = []
+    if listing is not None:
+        if not isinstance(listing, list):
+            e = ValueError("GitHub's listing of the shared list is not a list")
+            names._failure(store, "", e, SHARED)
+            raise e
+        files = {str(e["name"])[:-4]: e["sha"] for e in listing if isinstance(e, dict) and e.get("type") == "file"
+                 and str(e.get("name", "")).endswith(".tsv") and isinstance(e.get("sha"), str)}
+        files = {s: sha for s, sha in files.items() if systems.get(s) and systems.get(s).platforms}
+        for system, sha in files.items():
+            if kept["files"].get(system) == sha or (system not in followed and system not in kept["files"]):
+                continue
+            data = gate.get(fetch, LIST_RAW.format(name=urllib.parse.quote(system + ".tsv")))
+            if dumps.blob_sha(data) != sha:
+                continue
+            _said(store, system, load_shared(store, system, data.decode("utf-8", "replace")), "read from GitHub")
+            kept["files"][system] = sha
+            changed.append(system)
+        for system in [s for s in kept["files"] if s not in files]:
+            drop_shared(store, system)
+            kept["files"].pop(system)
+            changed.append(system)
+    store.run("DELETE FROM wiki_failures WHERE kind = ? AND key = ''", (SHARED,))
+    kept["at"] = now
+    store.set_setting(SHARED, kept)
+    return changed

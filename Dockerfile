@@ -8,6 +8,8 @@ RUN apt-get update \
  && useradd --uid "$UID" --create-home liner
 WORKDIR /app
 COPY linernotes ./linernotes
+# Liner Notes' shared list of corrections, read at start (corrections.settle_shared).
+COPY corrections ./corrections
 USER liner
 ENV LINER_NOTES_DATA=/data \
     LINER_NOTES_LIBRARY=/library \

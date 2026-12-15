@@ -108,6 +108,8 @@ class Service:
         self.names_fetch = names.fetch_bytes  # libretro-database's files, through the same gate
         self.clones_fetch = names.fetch_bytes  # Retool's clone lists, for set merges
         self.dumps_fetch = names.fetch_bytes  # No-Intro's and Redump's lists and their clone lists (dumps.py)
+        self.shared_fetch = corrections.fetch_bytes  # the shared list of corrections on GitHub
+        self.shared_dir = corrections.BUNDLED  # and the copy this version brings
         self.needs_fetch = None  # MAME's machine list, from GitHub (needs.py); tests swap in a fake
         self.manifests = storage.Manifests(self)  # what belongs on a card filled for each device
         self._fills: dict[str, dict] = {}  # a card being filled from a browser: what it was told to copy
@@ -3808,9 +3810,39 @@ class Service:
                 self.store.log("history", f"Game names for {systems.display(sid)} failed: {e}")
         return out
 
+    def settle_shared(self) -> None:
+        """Read the shared list of corrections this version brings, where it changed
+        (corrections.settle_shared); the ranks follow when it did."""
+        try:
+            if corrections.settle_shared(self.store, self.shared_dir):
+                self.rerank()
+        except Exception as e:  # a bad file must not stop the start
+            self.store.log("corrections", f"Reading the shared list failed: {type(e).__name__}: {e}")
+
+    def refresh_shared(self, job=None) -> list[str]:
+        """Read GitHub's copy of the shared list of corrections when it is due, monthly
+        (corrections.fetch_shared); the ranks follow when a system's rows changed."""
+        if not self._shared_due():
+            return []
+        if job is not None:
+            job.progress = "Liner Notes' shared list of corrections"
+        try:
+            changed = corrections.fetch_shared(self.store, history.followed_systems(self.store), self.shared_fetch,
+                                               self.github)
+        except boxart.NotNow:  # the gate is closed: the next pass asks again
+            return []
+        except Exception as e:  # GitHub down: it waits, then the next pass tries again
+            self.store.log("corrections", f"Reading the shared list failed: {e}")
+            return []
+        if changed:
+            self.rerank()
+        return changed
+
     def gather_names(self):
-        """Read the game names of every library system that is due, in the background."""
+        """Read the game names of every library system that is due, in the background, and the
+        shared list of corrections when it is due."""
         def work(job):
+            self.refresh_shared(job)
             report = self.refresh_names(history.system_order(self.store, history.followed_systems(self.store)),
                                         job=job)
             read = {k: v for k, v in report.items() if v}
@@ -3856,8 +3888,12 @@ class Service:
         due = needs.due(self.store)
         return "mame" in due or ("wikipedia" in due and bool(self.contact()))
 
+    def _shared_due(self) -> bool:
+        return corrections.shared_due(self.store)
+
     def _names_due(self) -> bool:
-        return any(names.due(self.store, s) for s in history.followed_systems(self.store))
+        return self._shared_due() or any(
+            names.due(self.store, s) for s in history.followed_systems(self.store))
 
     def boxart_image(self, sid: str, qid: str, region: str = "") -> Path | None:
         if not re.fullmatch(r"Q\d+", qid or "") or (region and region not in boxart.REGIONS):
@@ -4172,9 +4208,16 @@ class Service:
     # -- corrections (corrections.py) ------------------------------------------------------------
 
     def correct(self, body: dict) -> dict:
-        """Save a correction of yours (system, kind, subject, value, evidence), or with `undo` (its
-        id) take one back. Either applies at once, and the ranks follow, since they read the kind."""
-        if body.get("undo") not in (None, "", False):
+        """Save a correction of yours (system, kind, subject, value, evidence), with `undo` (its id)
+        take one back, or with `aside` (a shared one's id) set the shared list's aside. Each applies
+        at once, and the ranks follow, since they read the kind."""
+        if body.get("aside") not in (None, "", False):
+            try:
+                cid = int(body["aside"])
+            except (TypeError, ValueError):
+                raise ValueError("Not a correction.") from None
+            out = corrections.set_aside(self.store, cid)
+        elif body.get("undo") not in (None, "", False):
             try:
                 cid = int(body["undo"])
             except (TypeError, ValueError):
@@ -4597,6 +4640,7 @@ class Service:
                       "art": time.time() - ART_EVERY + ART_FIRST,
                       "write": time.time() - WRITE_EVERY + WRITE_FIRST,
                       "day": ""}  # the games on this day are looked at on the first tick, then daily
+        self.settle_shared()  # a new version may bring new lines of the shared list
         self.rerank_if_stale()  # a new version may rank by new rules
         while not self._stop.wait(60):
             try:
