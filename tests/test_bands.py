@@ -80,6 +80,28 @@ class BandsTest(unittest.TestCase):
         first = self.band("lineage")["items"]
         self.assertEqual(self.band("lineage")["items"], first)
 
+    def test_the_page_gets_the_bands_last_told_while_new_ones_are_told(self):
+        # Telling them all took 4.5 s on rime after each sync or write into the library (2026-12-15).
+        self.item("Q1", "Comet One", {"P156": [{"id": "Q2"}]})
+        self.item("Q2", "Comet Garden", {"P155": [{"id": "Q1"}], "P156": [{"id": "Q3"}]})
+        self.item("Q3", "Comet Three", {"P155": [{"id": "Q2"}]})
+        self.own(COMET, "Q2")
+
+        def lineage():
+            got = self.svc.bands(TODAY, stale=True)["bands"]
+            return next(b for b in got if b["id"] == "lineage")["items"][0]
+        self.assertEqual(lineage()["count"], 3)  # none told yet: this one waits
+        self.assertIsNone(lineage()["games"][0]["request"])
+        self.st.run("INSERT INTO requests(system, title, qid, state, created_at, updated_at) "
+                    "VALUES('gb', 'Comet One', 'Q1', 'wanted', 0, 0)")
+        self.assertEqual(lineage()["games"][0]["requested"], "wanted")  # a request shows at once
+        self.item("Q3", "Comet Three", {"P155": [{"id": "Q2"}], "P156": [{"id": "Q4"}]})
+        self.item("Q4", "Comet Four", {"P155": [{"id": "Q3"}]})
+        self.assertEqual(lineage()["count"], 3)  # the last told, at once
+        self.svc._bands_thread.join(10)
+        self.assertEqual(lineage()["count"], 4)  # told again in the background
+        self.assertEqual(lineage()["games"][0]["requested"], "wanted")
+
     # -- The people behind ----------------------------------------------------------------------
 
     def test_people_need_three_of_their_games_on_your_shelf(self):

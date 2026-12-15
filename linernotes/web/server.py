@@ -244,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.gems())
         if path == "/api/bands":
             # Discover's story bands: the database only, each subject's games as cards.
-            return self._json(s.bands())
+            return self._json(s.bands(stale=True))
         if path == "/api/badges":
             return self._json(s.badges())
         if path == "/api/follow":

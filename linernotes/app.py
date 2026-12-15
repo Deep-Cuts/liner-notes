@@ -127,6 +127,7 @@ class Service:
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
         self._opened: dict[str, float] = {}  # read_key(qid) -> when opening a page last asked Wikimedia
         self._rank_lock = threading.Lock()
+        self._bands_lock = threading.Lock()  # one telling of the story bands at a time (bands)
         # "Stop for now" lives only in memory, so the next start clears it. The lock makes stopping
         # and starting background work one step each, so a stop never misses a job just queued and
         # a resume never loses one to a stop. Reentrant: resume starts jobs while it holds it.
@@ -3729,13 +3730,33 @@ class Service:
 
     # -- story bands (bands.py) -----------------------------------------------------------------
 
-    def bands(self, now: float | None = None) -> dict:
+    def bands(self, now: float | None = None, stale: bool = False) -> dict:
         """Discover's story bands (bands.py): ``{bands: [{id, items}]}``, only those with something
         to tell, each subject's games turned into the cards Discover shows. A band that fails is
-        left out and logged; Discover never waits on one. The database only, never the network."""
+        left out and logged; Discover never waits on one. The database only, never the network.
+
+        With ``stale`` (Discover's own request), bands out of date are answered with the ones last
+        told while they are told again in the background: telling them all takes seconds on a NAS
+        (4.5 s on rime, 13 s beside a catalogue read, 2026-12-15), and a sync, a scan or a write
+        into the library changes what they read. Only the first, with none told yet, waits. Each
+        card's request is read fresh every time, so a request's progress shows at once."""
+        day, context, told_mark = self._bands_marks(now)
+        told = getattr(self, "_bands_told", None)
+        if told is None or (told[0] != told_mark and not stale):
+            out = self._tell_bands(day, context, told_mark)
+        else:
+            out = told[1]
+            if told[0] != told_mark:
+                self._tell_bands_soon(day, context, told_mark)
+        self._read_cartridges_soon()
+        return {"bands": self._band_requests(out)}
+
+    def _bands_marks(self, now: float | None = None) -> tuple:
+        """(day, context, told_mark): the day whose bands to tell, what each band is told with, and
+        what telling them read, for knowing when the told ones are out of date."""
         day = history.today_window(now)[0]
         # The subjects are drawn once a day, and again when what they read changes (a sync, a scan, a
-        # rerank); their cards are made fresh each time, so a request's progress shows at once.
+        # rerank).
         context = {"canon": {"missing": (self.MISSING_FROM, *self._missing_where())}}  # what counts as missing follows the settings
         mark = (day.isoformat(), tuple(bands.BANDS), repr(context), tuple(
             tuple((self.store.one(sql) or {}).values()) for sql in (
@@ -3750,35 +3771,60 @@ class Service:
                 "SELECT MAX(id) AS n FROM known_names",  # their chips, for Inside the cartridge with no library
                 "SELECT COUNT(*) AS n FROM article_tags",
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM studios")))
-        cached = getattr(self, "_bands_cache", None)
-        if not cached or cached[0] != mark:
-            drawn = {}
-            for bid, choose in bands.BANDS.items():
+        # The cards too are kept, while the subjects and the last few minutes hold (a picture
+        # fetched meanwhile shows on the next): some two hundred cards cost seconds.
+        return day, context, (mark, int(time.time() // BANDS_CARDS_FOR))
+
+    def _tell_bands(self, day, context: dict, told_mark: tuple) -> list[dict]:
+        """Draw the bands' subjects (when what they read changed) and make their cards, one telling
+        at a time; kept as ``_bands_told``. A telling that finds the bands already told for this
+        mark (another request's, just done) uses those."""
+        with self._bands_lock:
+            told = getattr(self, "_bands_told", None)
+            if told and told[0] == told_mark:
+                return told[1]
+            mark = told_mark[0]
+            cached = getattr(self, "_bands_cache", None)
+            if not cached or cached[0] != mark:
+                drawn = {}
+                for bid, choose in bands.BANDS.items():
+                    try:
+                        drawn[bid] = choose(self.store, day, **context.get(bid, {}))
+                    except Exception as e:  # one band's trouble must not take Discover's others with it
+                        self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
+                cached = self._bands_cache = (mark, drawn)
+            out = []
+            for bid, items in cached[1].items():
                 try:
-                    drawn[bid] = choose(self.store, day, **context.get(bid, {}))
-                except Exception as e:  # one band's trouble must not take Discover's others with it
+                    carded = [{**it, "games": self._band_cards(it["games"])} for it in items]
+                except Exception as e:
                     self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
-            cached = self._bands_cache = (mark, drawn)
-        # The cards too are kept, while the subjects, the requests and the last few minutes hold
-        # (a picture fetched meanwhile shows on the next): some two hundred cards cost seconds.
-        told_mark = (mark, tuple((self.store.one("SELECT COUNT(*) AS n, MAX(updated_at) AS at FROM requests") or {}).values()),
-                     int(time.time() // BANDS_CARDS_FOR))
-        told = getattr(self, "_bands_told", None)
-        if told and told[0] == told_mark:
-            self._read_cartridges_soon()
-            return told[1]
-        out = []
-        for bid, items in cached[1].items():
+                    continue
+                if carded:
+                    out.append({"id": bid, "items": carded})
+            self._bands_told = (told_mark, out)
+            return out
+
+    def _tell_bands_soon(self, day, context: dict, told_mark: tuple) -> None:
+        """Tell the bands again in the background, unless a telling is under way."""
+        if self._bands_lock.locked():
+            return
+
+        def tell():
             try:
-                told = [{**it, "games": self._band_cards(it["games"])} for it in items]
-            except Exception as e:
-                self.store.log("history", f"The {bid} band could not be drawn: {type(e).__name__}: {e}")
-                continue
-            if told:
-                out.append({"id": bid, "items": told})
-        self._bands_told = (told_mark, {"bands": out})
-        self._read_cartridges_soon()
-        return {"bands": out}
+                self._tell_bands(day, context, told_mark)
+            except Exception as e:  # the next request asks again
+                self.store.log("history", f"The story bands could not be told: {type(e).__name__}: {e}")
+        self._bands_thread = threading.Thread(target=tell, daemon=True, name="bands")
+        self._bands_thread.start()
+
+    def _band_requests(self, told: list[dict]) -> list[dict]:
+        """The told bands with each want card's request as it is now (copies: the told ones are
+        kept for the next request)."""
+        out = [{**b, "items": [{**it, "games": [dict(g) for g in it["games"]]} for it in b["items"]]}
+               for b in told]
+        self._add_request_state([g for b in out for it in b["items"] for g in it["games"] if "request" in g])
+        return out
 
     def _band_cards(self, pairs: list) -> list[dict]:
         """Cards for (system, qid) pairs, in order: your copy on that system (a library card, with
@@ -4155,6 +4201,11 @@ class Service:
         if self._refilled:
             self.rerank()  # corrections brought back from the mirror say what some games are
         self.rerank_if_stale()  # a new version may rank by new rules
+        if welcome.done(self.store):  # Discover's first visit after a start finds its bands told
+            try:
+                self._tell_bands(*self._bands_marks())
+            except Exception as e:
+                self.store.log("schedule", f"The story bands could not be told: {type(e).__name__}: {e}")
         while not self._stop.wait(60):
             try:
                 self._tick()
