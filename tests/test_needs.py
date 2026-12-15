@@ -233,6 +233,12 @@ class ServiceTest(unittest.TestCase):
         self.assertIsNone(fits["Bare"])
         self.assertIn("lightgun", [k["id"] for k in g["need_kinds"]])
 
+    def test_one_games_needs_read_only_what_was_said_of_it(self):
+        g = {"key": "lib/arcade/bang.zip", "system": "arcade", "path": "bang.zip"}
+        self.assertEqual(needs.of_game(self.svc.store, g), {"lightgun": {"level": "required", "source": "mame"}})
+        self.assertEqual(needs.titles(self.svc.store, ["lib/nes/Duck Hunt (World).nes", "lib/nes/nothing.nes"]),
+                         {"lib/nes/Duck Hunt (World).nes": "Duck Hunt"})
+
     def test_a_need_set_by_hand_changes_the_fit(self):
         r = self.svc.set_need("lib/nes/Duck Hunt (World).nes", "lightgun", "none")
         self.assertEqual((r["needs"], r["cleared"]), ([], ["lightgun"]))

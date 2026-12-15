@@ -235,14 +235,22 @@ def machine(path: str) -> str:
 
 
 class Found:
-    """Everything MAME and Wikipedia said, held in memory for a run over many games."""
+    """Everything MAME and Wikipedia said, held in memory for a run over many games; or, given one
+    game and its article's title, only what was said of it (a game's page)."""
 
-    def __init__(self, store):
+    def __init__(self, store, g: dict | None = None, title: str | None = None):
         self.by: dict[tuple[str, str], dict[str, str]] = {}
-        for r in store.all("SELECT source, subject, need, level FROM needs_found"):
+        if g is None:
+            found = store.all("SELECT source, subject, need, level FROM needs_found")
+            overrides = store.all("SELECT key, need, level FROM need_overrides")
+        else:
+            found = store.all("SELECT source, subject, need, level FROM needs_found WHERE (source = 'mame' AND "
+                              "subject = ?) OR (source = 'wikipedia' AND subject = ?)", (machine(g["path"]), title or ""))
+            overrides = store.all("SELECT key, need, level FROM need_overrides WHERE key = ?", (g["key"],))
+        for r in found:
             self.by.setdefault((r["source"], r["subject"]), {})[r["need"]] = r["level"]
         self.overrides: dict[str, dict[str, str]] = {}
-        for r in store.all("SELECT key, need, level FROM need_overrides"):
+        for r in overrides:
             self.overrides.setdefault(r["key"], {})[r["need"]] = r["level"]
 
     def for_game(self, g: dict, title: str | None) -> dict[str, dict]:
@@ -267,19 +275,30 @@ class Found:
 
 
 def titles(store, keys: list[str] | None = None) -> dict[str, str]:
-    """Each library game's English Wikipedia title, from its Wikidata item or its system's catalogue."""
-    rows = store.all(
-        """SELECT g.key, COALESCE(i.enwiki, c.enwiki) AS title FROM games g
-           JOIN matches m ON m.key = g.key AND m.qid IS NOT NULL
-           LEFT JOIN items i ON i.qid = m.qid
-           LEFT JOIN catalog c ON c.system = g.system AND c.qid = m.qid""")
-    want = set(keys) if keys is not None else None
-    return {r["key"]: r["title"] for r in rows if r["title"] and (want is None or r["key"] in want)}
+    """Each library game's English Wikipedia title, from its Wikidata item or its system's catalogue;
+    only `keys`' when given."""
+    sql = """SELECT g.key, COALESCE(i.enwiki, c.enwiki) AS title FROM games g
+             JOIN matches m ON m.key = g.key AND m.qid IS NOT NULL
+             LEFT JOIN items i ON i.qid = m.qid
+             LEFT JOIN catalog c ON c.system = g.system AND c.qid = m.qid"""
+    out: dict[str, str] = {}
+    if keys is None:
+        rows = store.all(sql)
+    else:
+        rows = []
+        for i in range(0, len(keys), 500):
+            part = keys[i:i + 500]
+            rows += store.all(f"{sql} WHERE g.key IN ({','.join('?' * len(part))})", part)
+    for r in rows:
+        if r["title"]:
+            out[r["key"]] = r["title"]
+    return out
 
 
 def of_game(store, g: dict) -> dict[str, dict]:
-    """One game's needs, {need: {level, source}}."""
-    return Found(store).for_game(g, titles(store, [g["key"]]).get(g["key"]))
+    """One game's needs, {need: {level, source}}: reads only what was said of it."""
+    title = titles(store, [g["key"]]).get(g["key"])
+    return Found(store, g, title).for_game(g, title)
 
 
 def set_override(store, key: str, need: str, level: str | None) -> None:
