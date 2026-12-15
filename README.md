@@ -61,6 +61,20 @@ press **Send to device** and the game is on your Knulli handheld.
   knew it by, when libretro-thumbnails has more than one; they come from
   the list of names Liner Notes already reads for box art, and each picture
   is fetched when the page shows it.
+  At the foot, **Go further** leads to the sites that know the game,
+  straight to its page there: Lemon 64 and C64-Wiki for a C64 game, Hall of
+  Light, Lemon Amiga, WHDLoad and OpenRetro for an Amiga one, Spectrum
+  Computing for the Spectrum, the Killer List of Videogames for the arcade,
+  and MobyGames, GameFAQs, speedrun.com and RetroAchievements for nearly
+  anything. They come grouped by what a visit gives you (its story and
+  reviews; credits, versions and scans; keeping it running; guides,
+  speedruns and achievements), each with a line on what the site is, and
+  only the sites made for the game's own machine. Where a site has no page
+  for the game, a search on it stands in (MobyGames, and Spectrum Computing
+  and ZXInfo for the Spectrum), and The Cutting Room Floor's search is
+  always there. Every panel says where its facts came from: Wikidata for
+  the credits and releases, the gamelist for a game Wikidata doesn't know,
+  and the pictures their own line.
 - **Discover.** Shelves of covers in the manner of Seerr: what you added
   recently, your latest requests, what's on your handhelds, the games
   released on this day, a tile per system, and the games with the longest
@@ -1067,6 +1081,19 @@ again in ten minutes rather than on every view.
 
 Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom) and
 [IGDB](https://www.igdb.com). Game art belongs to its publishers.
+
+Liner Notes reads from a few sources, but many more people keep games'
+history, so a game page also sends you to them. **Go further** links
+straight to the game's page on about thirty sites, picked by hand from the
+ids Wikidata holds for games ([`linernotes/further.py`](linernotes/further.py)):
+community databases such as Lemon 64, Hall of Light, ZXDB and CPC-Power,
+magazine archives, preservation projects and speedrun and achievement sites.
+These are links only; no site is ever fetched. Shops, sites that are gone
+and sites that hand out game files (My Abandonware, Abandonia,
+Abandonware-France, Gamebase64 and the like) are left out. Each id is
+Wikidata's, so a missing or wrong one is fixed there, for everyone. A game
+whose credits were read before a site joined the list reads them again the
+next time its page is opened: one request, not a new pass over the library.
 
 The years, makers and genres for games you don't have, and the names of
 computer games, come from
