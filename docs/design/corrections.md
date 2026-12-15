@@ -474,9 +474,9 @@ and leaves the app working. Ids are the tasks filed with this note.
    `history.refresh_catalog`'s transaction; `not_on`, `kind`, `name`, `year`
    on qids; `POST /api/corrections` and its undo; events; rerank; tests.
    Depends on nothing. As built, below.
-2. (dd0c5926) **Correct a game from its page.** Something wrong? on the game and item
+2. (dd0c5926, done) **Correct a game from its page.** Something wrong? on the game and item
    pages, the dialog, the corrected-value underline, the footer's Undo; the
-   README's matching section. Depends on 1.
+   README's matching section. Depends on 1. As built, below.
 3. (0288f2f4) **Share corrections upstream.** QuickStatements drafts through
    `newitem.link`, the No-Intro and Redump links, Report as a prefilled
    GitHub issue, the "exactly what will be sent" view. Depends on 2.
@@ -530,6 +530,47 @@ years ahead. A `sha1:` subject is refused until phase 6. Each save and undo
 is in the events log (kind `corrections`) and ranks are worked out again.
 Tests: `tests/test_corrections.py`, Plants vs. Zombies on the PSP surviving a
 catalogue read, a dump build and a join, and the HTTP round trip.
+
+### Phase 2 as built
+
+`gameFoot` and the item page's footer line end in **Something wrong?**
+(`somethingWrong` in `app.js`), which replaces **Wrong game?**; an unmatched
+library game keeps **Find it** and **Not there? Add it**. The dialog's
+choices are radio lines; picking one shows its field, the optional **How do
+you know?** line, a note when it replaces a correction of yours (the same
+pairs `corrections.save` replaces) and **Save**. Where the code differs from
+section 4:
+
+- **It's a different game** is offered only on a library game's page, where
+  it closes the dialog and opens the picker. A game you don't have has no
+  file to match, and "Same game as..." on an item waits for phase 6.
+- **The other choices need the catalogue's row.** A library game pinned to an
+  item its system's catalogue doesn't list would only save a `waiting`
+  correction, so its dialog offers the picker and the credit link alone, and
+  says why.
+- **What the pages carry.** `corrections.of_game` gives both pages a
+  `corrected` field: the catalogue's label, year and kind as shown,
+  `catalog.fixed`, and the game's corrections with what each says
+  (`corrections.says`). `Service.item` takes the corrected `catalog.label`
+  over `items.label` when a `name` holds.
+- **The underline is on the item page only**: its name and year. A library
+  game's page shows its file's name and its gamelist's year, which no
+  correction changes, so its footer line is the only mark there. A corrected
+  year on an item page replaces the dumps' year beside it.
+- **How do you know?** is filled once the dialog's first choice is made,
+  from `/api/cartridge`, which now carries `evidence`
+  (`corrections.evidence`): the verified dump's name, the header's titles,
+  serial, region, version and maker, the size and the hashes, never the file
+  name (`cartridge.describe`'s `file`) or its folder.
+- **The footer** reads "Corrected by you: is called "Lantern Moth DX". Undo
+  · came out on the Game Boy in 1993. Undo", each with its day as a title,
+  and "(the sources agree now)" after one whose state is `agrees`. A shared
+  row would read "Corrected by Liner Notes' shared list (#12): ..." with no
+  button until phase 4 brings **Set aside**. Share is phase 3.
+
+Tests: `tests/test_corrections.py`, both pages' `corrected` before and after
+a name and a year, a game the catalogue doesn't list, and evidence that never
+names the file.
 
 ## Left open
 
