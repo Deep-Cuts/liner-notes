@@ -312,6 +312,53 @@ class WriteTest(unittest.TestCase):
         self.assertTrue(settings["igdb"]["on"])
         self.assertNotIn("secret", json.dumps(settings))
 
+    def test_igdb_gives_a_release_date_only_when_it_knows_the_day(self):
+        year_only = {"first_release_date": 567907200,  # 1987, which IGDB dates 31 December
+                     "release_dates": [{"date": 567907200, "date_format": 2}]}
+        self.assertEqual(igdb.facts(year_only)["released"], "")
+        self.assertEqual(igdb.first_day(year_only), "1987-12-31")
+        day = {"first_release_date": 547257600,  # 6 May 1987 on one platform, 1987 on others
+               "release_dates": [{"date": 567907200, "date_format": 2}, {"date": 547257600, "date_format": 0}]}
+        self.assertEqual(igdb.facts(day)["released"], "1987-05-06")
+        self.assertEqual(igdb.facts({"first_release_date": 547257600})["released"], "")  # read before release_dates
+
+    def test_release_dates_igdb_knows_only_to_the_year_are_taken_out(self):
+        # Arkanoid II: IGDB knows only its year. Comet Garden: IGDB's rough date is Wikidata's day too.
+        fake = FakeIgdb([
+            {"id": 5, "slug": "comet-garden", "name": "Comet Garden", "first_release_date": 1559433600,
+             "release_dates": [{"date": 1559433600, "date_format": 2}]},
+            {"id": 6, "slug": "arkanoid-ii", "name": "Arkanoid II", "platforms": [33],
+             "first_release_date": 567907200, "release_dates": [{"date": 567907200, "date_format": 2}]}])
+        self.svc.igdb_post = fake
+        self.svc.store.set_setting("igdb", {"id": "id", "secret": "secret"})
+        self.svc.igdb_get = Images({})
+        self.assertEqual(self.run_write()["state"], "done")
+        e = self.entries()
+        self.assertIsNone(e["./Arkanoid II (Japan) (En).gb"].find("releasedate"))
+        self.assertEqual(e["./Comet Garden (World).gb"].findtext("releasedate"), "20190602T000000")
+        # As an older version left it: the match kept without release_dates, its year written as a day.
+        st = self.svc.store
+        ark = "lib/gb/Arkanoid II (Japan) (En).gb"
+        st.run("UPDATE igdb SET data = ? WHERE key = ?",
+               (json.dumps({"id": 6, "name": "Arkanoid II", "first_release_date": 567907200}), ark))
+        st.set_setting("igdb_fields", None)
+        gamelists.apply(self.gb, [gamelists.Fill(path="Arkanoid II (Japan) (En).gb", name="Arkanoid II",
+                                                 fields={"releasedate": "19871231T000000"})])
+        library.save(st, "lib", self.gb.parent)
+        self.assertEqual(st.one("SELECT released FROM games WHERE key = ?", (ark,))["released"], "1987-12-31")
+        self.assertEqual(self.run_write()["state"], "done")
+        e = self.entries()
+        self.assertIsNone(e["./Arkanoid II (Japan) (En).gb"].find("releasedate"))
+        self.assertEqual(e["./Comet Garden (World).gb"].findtext("releasedate"), "20190602T000000")
+        self.assertEqual(st.one("SELECT released FROM games WHERE key = ?", (ark,))["released"], "")
+        self.assertIn("release_dates", json.loads(st.one("SELECT data FROM igdb WHERE key = ?", (ark,))["data"]))
+        self.assertEqual(st.setting("igdb_fields"), igdb.FIELDS)
+        before = (self.gb / "gamelist.xml").read_bytes()
+        queries = len(fake.queries)
+        self.assertEqual(self.run_write()["state"], "done")  # once only
+        self.assertEqual(len(fake.queries), queries)
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+
     def test_the_image_tag_moves_from_the_box_to_a_screen(self):
         fill = gamelists.Fill(path="Kept (USA).gb", name="Kept", shots=["images/Kept (USA)-screenshot.png"])
         (self.gb / "images" / "Kept (USA)-screenshot.png").write_bytes(PNG)

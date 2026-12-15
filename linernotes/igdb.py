@@ -27,7 +27,12 @@ Which IGDB game a library game is:
    (``RULES``), name matches are made again.
 
 A game with no match is looked for again after a month, or once its Wikidata
-item has been read again.
+item has been read again. What IGDB says of a matched game is kept with the
+match; when ``FIELDS`` asks for more, the kept games are read again (``refresh``).
+
+IGDB dates a release it knows only to the year as 31 December of that year, and
+one known to the month or quarter at its end, with ``date_format`` saying which.
+A gamelist gets IGDB's first release only when it is known to the day.
 
 IGDB allows four requests a second; Liner Notes sends at most three. Pictures
 come from images.igdb.com: the box at ``t_cover_big_2x`` (528 x 748), screenshots as
@@ -69,8 +74,10 @@ AGAIN_DAYS = 30  # a game with no match is looked for again after this
 RULES = 3  # the name rules' version: name matches made under older ones are made again
 MIN_SCORE = 0.82  # romart's threshold for a name match
 TIE = 0.005  # two games this close to the best: neither is taken
-FIELDS = ("name,slug,summary,first_release_date,cover.image_id,screenshots.image_id,genres.name,"
-          "involved_companies.company.name,involved_companies.developer,involved_companies.publisher")
+FIELDS = ("name,slug,summary,first_release_date,release_dates.date,release_dates.date_format,cover.image_id,"
+          "screenshots.image_id,genres.name,involved_companies.company.name,involved_companies.developer,"
+          "involved_companies.publisher")
+DAY = 0  # a release date's date_format when IGDB knows the day; 1 the month, 2 the year (dated 31 December)
 LIST_FIELDS = "name,alternative_names.name,platforms"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
@@ -571,6 +578,21 @@ def match(store, client: Client, data: Path, games: list[dict], stop=None, progr
     return report
 
 
+def refresh(store, client: Client, stop=None) -> int:
+    """Read the matched games again with today's ``FIELDS``, keeping each match: once after
+    ``FIELDS`` asks for more than the kept games have. Returns how many were read."""
+    rows = store.all("SELECT key, game FROM igdb WHERE game IS NOT NULL")
+    ids = sorted({r["game"] for r in rows})
+    got: dict[int, dict] = {}
+    for i in range(0, len(ids), PAGE):
+        if stop is not None and stop.is_set():
+            raise Stopped()
+        got.update(client.by_ids(ids[i:i + PAGE]))
+    store.many("UPDATE igdb SET data = ? WHERE key = ?",
+               [(json.dumps(got[r["game"]]), r["key"]) for r in rows if r["game"] in got])
+    return len(got)
+
+
 def _keep(store, key: str, game: dict | None, how: str, score_: float, now: float) -> None:
     store.run("INSERT OR REPLACE INTO igdb(key, game, how, score, data, tried_at) VALUES(?,?,?,?,?,?)",
               (key, game["id"] if game else None, how, score_, json.dumps(game or {}), now))
@@ -598,13 +620,22 @@ def kind_of(data: bytes) -> str:
 
 def facts(game: dict) -> dict:
     """What IGDB says of a game, for a gamelist that has none of it: summary, developer, publisher,
-    genre and first release (YYYY-MM-DD)."""
+    genre and first release (YYYY-MM-DD, only when IGDB knows the day)."""
     comps = game.get("involved_companies") or []
     named = lambda flag: ", ".join(dict.fromkeys(  # noqa: E731
         c["company"]["name"] for c in comps if c.get(flag) and (c.get("company") or {}).get("name")))
     out = {"summary": (game.get("summary") or "").strip(), "developer": named("developer"),
            "publisher": named("publisher"),
            "genre": ", ".join(g["name"] for g in game.get("genres") or [] if g.get("name")), "released": ""}
-    if isinstance(game.get("first_release_date"), (int, float)):
-        out["released"] = time.strftime("%Y-%m-%d", time.gmtime(game["first_release_date"]))
+    first = game.get("first_release_date")
+    if isinstance(first, (int, float)) and any(
+            r.get("date") == first and r.get("date_format") == DAY for r in game.get("release_dates") or []):
+        out["released"] = first_day(game)
     return out
+
+
+def first_day(game: dict) -> str:
+    """IGDB's first release as YYYY-MM-DD, however roughly IGDB knows it ('1987-12-31' for 1987);
+    '' when it has none."""
+    first = game.get("first_release_date")
+    return time.strftime("%Y-%m-%d", time.gmtime(first)) if isinstance(first, (int, float)) else ""

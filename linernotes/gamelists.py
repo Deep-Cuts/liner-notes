@@ -9,8 +9,10 @@ gamelist entry. So Liner Notes fills the gaps in the library itself:
   developer, publisher or genre gets Wikidata's, and an empty release date gets
   the first day Wikidata knows on the system's platforms (only a date known to
   the day: a front end would show a year alone as 1 January, and so would
-  Discover's "On this day"). Where Wikidata has nothing, IGDB's summary, credits
-  and genres stand in, when IGDB is set up (igdb.py).
+  Discover's "On this day"). Where Wikidata has nothing, IGDB's summary, credits,
+  genres and first release (again only when known to the day) stand in, when
+  IGDB is set up (igdb.py). Release dates written from IGDB before it was asked
+  how well it knows them are taken out again (``drop_rough_days``).
 - **Pictures.** A game with no box gets IGDB's, else the one fetched from
   libretro-thumbnails; a game with no screenshots gets libretro's snap first (a
   capture at the console's own size), then IGDB's screenshots up to three in all,
@@ -401,25 +403,83 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
                 changed += 1
         if not changed:
             return 0
-        ET.indent(tree, space="\t")
-        tmp = gl.with_name(gl.name + ".part")
-        try:
-            with open(tmp, "wb") as f:
-                f.write(b'<?xml version="1.0"?>\n')  # as scrapers write it
-                tree.write(f, encoding="utf-8", xml_declaration=False)
-                f.write(b"\n")
-            if mode is not None and stat.S_IMODE(tmp.stat().st_mode) != mode:
-                try:
-                    os.chmod(tmp, mode)
-                except PermissionError:
-                    # A ZFS dataset with aclmode=restricted (TrueNAS) refuses chmod: there the
-                    # folder's inherited ACL, not the mode, decides who may read the new file.
-                    pass
-            os.replace(tmp, gl)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
+        _save(tree, gl, mode)
         return changed
+
+
+def _save(tree: ET.ElementTree, gl: Path, mode: int | None) -> None:
+    """Write a gamelist whole: to a temporary file, given the old one's mode, renamed into place."""
+    ET.indent(tree, space="\t")
+    tmp = gl.with_name(gl.name + ".part")
+    try:
+        with open(tmp, "wb") as f:
+            f.write(b'<?xml version="1.0"?>\n')  # as scrapers write it
+            tree.write(f, encoding="utf-8", xml_declaration=False)
+            f.write(b"\n")
+        if mode is not None and stat.S_IMODE(tmp.stat().st_mode) != mode:
+            try:
+                os.chmod(tmp, mode)
+            except PermissionError:
+                # A ZFS dataset with aclmode=restricted (TrueNAS) refuses chmod: there the
+                # folder's inherited ACL, not the mode, decides who may read the new file.
+                pass
+        os.replace(tmp, gl)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def drop_rough_days(store, roots: dict[str, Path]) -> int:
+    """Take out of the gamelists the release dates written from IGDB before Liner Notes asked how
+    well IGDB knows them: a release known only to the year is dated 31 December, which a front end
+    shows as that day. A date goes only while it is still IGDB's, IGDB now says it isn't a day, and
+    Wikidata doesn't give the same day. Needs the matches read with ``release_dates``
+    (igdb.refresh). Returns how many dates were taken out; their folders are read again."""
+    rows = store.all("""SELECT g.key, g.library, g.folder, g.system, g.path, g.released, m.qid, i.data
+                        FROM games g JOIN igdb i ON i.key = g.key LEFT JOIN matches m ON m.key = g.key
+                        WHERE i.game IS NOT NULL AND g.released != ''""")
+    groups: dict[tuple[str, str], dict[str, str]] = {}
+    for r in rows:
+        if r["library"] not in roots:
+            continue
+        try:
+            data = json.loads(r["data"] or "{}")
+        except ValueError:
+            continue
+        rough = igdb.first_day(data)
+        if ("release_dates" not in data or not rough or r["released"] != rough
+                or igdb.facts(data)["released"] == rough or wikidata_fields(store, dict(r)).get("released") == rough):
+            continue
+        groups.setdefault((r["library"], r["folder"]), {})[r["path"]] = es_date(rough)
+    dropped = 0
+    for (lib, folder), dates in sorted(groups.items()):
+        n = _drop_dates(roots[lib] / folder, dates)
+        if n:
+            dropped += n
+            library.save(store, lib, roots[lib], folders=[folder])
+    return dropped
+
+
+def _drop_dates(sdir: Path, dates: dict[str, str]) -> int:
+    """Remove ``releasedate`` from the entries of `dates` ({game path: date}) that still say that date."""
+    gl = sdir / "gamelist.xml"
+    if not gl.is_file():
+        return 0
+    with LOCK:
+        try:
+            tree = ET.parse(gl)
+        except ET.ParseError:
+            return 0
+        dropped = 0
+        for el in tree.getroot().iter("game"):
+            rel = library._inside(_text(el, "path"))
+            sub = el.find("releasedate")
+            if rel in dates and sub is not None and (sub.text or "").strip() == dates[rel]:
+                el.remove(sub)
+                dropped += 1
+        if dropped:
+            _save(tree, gl, gl.stat().st_mode & 0o777)
+        return dropped
 
 
 def remember(store, written: list[tuple[str, str]]) -> None:
