@@ -597,16 +597,26 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(st.one("SELECT qid FROM matches WHERE key = ?", (key,))["qid"], "Q2")  # by its name
             d = {"sha1": hashlib.sha1(rom).hexdigest(), "name": "Lantern Moth (Japan)", "crc32": None, "size": None,
                  "serial": "", "region": "Japan", "langs": "ja", "flags": "", "source": "no-intro"}
-            dumps._keep(st, "pcengine", [{"grp": "lantern moth", "name": "Lantern Moth", "sort_name": "lantern moth",
-                                          "year": None, "month": None, "developer": "", "publisher": "", "genre": "",
-                                          "kind": "", "dumps": [d], "parts": []}], {})
+            for sid in ("pcengine", "gb"):
+                dumps._keep(st, sid, [{"grp": "lantern moth", "name": "Lantern Moth", "sort_name": "lantern moth",
+                                       "year": None, "month": None, "developer": "", "publisher": "", "genre": "",
+                                       "kind": "", "dumps": [d], "parts": []}], {})
+            # A Game Boy cartridge hashed before its dumps were read is matched by them too.
+            st.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('gb', 'Q1', 'Lantern Moth', '[\"Lantern Moth\"]')")
+            st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 1)", (time.time(),))
+            st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, size, mtime, added_at, seen_at) "
+                   "VALUES('lib/gb/x.gb', 'lib', 'gb', 'gb', 'x.gb', 'X', 'x', 1, 1, 0, 0)")
+            st.run("INSERT INTO cartridge(key, size, mtime, crc32, sha1, facts) VALUES('lib/gb/x.gb', 1, 1, '0', ?, '{}')",
+                   (d["sha1"],))
             dumps.link(st, "pcengine")
+            dumps.link(st, "gb")
             job = svc.read_cartridges()
             for _ in range(250):
                 if job.state not in ("queued", "running"):
                     break
                 time.sleep(0.02)
-            self.assertEqual(job.result, {"read": 1, "by_dump": 1})
+            self.assertEqual(job.result, {"read": 1, "by_dump": 2})
+            self.assertEqual(st.one("SELECT qid FROM matches WHERE key = 'lib/gb/x.gb'")["qid"], "Q1")
             self.assertEqual(dict(st.one("SELECT qid, method FROM matches WHERE key = ?", (key,))),
                              {"qid": "Q1", "method": "dump"})
             self.assertEqual(svc.cartridge(key)["dump"], {"name": "Lantern Moth (Japan)", "source": "no-intro"})

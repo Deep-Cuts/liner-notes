@@ -1916,6 +1916,9 @@ class Service:
                     job.stop.wait(max(rest, CARTRIDGE_REST_ACTIVE) if self._someone_here() else rest)
                 for sid in dict.fromkeys(g["system"] for g in rows):
                     matched += history.match_system(self.store, sid, only_new=True).get("dumps", 0)
+            if not job.stop.is_set():  # and the files read before, once their dumps are read
+                for sid in [s for s in history.library_systems(self.store) if s in heads]:
+                    matched += history.match_system(self.store, sid, only_new=True).get("dumps", 0)
             if matched:
                 self.rerank()
             return {"read": done, **({"by_dump": matched} if matched else {})}
