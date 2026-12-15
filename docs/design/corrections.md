@@ -690,7 +690,7 @@ Where the code differs from section 6:
   set-aside of the shared list's rival kind (`not_on` beside `kind`), so
   undoing it doesn't bring that one back.
 
-**The first lines.** `corrections/gbc.tsv` holds 359 `not_on` lines, one for
+**The first lines.** `corrections/gbc.tsv` began with 359 `not_on` lines, one for
 each Game Boy Color catalogue game that all of these prove, on rime's data of
 2026-12-15 and checked again against Wikidata and No-Intro that day: Wikidata
 files it under the Game Boy (Q186437) and not the Game Boy Color (Q203992)
@@ -703,6 +703,20 @@ Left out: 150 whose statements were never read, 29 Wikidata files under the
 Game Boy Color too (Wikidata's to fix, or a join missed), 21 with no Game Boy
 dump, 3 with a kind and 3 whose name a Game Boy Color dump shares. None had a
 ref: they came from no issue.
+
+The same day a second pass added 74 more, for 433. It took all 209 Game Boy
+Color catalogue games with no known dump that weren't on the list (the 206 left
+out above, and The Bugs Bunny Crazy Castle, Chuck Rock and Super Mario Bros.,
+which the catalogue gained when it began reading platforms ranked below a
+preferred one), read every one's P400 with wbgetentities through
+`wiki.client.Polite`, 50 a request, and applied the same proof on rime's data.
+71 whose statements rime never read passed, with Bugs Bunny, Chuck Rock and Arcade
+Classic No. 2 (Q63181477), whose Game Boy dump the shared list joins
+(`gb.tsv`). Of the 135 that failed, 65 are filed under the Game Boy Color
+(Super Mario Bros. among them, for Deluxe), 61 have no Game Boy dump joined, 6
+have only an aftermarket Game Boy title (homebrew: Deadeus, Ninja Twins), and
+3 share a name key with a Game Boy Color dump (Game & Watch Gallery, Micro
+Machines 2, Dragon's Lair).
 
 Tests: `tests/test_shared_list.py`, the committed files, the forms a line may
 take, duplicates and contradictions, a load replacing a system's rows, yours
