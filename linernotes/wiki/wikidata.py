@@ -23,6 +23,8 @@ import datetime
 import re
 import urllib.parse
 
+from .. import further
+
 SPARQL = "https://query.wikidata.org/sparql"
 API = "https://www.wikidata.org/w/api.php"
 VIDEO_GAME = "Q7889"
@@ -62,12 +64,12 @@ NOT_A_RELEASE = {
     "Q123002395": "homebrew", "Q598205": "homebrew", "Q64139617": "hack",
     "Q2910554": "bootleg", "Q61475894": "unreleased", "Q7927908": "accessory",
 }
-IDENTIFIERS = {
-    "P1933": ("MobyGames", "https://www.mobygames.com/game/{}"),
-    "P11688": ("MobyGames", "https://www.mobygames.com/game/{}"),
-    "P5794": ("IGDB", "https://www.igdb.com/games/{}"),
-    "P4769": ("GameFAQs", "https://gamefaqs.gamespot.com/{}"),
-}
+# The ids on other sites that are kept: those "Go further" links to (further.SITES).
+IDENTIFIERS = frozenset(further.PROPS)
+# Which ids a stored item was read for. An item read when the list was shorter is read again when
+# its page is opened (history.facts_due), so a longer list costs one request per page opened, not
+# a sync of every item. Raise it when IDENTIFIERS gains a property.
+IDENTIFIERS_READ = 2
 
 
 def catalog_query(platforms: list[str]) -> str:
@@ -304,16 +306,17 @@ def _time(value: dict) -> str | None:
 
 
 def facts_of(ent: dict) -> tuple[dict, set[str], dict]:
-    """(facts, referenced ids, identifiers) from one entity's claims."""
+    """(facts, referenced ids, identifiers) from one entity's claims. An identifier is its
+    preferred value, else its first, never a deprecated one."""
     facts: dict[str, list[dict]] = {}
     refs: set[str] = set()
     ids: dict[str, str] = {}
     claims = ent.get("claims") or {}
     for prop, statements in claims.items():
         if prop in IDENTIFIERS:
-            for st in statements:
+            for st in sorted(statements, key=lambda st: st.get("rank") != "preferred"):
                 v = st.get("mainsnak", {}).get("datavalue", {}).get("value")
-                if isinstance(v, str) and prop not in ids:
+                if isinstance(v, str) and prop not in ids and st.get("rank") != "deprecated":
                     ids[prop] = v
             continue
         if prop not in FACTS:
@@ -350,12 +353,30 @@ def facts_of(ent: dict) -> tuple[dict, set[str], dict]:
     return facts, refs, ids
 
 
+def identifiers_on(ent: dict) -> dict[str, dict[str, str]]:
+    """The identifiers given per platform (a P400 qualifier): {prop: {platform: id}}. GameFAQs
+    has a page per platform, and the page of a game on one system should lead to that one."""
+    out: dict[str, dict[str, str]] = {}
+    for prop, statements in (ent.get("claims") or {}).items():
+        if prop not in IDENTIFIERS:
+            continue
+        for st in statements:
+            v = st.get("mainsnak", {}).get("datavalue", {}).get("value")
+            if not isinstance(v, str) or st.get("rank") == "deprecated":
+                continue
+            for q in (st.get("qualifiers") or {}).get("P400") or []:
+                pv = q.get("datavalue", {}).get("value", {})
+                if isinstance(pv, dict) and pv.get("id"):
+                    out.setdefault(prop, {}).setdefault(pv["id"], v)
+    return out
+
+
 def describe(client, qids: list[str], known: set[str] | frozenset = frozenset()
              ) -> tuple[dict[str, dict], dict[str, dict]]:
     """Facts for each game, and names for everything they point at.
 
     Returns (items, labels): items[qid] = {label, description, enwiki, facts,
-    identifiers}; labels[qid] = {label, enwiki}. Names already in `known`
+    identifiers, identifiers_on}; labels[qid] = {label, enwiki}. Names already in `known`
     are not asked for again.
     """
     items: dict[str, dict] = {}
@@ -371,6 +392,7 @@ def describe(client, qids: list[str], known: set[str] | frozenset = frozenset()
             "enwiki": site.get("title"),
             "facts": facts,
             "identifiers": ids,
+            "identifiers_on": identifiers_on(ent),
         }
     labels: dict[str, dict] = {}
     for qid, ent in entities(client, sorted(refs - set(known)), props="labels|sitelinks").items():

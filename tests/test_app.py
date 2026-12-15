@@ -17,6 +17,7 @@ from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
 from linernotes import app, history, library
+from linernotes.wiki import wikidata
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.web import server
@@ -434,7 +435,7 @@ class AppTest(unittest.TestCase):
         self.assertIsNone(g["article"])
         self.assertFalse(g["fetching"])  # no contact: nothing is read
         self.assertEqual((g["box"], g["fill"], g["elsewhere"], g["request"]), ("", [], [], None))
-        self.assertIn("The Cutting Room Floor (search)", [l["label"] for l in g["links"]])
+        self.assertIn("The Cutting Room Floor", [l["label"] for l in g["further"]["searches"]])
         # Before its article is read, the catalogue's title still leads to it.
         self.assertEqual(self.svc.item("gb", "Q100")["links"][0],
                          {"label": "Wikipedia", "url": "https://en.wikipedia.org/wiki/Tennis_for_Two"})
@@ -952,26 +953,40 @@ class AppTest(unittest.TestCase):
         self.assertNotIn("key", by["P123"][0])
         self.assertEqual([r["here"] for r in g["releases"]], [True, False])
         self.assertEqual(g["releases"][0]["platform_qid"], "Q186437")
-        labels = [l["label"] for l in g["links"]]
-        self.assertIn("MobyGames (search)", labels)
-        self.assertNotIn("Spectrum Computing (search)", labels)
-        self.assertNotIn("MyAbandonware (search)", labels)  # a console game: not on the site
-        # A computer game MyAbandonware covers links to its search, after MobyGames.
-        labels = [l["label"] for l in self.svc.game("lib/c64/Comet Garden.d64")["links"]]
-        self.assertEqual(labels.index("MyAbandonware (search)"), labels.index("MobyGames (search)") + 1)
+        self.assertEqual([l["label"] for l in g["links"]], ["Wikidata"])
+        searches = [l["label"] for l in g["further"]["searches"]]
+        self.assertIn("MobyGames", searches)
+        self.assertNotIn("Spectrum Computing", searches)
 
-    def test_dos_and_other_computer_games_link_myabandonware_search(self):
-        for system in ("dos", "amiga", "c64", "amstradcpc", "macintosh", "zxspectrum"):
-            links: list[dict] = []
-            Service._further_reading(links, None, "Prince of Persia: The Shadow & the Flame", system)
-            urls = {l["label"]: l["url"] for l in links}
-            self.assertEqual(urls["MyAbandonware (search)"],
-                             "https://www.myabandonware.com/search?q=Prince%20of%20Persia%3A%20"
-                             "The%20Shadow%20%26%20the%20Flame", system)
-        for system in ("nes", "gb", "arcade", "pdp1"):
-            links = []
-            Service._further_reading(links, None, "Comet Garden", system)
-            self.assertNotIn("MyAbandonware (search)", [l["label"] for l in links], system)
+    def test_go_further_on_a_game_page(self):
+        store = self.svc.store
+        now = time.time()
+        key = "lib/c64/Comet Garden.d64"
+        store.run("""INSERT INTO games(key, library, folder, system, path, name, sort_name, year, added_at, seen_at)
+                     VALUES(?, 'lib', 'c64', 'c64', ?, 'Comet Garden', 'comet garden', 1985, ?, ?)""", (key, key, now, now))
+        history.pin(store, key, "Q100")
+        data = {"facts": {}, "identifiers": {"P4816": "172", "P4671": "3258", "P11688": "89701",
+                                             "P12652": "f3n", "P4769": "1"},
+                "identifiers_on": {"P4769": {"Q99775": "200275", "Q186437": "1"}},
+                "identifiers_read": wikidata.IDENTIFIERS_READ}
+        store.run("INSERT INTO items(qid, label, description, enwiki, facts, fetched_at) VALUES(?,?,?,?,?,?)",
+                  ("Q100", "Comet Garden", "", None, json.dumps(data), now))
+        g = self.svc.game(key)
+        sites = {s["label"]: s for gr in g["further"]["groups"] for s in gr["sites"]}
+        # Lemon 64 on a C64 game, never Hall of Light (an Amiga site), never My Abandonware.
+        self.assertEqual(sites["Lemon 64"]["url"], "https://www.lemon64.com/?game_id=172")
+        self.assertNotIn("Hall of Light", sites)
+        self.assertNotIn("My Abandonware", sites)
+        self.assertTrue(sites["Lemon 64"]["about"])
+        # GameFAQs' page for the C64 (Q99775), not the Game Boy's.
+        self.assertEqual(sites["GameFAQs"]["url"], "https://gamefaqs.gamespot.com/-/200275-")
+        # MobyGames has an id, so no search for it; The Cutting Room Floor's search stays.
+        self.assertEqual([s["label"] for s in g["further"]["searches"]], ["The Cutting Room Floor"])
+        # A page whose credits were read before these ids were kept reads them again on open.
+        stale = {**data, "identifiers_read": 1}
+        store.run("UPDATE items SET facts = ? WHERE qid = 'Q100'", (json.dumps(stale),))
+        self.assertTrue(history.facts_due(store.one("SELECT * FROM items WHERE qid = 'Q100'")))
+        self.assertFalse(history.facts_due(store.one("SELECT * FROM items WHERE qid = 'Q100'") | {"facts": json.dumps(data)}))
 
     def test_second_sync_asks_for_nothing_new(self):
         self.sync()

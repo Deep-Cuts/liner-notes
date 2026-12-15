@@ -2112,14 +2112,13 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   side.append(panel("What it needs", needsPanel(g)));
   if (g.rank) side.append(panel("Stamp", stampChooser(g)));
   if (work.length) side.append(panel("The work", factList(work, workLink)));
-  side.append(panel("Further reading",
-    h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
+  if (g.links.length) side.append(furtherReading(g.links));
   if (g.transfers.length) side.append(panel("Sent to devices",
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
   return h("div", { class: "game" }, top, whereItFits(g.key), behindGame(g.key), coversAround(g.key),
     h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, side),
-    gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
+    goFurther(g), gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
 
 // The crest and stamp under the title, with why: "Ranked IV (Essential) for NES: top 12% by Wikimedia
@@ -2558,6 +2557,30 @@ function readLine(g, body) {
   });
   const when = !st.matched ? "" : st.read_at ? `History last read ${fmtDay(st.read_at)}. ` : "History not read yet. ";
   return h("p", { class: "provenance" }, when, refresh);
+}
+
+// Wikipedia and Wikidata, where the page's notes and credits come from.
+const furtherReading = (links) => h("div", { class: "panel" }, h("h3", {}, "Further reading"),
+  h("div", { class: "links" }, links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext)))));
+
+// Go further: the sites that know this game, grouped by what a visit gives you, each with a line on what it
+// is (further.py), and searches where a site has no page for it. Links only; these sites keep the history
+// Liner Notes reads, and a visit helps them.
+function goFurther(g) {
+  const f = g.further || { groups: [], searches: [] };
+  const ext = { target: "_blank", rel: "noopener noreferrer" };
+  const n = f.groups.reduce((k, gr) => k + gr.sites.length, 0);
+  if (!n && !f.searches.length) return null;
+  return h("section", { class: "further", "aria-label": "Go further" },
+    h("div", { class: "fit-head" }, h("h2", { class: "sec" }, "Go further"),
+      h("span", {}, n ? `${Cap(countWord(n))} ${n === 1 ? "site knows" : "sites know"} this game. They keep its history; pay them a visit.`
+        : "Wikidata names no site's page for it yet, but a search may find one.")),
+    n ? h("div", { class: "further-groups" }, f.groups.map((gr) => h("div", { class: "further-group" },
+      h("div", { class: "feature-kicker" }, gr.label),
+      h("ul", {}, gr.sites.map((s) => h("li", {}, h("a", { href: s.url, ...ext }, h("b", {}, s.label), svg(ICON.ext)),
+        h("span", {}, s.about))))))) : null,
+    f.searches.length ? h("p", { class: "further-search" }, n ? "Not on these yet? Search " : "Search ",
+      f.searches.map((s, i) => [i ? (i === f.searches.length - 1 ? " or " : ", ") : "", h("a", { href: s.url, ...ext }, s.label)]), ".") : null);
 }
 
 // Shown wherever pictures from libretro-thumbnails may be on the page, as its own README credits them.
@@ -3367,11 +3390,11 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   if (g.releases.length) side.append(releasesPanel(g.releases));
   side.append(...dumpPanels(g));
   if (work.length) side.append(panel("The work", factList(work, workLink)));
-  side.append(panel("Further reading",
-    h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
+  if (g.links.length) side.append(furtherReading(g.links));
 
   return h("div", { class: "game" }, top,
     h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, side),
+    goFurther(g),
     h("div", { class: "game-foot" },
       kind === "plain" && why ? h("p", { class: "provenance" }, why) : null,
       h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}Wikidata lists it among ${g.system_name} games, as `,
@@ -3423,12 +3446,11 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
   const details = [["Released", g.year], ["Developer", g.developer], ["Publisher", g.publisher], ["Genre", g.genre],
     ["Languages", (g.language_names || []).join(", ")]].filter(([, v]) => v);
   const side = h("aside", { class: "side" }, ...dumpPanels(g),
-    details.length ? h("div", { class: "panel" }, h("h3", {}, "Details"), h("dl", { class: "facts" }, details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))) : null,
-    h("div", { class: "panel" }, h("h3", {}, "Further reading"),
-      h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
+    details.length ? h("div", { class: "panel" }, h("h3", {}, "Details"), h("dl", { class: "facts" }, details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))) : null);
   const source = d && d.sources.length ? d.sources.join(" and ") : "the dump lists";
   return h("div", { class: "game" }, top,
     h("div", { class: "game-body" }, notes, side),
+    goFurther(g),
     h("div", { class: "game-foot" },
       h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}`,
         // MAME's list of machines gives its year and maker itself; No-Intro's and Redump's lean on libretro's.

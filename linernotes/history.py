@@ -453,7 +453,9 @@ def refresh_facts(store, client, qids: list[str] | None = None, stop=None, progr
         store.many("""INSERT OR REPLACE INTO items(qid, label, description, enwiki, facts, fetched_at)
                       VALUES(?,?,?,?,?,?)""",
                    [(q, it["label"], it["description"], it["enwiki"],
-                     json.dumps({"facts": it["facts"], "identifiers": it["identifiers"]},
+                     json.dumps({"facts": it["facts"], "identifiers": it["identifiers"],
+                                 "identifiers_on": it.get("identifiers_on") or {},
+                                 "identifiers_read": wikidata.IDENTIFIERS_READ},
                                 ensure_ascii=False), now) for q, it in items.items()])
         store.many("INSERT OR REPLACE INTO labels(qid, label, enwiki, fetched_at) VALUES(?,?,?,?)",
                    [(q, l["label"], l["enwiki"], now) for q, l in labels.items()])
@@ -834,15 +836,30 @@ def refresh_game(store, client, key: str) -> None:
     refresh_item(store, client, m["qid"])
 
 
+def facts_due(item: dict | None, now: float | None = None) -> bool:
+    """Whether opening a page should read its item's credits again: never read, read FACTS_DAYS
+    ago, or read before Liner Notes kept the ids it now links to (wikidata.IDENTIFIERS_READ). An
+    item Wikidata no longer has (no label) waits out FACTS_DAYS."""
+    now = time.time() if now is None else now
+    if not item or (item.get("fetched_at") or 0) < now - FACTS_DAYS * DAY:
+        return True
+    if item.get("label") is None:
+        return False
+    try:
+        data = json.loads(item.get("facts") or "{}")
+    except ValueError:
+        return True
+    return (data.get("identifiers_read") or 0) < wikidata.IDENTIFIERS_READ
+
+
 def refresh_item(store, client, qid: str, since: float | None = None) -> None:
     """A Wikidata item's facts and article, read now: for a pin, or a page someone opened
-    (a game in the library, or one you don't have), when they are missing or old (FACTS_DAYS,
+    (a game in the library, or one you don't have), when they are missing or old (facts_due,
     ARTICLE_CHECK_DAYS). With `since` (Refresh on its page), whatever was read before it. What
     is fresh by the time it runs (read by another job queued for the same item) is not asked
     for again."""
-    row = store.one("SELECT fetched_at FROM items WHERE qid=?", (qid,))
-    due = time.time() - FACTS_DAYS * DAY if since is None else since
-    if not row or (row["fetched_at"] or 0) < due:
+    row = store.one("SELECT fetched_at, label, facts FROM items WHERE qid=?", (qid,))
+    if facts_due(row) if since is None else not row or (row["fetched_at"] or 0) < since:
         refresh_facts(store, client, [qid])
     item = store.one("SELECT enwiki FROM items WHERE qid=?", (qid,))
     if item and item["enwiki"]:

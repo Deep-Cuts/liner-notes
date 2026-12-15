@@ -19,7 +19,7 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, downloads, dumps, follow, gamelists, gems, history, igdb, igdb_hint,
+from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, downloads, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
                engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, newitem, ranking, romsets, screen, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
@@ -43,7 +43,6 @@ PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
 # Computers whose games MyAbandonware lists (its platform menu, checked 2026-12-14): their pages
 # link to its search.
-MYABANDONWARE_SYSTEMS = {"dos", "amiga", "c64", "amstradcpc", "macintosh", "zxspectrum"}
 NOW_LANE = "wiki-now"  # reads a person is waiting on; see jobs.py
 OPEN_AGAIN = 15 * 60  # a page-open read that left something missing is not retried sooner
 CONTACT_MAX = 200  # characters in the Wikimedia contact
@@ -1470,7 +1469,7 @@ class Service:
         facts, releases, links = self._credits(item, g["system"], key)
         if item and item["enwiki"]:
             article = self.store.one("SELECT * FROM articles WHERE title=?", (item["enwiki"],))
-        self._further_reading(links, article, (item or {}).get("label") or g["name"], g["system"])
+        self._further_reading(links, article)
         cands = json.loads(m["candidates"]) if m and m["candidates"] else []
         on = self.store.all(
             """SELECT d.id, d.name, f.path FROM device_files f JOIN devices d ON d.id=f.device_id
@@ -1503,6 +1502,7 @@ class Service:
             "fetching": self._read_on_open(m, item, article, key),
             "also": self._also(g, m["qid"] if m else None),
             "facts": facts, "releases": releases, "article": art, "links": links,
+            "further": self._go_further(item, g["system"], (item or {}).get("label") or g["name"]),
             "local_links": self._local_links(art, key), "on_devices": on, "transfers": transfers,
             "devices": devices_, "has_header": bool(sysdef and sysdef.header),
             "needs": needs.shown(need), "needs_cleared": needs.cleared(self.store, key),
@@ -1542,7 +1542,6 @@ class Service:
         sysdef = systems.get(system)
         data = json.loads(item["facts"] or "{}")
         raw = data.get("facts", {})
-        ids = data.get("identifiers", {})
         names = {r["qid"]: r for r in self._labels(raw)}
         for prop in FACT_ORDER:
             if prop not in raw or prop == "P577":
@@ -1577,28 +1576,21 @@ class Service:
         self._local_values(facts, key, system)
         releases.sort(key=lambda r: r["date"])
         links.append({"label": "Wikidata", "url": f"https://www.wikidata.org/wiki/{item['qid']}"})
-        for prop, (label, fmt) in wikidata.IDENTIFIERS.items():
-            if prop in ids and not any(l["label"] == label for l in links):
-                links.append({"label": label, "url": fmt.format(ids[prop])})
         return facts, releases, links
 
     @staticmethod
-    def _further_reading(links: list[dict], article: dict | None, title: str, system: str) -> None:
-        """Add Wikipedia (first), then searches on the sites that have no id in Wikidata."""
+    def _further_reading(links: list[dict], article: dict | None) -> None:
+        """Wikipedia first, when its article is read."""
         if article:
             links.insert(0, {"label": "Wikipedia", "url": wikipedia.page_url(article["title"])})
-        quoted = urllib.request.quote(title)
-        if not any(l["label"] == "MobyGames" for l in links):
-            links.append({"label": "MobyGames (search)", "url": "https://www.mobygames.com/search/?q=" + quoted})
-        if system in MYABANDONWARE_SYSTEMS:  # a link only: Liner Notes never fetches the site
-            links.append({"label": "MyAbandonware (search)",
-                          "url": "https://www.myabandonware.com/search?q=" + quoted})
-        if system == "zxspectrum":
-            links.append({"label": "Spectrum Computing (search)",
-                          "url": "https://spectrumcomputing.co.uk/list?title=" + quoted})
-            links.append({"label": "ZXInfo (search)", "url": "https://zxinfo.dk/search/" + quoted})
-        links.append({"label": "The Cutting Room Floor (search)",
-                      "url": "https://tcrf.net/index.php?search=" + quoted})
+
+    @staticmethod
+    def _go_further(item: dict | None, system: str, title: str) -> dict:
+        """The sites that know the game, by what a visit gives you, and searches where they have
+        no id for it (further.links)."""
+        data = json.loads(item["facts"] or "{}") if item else None
+        sysdef = systems.get(system)
+        return further.links(data, system, title, sysdef.platforms if sysdef else ())
 
     @staticmethod
     def _article_view(article: dict | None) -> dict | None:
@@ -1672,7 +1664,7 @@ class Service:
         name = cat["label"] if "label" in fixed["fixed"] else (item or {}).get("label") or cat["label"]
         m = {"qid": qid}
         enwiki = self._enwiki(system, m, item, [])
-        self._further_reading(links, article, name, system)
+        self._further_reading(links, article)
         if enwiki and not article:  # the page leads to the article before it is read, too
             links.insert(0, {"label": "Wikipedia", "url": wikipedia.page_url(enwiki)})
         notes = self._article_view(article)
@@ -1690,6 +1682,7 @@ class Service:
             else self.jobs.pending(read_key(qid), NOW_LANE) is not None,
             "elsewhere": self._elsewhere(qid),
             "facts": facts, "releases": releases, "article": notes, "links": links,
+            "further": self._go_further(item, system, name),
             "local_links": self._local_links(notes), "contact": bool(self.contact()),
             "not_interested": bool(self.store.one("SELECT 1 AS x FROM not_interested WHERE qid=?", (qid,))),
             "dumped": cat["dumped"], "dumps": dumps.facts(self.store, system, name, qid=qid), "corrected": fixed,
@@ -1764,15 +1757,14 @@ class Service:
         said = dumps.facts(self.store, system, name, title_id=t["id"])
         langs = sorted({x for r in self.store.all("SELECT langs FROM dumps WHERE title = ?", (t["id"],))
                         for x in (r["langs"] or "").split(",") if x})
-        links: list[dict] = []
-        self._further_reading(links, None, name, system)
         marks = ",".join("?" * len(shas))
         out = {"ref": dumps.ref(shas[0]), "sha1": shas[0], "system": system, "system_name": systems.display(system),
                "corrected": corrections.of_dump(self.store, system, t["id"]), "joined": t["qid"],
                "short": systems.short(system), "name": name, "year": t["year"], "month": t["month"],
                "developer": t["developer"] or "", "publisher": t["publisher"] or "", "genre": t["genre"] or "",
                "kind": t["kind"] or "", "kind_note": self.DUMP_KINDS.get(t["kind"] or "", ""),
-               "langs": ",".join(langs), "dumps": said, "links": links, "contact": bool(self.contact()),
+               "langs": ",".join(langs), "dumps": said, "links": [],
+               "further": self._go_further(None, system, name), "contact": bool(self.contact()),
                "not_interested": bool(self.store.one(
                    f"SELECT 1 AS x FROM not_interested WHERE system = ? AND sha1 IN ({marks})", (system, *shas))),
                "request": self._dump_request(system, t)}
@@ -1835,7 +1827,7 @@ class Service:
         if not qid or not self.contact():
             return False
         now = time.time()
-        facts_due = not item or (item["fetched_at"] or 0) < now - history.FACTS_DAYS * history.DAY
+        facts_due = history.facts_due(item, now)
         title = item["enwiki"] if item else None
         article_due = bool(title) and not history.failed_recently(self.store, "article", title, now) \
             and (not article or (article["checked_at"] or 0) < now - history.ARTICLE_CHECK_DAYS * history.DAY)
