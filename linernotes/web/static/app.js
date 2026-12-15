@@ -2853,7 +2853,7 @@ function somethingWrong(g) {
       h("button", { class: "btn", onclick: () => close() }, "Close"), save));
   let field = null;
   let kind = null;
-  const evidence = h("input", { class: "text", type: "text", maxlength: "2000", style: "width:100%",
+  const evidence = h("textarea", { rows: "2", maxlength: "2000", style: "width:100%;resize:vertical",
     placeholder: "A link, or what you know: a store listing, a manual, a review", "aria-label": "How do you know?" });
   let asked = false; // your copy's header and hashes, once, for How do you know? (never its name or path)
   const fromCopy = async () => {
@@ -2921,15 +2921,16 @@ function correctedLine(g) {
     shared.map((x, i) => [i || yours.length ? " · " : "", `Corrected by Liner Notes' shared list${x.ref ? ` (${x.ref})` : ""}: `, one(x)]));
 }
 
-// A value a correction replaced, with a faint dotted underline whose title says what the source has.
-function fixedMark(g, field, shown) {
+// What a value a correction replaced says on hover, under its faint dotted underline (.fixed): who
+// corrected it, when, and what the source has. null when no correction holds for it.
+function fixedTitle(g, field) {
   const c = g.corrected;
   const col = { name: "label", year: "year" }[field];
-  if (!c || !(col in c.fixed)) return shown;
+  if (!c || !(col in c.fixed)) return null;
   const by = c.list.find((x) => x.kind === field && !x.aside && !x.state);
   const was = c.fixed[col];
   const who = by && by.source === "shared" ? "Liner Notes' shared list" : "you";
-  return h("span", { class: "fixed", title: `Corrected by ${who}${by ? ` on ${fmtDay(by.at)}` : ""}. ${was ? `Wikidata says ${was}.` : "Wikidata gives none."}` }, shown);
+  return `Corrected by ${who}${by ? ` on ${fmtDay(by.at)}` : ""}. ${was ? `Wikidata says ${was}.` : "Wikidata gives none."}`;
 }
 
 // A game Wikidata has no item for: the item drafted from what Liner Notes knows (newitem.py), opened in
@@ -2995,14 +2996,14 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   const devs = [first("P178"), first("P123") && first("P123") !== first("P178") ? first("P123") : null].filter(Boolean).join(" / ");
   const meta = h("div", { class: "game-meta" }, h("div", {},
     h("span", {}, h("a", { href: `#/system/${encodeURIComponent(g.system)}/missing`, title: `${g.system_name} games you don't have` }, g.system_name)),
-    g.corrected && "year" in g.corrected.fixed ? h("span", {}, fixedMark(g, "year", g.year)) : yearHere(g, g.year),
+    fixedTitle(g, "year") ? h("span", { class: "fixed", title: fixedTitle(g, "year") }, g.year) : yearHere(g, g.year),
     devs ? h("span", {}, devs) : null,
     first("P136") ? h("span", {}, first("P136")) : null));
   const elsewhere = g.elsewhere.length ? h("div", { class: "also" }, "In your library on ",
     g.elsewhere.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, a.system_name)]), ".") : null;
   const mini = g.box ? h("img", { class: "mini", src: boxSrc(g), alt: "" }) : null;
   const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-    h("div", { class: "copy" }, h("h1", {}, fixedMark(g, "name", g.name)), meta, elsewhere, compilationLine(g), standing(g)),
+    h("div", { class: "copy" }, h("h1", {}, fixedTitle(g, "name") ? h("span", { class: "fixed", title: fixedTitle(g, "name") }, g.name) : g.name), meta, elsewhere, compilationLine(g), standing(g)),
     itemActions(g));
   if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
