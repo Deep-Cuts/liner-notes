@@ -976,8 +976,8 @@ const STORY = {
         ["Save", b.battery ? `${b.save || "RAM"}, battery` : b.save], ["Also", b.extras.join(", ")]].filter((r) => r[1]);
       return {
         kicker: ["Inside the cartridge", [g.year, g.system_name].filter(Boolean).join(" · ")], href: cardHref(g),
-        // With no library there is no header to read: libretro-database lists the chip (bands._listed_chips).
-        title, text: it.source === "libretro" ? `libretro-database lists ${andList(parts)} on its board.` : `Its header names ${andList(parts)}.`,
+        // With no library there is no header to read: libretro-database or MAME lists the chip (bands._listed_chips).
+        title, text: it.source === "libretro" ? `libretro-database and MAME list ${andList(parts)} on its board.` : `Its header names ${andList(parts)}.`,
         facts: h("dl", { class: "story-spec" }, rows.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
         media: cartBoard(b),
       };
@@ -1296,7 +1296,7 @@ function machineSleeve(sys, m) {
 }
 
 // What the carts carried: the parts the headers of your cartridges name, added up for the system.
-// With no library, the chips libretro-database lists on the boards of the games read (machines._listed_carts).
+// With no library, the chips libretro-database and MAME list on the boards of the games read (machines._listed_carts).
 const CART_KIND = { chip: "Coprocessor", extra: "On the board", battery: "Save", save: "Save", mapper: "Mapper" };
 function machineCarts(m) {
   const c = m.carts;
@@ -1310,7 +1310,7 @@ function machineCarts(m) {
     h("div", { class: "feature-text" },
       h("div", { class: "feature-kicker" }, h("span", {}, "What the carts carried"), " ", m.short),
       h("h2", { class: "feature-title" }, title),
-      h("p", { class: "feature-story" }, listed ? `The chips libretro-database lists on the boards of ${plural(c.read, "game")} read so far.`
+      h("p", { class: "feature-story" }, listed ? `The chips libretro-database and MAME list on the boards of ${plural(c.read, "game")} read so far.`
         : `From the headers of ${plural(c.read, "cartridge")} on your shelf read so far.`)),
     h("div", { class: "pcb" }, c.parts.slice(0, 9).map((p) => h("div", { class: `ic pcb-${p.kind}` },
       h("small", {}, CART_KIND[p.kind]), h("b", {}, p.name), h("em", {}, p.count.toLocaleString()),

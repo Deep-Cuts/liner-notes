@@ -25,9 +25,10 @@ search result Wikidata knows opens the page for a game you don't have, and
 adds the catalogue games libretro has no name for. Only names, years and
 makers are kept: no pictures, no text. Two things more about the cartridge
 come along: the size of its dumps and the enhancement chip its board carries
-(``enhancement_hw``, listed for the Super NES and the Mega Drive). Inside the
-cartridge tells them with no library (bands.py), where there is no header
-to read.
+(``enhancement_hw``, listed for the Super NES and the Mega Drive; the Super
+NES boards it leaves out, the DSP and SA-1 among them, from boardchips.py).
+Inside the cartridge tells them with no library (bands.py), where there is
+no header to read.
 
 ``search`` finds names by their words, and, with a typo, by their trigrams
 (SQLite FTS5's trigram tokenizer, when this SQLite has it).
@@ -44,7 +45,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import boxart, match
+from . import boardchips, boxart, match
 
 RDB = "https://raw.githubusercontent.com/libretro/libretro-database/master/rdb/{name}.rdb"
 SOURCE = {"name": "libretro-database", "url": "https://github.com/libretro/libretro-database",
@@ -387,7 +388,12 @@ LINKING = 3
 def settle(store) -> None:
     """Read every system's names again at the next pass when they were read by an older READING,
     and join them again when they were joined by an older LINKING; dump lists likewise
-    (dumps.settle)."""
+    (dumps.settle). The names kept before boardchips.CHIPS changed take its chips now, with no
+    download."""
+    if int(store.setting("names_chips", 0) or 0) < boardchips.VERSION:
+        store.many("UPDATE known_names SET chip = ? WHERE system = ? AND key = ? AND COALESCE(chip, '') = ''",
+                   [(c, s, k) for s, chips in boardchips.CHIPS.items() for k, c in chips.items()])
+        store.set_setting("names_chips", boardchips.VERSION)
     if int(store.setting("names_reading", 1) or 1) < READING:
         store.run("UPDATE known_state SET fetched_at = 0")
         store.set_setting("names_reading", READING)
@@ -508,17 +514,24 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     return len(rows)
 
 
+def board_chip(system_id: str, key: str, listed: str) -> str:
+    """The enhancement chip on the board of the game a name is (its key): the one libretro-database
+    lists (`listed`), else the one boardchips.py names, else ''."""
+    return listed or boardchips.CHIPS.get(system_id, {}).get(key, "")
+
+
 def _keep(store, system_id: str, rows: list[dict], read: bool = False) -> None:
     """Write the system's names (collapse's rows, or dumps.search_names' with their game and its
-    Wikidata game), in place of every name it had; `read`, as read from libretro-database now."""
+    Wikidata game), in place of every name it had; `read`, as read from libretro-database now.
+    Their chips are board_chip's."""
     with store._write_lock, store.connect() as db:
         db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
         db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
                        "langs, fan_langs, chip, size, qid, title_id, source) "
                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'libretro')",
                        [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
-                         r["publisher"], r["genre"], r["langs"], r["fan_langs"], r["chip"], r["size"],
-                         r.get("qid"), r.get("title_id")) for r in rows])
+                         r["publisher"], r["genre"], r["langs"], r["fan_langs"], board_chip(system_id, r["key"], r["chip"]),
+                         r["size"], r.get("qid"), r.get("title_id")) for r in rows])
         if read:
             db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
                        (system_id, time.time(), len(rows)))

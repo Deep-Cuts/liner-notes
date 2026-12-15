@@ -547,8 +547,9 @@ def carts(store, sid: str) -> dict:
 def _listed_carts(store, sid: str) -> dict:
     """What the carts carried with no library: of the games read so far on this system
     (follow.games_sql), those libretro-database lists (``read``) and the enhancement chips it names
-    on their boards (``known_names.chip``, kept only for the SNES and the Mega Drive), as ``carts``
-    adds them up, with ``source`` "libretro" so the page says where the boards come from."""
+    on their boards (``known_names.chip``, kept only for the SNES and the Mega Drive, with
+    boardchips.py's), as ``carts`` adds them up, with ``source`` "libretro" so the page says where
+    the boards come from."""
     sql, args = follow.games_sql(store)
     rows = store.all(f"""SELECT o.qid, MAX(k.chip) AS chip, MAX(COALESCE(c.links, 0)) AS links, MAX(c.label) AS name
                          FROM (SELECT DISTINCT qid FROM ({sql}) WHERE system = ?) o

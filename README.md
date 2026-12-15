@@ -573,7 +573,8 @@ Systems page's engineers, chips and rivals. Rank crests and stamps count
 those games' credits and articles as they would a library's. **Inside the
 cartridge** has no headers to read, so it tells the enhancement chips
 libretro-database lists for Super NES and Mega Drive games (Super FX, Cx4,
-S-DD1, Sega's SVP), and a system's page adds them up under **What the carts
+S-DD1, Sega's SVP) and the Super NES chips MAME's list of carts adds (the DSP
+of Super Mario Kart, the SA-1 of Super Mario RPG), and a system's page adds them up under **What the carts
 carried**, its life curve lighting the games read so far. Title screens and snaps come from libretro-thumbnails in
 the background as each game is read, best known first, one every two
 seconds, of the kinds switched on under Pictures; covers come when a page
@@ -1072,7 +1073,9 @@ come from MAME's own machine list (`-listxml`, in every
 [MAME release](https://github.com/mamedev/mame/releases), GPL-2.0 or
 later), and what console games need partly from English Wikipedia's
 categories. Only the controls, screens, names, years and makers are kept, in
-the database.
+the database. The enhancement chips of Super NES games libretro-database
+doesn't list come from MAME's list of Super NES carts (`hash/snes.xml`,
+CC0), kept as a small table in `linernotes/boardchips.py`.
 
 A set merge and the dump lists read the system's clone list from
 [Retool's clone lists](https://github.com/unexpectedpanda/retool-clonelists-metadata)

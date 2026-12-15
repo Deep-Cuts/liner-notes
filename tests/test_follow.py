@@ -384,6 +384,38 @@ class ExploreStoriesTest(unittest.TestCase):
         self.assertEqual((rows["Star Glider"]["chip"], rows["Star Glider"]["size"]), ("Super FX", 1048576))
         self.assertEqual((rows["Plain Game"]["chip"], rows["Plain Game"]["size"]), ("", 524288))
 
+    def test_names_take_the_chips_libretro_leaves_out(self):
+        # libretro-database lists no DSP or SA-1: Super Mario Kart's and Super Mario RPG's come from
+        # boardchips.py, one it does list stays its own, and another system's game of the same name
+        # takes nothing.
+        st = self.store
+        row = {"year": None, "developer": "", "publisher": "", "genre": "", "langs": "", "fan_langs": "", "size": None}
+        names._keep(st, "snes", [{**row, "key": "supermariokart", "title": "Super Mario Kart", "chip": ""},
+                                 {**row, "key": "supermariorpg", "title": "Super Mario RPG", "chip": ""},
+                                 {**row, "key": "starfox", "title": "Star Fox", "chip": "Super FX"},
+                                 {**row, "key": "plaingame", "title": "Plain Game", "chip": ""}])
+        names._keep(st, "megadrive", [{**row, "key": "pgatourgolf", "title": "PGA Tour Golf", "chip": ""}])
+        chips = {(r["system"], r["key"]): r["chip"] for r in st.all("SELECT system, key, chip FROM known_names")}
+        self.assertEqual(chips, {("snes", "supermariokart"): "DSP-1", ("snes", "supermariorpg"): "SA-1",
+                                 ("snes", "starfox"): "Super FX", ("snes", "plaingame"): "",
+                                 ("megadrive", "pgatourgolf"): ""})
+
+    def test_names_kept_before_take_the_chips_once(self):
+        st = self.store
+        st.set_setting("names_reading", names.READING)
+        st.set_setting("names_linking", names.LINKING)
+        for system, key, chip in (("snes", "pilotwings", ""), ("snes", "kirbysuperstar", ""),
+                                  ("snes", "starfox", "Super FX"), ("megadrive", "pgatourgolf", "")):
+            st.run("INSERT INTO known_names(system, key, title, search, source, chip) VALUES(?,?,?,?,'libretro',?)",
+                   (system, key, key, key, chip))
+        names.settle(st)
+        chips = {(r["system"], r["key"]): r["chip"] for r in st.all("SELECT system, key, chip FROM known_names")}
+        self.assertEqual(chips, {("snes", "pilotwings"): "DSP-1", ("snes", "kirbysuperstar"): "SA-1",
+                                 ("snes", "starfox"): "Super FX", ("megadrive", "pgatourgolf"): ""})
+        st.run("UPDATE known_names SET chip = '' WHERE key = 'pilotwings'")
+        names.settle(st)  # once: a later settle leaves them be
+        self.assertEqual(st.one("SELECT chip FROM known_names WHERE key = 'pilotwings'")["chip"], "")
+
     def chip(self, system, qid, chip, size=1048576):
         self.store.run("INSERT INTO known_names(system, key, title, search, source, qid, chip, size) "
                        "VALUES(?,?,?,?,'libretro',?,?,?)", (system, qid.lower(), qid, qid.lower(), qid, chip, size))

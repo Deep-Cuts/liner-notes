@@ -410,9 +410,10 @@ def cartridge(store, day: datetime.date) -> list[dict]:
 
 def _listed_chips(store, day: datetime.date) -> list[dict]:
     """Inside the cartridge with no library: the games read for the systems you follow
-    (follow.games_sql) whose dumps libretro-database lists with an enhancement chip (names.py keeps
-    it in ``known_names.chip``), drawn by fame. Each subject as ``cartridge``'s, with no key and no
-    header facts, and ``source`` "libretro" so the page says where the board comes from."""
+    (follow.games_sql) whose dumps libretro-database, or MAME's list of carts (boardchips.py), lists
+    with an enhancement chip (names.py keeps it in ``known_names.chip``), drawn by fame. Each
+    subject as ``cartridge``'s, with no key and no header facts, and ``source`` "libretro" so the
+    page says where the board comes from."""
     sql, args = follow.games_sql(store)
     rows = store.all(f"""
         SELECT o.system, o.qid, MAX(k.chip) AS chip, MAX(k.size) AS size, MAX(COALESCE(c.links, 0)) AS links
