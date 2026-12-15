@@ -58,6 +58,11 @@ REPOS: dict[str, tuple[str, ...]] = {
     "gba": ("Nintendo_-_Game_Boy_Advance",),
     "virtualboy": ("Nintendo_-_Virtual_Boy",),
     "gamecube": ("Nintendo_-_GameCube",),
+    # Wikidata files DSi games under the DS.
+    "nds": ("Nintendo_-_Nintendo_DS", "Nintendo_-_Nintendo_DSi"),
+    "3ds": ("Nintendo_-_Nintendo_3DS",),
+    "wii": ("Nintendo_-_Wii",),
+    "wiiu": ("Nintendo_-_Wii_U",),
     "megadrive": ("Sega_-_Mega_Drive_-_Genesis",),
     "mastersystem": ("Sega_-_Master_System_-_Mark_III",),
     "gamegear": ("Sega_-_Game_Gear",),
@@ -69,6 +74,10 @@ REPOS: dict[str, tuple[str, ...]] = {
     "psx": ("Sony_-_PlayStation",),
     "ps2": ("Sony_-_PlayStation_2",),
     "psp": ("Sony_-_PlayStation_Portable",),
+    "ps3": ("Sony_-_PlayStation_3",),
+    "vita": ("Sony_-_PlayStation_Vita",),
+    "xbox": ("Microsoft_-_Xbox",),
+    "xbox360": ("Microsoft_-_Xbox_360",),
     # Wikidata files PC Engine CD games under the PC Engine.
     "pcengine": ("NEC_-_PC_Engine_-_TurboGrafx_16", "NEC_-_PC_Engine_CD_-_TurboGrafx-CD"),
     "atari2600": ("Atari_-_2600",),

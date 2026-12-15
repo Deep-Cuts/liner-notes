@@ -307,7 +307,8 @@ class WelcomeTest(unittest.TestCase):
         era = {s["id"]: (s["era"], s["short"]) for s in self.svc.welcome()["systems"]}
         self.assertEqual(era, {"gb": ("pocket", "Game Boy"), "psx": ("3d", "PlayStation"), "segacd": ("16bit", "Sega CD")})
         for sid, want in {"nes": "8bit", "atari2600": "early", "arcade": "early", "zxspectrum": "computers",
-                          "sega32x": "16bit", "jaguar": "3d", "lynx": "pocket"}.items():
+                          "sega32x": "16bit", "jaguar": "3d", "lynx": "pocket", "xbox": "3d",
+                          "wii": "hd", "ps3": "hd", "nds": "pocket", "vita": "pocket"}.items():
             self.assertEqual(welcome.era(systems.get(sid)), want, sid)
         self.assertEqual(welcome.tile_name(systems.get("megadrive")), "Mega Drive")
         self.assertEqual([e["id"] for e in self.svc.welcome()["eras"]], [i for i, _ in welcome.ERAS])

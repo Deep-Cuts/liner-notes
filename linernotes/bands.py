@@ -219,6 +219,10 @@ LAUNCHES = {
     "wonderswan": ("1999-03-04", "Japan"), "wonderswancolor": ("2000-12-09", "Japan"),
     "zxspectrum": ("1982-04-23", "United Kingdom"), "apple2": ("1977-06-10", "North America"),
     "macintosh": ("1984-01-24", "North America"),
+    "nds": ("2004-11-21", "North America"), "3ds": ("2011-02-26", "Japan"),
+    "wii": ("2006-11-19", "North America"), "wiiu": ("2012-11-18", "North America"),
+    "xbox": ("2001-11-15", "North America"), "xbox360": ("2005-11-22", "North America"),
+    "ps3": ("2006-11-11", "Japan"), "vita": ("2011-12-17", "Japan"),
 }
 FIRST_YEAR = 8  # games from a system's first year on your shelf shown beside its launch games
 

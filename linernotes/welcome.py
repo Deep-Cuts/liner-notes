@@ -42,6 +42,9 @@ CATALOGUE_GAMES = {
     "atari5200": 58, "atari7800": 23, "lynx": 40, "jaguar": 43, "colecovision": 93, "ngpc": 36,
     "neogeo": 138, "arcade": 1737, "zxspectrum": 1469, "c64": 2362, "amiga": 1609, "apple2": 29,
     "dos": 2286,
+    # Counted by a query of the same shape on 2026-12-15, when these systems joined.
+    "nds": 1567, "3ds": 767, "wii": 1641, "wiiu": 851, "xbox": 989, "xbox360": 1936, "ps3": 2071,
+    "vita": 907,
 }
 CATALOGUE_GUESS = 150  # for a system not counted there
 
@@ -104,9 +107,10 @@ def library_systems(store) -> list[dict]:
 # The setup's timeline of systems: a column for each era, oldest first. Consoles fall into one by
 # year; arcades, home computers and handhelds keep columns of their own.
 ERAS = (("early", "Arcades and early days"), ("computers", "Home computers"), ("8bit", "The 8-bit years"),
-        ("16bit", "The 16-bit years"), ("pocket", "In your pocket"), ("3d", "3D arrives"))
+        ("16bit", "The 16-bit years"), ("pocket", "In your pocket"), ("3d", "3D arrives"),
+        ("hd", "Motion and HD"))
 ERA_OF = {"sega32x": "16bit", "segacd": "16bit"}  # add-ons to a 16-bit console, whatever their year
-TILE_NAMES = {"nes": "NES", "snes": "Super NES", "psx": "PlayStation", "psp": "PSP"}
+TILE_NAMES = {"nes": "NES", "snes": "Super NES", "psx": "PlayStation", "psp": "PSP", "vita": "Vita"}
 
 
 def era(s) -> str:
@@ -119,7 +123,8 @@ def era(s) -> str:
         return "computers"
     if s.kind == "handheld":
         return "pocket"
-    return "early" if s.year < 1983 else "8bit" if s.year < 1987 else "16bit" if s.year < 1993 else "3d"
+    return "early" if s.year < 1983 else "8bit" if s.year < 1987 else "16bit" if s.year < 1993 \
+        else "3d" if s.year < 2005 else "hd"
 
 
 def tile_name(s) -> str:

@@ -43,8 +43,15 @@ RAW = "https://raw.githubusercontent.com/libretro/libretro-database/master/metad
 FOLDERS = ("no-intro", "redump")  # read in this order: a dump both list keeps No-Intro's row
 LISTING_HOURS = 24  # a listing serves every system read within this long of it
 FAILED = "dump lists"  # the wiki_failures kind; the key is the system, or "" for the listing
-# Files a system has beside the ones named as its rdb (names.databases): the PSP's downloads.
-EXTRA = {"psp": ("Sony - PlayStation Portable (PSN)",)}
+# Files a system has beside the ones named as its rdb (names.databases): its downloads, so a game
+# sold only as one still has a dump. The Wii U's list is only its downloads, so it has none here:
+# read alone, it would leave every disc game undumped. The Vita's downloads have no list yet.
+EXTRA = {"psp": ("Sony - PlayStation Portable (PSN)",),
+         "wii": ("Nintendo - Wii (Digital)",),
+         "3ds": ("Nintendo - Nintendo 3DS (Digital)", "Nintendo - New Nintendo 3DS",
+                 "Nintendo - New Nintendo 3DS (Digital)"),
+         "ps3": ("Sony - PlayStation 3 (PSN)",),
+         "xbox360": ("Microsoft - Xbox 360 (Digital)",)}
 # Retool's names for a Redump DAT's clone list, where they differ.
 REDUMP_LIST = {
     "Sega - Mega-CD - Sega CD": "Sega - Mega CD & Sega CD",

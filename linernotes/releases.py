@@ -95,9 +95,8 @@ PLATFORM_PHRASES: dict[tuple[str, ...], tuple[str, str]] = {
 }
 PHRASE_LENGTHS = sorted({len(k) for k in PLATFORM_PHRASES}, reverse=True)
 # Systems that are not in the library's list, for naming them.
-HOSTS = {"nds": "Nintendo DS", "3ds": "Nintendo 3DS", "wii": "Wii", "wiiu": "Wii U", "switch": "Switch",
-         "ps3": "PlayStation 3", "ps4": "PlayStation 4", "ps5": "PlayStation 5", "vita": "PlayStation Vita",
-         "xbox": "Xbox", "xbox360": "Xbox 360", "xboxone": "Xbox One", "windows": "Windows PC",
+HOSTS = {"switch": "Switch", "ps4": "PlayStation 4", "ps5": "PlayStation 5", "xboxone": "Xbox One",
+         "windows": "Windows PC",
          "mac": "Mac", "linux": "Linux", "android": "Android", "ios": "iPhone and iPad",
          "blackberry": "BlackBerry", "windowsphone": "Windows Phone"}
 # Hosts that re-release older systems' games, wrapped in their own package.
@@ -301,10 +300,12 @@ def describe(title: str, wanted: str = "") -> dict:
     origin = next(iter(dict.fromkeys(origins)), "")
     if not origin and len(hosts) > 1:
         # "Crash.Bandicoot.PSX.PSN.PS3": a library system next to a later host is the game's own.
-        own = [h for h in hosts if systems.get(h)]
-        later = [h for h in hosts if not systems.get(h)]
-        if own and later:
-            origin = own[0]
+        def launched(h):
+            s = systems.get(h)
+            return s.year if s else 9999
+        first = min(hosts, key=launched)
+        if systems.get(first) and any(launched(h) > launched(first) for h in hosts):
+            origin = first
     host = next((h for h in hosts if h != origin), "")
     if packages and not host and "Virtual Console" in packages:
         host = "wii"

@@ -384,7 +384,7 @@ Liner Notes doesn't need any games. Setup's first screen asks how you'd like
 to start: **From my library**, or **Just explore**. A server with no games
 starts on Just explore, and its next screen, **What to explore**, lays every
 system Wikidata lists games for on a timeline of eras, from the arcades to
-the PlayStation 2, with quick picks for the 16-bit years, everything
+the Wii U and PlayStation 3, with quick picks for the 16-bit years, everything
 Nintendo, the home computers and the arcade. Tick the ones you care about;
 then the contact (exploring can't skip it, since everything it shows is read
 from Wikimedia) and how long the reading will take.
@@ -809,7 +809,8 @@ A device's **Model** says what it has. Pick a known handheld (the Anbernic
 H700 family: RG40XXV, RG40XXH, RG CubeXX, RG35XX H, Plus and SP), or say by
 hand how many sticks and screens it has and whether it has a touchscreen,
 keyboard, mouse, analog triggers, microphone or motion sensing. A known model
-also says which systems its chip can't run (Saturn, GameCube, PS2) and which
+also says which systems its chip can't run (Saturn, GameCube, PS2 and
+everything newer but the DS) and which
 it runs only in part (Nintendo 64, Dreamcast, PSP). The send menu then marks
 each device for each game: nothing when it plays fine, *awkward* when
 something is stood in for (the stick as a mouse, buttons as a keypad, an

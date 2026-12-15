@@ -10,6 +10,11 @@ points at them). A system may list more than one: Game Boy Color games are
 often filed under the Game Boy, Famicom Disk System games under the NES.
 The ids were checked against Wikidata by counting the games that point at
 each one.
+
+Liner Notes is about game history, so a system joins only once its maker has
+stopped making it: nothing from the generation still on sale (Nate,
+2026-12-15). ``NOT_YET`` names the machines that wait, and a test keeps them
+out.
 """
 
 from __future__ import annotations
@@ -49,6 +54,11 @@ SYSTEMS: tuple[System, ...] = (
            "Nintendo - Virtual Boy", ("vb",)),
     System("gamecube", "GameCube", "Nintendo", 2001, ("Q182172",), "gamecube", "", "",
            ("gc", "ngc")),
+    System("nds", "Nintendo DS", "Nintendo", 2004, ("Q170323",), "nds", "", "Nintendo - Nintendo DS",
+           ("ds", "dsi"), "handheld"),
+    System("3ds", "Nintendo 3DS", "Nintendo", 2011, ("Q203597",), "3ds", "", "", ("n3ds",), "handheld"),
+    System("wii", "Wii", "Nintendo", 2006, ("Q8079",), "wii", "", ""),
+    System("wiiu", "Wii U", "Nintendo", 2012, ("Q56942",), "wiiu", "", ""),
     System("gameandwatch", "Game & Watch", "Nintendo", 1980, ("Q215034",), "gameandwatch", "", "",
            ("gw", "lcdgames"), "handheld"),
     System("megadrive", "Mega Drive / Genesis", "Sega", 1988, ("Q10676",), "megadrive", "megadrive",
@@ -68,6 +78,11 @@ SYSTEMS: tuple[System, ...] = (
     System("psx", "PlayStation", "Sony", 1994, ("Q10677",), "psx", "", "", ("ps1", "playstation")),
     System("ps2", "PlayStation 2", "Sony", 2000, ("Q10680",), "ps2", "", ""),
     System("psp", "PlayStation Portable", "Sony", 2004, ("Q170325",), "psp", "", "", (), "handheld"),
+    System("ps3", "PlayStation 3", "Sony", 2006, ("Q10683",), "ps3", "", ""),
+    System("vita", "PlayStation Vita", "Sony", 2011, ("Q188808",), "psvita", "", "", ("psvita", "psv"),
+           "handheld"),
+    System("xbox", "Xbox", "Microsoft", 2001, ("Q132020",), "xbox", "", ""),
+    System("xbox360", "Xbox 360", "Microsoft", 2005, ("Q48263",), "xbox360", "", "", ("x360",)),
     System("pcengine", "PC Engine / TurboGrafx-16", "NEC", 1987, ("Q1057377",), "pcengine", "",
            "NEC - PC Engine - TurboGrafx-16", ("tg16", "turbografx16", "pce")),
     System("atari2600", "Atari 2600", "Atari", 1977, ("Q206261",), "atari2600", "", "Atari - 2600",
@@ -128,6 +143,9 @@ SYSTEMS: tuple[System, ...] = (
 
 BY_ID: dict[str, System] = {s.id: s for s in SYSTEMS}
 
+# Machines still made or sold on 2026-12-15, kept out until they retire (see the module's note).
+NOT_YET = frozenset({"switch", "switch2", "ps4", "ps5", "xboxseries", "xboxseriesx"})
+
 # The kinds of system whose verified dump lists (No-Intro's, Redump's) are whole enough to say which
 # games came out on it, so that a game none of its dumps backs is taken for one that didn't
 # (dumps.py, docs/design/dump-backed-catalogue.md). Arcade waits for MAME's machine list; computers'
@@ -173,7 +191,9 @@ SHORT = {
     "nes": "NES", "fds": "FDS", "snes": "SNES", "n64": "N64", "gb": "GB", "gbc": "GBC", "gba": "GBA",
     "virtualboy": "VB", "gamecube": "GC", "gameandwatch": "G&W", "megadrive": "MD", "mastersystem": "SMS",
     "gamegear": "GG", "sg1000": "SG-1000", "sega32x": "32X", "segacd": "SCD", "saturn": "SATURN",
-    "dreamcast": "DC", "psx": "PS1", "ps2": "PS2", "psp": "PSP", "pcengine": "PCE", "atari2600": "2600",
+    "dreamcast": "DC", "psx": "PS1", "ps2": "PS2", "psp": "PSP", "ps3": "PS3", "vita": "VITA",
+    "nds": "DS", "3ds": "3DS", "wii": "WII", "wiiu": "WII U", "xbox": "XBOX", "xbox360": "360",
+    "pcengine": "PCE", "atari2600": "2600",
     "atari5200": "5200", "atari7800": "7800", "lynx": "LYNX", "jaguar": "JAGUAR", "atari800": "ATARI 8-BIT",
     "atarist": "ST", "colecovision": "COLECO", "intellivision": "INTV", "vectrex": "VECTREX",
     "odyssey2": "O²", "ngp": "NGP", "ngpc": "NGPC", "wonderswan": "WS", "wonderswancolor": "WSC",
@@ -195,7 +215,7 @@ KNULLI_FOLDERS = frozenset("""
     atari7800 atari800 atarist atomiswave c128 c20 c64 coco colecovision cps1 cps2 cps3
     daphne dos dragon32 dreamcast fbneo fds gamecube gamegear gb gb2players gba gbc
     gbc2players gw intellivision jaguar lynx mame mastersystem megadrive msx1 msx2
-    msx2+ msxturbor n64 n64dd naomi neogeo neogeocd nes ngp ngpc o2em pcengine
+    msx2+ msxturbor n64 n64dd naomi nds neogeo neogeocd nes ngp ngpc o2em pcengine
     pcenginecd pcfx pdp1 ps2 psp psx samcoupe satellaview saturn sega32x segacd sg1000
     snes sufami supergrafx vectrex virtualboy wswan wswanc zxspectrum
 """.split())

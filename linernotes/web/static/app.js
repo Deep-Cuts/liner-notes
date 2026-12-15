@@ -629,7 +629,8 @@ function featureShot(src, onError) {
 const HUE = { nes: 0, fds: 10, snes: 262, n64: 140, gb: 95, gbc: 300, gba: 245, virtualboy: 352, gamecube: 270,
   megadrive: 220, mastersystem: 205, gamegear: 190, sega32x: 230, segacd: 212, saturn: 200, dreamcast: 28,
   psx: 215, ps2: 225, psp: 235, pcengine: 18, arcade: 330, neogeo: 45, atari2600: 30, atari5200: 36,
-  atari7800: 24, lynx: 40, jaguar: 8, zxspectrum: 168, c64: 232, amiga: 12, dos: 120, ngpc: 280, colecovision: 50 };
+  atari7800: 24, lynx: 40, jaguar: 8, zxspectrum: 168, c64: 232, amiga: 12, dos: 120, ngpc: 280, colecovision: 50,
+  nds: 250, "3ds": 355, wii: 188, wiiu: 196, xbox: 105, xbox360: 128, ps3: 228, vita: 240 };
 const hueOf = (id) => HUE[id] ?? [...id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 360, 7);
 function tile(sy) {
   const known = typeof sy.missing === "number";

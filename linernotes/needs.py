@@ -114,10 +114,11 @@ class Model:
     speed: dict[str, str] = field(default_factory=dict)
 
 
-# The Allwinner H700 in most Knulli handhelds: everything up to the PlayStation runs well; the
-# Nintendo 64, Dreamcast and PSP only in part; the Saturn and anything newer not at all.
+# The Allwinner H700 in most Knulli handhelds: everything up to the PlayStation runs well, and the
+# DS; the Nintendo 64, Dreamcast and PSP only in part; the Saturn and anything newer not at all.
 H700 = {"n64": AWKWARD, "dreamcast": AWKWARD, "psp": AWKWARD,
-        "saturn": NO, "gamecube": NO, "ps2": NO, "wii": NO, "3ds": NO}
+        "saturn": NO, "gamecube": NO, "ps2": NO, "xbox": NO, "wii": NO, "3ds": NO, "vita": NO,
+        "ps3": NO, "xbox360": NO, "wiiu": NO}
 
 MODELS: dict[str, Model] = {
     "rg40xxv": Model("Anbernic RG40XXV", sticks=1, speed=H700),

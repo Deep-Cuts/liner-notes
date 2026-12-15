@@ -33,6 +33,10 @@ class DescribeTest(unittest.TestCase):
             ("No-Intro Sega Mega Drive Genesis 2023 Romset", "megadrive"): (None, "collection"),
             ("Crash.Bandicoot.PSX.PSN.PS3", "psx"): ("Crash Bandicoot", "package"),
             ("Golden.Axe.Beast.Rider.EUR.JB.PS3-AGENCY", "megadrive"): ("Golden Axe Beast Rider", "other"),
+            # Systems that are hosts of re-releases and have games of their own too.
+            ("Golden.Axe.Beast.Rider.EUR.JB.PS3-AGENCY", "ps3"): ("Golden Axe Beast Rider", "fits"),
+            ("Zelda.Twilight.Princess.USA.WII-GRP", "wii"): ("Zelda Twilight Princess", "fits"),
+            ("Mario.Kart.DS.EUR.NDS-XPA", "nds"): ("Mario Kart DS", "fits"),
             ("Plants vs Zombies v6 0 0 Android rar", "psp"): (None, "other"),
             ("Plants vs Zombies 2 iPhone iPad", "psp"): ("Plants vs Zombies 2", "other"),
             ("Plants Vs Zombies Replanted Plus 6 Trainer-RazorDOX-FTP", "psp"): (None, "addon"),

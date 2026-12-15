@@ -88,6 +88,9 @@ PLATFORMS: dict[str, tuple[int, ...]] = {
     "wonderswan": (57, 123), "wonderswancolor": (123, 57), "neogeo": (80, 79, 52), "arcade": (52, 79),
     "zxspectrum": (26,), "c64": (15,), "amiga": (16,), "amstradcpc": (25,), "msx": (27, 53),
     "apple2": (75,), "coco": (151,), "dragon": (153,), "dos": (13,), "macintosh": (14,), "pdp1": (95,),
+    # Checked the same way on 2026-12-15, when these systems joined.
+    "nds": (20, 159), "3ds": (37, 137), "wii": (5,), "wiiu": (41,), "xbox": (11,), "xbox360": (12,),
+    "ps3": (9,), "vita": (46,),
 }
 
 
