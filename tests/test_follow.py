@@ -284,6 +284,30 @@ class ExploreStoriesTest(unittest.TestCase):
         self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
                        "VALUES(?, 'lib', ?, ?, 'a.bin', 'a', 'a', 1, 1)", (f"lib/{system}/a.bin", system, system))
 
+    def test_the_engineers_and_chips_count_the_games_read(self):
+        st = self.store
+        follow.set_picked(st, ["nes", "c64", "snes"])
+        self.read("nes", 5)
+        self.read("c64", 2)
+        self.read("snes", 3)
+        st.run("INSERT INTO catalog(system, qid, label, links) VALUES('snes', 'Qunread', 'Unread', 1)")
+        self.assertEqual(machines._shelf_counts(st), {"nes": 5, "c64": 2, "snes": 3})  # read ones only
+        names_ = {e["name"] for e in machines.engineers(st, self.DAY)}
+        self.assertIn("Masayuki Uemura", names_)
+        self.assertIn("Bob Yannes", names_)
+        chip = next(c for c in machines.chips(st, self.DAY) if c["id"] == "6502")
+        self.assertEqual((chip["games"], [m["system"] for m in chip["machines"]]), (10, ["c64", "nes", "snes"]))
+        self.assertEqual(machines.tree(st)["games"], 10)
+
+    def test_a_library_counts_its_shelf_as_before(self):
+        st = self.store
+        self.shelf("gb")
+        follow.set_picked(st, ["nes", "c64"])
+        self.read("nes", 5)
+        self.read("c64", 2)
+        self.assertEqual(machines._shelf_counts(st), {"gb": 1})
+        self.assertEqual(machines.chips(st, self.DAY), [])
+
     def test_names_keep_the_chip_and_size_of_the_dumps(self):
         rows = {r["title"]: r for r in names.collapse([
             {"name": "Star Glider (USA)", "enhancement_hw": "Super FX", "size": 1048576},

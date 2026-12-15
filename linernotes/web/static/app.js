@@ -1110,10 +1110,11 @@ function machineTile(m, line, { off = false, year = m.start ?? m.year } = {}) {
   const [c1, c2] = makerColours(m.maker);
   const kids = [h("small", {}, [year, m.maker].filter(Boolean).join(" · ")), h("b", {}, m.short || m.name), h("span", {}, line)];
   const style = `--c1:${c1};--c2:${c2}`;
-  return off ? h("div", { class: "mt off", style, title: `${m.name}: not on your shelf` }, kids)
+  return off ? h("div", { class: "mt off", style, title: `${m.name}: ${yours("not on your shelf", "not followed")}` }, kids)
     : h("a", { class: "mt", style, href: sysHref(m.system), title: m.name }, kids);
 }
-const onShelf = (n) => `${n.toLocaleString()} on your shelf`;
+// With no library, a machine's count is its games read so far (machines._shelf_counts).
+const onShelf = (n) => yours(`${n.toLocaleString()} on your shelf`, `${plural(n, "game")} read`);
 
 // The Family tree: every machine on the shelf as a bar from launch to the end of production, a lane
 // for each maker. Pointing at a bar fills the panel at the top right; a bar opens its system.
@@ -1129,7 +1130,7 @@ function familyTree(t) {
     const rows = [["Made", m.end > m.start ? `${m.start} to ${m.end}` : m.start], ["CPU", m.cpu],
       m.sold ? ["Sold", millions(m.sold)] : null, m.price ? ["At launch", dollars(m.price)] : null,
       m.follows.length ? ["Follows", m.follows.map((s) => byId[s]?.name || s).join(", ")] : null,
-      ["Your shelf", plural(m.games, "game")]].filter((r) => r && r[1]);
+      [yours("Your shelf", "Read so far"), plural(m.games, "game")]].filter((r) => r && r[1]);
     tip.replaceChildren(h("b", {}, m.name), h("dl", {}, rows.map(([a, b]) => [h("dt", {}, a), h("dd", {}, b)])));
   };
   const byId = Object.fromEntries(all.map((m) => [m.system, m]));
@@ -1142,7 +1143,7 @@ function familyTree(t) {
       if (row < 0) { row = ends.length; ends.push(0); }
       ends[row] = Math.max(m.end + 1, m.start + MIN);
       const [c1, c2] = makerColours(m.maker);
-      const bar = h("a", { class: "tree-bar", href: sysHref(m.system), "aria-label": `${m.name}, ${m.start} to ${m.end}, ${plural(m.games, "game")} on your shelf`,
+      const bar = h("a", { class: "tree-bar", href: sysHref(m.system), "aria-label": `${m.name}, ${m.start} to ${m.end}, ${plural(m.games, "game")} ${yours("on your shelf", "read")}`,
         style: `left:${x(m.start).toFixed(2)}%;width:${(x(m.end + 1) - x(m.start)).toFixed(2)}%;top:${8 + row * 36}px;`
           + `--c1:${c1};--c2:${c2};opacity:${(0.55 + 0.45 * Math.min(1, Math.log10(m.games + 1) / 3)).toFixed(2)}` },
         m.short, h("em", {}, m.games.toLocaleString()));
@@ -1171,20 +1172,21 @@ function familyTree(t) {
 
 const MACHINE_STORY = {
   engineers: {
-    name: "The engineers", sub: "The people who designed your machines", again: "Another engineer",
+    name: "The engineers", again: "Another engineer",
+    get sub() { return yours("The people who designed your machines", "The people who designed the machines you follow"); },
     tell: (it) => {
       const yours = it.machines.filter((m) => m.mine);
       const parts = [];
       it.machines.forEach((m, i) => {
         if (i) parts.push(h("i", { class: "step-link", "aria-hidden": "true" }));
         parts.push(h("div", { class: "step" }, h("div", { class: "step-year" }, m.year),
-          machineTile(m, m.mine ? onShelf(m.games) : "Not on your shelf", { off: !m.mine, year: m.year }),
+          machineTile(m, m.mine ? onShelf(m.games) : yours("Not on your shelf", "Not followed"), { off: !m.mine, year: m.year }),
           m.part ? h("div", { class: "ic" }, m.part) : null,
           h("p", {}, h("b", {}, m.name), m.what)));
       });
       return {
         kicker: ["The engineers", it.role],
-        title: `${it.games.toLocaleString()} of your games run on ${it.name}'s work`,
+        title: `${it.games.toLocaleString()} of ${yours("your", "the best-known")} games run on ${it.name}'s work`,
         text: it.lead || `${it.name} worked on the ${andList(it.machines.map((m) => m.name))}.`,
         media: h("div", { class: "career" }, h("div", { class: "monogram", "aria-hidden": "true" },
           it.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2)), parts),
@@ -1193,7 +1195,8 @@ const MACHINE_STORY = {
     },
   },
   chips: {
-    name: "One chip, many machines", sub: "Processor families your machines share", again: "Another chip",
+    name: "One chip, many machines", again: "Another chip",
+    get sub() { return yours("Processor families your machines share", "Processor families the machines you follow share"); },
     tell: (it) => {
       const n = it.machines.length;
       const sats = it.machines.map((m, i) => {
@@ -1205,8 +1208,8 @@ const MACHINE_STORY = {
       });
       return {
         kicker: ["One chip, many machines", `${it.maker}, ${it.year}`],
-        title: `The ${it.name} runs ${it.games.toLocaleString()} of your games`,
-        text: `${it.line} ${Cap(numberWord(n))} of your machines run it or a version of it, from the ${it.machines[0].name} to the ${it.machines[n - 1].name}.`,
+        title: `The ${it.name} runs ${it.games.toLocaleString()} of ${yours("your", "the best-known")} games`,
+        text: `${it.line} ${Cap(numberWord(n))} of ${yours("your machines", "the machines you follow")} run it or a version of it, from the ${it.machines[0].name} to the ${it.machines[n - 1].name}.`,
         media: h("div", { class: "orbit" }, h("div", { class: "die" }, h("b", {}, it.name), h("small", {}, `${it.maker} · ${it.year}`)), sats),
       };
     },
@@ -1221,7 +1224,7 @@ const MACHINE_STORY = {
       const priced = it.machines.filter((m) => m.price);
       const text = [`${it.name}, ${it.years}: ${andList(it.machines.map((m) => `the ${m.name}`))}.`,
         priced.length >= 2 ? `At launch in the United States, ${andList(priced.map((m) => `the ${m.name} cost ${dollars(m.price)}`))}.` : "",
-        `Your shelf keeps ${andList(it.machines.map((m) => `${m.games.toLocaleString()} ${m.name} games`))}.`].filter(Boolean).join(" ");
+        `${yours("Your shelf keeps", "Read so far:")} ${andList(it.machines.map((m) => `${m.games.toLocaleString()} ${m.name} games`))}.`].filter(Boolean).join(" ");
       return {
         kicker: ["Rivals", `${it.name}, ${it.years}`], title, text,
         media: h("div", { class: "race" }, it.machines.map((m) => h("div", { class: "race-row" },
@@ -1229,7 +1232,7 @@ const MACHINE_STORY = {
           h("div", {}, m.sold ? h("div", { class: "race-bar", style: `width:${Math.max(8, (100 * m.sold) / top).toFixed(1)}%` }, millions(m.sold))
             : h("div", { class: "race-none" }, "Sales not on record")),
           h("dl", { class: "story-spec" }, [m.price ? ["At launch", dollars(m.price)] : null, m.cpu ? ["CPU", m.cpu] : null,
-            ["Your shelf", plural(m.games, "game")]].filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))))))),
+            [yours("Your shelf", "Read so far"), plural(m.games, "game")]].filter(Boolean).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))))))),
         href: sysHref(a.system), action: `The ${a.name}`,
       };
     },

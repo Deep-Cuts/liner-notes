@@ -285,7 +285,13 @@ def _labels(store, qids) -> dict[str, str]:
 
 
 def _shelf_counts(store) -> dict[str, int]:
-    return {r["system"]: r["n"] for r in store.all("SELECT system, COUNT(*) AS n FROM games WHERE hidden = 0 GROUP BY system")}
+    """Your games per system: the shelf's, or with no library the games read so far for each system
+    you follow (follow.games_sql), so the stories have something to count."""
+    if follow.has_library(store):
+        return {r["system"]: r["n"] for r in store.all("SELECT system, COUNT(*) AS n FROM games WHERE hidden = 0 GROUP BY system")}
+    sql, args = follow.games_sql(store)
+    return {r["system"]: r["n"] for r in store.all(
+        f"SELECT system, COUNT(DISTINCT qid) AS n FROM ({sql}) GROUP BY system", args)}
 
 
 def _box(m: dict | None, *names: str) -> str:
