@@ -164,8 +164,11 @@ How it fits the store:
   system's rows and inserts what Wikidata gave. New rows arrive with `fixed =
   '{}'`, and the apply pass runs before the transaction commits, so no page
   ever sees an uncorrected row.
-- **`titles` gets no new column.** The catalogue design already has
-  `titles.how = 'correction'`. Undoing an `is`, `same` or `apart` joins that
+- **`titles` gets no new column** for a join: the catalogue design already
+  has `titles.how = 'correction'`. As built in phase 6, `titles.fixed` keeps
+  what a `kind`, `name` or `year` on a dump replaced, as `catalog.fixed`
+  does, and `dumps.grp` keeps the clone group the lists gave each dump, so a
+  `same` or `apart` can be put back without reading the lists again. Undoing an `is`, `same` or `apart` joins that
   one system again, as **Let Liner Notes decide** re-matches a system today
   (`Service.pin` with `auto` runs `history.match_system`). As built, joining
   is `dumps.link`, local and quick (0.16 s for the GBC to 0.56 s for the
@@ -196,9 +199,9 @@ inside its own transaction: `history.refresh_catalog` (a catalogue read),
 `dumps._keep` (a dump build: No-Intro and Redump through `dumps.read`, MAME's
 Arcade and Neo Geo through `mame.keep`, and the regrouping of kept dumps when
 no list moved) and `dumps.link` (the join, `names.join` over titles, both
-where it joins and where it marks an untrusted or empty system NULL). Only
-`apply_catalog` exists so far. Where the table puts the passes elsewhere, the
-code shows:
+where it joins and where it marks an untrusted or empty system NULL). Phase 6
+brought the dump passes (below, "Phase 6 as built"). Where the table puts the
+passes elsewhere, the code shows:
 
 - **Grouping is not a write.** `dumps.group` and `mame.py` build the titles in
   memory and `dumps._keep` writes them, so `apply_groups` belongs in `_keep`,
@@ -489,10 +492,11 @@ and leaves the app working. Ids are the tasks filed with this note.
 5. (85fb9780, done) **Export, import and the mirror file.** Settings' line, the TSV round
    trip, `BIG_BODIES`, filling an empty table from the mirror. Depends on 1.
    As built, below.
-6. (83de2457) **Correct dumps: is, same, apart.** `apply_groups` in the dump build,
+6. (83de2457, done) **Correct dumps: is, same, apart.** `apply_groups` in the dump build,
    `apply_titles` in the join, "Same game as…" on dump-only pages, their
    Report. Depends on 3; the catalogue tasks it named (b7cb8966, 2687f3dd and
-   7df45ec8) are done. Brings `kind`, `name` and `year` on sha1s too.
+   7df45ec8) are done. Brings `kind`, `name` and `year` on sha1s too. As
+   built, below.
 7. (6063d9fc) **Corrections on the system page.** The one-line list and its dialog,
    **Not on the …** on the "No known dump" group. Depends on 2 and
    f13f31d9.
@@ -639,8 +643,9 @@ the day. Of two lines on one kind and subject, or that can't both hold
 (`not_on` and `kind` on one item, `not_on` an item an `is` names), the first
 stands and the second fails the check. A kind this version doesn't know is
 skipped and counted, never an error at home; a file of a newer format is
-skipped whole. Rows of kinds no pass applies yet (`is`, `same`, `apart`) are
-stored and wait for phase 6.
+skipped whole. Rows of kinds no pass applied yet (`is`, `same`, `apart`) were
+stored and waited for phase 6, which applies them; `is` and `same` on one dump
+can't both stand in a file either.
 
 `scripts/check_corrections.py --online` is the ID check, run by
 `.github/workflows/corrections.yml` when `corrections/**` changes: every qid
@@ -756,6 +761,88 @@ two installs, the newer of two (yours, the file's own, and `not_on` over
 `kind`), files that aren't corrections, a database deleted and started again
 filling from the mirror and applying once the catalogue is read, the first
 start writing the mirror, and the HTTP routes with a body over `MAX_BODY`.
+
+### Phase 6 as built
+
+Corrections name dumps now: `is` (a dump is that Wikidata game), `same` (two
+dumps are one game, or two items are), `apart` (a dump is a game of its own),
+and `kind`, `name` and `year` on a dump's game. `corrections.check` takes the
+forms `list_line` reads; a sha1 is kept in small letters. Saving `is` or
+`same` on a dump replaces the other, as `not_on` and `kind` do. The passes:
+
+- **`apply_groups(db, system)`** runs inside `apply`, so at the end of
+  `dumps._keep` (every No-Intro, Redump and MAME build), of `dumps.link`, of a
+  catalogue read and of each save and undo. It first puts every dump back in
+  the game its lists gave it (`dumps.grp`, filled from `titles.grp` once for
+  existing rows), then applies `apart` (the dump becomes a game of its own,
+  `titles.grp = 'apart:<sha1>'`, its name its own, its kind from its flags,
+  no year or makers since the rdb gives those for the group) and `same` (the
+  first dump's game moves into the second's; its row stays, marked gone and
+  `merged` in `titles.fixed`, so its page key leads to the game it joined).
+  `_keep` never lets a regrouped game take an apart game's id, and resets
+  `titles.fixed` on each game it writes.
+- **`apply_titles(db, system)`**, after it: `kind`, `name` and `year` on a
+  dump, with what the lists said in `titles.fixed`. A bootleg writes
+  `titles.kind = 'pirate'`, never released `proto`, a hack `hack` (left out of
+  search and of the dump-only list). A corrected name is a name to search by.
+- **`apply_joins(db, system, qid, work_qid)`** is called by `dumps.link` once
+  `names.join` has joined, before it works out broader items and `dumped`:
+  `is` sets the dump's game to the item, `how = 'correction'`, which counts as
+  a firm join (`dumps.FIRM`), so a library cartridge that is the dump follows
+  it; then `same` on two items makes the games joined to either take the
+  other as `work_qid`, so both count as dumped. A game joined by a correction
+  is not given a broader item by its name. `link` writes the states.
+
+Where the code differs from sections 1 to 5:
+
+- **Applying an `is` needs a join**, which reads the whole system. Saving,
+  undoing or setting aside any correction of a dump, or one changing how dumps
+  join (`corrections.joins_moved`), marks the system's dumps for joining
+  (`dump_state.linked_at = 0`), and the service starts `Service.rejoin`, a
+  background job (`rejoin:<system>`, lane `corrections`): `names.rejoin`
+  (`dumps.link`, then the system's names for search, `names.link`), then
+  `history.match_system(..., only_new=True)` and the ranks. A page of that
+  system is drawn again when the job ends. A shared-list file read or dropped
+  marks the system too, for the next names pass; so does an import.
+- **An `is` to an item the system's catalogue doesn't list** applies anyway
+  (state `''`): The Bugs Bunny Crazy Castle (Q3986143) is filed under the NES
+  at normal rank, which the catalogue query misses (293b44c5). The game stays
+  among the system's dump-only games (`dumps.unlisted` keeps a game joined by
+  a correction to an item not in the catalogue), and its page says which item
+  a correction joined it to, until a catalogue read files the item there.
+- **States.** `waiting` when the dump is not in the lists (or, for `same` on
+  items, no game is joined to either); `agrees` when the joiner already said
+  so, the lists already group the two dumps, or the dump is alone in its group.
+- **Dump-only pages.** `Service.dump_item` carries `corrected`
+  (`corrections.of_dump`: the game's name, year and kind as shown, what the
+  lists said, its dumps, and the corrections on any of them) and `joined`.
+  **Something wrong?** there offers *It's the same game as another* (a search
+  of the system's Wikidata games and its other dump-only games by every word
+  of the name, then by each word left out in turn, `GET
+  /api/corrections/same`: a Wikidata game saves `is`, a dump-only game
+  `same`), *One of its dumps is another game* (when it has more than one),
+  the kind, name and year, and the dump lists. A Wikidata game's page lists
+  the `is` corrections that name it ("... is this game") with Undo.
+- **Share** for a dump goes to the shared list, as section 6 says, with an
+  `is` drafted for Wikidata only when the item's statements lack the
+  system's platform (an item the catalogue lists is read by it: only the
+  join was wrong). The issue's title names both games.
+
+**The first lines.** 8ca0e53f found dumps joined to the wrong item on rime.
+Each is a line now: Game Boy, the 1995 Centipede and Millipede compilation
+`apart` from Accolade's Centipede and `is` its own item; Game Boy Advance,
+Road Trip: Shifting Gears; NES, Double Strike; Game Gear and Master System,
+Spider-Man vs. The Kingpin; Nintendo 64, Elmo's Number Journey; Game Boy
+Color, Quest RPG: Brian's Journey; Super NES, Maximum Carnage. Two PlayStation
+2 games the joiner missed are too: Return to Castle Wolfenstein's Operation
+Resurrection and DreamWorks Kung Fu Panda.
+
+Tests: `tests/test_corrections.py`, the SimCity pair (an `is` agreeing with
+the joiner, one overruling it, undo), the Centipede compilation (`apart`
+then `is`, a dump build, undo), `same` on two items and on two dumps, `kind`,
+`name` and `year` on a dump, waiting, an item the catalogue doesn't list, a
+shared `is` and its rejoin, Share, the migration, and the HTTP round trip on
+a dump-only page with its rejoin job.
 
 ## Left open
 
