@@ -1193,7 +1193,7 @@ const MACHINE_STORY = {
     name: "The engineers", again: "Another engineer",
     get sub() { return yours("The people who designed your machines", "The people who designed the machines you follow"); },
     tell: (it) => {
-      const yours = it.machines.filter((m) => m.mine);
+      const mine = it.machines.filter((m) => m.mine);
       const parts = [];
       it.machines.forEach((m, i) => {
         if (i) parts.push(h("i", { class: "step-link", "aria-hidden": "true" }));
@@ -1208,7 +1208,7 @@ const MACHINE_STORY = {
         text: it.lead || `${it.name} worked on the ${andList(it.machines.map((m) => m.name))}.`,
         media: h("div", { class: "career" }, h("div", { class: "monogram", "aria-hidden": "true" },
           it.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 2)), parts),
-        href: yours.length ? sysHref(yours[0].system) : null, action: yours.length ? `The ${yours[0].name}` : null,
+        href: mine.length ? sysHref(mine[0].system) : null, action: mine.length ? `The ${mine[0].name}` : null,
       };
     },
   },
