@@ -378,8 +378,8 @@ def collapse(recs) -> list[dict]:
 # Raised when what is read from the dumps' names changes, so every system's are read again once.
 READING = 3
 # Raised when how names are joined to the catalogue changes (link), so every system's are joined
-# again once, without reading them again.
-LINKING = 2
+# again once, without reading them again. 3: a main title with another English subtitle joins no game.
+LINKING = 3
 
 
 def settle(store) -> None:
@@ -571,6 +571,14 @@ POCKET_MONSTERS = {"aka": "red", "midori": "green", "ao": "blue", "pikachu": "ye
 REVISION_RE = re.compile(r"\s+(?:Rev\s+[\w.]+|v\d+(?:\.\d+)+[a-z]?)$", re.I)  # "Midori Rev 0", "PRG1"
 SUBTITLE_RE = re.compile(r"\s+[-\u2013\u2014]\s+|:\s+")  # "Dragon Quest V - Tenkuu no Hanayome", "Gaiden: Ensei"
 YEARS_APART = 1  # a name joined by its main title alone must be this close to the game's year
+# How alike (match.similarity) a name's subtitle must be to one of the game's for its main title alone
+# to join them, when both are in English: "Quest - Brian's Journey" is not Quest: Fantasy Challenge
+# (_other_subtitle).
+SAME_SUBTITLE = 0.5
+# Words that mark a subtitle as in another language than English: a French one ("Tintin: Le Temple
+# du Soleil") says nothing of whether an English one ("Prisoners of the Sun") is another game.
+FOREIGN = frozenset({"le", "la", "les", "du", "et", "un", "une", "der", "die", "das", "des", "dem", "und",
+                     "ein", "eine", "el", "los", "las", "del", "de", "il", "di", "della", "och", "het", "een"})
 
 
 def place_langs(places: str | None, wide: bool = False) -> set[str] | None:
@@ -632,6 +640,31 @@ def _main(title: str) -> tuple[str, str] | None:
     return (main, sub) if main and sub else None
 
 
+def _subtitle(title: str) -> str:
+    """A name's subtitle ("Dragon Quest V - Tenkuu no Hanayome": "Tenkuu no Hanayome"), or ""."""
+    parts = SUBTITLE_RE.split(title, maxsplit=1)
+    return parts[1] if len(parts) == 2 else ""
+
+
+def _alike(a: str, b: str) -> bool:
+    """Whether two subtitles, or a subtitle and a name, are one: most of their words the same,
+    numbers aside ("Chapter I: The Sarien Encounter", "The Sarien Encounter"), a letter or two
+    apart ("Buckeroo$!", "Buckaroo$!"), or one the other's initials ("A.T.P.")."""
+    ta, tb = match.tokens(a), match.tokens(b)
+    if match.similarity([t for t in ta if not t.isdigit()], [t for t in tb if not t.isdigit()]) >= SAME_SUBTITLE:
+        return True
+    if difflib.SequenceMatcher(None, "".join(ta), "".join(tb)).ratio() >= 0.8:
+        return True
+    letters = (lambda t: re.sub(r"[^a-z0-9]", "", match.fold(t).lower()))
+    return any(len(w) >= 2 and letters(x) == "".join(t[0] for t in w) for x, w in ((a, tb), (b, ta)))
+
+
+def _english(langs: str | None) -> bool:
+    """Whether a name's dumps are in English, or don't say."""
+    have = {x for x in (langs or "").split(",") if x}
+    return not have or "en" in have
+
+
 TIERS = ("label", "alias", "other")  # how a name joined, by the tier of the game's name it is
 
 
@@ -644,8 +677,10 @@ def join(cat: list[dict], rows: list[dict]) -> tuple[list[dict], dict]:
     written another way: loose_keys); its label before its aliases, those before its names in other
     languages; then one released where the row's dumps were sold (place_langs), then one from the
     row's year. A game sold comes before one Wikidata marks unreleased. A row still left whose main
-    title ("Dragon Quest V - Tenkuu no Hanayome") is one game's, the only one it can be, goes to it.
-    `how` is label, alias, other or main. Games of a kind that is no game to search for are left out."""
+    title ("Dragon Quest V - Tenkuu no Hanayome") is one game's, the only one it can be, goes to it,
+    unless both are in English and the game's names give that main title another subtitle
+    (_other_subtitle). `how` is label, alias, other or main. Games of a kind that is no
+    game to search for are left out."""
     games = []
     exact: dict[str, dict[int, int]] = collections.defaultdict(dict)  # key -> {game: tier}
     loose: dict[str, dict[int, int]] = collections.defaultdict(dict)
@@ -705,6 +740,8 @@ def join(cat: list[dict], rows: list[dict]) -> tuple[list[dict], dict]:
             numbers = match.numbers(match.tokens(title))
             if numbers - set().union(*(match.numbers(match.tokens(n)) for n in g["names"])):
                 continue  # "Persona 3" is not Persona
+            if _english(r["langs"]) and _other_subtitle(title, g, m[0]):
+                continue  # "Quest - Brian's Journey" is not Quest: Fantasy Challenge
             dated = bool(r["year"] and g["year"])
             if not _fits(r["langs"], g["langs"]) or (dated and abs(r["year"] - g["year"]) > YEARS_APART) \
                     or (gi not in fulls.get(m[0], ()) and not dated):
@@ -712,6 +749,23 @@ def join(cat: list[dict], rows: list[dict]) -> tuple[list[dict], dict]:
             joined[r["id"]] = (gi, "main")
             break
     return games, joined
+
+
+def _other_subtitle(title: str, g: dict, main: str) -> bool:
+    """Whether a name joined to game `g` by its main title alone (`main`) is another game: one of the
+    game's names gives that main title a subtitle not in another language (FOREIGN), and no name of
+    the game, nor any subtitle of that main title, is the name's subtitle (_alike). "Sesame Street -
+    Elmo's Number Journey" is not Sesame Street: Elmo's Letter Adventure; "Boulder Dash II -
+    Rockford's Riot" is Boulder Dash II: Rockford's Revenge, also named Rockford's Riot."""
+    sub = _subtitle(title)
+    foreign = (lambda t: bool(FOREIGN.intersection(match.tokens(t))))
+    if not sub or foreign(sub):
+        return False
+    every = g["names"] + _strings(g.get("others"))
+    if not any((m := _main(n)) and m[0] == main and not foreign(_subtitle(n)) for n in every):
+        return False
+    theirs = [_subtitle(n) for n in every if (m := _main(n)) and m[0] == main] + every
+    return not any(_alike(sub, t) for t in theirs)
 
 
 def link(store, system_id: str) -> int:

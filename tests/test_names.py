@@ -206,6 +206,33 @@ class LinkTest(unittest.TestCase):
         self.assertEqual({t: q for t, q in got.items() if q}, {"Dragon Quest V - Tenkuu no Hanayome": "Q1",
                                                                "Shining Force Gaiden II - Jashin no Kakusei": "Q2"})
 
+    def test_a_main_title_with_another_subtitle_is_another_game(self):
+        # Its main title only in a name in another language, as Wikidata often keeps English variants.
+        self.game("Q1", "Pip's Letter Voyage", others=["Harbor Street: Pip's Letter Voyage"], year=1999, system="n64")
+        self.game("Q2", "Lamp Quest", ["Lamp Quest: Fen's Long Night", "Fen's Ember Trail"], year=1990, system="n64")
+        self.game("Q3", "Comet Rally: Night Shift", year=1995, system="n64")
+        self.game("Q4", "Orbit Relay: A.T.R.", year=1992, system="n64")
+        self.game("Q5", "Moth Garden: Le Jardin de Nuit", year=1996, system="n64")
+        self.game("Q6", "Tin Knight: Chapter I - The Copper Gate", year=1991, system="n64")
+        for title, langs, year in (
+                ("Harbor Street - Pip's Number Trek", "en", 1999),  # another subtitle: another game
+                ("Lamp Quest - Fen's Ember Trail", "en", 1990),  # its subtitle is one of the game's names
+                ("Comet Rally - Night Shiift", "en", 1995),  # a letter off
+                ("Orbit Relay - Automatic Train Robbery", "en", 1992),  # its initials
+                ("Moth Garden - Night Garden", "en,fr", 1996),  # the game's subtitle is in French
+                ("Tin Knight - The Copper Gate", "en", 1991)):  # numbers aside
+            self.dump(title, langs, year, system="n64")
+        self.assertEqual(self.joined("n64"), {"Harbor Street - Pip's Number Trek": None,
+                                              "Lamp Quest - Fen's Ember Trail": "Q2",
+                                              "Comet Rally - Night Shiift": "Q3",
+                                              "Orbit Relay - Automatic Train Robbery": "Q4",
+                                              "Moth Garden - Night Garden": "Q5",
+                                              "Tin Knight - The Copper Gate": "Q6"})
+        # In Japanese, a subtitle says nothing: an English game's is a translation.
+        self.game("Q7", "Harbor Street: Pip's Letter Voyage", year=1999, system="gb")
+        self.dump("Harbor Street - Pip no Kazu no Tabi", "ja", 1999, system="gb")
+        self.assertEqual(self.joined("gb"), {"Harbor Street - Pip no Kazu no Tabi": "Q7"})
+
     def test_a_game_sold_before_an_unreleased_one(self):
         # SNES SimCity: its prototype's item is nearer the dumps' year than the game sold.
         self.game("Q7798922", "SimCity", places="Q17 Q49", year=1989, system="snes")

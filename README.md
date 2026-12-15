@@ -1014,10 +1014,12 @@ copies are left out. A name joins the Wikidata game it is a name of: by its
 label, its aliases, or its names in other languages ("Rockman 4", "Sangokushi
 II"), however its long vowels are written ("Kōbōki", "Koubouki"), without a
 "Rev 1", or by its main title when only one game can have it ("Dragon Quest
-V - Tenkuu no Hanayome"); of two games, the one released where the dumps
-were sold, then the one from the same year. A game takes all its names, so
-its Japanese release counts toward the languages it came out in. A game no
-dump is joined to goes by where Wikidata says it was released.
+V - Tenkuu no Hanayome") and, in English, the game gives that title no other
+subtitle ("Quest - Brian's Journey" is not Quest: Fantasy Challenge); of two
+games, the one released where the dumps were sold, then the one from the same
+year. A game takes all its names, so its Japanese release counts toward the
+languages it came out in. A game no dump is joined to goes by where Wikidata
+says it was released.
 
 The same pass reads each followed console's and handheld's verified dump
 lists from libretro-database's `metadat/` folder (see

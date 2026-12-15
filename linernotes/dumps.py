@@ -70,8 +70,9 @@ FROM_MAME = ("arcade", "neogeo")
 READING = 1
 # Raised when how games are joined to the catalogue changes (link), so every system's are joined
 # again once, without reading them again. 2: their names for search are made from them then
-# (search_names), with no download.
-LINKING = 2
+# (search_names), with no download. 3: a main title with another English subtitle joins no game
+# (names.join).
+LINKING = 3
 
 
 def flags(name: str) -> set[str]:
