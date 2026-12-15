@@ -19,7 +19,7 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, dumps, follow, gamelists, gems, history, igdb,
+from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, downloads, dumps, follow, gamelists, gems, history, igdb,
                engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, newitem, ranking, romsets, screen, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
@@ -2881,11 +2881,15 @@ class Service:
 
     def _need_dump(self, sid: str, qid: str | None, title: str) -> None:
         """A request is made only for a game some dump backs on the system: no dump list has one it
-        doesn't (catalog.dumped 0), so nothing could fill it. A game asked for by name alone, or on a
-        system whose dumps don't decide, can always be asked for."""
+        doesn't (catalog.dumped 0), so nothing could fill it; nor for one you said never came out
+        there (corrections.py). A game asked for by name alone, or on a system whose dumps don't
+        decide, can always be asked for."""
         if qid and self.store.one("SELECT 1 AS x FROM catalog WHERE system=? AND qid=? AND dumped = 0", (sid, qid)):
             raise ValueError(f"No dump of {title} is known for the {systems.display(sid)}, "
                              "so there is nothing a request could find.")
+        if qid and self.store.one("SELECT 1 AS x FROM catalog WHERE system=? AND qid=? AND kind = ?",
+                                  (sid, qid, corrections.ELSEWHERE)):
+            raise ValueError(f"You said {title} never came out on the {systems.display(sid)}.")
 
     def _in_library(self, sid: str, title: str, qid: str | None) -> str | None:
         """The key of a library game on this system that is this game: matched to its Wikidata item,
@@ -4028,7 +4032,12 @@ class Service:
             "SELECT g.system, m.qid FROM matches m JOIN games g ON g.key = m.key "
             "WHERE g.hidden = 0 AND m.qid IS NOT NULL")}
         have = {s: self._owned_titles(s) for s in {r["system"] for r in rows if r["title_id"] and not r["qid"]}}
+        # A game you said never came out on a system is not offered there.
+        gone = {(r["system"], r["qid"]) for r in self.store.all(
+            "SELECT c.system, c.qid FROM corrections k JOIN catalog c ON c.system = k.system AND c.qid = k.subject "
+            "WHERE k.kind = 'not_on' AND c.kind = ?", (corrections.ELSEWHERE,))}
         keep = [r for r in rows if (r["system"], r["key"]) not in owned_keys
+                and (r["system"], r["qid"]) not in gone
                 and not (r["qid"] and (r["system"], r["qid"]) in owned)
                 and not (r["title_id"] and not r["qid"] and r["title_id"] in have[r["system"]])]
         # Games in a language you don't read stay findable, after the rest, with a note on the card.
@@ -4156,6 +4165,24 @@ class Service:
         else:
             self.store.run("DELETE FROM not_interested WHERE qid=?", (qid,))
         return {"ok": True}
+
+    # -- corrections (corrections.py) ------------------------------------------------------------
+
+    def correct(self, body: dict) -> dict:
+        """Save a correction of yours (system, kind, subject, value, evidence), or with `undo` (its
+        id) take one back. Either applies at once, and the ranks follow, since they read the kind."""
+        if body.get("undo") not in (None, "", False):
+            try:
+                cid = int(body["undo"])
+            except (TypeError, ValueError):
+                raise ValueError("Not a correction.") from None
+            out = corrections.undo(self.store, cid)
+        else:
+            out = corrections.save(self.store, str(body.get("system") or ""), str(body.get("kind") or ""),
+                                   str(body.get("subject") or ""), body.get("value"),
+                                   str(body.get("evidence") or ""))
+        self.rerank()
+        return out
 
     # -- story bands (bands.py) -----------------------------------------------------------------
 

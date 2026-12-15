@@ -474,6 +474,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/not-interested":
             return self._json(s.not_interested(str(b.get("qid", "") or ""), bool(b.get("on", True)),
                                                str(b.get("system", "") or ""), str(b.get("ref", "") or "")[:44]))
+        if path == "/api/corrections":
+            # Save a correction of yours, or with `undo` take one back (corrections.py).
+            return self._json(s.correct(b))
         if path == "/api/follow":
             return self._json(s.follow_system(str(b.get("system", "")), bool(b.get("on", True))))
         if path == "/api/gems/seen":

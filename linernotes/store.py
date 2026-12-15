@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS catalog (
     places TEXT DEFAULT '',          -- where it was released, Wikidata ids ("Q17 Q49"); '' unknown
     dumped INTEGER,                  -- what the dumps say (dumps.link): 1 dumped, 2 only on a compilation,
                                      -- 0 no known dump; NULL the system's dumps not trusted or not read
+    fixed TEXT DEFAULT '{}',         -- what corrections replaced, as the source gave it (corrections.py):
+                                     -- {"label": ..., "year": ..., "kind": ...}; '{}' nothing corrected
     PRIMARY KEY (system, qid)
 );
 -- The best known first, for the spotlight's archive (spotlight.archive_games).
@@ -481,6 +483,24 @@ CREATE TABLE IF NOT EXISTS card_files (
     PRIMARY KEY (card, path)
 );
 
+-- What someone said Liner Notes has wrong about a game, applied over the sources at the end of every
+-- write that reads them again (corrections.py; docs/design/corrections.md).
+CREATE TABLE IF NOT EXISTS corrections (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,            -- 'yours' or 'shared'
+    system TEXT NOT NULL,
+    kind TEXT NOT NULL,              -- not_on, kind, name, year (is, same, apart: dumps, to come)
+    subject TEXT NOT NULL,           -- 'Q7798922' or 'sha1:<40 hex>'
+    value TEXT NOT NULL DEFAULT '',  -- a kind, a name or a year; '' for not_on
+    aside INTEGER DEFAULT 0,         -- yours only: 1 sets aside the shared row with the same kind and subject
+    evidence TEXT DEFAULT '',        -- a link, or the facts read from your copy
+    ref TEXT DEFAULT '',             -- shared only: the issue it came from ('#12')
+    at REAL NOT NULL,                -- when it was made (shared: the day it was added to the list)
+    state TEXT DEFAULT '',           -- '' applies; agrees (the sources say so now); waiting (its game not read)
+    UNIQUE (source, system, kind, subject)
+);
+CREATE INDEX IF NOT EXISTS corrections_subject ON corrections(system, subject);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -546,6 +566,9 @@ class Store:
             if "dumped" not in {r[1] for r in db.execute("PRAGMA table_info(catalog)")}:
                 # NULL is "as before" until a system's dumps are joined (dumps.link): nothing to read again.
                 db.execute("ALTER TABLE catalog ADD COLUMN dumped INTEGER")
+            if "fixed" not in {r[1] for r in db.execute("PRAGMA table_info(catalog)")}:
+                # '{}' is "nothing corrected": nothing to read again.
+                db.execute("ALTER TABLE catalog ADD COLUMN fixed TEXT DEFAULT '{}'")
             if "langs" not in {r[1] for r in db.execute("PRAGMA table_info(known_names)")}:
                 # Their languages come from reading the names again (names.settle).
                 db.execute("ALTER TABLE known_names ADD COLUMN langs TEXT DEFAULT ''")

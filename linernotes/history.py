@@ -51,7 +51,7 @@ import json
 import threading
 import time
 
-from . import follow, match, names, systems
+from . import corrections, follow, match, names, systems
 from .wiki import wikidata, wikipedia
 from .wiki.client import Spent, Stopped, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 from .wiki.client import _day
@@ -169,6 +169,8 @@ def refresh_catalog(store, client, system_id: str, since: float | None = None) -
         # A catalogue read for a new column keeps its age: its names are joined again all the same.
         db.execute("UPDATE known_state SET linked_at = 0 WHERE system=?", (system_id,))
         db.execute("UPDATE dump_state SET linked_at = 0 WHERE system=?", (system_id,))
+        # The rows came as Wikidata gives them: corrections go back over them before anyone sees them.
+        corrections.apply(db, system_id)
     return len(items)
 
 

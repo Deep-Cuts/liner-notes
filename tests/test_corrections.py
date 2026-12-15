@@ -1,0 +1,277 @@
+import json
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
+from linernotes import corrections, dumps, history, library, names
+from linernotes.app import Service
+from linernotes.config import Config, Library
+from linernotes.store import SCHEMA, Store
+from linernotes.web import server
+from test_library import make_library
+
+PVZ, LUMINES, DAXTER = "Q1000", "Q2000", "Q3000"
+
+
+class PspWiki:
+    """Wikidata's PSP catalogue as it stood when it filed Plants vs. Zombies under the PSP: `games`
+    is {qid: (label, year, released, kind class)}, changed between reads."""
+
+    def __init__(self, games):
+        self.games = games
+
+    def json(self, url, params=None, data=None, retry=None):
+        if "?places" in params["query"]:
+            return {"results": {"bindings": []}}
+        rows = []
+        for qid, (label, year, released, kind) in self.games.items():
+            b = {"item": {"value": f"http://www.wikidata.org/entity/{qid}"}, "label": {"value": label},
+                 "year": {"value": str(year)}}
+            if released:
+                b["dates"] = {"value": f"{released}/11"}
+            if kind:
+                b["kind"] = {"value": f"http://www.wikidata.org/entity/{kind}"}
+            rows.append(b)
+        return {"results": {"bindings": rows}}
+
+
+GAMES = {PVZ: ("Plants vs. Zombies", 2009, "2009-05-05", ""),
+         LUMINES: ("Lumines", 2004, "2004-12-12", ""),
+         DAXTER: ("Daxter", 2006, "2006-03-14", "Q61475894")}  # filed as unreleased
+
+
+class CatalogTest(unittest.TestCase):
+    """Corrections of Wikidata games (corrections.apply_catalog): applied at once, put back on undo,
+    and applied again after every catalogue read, dump build and join."""
+
+    def setUp(self):
+        self.st = Store(":memory:")
+        self.addCleanup(self.st._memory.close)
+        self.wiki = PspWiki(dict(GAMES))
+        history.refresh_catalog(self.st, self.wiki, "psp")
+
+    def read_again(self):
+        history.refresh_catalog(self.st, self.wiki, "psp", since=time.time() + 1)
+
+    def row(self, qid):
+        return self.st.one("SELECT label, aliases, year, kind, released, fixed FROM catalog "
+                           "WHERE system = 'psp' AND qid = ?", (qid,))
+
+    def offered(self):
+        return {r["qid"] for r in self.st.all("SELECT qid FROM catalog WHERE COALESCE(kind, '') = ''")}
+
+    def state(self, cid):
+        return self.st.one("SELECT state FROM corrections WHERE id = ?", (cid,))["state"]
+
+    def test_not_on_hides_the_game_and_survives_a_catalogue_read(self):
+        out = corrections.save(self.st, "psp", "not_on", PVZ, evidence="https://www.mobygames.com/")
+        c = out["correction"]
+        self.assertEqual((c["source"], c["kind"], c["subject"], c["value"], c["state"]),
+                         ("yours", "not_on", PVZ, "", ""))
+        self.assertEqual(self.row(PVZ)["kind"], "elsewhere")
+        self.assertEqual(json.loads(self.row(PVZ)["fixed"]), {"kind": ""})
+        self.assertEqual(self.offered(), {LUMINES})  # Daxter is unreleased
+        self.read_again()
+        self.assertEqual(self.row(PVZ)["kind"], "elsewhere")
+        self.assertEqual(self.offered(), {LUMINES})
+        corrections.undo(self.st, c["id"])
+        self.assertEqual((self.row(PVZ)["kind"], self.row(PVZ)["fixed"]), ("", "{}"))
+        self.assertEqual(self.offered(), {PVZ, LUMINES})
+        logged = [e["message"] for e in self.st.events() if e["kind"] == "corrections"]
+        self.assertEqual(logged, [
+            "Took back the correction of Plants vs. Zombies (PlayStation Portable): never came out on the "
+            "PlayStation Portable.",
+            "Corrected Plants vs. Zombies (PlayStation Portable): never came out on the PlayStation Portable."])
+
+    def test_name_kind_and_year_and_what_they_replaced(self):
+        name = corrections.save(self.st, "psp", "name", LUMINES, "Lumines: Puzzle Fusion")["correction"]
+        corrections.save(self.st, "psp", "year", LUMINES, "2005")
+        corrections.save(self.st, "psp", "kind", DAXTER, "sold")
+        r = self.row(LUMINES)
+        self.assertEqual((r["label"], r["year"], r["released"]), ("Lumines: Puzzle Fusion", 2005, ""))
+        self.assertEqual(json.loads(r["aliases"]), ["Lumines: Puzzle Fusion", "Lumines"])
+        self.assertEqual(json.loads(r["fixed"]), {"label": "Lumines", "aliases": '["Lumines"]', "year": 2004,
+                                                  "released": "2004-12-12"})
+        self.assertEqual(self.row(DAXTER)["kind"], "")
+        self.assertIn(DAXTER, self.offered())
+        # The same pass again changes nothing: it puts back, then applies again.
+        with self.st.connect() as db:
+            corrections.apply(db, "psp")
+        self.assertEqual(self.row(LUMINES), r)
+        self.read_again()
+        self.assertEqual(self.row(LUMINES), r)
+        corrections.undo(self.st, name["id"])
+        r = self.row(LUMINES)
+        self.assertEqual((r["label"], r["aliases"], r["year"]), ("Lumines", '["Lumines"]', 2005))
+        self.assertEqual(json.loads(r["fixed"]), {"year": 2004, "released": "2004-12-12"})
+
+    def test_a_second_of_the_same_kind_replaces_the_first_and_not_on_replaces_kind(self):
+        first = corrections.save(self.st, "psp", "year", LUMINES, "2005")["correction"]
+        out = corrections.save(self.st, "psp", "year", LUMINES, "2006")
+        self.assertEqual([c["id"] for c in out["replaced"]], [first["id"]])
+        self.assertEqual(self.row(LUMINES)["year"], 2006)
+        corrections.save(self.st, "psp", "kind", PVZ, "hack")
+        out = corrections.save(self.st, "psp", "not_on", PVZ)
+        self.assertEqual([(c["kind"], c["value"]) for c in out["replaced"]], [("kind", "hack")])
+        self.assertEqual(self.st.one("SELECT COUNT(*) AS n FROM corrections")["n"], 2)
+        self.assertEqual(self.row(PVZ)["kind"], "elsewhere")
+
+    def test_waiting_and_agrees(self):
+        gone = corrections.save(self.st, "psp", "not_on", PVZ)["correction"]
+        later = corrections.save(self.st, "psp", "name", "Q4000", "Patapon")["correction"]
+        self.assertEqual(self.state(later["id"]), "waiting")  # not in the catalogue yet
+        self.wiki.games["Q4000"] = ("Patapon (video game)", 2007, "", "")
+        del self.wiki.games[PVZ]  # Wikidata took the PSP off it
+        self.read_again()
+        self.assertEqual(self.state(later["id"]), "")
+        self.assertEqual(self.row("Q4000")["label"], "Patapon")
+        self.assertEqual(self.state(gone["id"]), "agrees")  # kept: Wikidata can be edited back
+        self.wiki.games[PVZ] = GAMES[PVZ]
+        self.read_again()
+        self.assertEqual((self.state(gone["id"]), self.row(PVZ)["kind"]), ("", "elsewhere"))
+        sold = corrections.save(self.st, "psp", "kind", LUMINES, "sold")["correction"]
+        self.assertEqual((self.state(sold["id"]), self.row(LUMINES)["fixed"]), ("agrees", "{}"))
+        # A system whose catalogue was never read: its corrections wait.
+        c = corrections.save(self.st, "vita", "not_on", PVZ)["correction"]
+        self.assertEqual(c["state"], "waiting")
+
+    def test_yours_win_over_the_shared_list_and_set_one_aside(self):
+        with self.st.connect() as db:
+            db.execute("INSERT INTO corrections(source, system, kind, subject, value, ref, at) "
+                       "VALUES('shared', 'psp', 'name', ?, 'Lumines (Shared)', '#12', 1)", (LUMINES,))
+            corrections.apply(db, "psp")
+        self.assertEqual(self.row(LUMINES)["label"], "Lumines (Shared)")
+        mine = corrections.save(self.st, "psp", "name", LUMINES, "Lumines: Puzzle Fusion")["correction"]
+        self.assertEqual(self.row(LUMINES)["label"], "Lumines: Puzzle Fusion")
+        corrections.undo(self.st, mine["id"])
+        self.assertEqual(self.row(LUMINES)["label"], "Lumines (Shared)")  # the shared fix comes back
+        with self.st.connect() as db:
+            db.execute("INSERT INTO corrections(source, system, kind, subject, aside, at) "
+                       "VALUES('yours', 'psp', 'name', ?, 1, 2)", (LUMINES,))
+            corrections.apply(db, "psp")
+        self.assertEqual(self.row(LUMINES)["label"], "Lumines")
+        # Yours that agrees with Wikidata still beats the shared list's.
+        corrections.save(self.st, "psp", "name", LUMINES, "Lumines")
+        self.assertEqual(self.row(LUMINES)["label"], "Lumines")
+        with self.assertRaises(KeyError):  # the shared list's own are not yours to undo
+            corrections.undo(self.st, self.st.one("SELECT id FROM corrections WHERE source = 'shared'")["id"])
+
+    def test_survives_the_dump_build_and_the_join(self):
+        corrections.save(self.st, "psp", "not_on", PVZ)
+        corrections.save(self.st, "psp", "name", LUMINES, "Lumines: Puzzle Fusion")
+        corrections.save(self.st, "psp", "year", LUMINES, "2005")
+        want = {q: self.row(q) for q in (PVZ, LUMINES)}
+
+        def dump(n, name):
+            return {"sha1": f"{n:040x}", "name": name, "crc32": None, "size": None, "serial": "",
+                    "region": dumps.region(name), "langs": "en", "flags": "", "source": "no-intro"}
+        titles = [{"grp": g, "name": n, "sort_name": n.lower(), "year": 2005, "month": None, "developer": "",
+                   "publisher": "", "genre": "", "kind": "", "dumps": [dump(i, f"{n} (USA)")], "parts": []}
+                  for i, (g, n) in enumerate((("pvz", "Plants vs. Zombies"), ("lumines", "Lumines")), 1)]
+        dumps._keep(self.st, "psp", titles, {})
+        self.assertEqual({q: self.row(q) for q in want}, want)
+        dumps.link(self.st, "psp")
+        self.assertEqual({q: self.row(q) for q in want}, want)
+        # The dump still joins the game said not to be here: the correction wins, and the pair can be
+        # checked (dumped 1 beside kind elsewhere).
+        self.assertEqual(self.st.one("SELECT dumped FROM catalog WHERE qid = ?", (PVZ,))["dumped"], 1)
+        self.assertEqual(self.st.one("SELECT qid FROM titles WHERE name = 'Lumines'")["qid"], LUMINES)
+        self.read_again()
+        dumps.link(self.st, "psp")
+        self.assertEqual({q: self.row(q) for q in want}, want)
+        self.assertNotIn(PVZ, {r["qid"] for r in self.st.all(
+            "SELECT qid FROM catalog WHERE COALESCE(kind, '') = '' AND dumped IS NOT 0")})
+
+    def test_what_a_correction_may_say(self):
+        bad = [("nowhere", "not_on", PVZ, ""), ("psp", "is", PVZ, LUMINES), ("psp", "not_on", "psp:" + "a" * 40, ""),
+               ("psp", "not_on", "sha1:" + "a" * 40, ""), ("psp", "kind", PVZ, "great"), ("psp", "name", PVZ, " "),
+               ("psp", "year", PVZ, "1800"), ("psp", "year", PVZ, "soon"), ("psp", "not_on", "Q0", "")]
+        for args in bad:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                corrections.save(self.st, *args)
+        self.assertEqual(corrections.check("psp", "name", PVZ, "  Plants  vs.  Zombies "), "Plants vs. Zombies")
+        self.assertEqual(corrections.check("psp", "year", PVZ, 2010), "2010")
+        self.assertEqual(corrections.check("psp", "not_on", PVZ, "anything"), "")
+
+
+class MigrationTest(unittest.TestCase):
+    def test_an_install_from_before_gains_the_table_and_the_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "liner-notes.db"
+            old = SCHEMA
+            start = old.index("CREATE TABLE IF NOT EXISTS catalog (")
+            line = old.index("    fixed ", start)
+            old = old[:line] + old[old.index("\n", line) + 1:]
+            start = old.index("-- What someone said")
+            old = old[:start] + old[old.index("CREATE TABLE IF NOT EXISTS settings", start):]
+            db = sqlite3.connect(path)
+            db.executescript(old + "INSERT INTO catalog(system, qid, label) VALUES('psp', 'Q1000', 'Plants vs. Zombies');")
+            self.assertNotIn("fixed", {r[1] for r in db.execute("PRAGMA table_info(catalog)")})
+            db.close()
+            st = Store(path)
+            self.assertEqual(st.one("SELECT fixed FROM catalog")["fixed"], "{}")
+            corrections.save(st, "psp", "not_on", PVZ)
+            self.assertEqual(st.one("SELECT kind FROM catalog")["kind"], "elsewhere")
+
+
+class ServerTest(unittest.TestCase):
+    """POST /api/corrections saves and takes back, and the game leaves what is offered at once."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        make_library(root / "lib")
+        self.svc = Service(Config(data=root / "data", libraries=[Library("lib", root / "lib")],
+                                  host="127.0.0.1", port=0))
+        library.save(self.svc.store, "lib", root / "lib")
+        server.Handler.service = self.svc
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def post(self, path, body):
+        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b"{}")
+
+    def test_save_and_undo(self):
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year) "
+               "VALUES('gb', 'Q301', 'Lantern Moth', '[\"Lantern Moth\"]', 1991)")
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 1)", (time.time(),))
+        names.link(st, "gb")
+        self.assertEqual(self.svc.missing("gb")["total"], 1)
+        self.assertEqual([g["qid"] for g in self.svc.known("lantern")["games"]], ["Q301"])
+        status, out = self.post("/api/corrections", {"system": "gb", "kind": "not_on", "subject": "Q301",
+                                                     "evidence": "https://example.org/"})
+        self.assertEqual(status, 200)
+        self.assertEqual((out["correction"]["kind"], out["correction"]["evidence"]), ("not_on", "https://example.org/"))
+        self.assertEqual(self.svc.missing("gb")["total"], 0)
+        self.assertEqual(self.svc.known("lantern")["games"], [])
+        with self.assertRaisesRegex(ValueError, "never came out on the Game Boy"):
+            self.svc.want({"system": "gb", "qid": "Q301", "title": "Lantern Moth"})
+        self.assertEqual(self.post("/api/corrections", {"system": "gb", "kind": "year", "subject": "Q301",
+                                                        "value": "soon"})[0], 400)
+        self.assertEqual(self.post("/api/corrections", {"undo": 999})[0], 404)
+        self.assertEqual(self.post("/api/corrections", {"undo": out["correction"]["id"]})[0], 200)
+        self.assertEqual(self.svc.missing("gb")["total"], 1)
+        self.assertEqual([e["kind"] for e in st.events()[:2]], ["corrections", "corrections"])
+
+
+if __name__ == "__main__":
+    unittest.main()

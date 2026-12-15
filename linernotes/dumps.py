@@ -40,7 +40,7 @@ import time
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from . import boxart, clones, dat, library, names, systems
+from . import boxart, clones, corrections, dat, library, names, systems
 
 LISTING = "https://api.github.com/repos/libretro/libretro-database/contents/metadat/{folder}"
 RAW = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/{path}"
@@ -419,6 +419,7 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
                    "VALUES(?,?,?,?,COALESCE((SELECT linked_at FROM dump_state WHERE system=?), 0))",
                    (system_id, now, json.dumps(shas, sort_keys=True), sum(len(t["dumps"]) for t in titles),
                     system_id))
+        corrections.apply(db, system_id)
 
 
 # -- joining to the catalogue ----------------------------------------------------------------------
@@ -476,6 +477,7 @@ def link(store, system_id: str) -> dict | None:
         with store._write_lock, store.connect() as db:
             db.execute("UPDATE catalog SET dumped = NULL WHERE system = ? AND dumped IS NOT NULL", (system_id,))
             db.execute("UPDATE dump_state SET linked_at = ? WHERE system = ?", (now, system_id))
+            corrections.apply(db, system_id)
         return None
     cat = store.all("SELECT qid, label, aliases, others, places, year, kind, links, dumped FROM catalog "
                     "WHERE system=?", (system_id,))
@@ -546,6 +548,7 @@ def link(store, system_id: str) -> dict | None:
         db.executemany("UPDATE catalog SET dumped=? WHERE system=? AND qid=?",
                        [(marks[c["qid"]], system_id, c["qid"]) for c in cat if c["dumped"] != marks[c["qid"]]])
         db.execute("UPDATE dump_state SET linked_at = ? WHERE system = ?", (now, system_id))
+        corrections.apply(db, system_id)
 
     # For review: the games Wikidata files here that no dump backs, and how many of them are dumped
     # on another system (filed under a platform they didn't come out on, or a sibling's: the Game Boy's).
