@@ -2389,8 +2389,8 @@ function dumpPanels(g) {
   const hint = h("p", { class: "hint muted" }, `Going by ${plural(d.count, "verified dump")} in ${d.sources.join(" and ")}'s ${d.sources.length > 1 ? "lists" : "list"}`,
     unsold.length ? `, ${unsold.join(" and ")} among them.` : ".");
   const head = h("h3", {}, "Around the world");
-  out.unshift(d.releases.length <= 8 ? h("div", { class: "panel around" }, head, d.releases.map(row), hint)
-    : h("div", { class: "panel around" }, head, d.releases.slice(0, 4).map(row),
+  out.unshift(d.releases.length <= 8 ? h("div", { class: "panel dump-regions" }, head, d.releases.map(row), hint)
+    : h("div", { class: "panel dump-regions" }, head, d.releases.slice(0, 4).map(row),
       h("details", { class: "more-releases" }, h("summary", {}, `All ${d.releases.length} regions`), d.releases.slice(4).map(row)), hint));
   return out;
 }
