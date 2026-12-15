@@ -396,16 +396,20 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
             # is a folder of many unrelated games ("Disk Images/"): look one
             # level in for the games. Not where games are folders of
             # folders, nor for a name like "Game.pc".
-            category = depth == 0 and system not in FOLDER_GAME_SYSTEMS \
+            # A shelf can hold shelves of unrelated games ("D64/A/", "D64/B/"),
+            # but a folder of folders inside a shelf is still one game.
+            loose = depth <= 1 and system not in FOLDER_GAME_SYSTEMS \
                 and folder.lower() not in FOLDER_GAME_SYSTEMS \
                 and Path(base).suffix.lower() not in GAME_DIR_EXT
-            if category and unrelated(inner):
+            category = loose and depth == 0
+            shelf = loose and unrelated(inner)
+            if shelf:
                 inner = []
             elif not inner:
                 if not category and any((p / n).is_dir() for n in names):
                     inner = names
             if not inner:
-                if depth == 0:
+                if depth == 0 or shelf:
                     hide_parts_in(rel)
                     for n in names:
                         add(f"{rel}/{n}", depth + 1)

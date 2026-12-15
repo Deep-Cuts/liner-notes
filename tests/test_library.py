@@ -139,6 +139,20 @@ class DiscAndFolderTest(unittest.TestCase):
         self.assertIn("Disk Images/Frogger.dsk", paths)
         self.assertIn("Disk Images/waste", paths)
 
+    def test_letter_folders_in_a_shelf_are_shelves_too(self):
+        c64 = self.root / "c64"
+        for letter, names in (("A", ["ALIENS.D64", "AZTEC.D64", "ARKANOID.D64", "AIRWOLF.D64",
+                                     "ARCHON.D64", "ANTICS.D64", "AXIS.D64", "ASTRO.D64"]),
+                              ("B", ["BC.D64", "BOULDER.D64"])):
+            (c64 / "D64" / letter).mkdir(parents=True)
+            for n in names:
+                (c64 / "D64" / letter / n).write_bytes(b"x")
+        paths = sorted(g.path for g in library.scan_system("lib", self.root, "c64"))
+        self.assertIn("D64/A/ARKANOID.D64", paths)
+        self.assertNotIn("D64/A", paths)
+        # Too few to tell apart from a game's disks: "B" stays one game.
+        self.assertIn("D64/B", paths)
+
     def test_the_disks_of_one_game_stay_one_game(self):
         a2 = self.root / "apple2"
         for folder, names in (
