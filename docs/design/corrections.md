@@ -477,9 +477,10 @@ and leaves the app working. Ids are the tasks filed with this note.
 2. (dd0c5926, done) **Correct a game from its page.** Something wrong? on the game and item
    pages, the dialog, the corrected-value underline, the footer's Undo; the
    README's matching section. Depends on 1. As built, below.
-3. (0288f2f4) **Share corrections upstream.** QuickStatements drafts through
+3. (0288f2f4, done) **Share corrections upstream.** QuickStatements drafts through
    `newitem.link`, the No-Intro and Redump links, Report as a prefilled
-   GitHub issue, the "exactly what will be sent" view. Depends on 2.
+   GitHub issue, the "exactly what will be sent" view. Depends on 2. As
+   built, below.
 4. (0f60006d) **The shared corrections list.** `corrections/` with its header, the
    offline check in `make check`, the ID check job on `corrections/**`, the
    monthly fetch into shared rows, Set aside. Depends on 1.
@@ -571,6 +572,54 @@ section 4:
 Tests: `tests/test_corrections.py`, both pages' `corrected` before and after
 a name and a year, a game the catalogue doesn't list, and evidence that never
 names the file.
+
+### Phase 3 as built
+
+`corrections.share(store, id, version)` drafts a correction of yours (the
+shared list's rows are already shared) and `GET /api/corrections/share?id=`
+serves it; nothing is saved or sent. The footer's line gains **Share** beside
+**Undo**, left off once the sources agree. Its dialog says what the
+correction says, then shows each draft before its button: the item, each
+statement it takes away, adds or sets, the reference, and the commands, for
+Wikidata; the title, label and body, for an issue. The buttons are plain
+links opening a new tab. Where the code differs from section 6:
+
+- **`not_on` checks the item's platforms first.** A system's catalogue is
+  read by all its platforms, so the Game Boy Color's lists games Wikidata
+  files only under the Game Boy. When the item's statements were read
+  (`items.facts`' P400) and lack the system's first platform, Wikidata is
+  right and there is nothing to remove: Share goes to the shared list, and
+  says why. When they weren't read, the draft removes the first platform.
+- **`kind` also takes away the class Wikidata had wrong.** Correcting a game
+  Wikidata files as unreleased to *a game as sold* drafts `-Q… P31
+  Q61475894`. Unlicensed, aftermarket and not a game are no class Liner
+  Notes reads, so they go to the shared list; when Wikidata had one of the
+  four classes, its removal is drafted too, and the issue carries the rest.
+  A `kind`'s dialog also links the system's dump lists, in case a dump's
+  flags say the same wrong thing.
+- **`name` keeps the old label as an English alias** (`Aen`), so a search
+  for the name Wikidata had still finds the item.
+- **Only added statements carry the reference.** A removal takes none in
+  QuickStatements. The reference is the first link in How do you know?; text
+  with no link adds no reference.
+- **The issue** has the `corrections` label, the title "Correction:
+  <Wikidata's name> <what it says>", and a body with the list's header and
+  line in a code block (`ref` left empty for the issue's number, the day
+  today), the item's Wikidata link, How do you know? and the app's version.
+  GitHub keeps the label only for people who can triage the repository;
+  everyone else's issue arrives unlabelled.
+- **Dumps.** Something wrong? gains **A dump of it is wrong or missing** when
+  the system's dumps come from No-Intro or Redump (`corrections.dump_lists`,
+  the `dumps` table's `source`, kept an hour): links to DAT-o-MATIC and
+  No-Intro's wiki page on submitting, or Redump's forum post on submitting
+  and dumping.guide, with your copy's facts to copy. Nothing is saved.
+- **`is`** is drafted already (`Q… P400 <platform>` when the item lacks the
+  platform, else the shared list), for phase 6; no `is` can be saved yet.
+
+Tests: `tests/test_corrections.py`, the commands each kind drafts and the
+links they open, a Game Boy game in the Game Boy Color's catalogue, the
+issue's URL and that its body names no other game, the dump lists, and the
+HTTP route saving nothing.
 
 ## Left open
 
