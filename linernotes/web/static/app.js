@@ -1257,7 +1257,8 @@ const MACHINE_STORY = {
 const MACHINE_ORDER = ["engineers", "chips", "rivals"];
 
 // The top of a system's page: its record sleeve (who made it, who designed it, its chip, its price
-// and sales) beside its life, the catalogue's games per year with yours in amber.
+// and sales) beside its life, the catalogue's games per year with yours in amber (with no library,
+// the games read so far: machines.life).
 function machineSleeve(sys, m) {
   const specs = [
     m.designers.length ? ["Designed by", andList([...new Set(m.designers.map((d) => d.name))])] : null,
@@ -1284,26 +1285,31 @@ function machineSleeve(sys, m) {
           sys.games ? `${sys.missing.toLocaleString()} missing from your shelf` : `All ${plural(sys.missing, "game")}`) : null,
         followButton(sys)) : null),
     life.length > 1 ? h("div", { class: "story-media life-wrap" },
-      h("p", { class: "life-note" }, sys.games ? [h("b", {}, "Your shelf"), " against the catalogue, by year"] : "The catalogue, by year"),
-      h("div", { class: "life", role: "img", "aria-label": `The catalogue's ${m.name} games by year, from ${life[0].year} to ${life[life.length - 1].year}, with yours` },
+      h("p", { class: "life-note" }, sys.games ? [h("b", {}, "Your shelf"), " against the catalogue, by year"]
+        : !MODE.library && life.some((y) => y.mine) ? [h("b", {}, "The best-known games"), " against the catalogue, by year"] : "The catalogue, by year"),
+      h("div", { class: "life", role: "img", "aria-label": `The catalogue's ${m.name} games by year, from ${life[0].year} to ${life[life.length - 1].year}, with ${yours("yours", "the best-known games")}` },
         life.map((y, i) => h("div", { title: `${y.year}: ${y.mine.toLocaleString()} of ${plural(y.games, "game")}`, style: `height:${((86 * y.games) / peak).toFixed(1)}%` },
           h("u", { style: `height:${y.games ? ((100 * y.mine) / y.games).toFixed(1) : 0}%` }),
           i % every === 0 ? h("span", {}, `'${String(y.year).slice(2)}`) : null)))) : h("div"));
 }
 
 // What the carts carried: the parts the headers of your cartridges name, added up for the system.
+// With no library, the chips libretro-database lists on the boards of the games read (machines._listed_carts).
 const CART_KIND = { chip: "Coprocessor", extra: "On the board", battery: "Save", save: "Save", mapper: "Mapper" };
 function machineCarts(m) {
   const c = m.carts;
   if (!c || !c.parts.length) return null;
   const chips = c.parts.filter((p) => p.kind === "chip").reduce((n, p) => n + p.count, 0);
-  const title = chips ? `${Cap(numberWord(chips))} of your ${m.short} carts carry a second processor`
+  const listed = c.source === "libretro";
+  const title = listed ? `${Cap(numberWord(chips))} of the best-known ${m.short} carts ${chips === 1 ? "carries" : "carry"} a second processor`
+    : chips ? `${Cap(numberWord(chips))} of your ${m.short} carts carry a second processor`
     : `${Cap(numberWord(c.games))} of your ${m.short} carts carry more than their game`;
   return h("section", { class: "story-band machine-panel", "aria-label": "What the carts carried" },
     h("div", { class: "feature-text" },
       h("div", { class: "feature-kicker" }, h("span", {}, "What the carts carried"), " ", m.short),
       h("h2", { class: "feature-title" }, title),
-      h("p", { class: "feature-story" }, `From the headers of ${plural(c.read, "cartridge")} on your shelf read so far.`)),
+      h("p", { class: "feature-story" }, listed ? `The chips libretro-database lists on the boards of ${plural(c.read, "game")} read so far.`
+        : `From the headers of ${plural(c.read, "cartridge")} on your shelf read so far.`)),
     h("div", { class: "pcb" }, c.parts.slice(0, 9).map((p) => h("div", { class: `ic pcb-${p.kind}` },
       h("small", {}, CART_KIND[p.kind]), h("b", {}, p.name), h("em", {}, p.count.toLocaleString()),
       h("span", {}, p.examples.join(", "))))));

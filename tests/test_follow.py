@@ -456,6 +456,25 @@ class ExploreStoriesTest(unittest.TestCase):
             self.assertFalse(any("Named_Boxarts" in u for u in github.urls))
             self.assertEqual(art.order(st), [])  # nothing more to ask
 
+    def test_a_systems_life_and_carts_count_the_games_read(self):
+        st = self.store
+        follow.set_picked(st, ["snes"])
+        self.read("snes", 3)
+        st.run("INSERT INTO catalog(system, qid, label, year, links) VALUES('snes', 'Qunread', 'Unread', 1990, 1)")
+        self.assertEqual([(y["year"], y["games"], y["mine"]) for y in machines.life(st, "snes")], [(1990, 4, 3)])
+        self.chip("snes", "Qsnes1", "Super FX")
+        self.chip("snes", "Qsnes2", "Super FX2")
+        self.chip("snes", "Qsnes3", "")
+        self.chip("snes", "Qunread", "Cx4")  # not read yet
+        c = machines.carts(st, "snes")
+        self.assertEqual((c["source"], c["read"], c["games"]), ("libretro", 3, 2))
+        self.assertEqual([(p["kind"], p["name"], p["count"], p["examples"]) for p in c["parts"]],
+                         [("chip", "Super FX", 1, ["snes game 1"]), ("chip", "Super FX 2", 1, ["snes game 2"])])
+        self.assertEqual(machines.carts(st, "megadrive")["parts"], [])
+        self.shelf("gb")  # a library counts its shelf and reads its own headers, as before
+        self.assertEqual([y["mine"] for y in machines.life(st, "snes")], [0])
+        self.assertEqual(machines.carts(st, "snes"), {"read": 0, "games": 0, "parts": []})
+
     def test_an_older_store_takes_the_chips_and_rereads_two_systems_with_no_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "old.db"

@@ -475,13 +475,18 @@ def rivals(store, day: datetime.date) -> list[dict]:
 def life(store, sid: str, until: int | None = None) -> list[dict]:
     """The machine's life: for each year from its first catalogue game (or the year before its
     launch) to its last, or to the year after `until`, the end of its life, the games the catalogue
-    lists and those of them on your shelf: ``[{year, games, mine}]``."""
-    rows = store.all("""SELECT c.year, COUNT(*) AS games,
-                               SUM(CASE WHEN c.qid IN (SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
-                                                       WHERE g.hidden = 0 AND g.system = ?) THEN 1 ELSE 0 END) AS mine
-                        FROM catalog c WHERE c.system = ? AND COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0
-                        AND c.year IS NOT NULL
-                        GROUP BY c.year ORDER BY c.year""", (sid, sid))
+    lists and those of them on your shelf (with no library, those read so far: follow.games_sql):
+    ``[{year, games, mine}]``."""
+    if follow.has_library(store):
+        yours, args = "SELECT m.qid FROM matches m JOIN games g ON g.key = m.key WHERE g.hidden = 0 AND g.system = ?", [sid]
+    else:
+        sql, args = follow.games_sql(store)
+        yours, args = f"SELECT qid FROM ({sql}) WHERE system = ?", [*args, sid]
+    rows = store.all(f"""SELECT c.year, COUNT(*) AS games,
+                                SUM(CASE WHEN c.qid IN ({yours}) THEN 1 ELSE 0 END) AS mine
+                         FROM catalog c WHERE c.system = ? AND COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0
+                         AND c.year IS NOT NULL
+                         GROUP BY c.year ORDER BY c.year""", [*args, sid])
     if not rows:
         return []
     s = systems.get(sid)
@@ -504,7 +509,10 @@ def carts(store, sid: str) -> dict:
     """What the cartridge headers of your games on this system carry, added up: ``{read, games,
     parts: [{kind, name, count, examples}]}``, ``read`` the headers read so far and ``games`` the
     cartridges among them that carry anything beyond their program. Kinds: chip (a coprocessor),
-    battery, extra (a clock, a motor), mapper, save. Examples are your best-known games with it."""
+    battery, extra (a clock, a motor), mapper, save. Examples are your best-known games with it.
+    With no library there are no headers to read: ``_listed_carts``."""
+    if not follow.has_library(store):
+        return _listed_carts(store, sid)
     rows = store.all("""SELECT c.facts, g.name, MAX(COALESCE(k.links, 0)) AS links FROM cartridge c
                         JOIN games g ON g.key = c.key LEFT JOIN matches m ON m.key = g.key
                         LEFT JOIN catalog k ON k.qid = m.qid AND k.system = g.system
@@ -534,6 +542,27 @@ def carts(store, sid: str) -> dict:
            for (k, n), gs in parts.items()]
     out.sort(key=lambda p: (order[p["kind"]], -p["count"], p["name"]))
     return {"read": read, "games": carrying, "parts": out}
+
+
+def _listed_carts(store, sid: str) -> dict:
+    """What the carts carried with no library: of the games read so far on this system
+    (follow.games_sql), those libretro-database lists (``read``) and the enhancement chips it names
+    on their boards (``known_names.chip``, kept only for the SNES and the Mega Drive), as ``carts``
+    adds them up, with ``source`` "libretro" so the page says where the boards come from."""
+    sql, args = follow.games_sql(store)
+    rows = store.all(f"""SELECT o.qid, MAX(k.chip) AS chip, MAX(COALESCE(c.links, 0)) AS links, MAX(c.label) AS name
+                         FROM (SELECT DISTINCT qid FROM ({sql}) WHERE system = ?) o
+                         JOIN known_names k ON k.system = ? AND k.qid = o.qid
+                         LEFT JOIN catalog c ON c.qid = o.qid AND c.system = ?
+                         GROUP BY o.qid""", [*args, sid, sid, sid])
+    parts: dict[str, list] = {}
+    for r in rows:
+        if r["chip"]:
+            parts.setdefault(bands.CHIP_NAMES.get(r["chip"], r["chip"]).split(" (")[0], []).append((r["links"], r["name"] or ""))
+    out = [{"kind": "chip", "name": n, "count": len(gs), "examples": [g for _l, g in sorted(gs, key=lambda x: (-x[0], x[1]))[:3]]}
+           for n, gs in parts.items()]
+    out.sort(key=lambda p: (-p["count"], p["name"]))
+    return {"read": len(rows), "games": sum(p["count"] for p in out), "parts": out, "source": "libretro"}
 
 
 def _tidy(text: str) -> str:
