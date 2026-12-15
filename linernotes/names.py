@@ -51,6 +51,10 @@ SKIP = {"beta", "proto", "prototype", "demo", "sample", "hack", "pirate", "kiosk
 CATALOG_SKIP = {"hack", "bootleg", "accessory"}  # catalogue kinds that are not a game to search for
 CUT_RE = re.compile(r"\s*[\(\[]")
 TAGS_RE = re.compile(r"[\(\[]([^\)\]]*)[\)\]]")
+# GoodTools' and TOSEC's flags for a hack ("[h]", "[h2 Vimm]", "[hM04]") and a pirate cart ("[p]", "[p1]").
+# Lower case only: "[P1 mode]" is a Vs. cabinet's player side, "[pt-br]" a translation's language.
+HACK_RE = re.compile(r"\[h[A-Z\d]*[\s\]]")
+PIRATE_RE = re.compile(r"\[p\d*[\s\]]")
 ARTICLE_RE = re.compile(r"^(.+?), (The|A|An)( - .+)?$")
 # DOS names mark a demo without brackets: "Tin Knight Demo", "Hollow Family, The Beta".
 TRAILING_RE = re.compile(r"\s(?:demo|beta|proto|prototype|preview|shareware demo)$", re.I)
@@ -167,6 +171,10 @@ def parse_name(name: str) -> str | None:
     if not title or TRAILING_RE.search(title):
         return None
     if m:
+        # A fan translation is often patched onto a hacked dump ("Uchuusen - Cosmo Carrier (Japan)[h]
+        # [tr en Gil Galad]"): it stays, for its fan language.
+        if PIRATE_RE.search(name, m.start()) or (HACK_RE.search(name, m.start()) and not FAN_RE.search(name)):
+            return None
         for tag in TAGS_RE.findall(name[m.start():]):
             t = tag.strip().lower()
             if t in SKIP or t.split(" ")[0] in SKIP:
@@ -194,7 +202,6 @@ FAN_RE = re.compile(r"\[(?:tr\s+([a-z]{2})|T[+-]([A-Za-z]{2,3}))", re.I)
 FAN_LONG = {"eng": "en", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de", "spa": "es", "ita": "it",
             "por": "pt", "rus": "ru", "chi": "zh", "kor": "ko", "dut": "nl", "swe": "sv", "pol": "pl",
             "nor": "no", "dan": "da", "fin": "fi", "gre": "el", "cat": "ca"}
-HACK_RE = re.compile(r"\[h[\s\d\]]", re.I)
 
 
 def languages(name: str) -> tuple[set[str], set[str]]:
@@ -351,7 +358,7 @@ def collapse(recs) -> list[dict]:
 # -- reading and keeping --------------------------------------------------------------------------
 
 # Raised when what is read from the dumps' names changes, so every system's are read again once.
-READING = 2
+READING = 3
 
 
 def settle(store) -> None:

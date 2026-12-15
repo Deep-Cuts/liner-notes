@@ -70,6 +70,17 @@ class ReadTest(unittest.TestCase):
                      "Tin Knight Demo", "Hollow Family, The Beta", "Tin Knight (USA) (Hack)", "(USA)"):
             self.assertIsNone(names.parse_name(skip), skip)
 
+    def test_goodtools_hacks_and_pirate_carts_are_not_games(self):
+        for skip in ("Super Link Bros. [h][Super Mario Bros.]", "Aladdin 4 (Asia)[p]", "Tin Knight (USA)[h2]",
+                     "Tin Knight (USA)[h Vimm][iNES title]", "Tin Knight (Japan)[hM04]", "Tin Knight (J)[p1][!]",
+                     "Tin Knight (Asia)[p][tr ko]", "Tin Knight [Hack by Moth Works]"):
+            self.assertIsNone(names.parse_name(skip), skip)
+        for name, want in (("Uchuusen - Cosmo Carrier (Japan)[h][tr en Gil Galad]", "Uchuusen - Cosmo Carrier"),
+                           ("Vs. Tin Knight (VS DualSystem)[P1 mode]", "Vs. Tin Knight"),
+                           ("Tin Knight (Europe)[tr pt Guto][pt-br]", "Tin Knight"),
+                           ("Tin Knight (USA)[b2][o][a][!]", "Tin Knight")):
+            self.assertEqual(names.parse_name(name), want, name)
+
     def test_dumps_become_one_game(self):
         rows = {r["title"]: r for r in names.collapse(GB_DUMPS)}
         self.assertEqual(sorted(rows), ["Comet Garden", "Hidden Thing", "Lantern Moth", "The Hollow Family",
