@@ -1,0 +1,443 @@
+# A dump-backed game catalogue
+
+Designed 2026-12-14 for Waybill 8cadcb0e. Question: Wikidata lists games on
+systems they never came out on (Plants vs. Zombies on the PSP), so Missing
+from your shelf, requests and suggestions offer games that may not exist.
+Which games exist on each system should come from the dump lists, with
+Wikidata adding the history and our own corrections winning over both. This
+note says what that catalogue is built from, how it is stored and merged,
+what it costs, what it changes, and how to build it in small steps.
+
+Read against `main` at 313096b. Numbers marked "snapshot" come from a copy of
+rime's `catalog` and `known_names` tables exported on 2026-12-14 at 19:03 and
+joined again locally with the joining of b9fcb1b (26,587 joined names; rime
+reported 27,061 after a later refinement). Numbers marked "measured" come from
+files downloaded from GitHub on 2026-12-14 and parsed with the repo's own
+`names` and `clones` code. rime's SSH was closed, so nothing was read live.
+Nothing here changes code.
+
+Next: Waybill 840e81ce designs user-contributed corrections on top of this.
+[Where corrections attach](#where-corrections-attach) says where, and no more.
+
+## In short
+
+- **Build the spine from verified dump lists, not from libretro's compiled
+  `rdb`.** libretro-database carries No-Intro's and Redump's DATs in
+  `metadat/no-intro/` and `metadat/redump/` as plain clrmamepro text. The
+  `rdb` that `names.py` reads today merges them with TOSEC and GoodTools and
+  loses where each dump came from: NES has 5,127 titles in the `rdb` and
+  2,986 in No-Intro (measured); a sample of the other 2,141 is hacks (`[h]`)
+  and pirate carts (`[p]`). The `rdb` stays, for makers, genres and years.
+- **Group a system's dumps into games with Retool's clone lists**, which
+  `clones.py` already reads for set merges (BSD 3-Clause). They put Ashura,
+  Secret Command and Rambo in one game, mark demos and utilities, and list
+  the games inside compilations. NES: 2,994 title keys become 2,575 games;
+  PS2: 6,619 become 5,404 (measured).
+- **Two new tables, one new column.** `dumps` (one row per verified dump:
+  hash, serial, region, flags) and `titles` (one game per system, from its
+  clone group, with the Wikidata item it joined). `catalog.dumped` says, for
+  every Wikidata game on a system, whether a dump backs it. Every existing
+  query keeps working; the ones that offer games add one condition.
+- **Dumps decide existence, Wikidata tells the history, corrections win over
+  both.** A Wikidata game with no dump on a trusted system goes in a "No known
+  dump" group. A verified dump with no Wikidata item is a real game with dump
+  facts only.
+- **The size of the problem (snapshot):** of 28,313 Wikidata games across 32
+  systems, 5,776 (20%) join no dump on their system; 2,478 of those have a
+  dump on another system. On consoles and handhelds alone: 2,840 of 17,125
+  (17%).
+- **Cost:** the No-Intro and Redump DATs for every console and handheld Liner
+  Notes knows are 24.7 MB in all (measured from GitHub's listing), less than
+  a third of the 77 MB of `rdb` files those same systems have. Each parses in
+  about 0.1 s here (measured). Read monthly through the GitHub gate that
+  pictures and names already use, and only the files whose blob hash
+  changed. No new Wikimedia requests; explore mode sends fewer.
+- **Eight phases**, filed as Waybill tasks (listed at the end), the first
+  three of which change nothing on screen.
+
+## 1. What the catalogue is built from
+
+| Source | What it gives | Where read | Licence |
+|---|---|---|---|
+| No-Intro DATs (cartridges, PSP UMD and PSN, digital sets) | Every verified dump: name with region and flags, size, crc32, md5, sha1; serials on PSP | `metadat/no-intro/<system>.dat` in libretro-database | No-Intro's Data Usage License: free to use, copy and publish for any lawful purpose, no attribution required ([terms](https://datomatic.no-intro.org/terms.html)) |
+| Redump DATs (discs) | The same for disc images, track by track, with the disc serial | `metadat/redump/<system>.dat` | redump.org's downloads page states no licence (checked 2026-12-14) |
+| MAME machine list | Every arcade machine: name, year, maker, parent and clone, BIOS and device flags | `-listxml` from each MAME release, which `needs.py` already reads monthly | MAME's own licence (GPL-2.0 or later) |
+| Retool clone lists | Which titles across regions are one game; categories (Games, Demos, Applications, BIOS); a compilation's games | `retool-clonelists-metadata`, already read by `clones.py` | BSD 3-Clause |
+| libretro `rdb` | Developer, publisher, genre, release year and month by dump | `rdb/<system>.rdb`, already read by `names.py` | CC BY-SA 4.0 |
+| Wikidata | Which games Wikidata files under the system, their names in every language, history (credits, articles, fame), foreign IDs (IGDB, MobyGames) | `wikidata.catalog` and `describe`, unchanged | CC0 |
+
+Why the DATs and not the `rdb` (recorded as a decision on 8cadcb0e):
+
+- **Provenance.** The `rdb` is compiled from `dat/` over `metadat/`, with
+  No-Intro, Redump, TOSEC, GoodTools and hand-kept DATs merged per key field
+  (libretro-database README, "Precedence"). A record has no field saying
+  which source it came from. For "this game came out on this system" only the
+  verified lists count.
+- **Measured on NES** (`rdb` against `metadat/no-intro`): every No-Intro title
+  is in the `rdb`; the `rdb` adds 2,141 more. Of those, 190 join a Wikidata
+  game today. A random 30 were all hacks (`Super Link Bros. [h][Super Mario
+  Bros.]`, 13 Tecmo Super Bowl season hacks), pirate carts (`Aladdin 4
+  (Asia)[p]`), revisions under another key (`Faxanadu Rev PRG1`) or fan
+  translations. `names.parse_name` skips `(Hack)` and `(Pirate)` but not
+  GoodTools' `[h]` and `[p]`, so these are in today's search too (a bug, filed
+  separately).
+- **PS2** (`rdb` against `metadat/redump`): close. The `rdb` lacks 294 Redump
+  titles and adds 129.
+- **Same host, same gate.** Both are on `raw.githubusercontent.com` in the
+  repo Liner Notes already reads. DAT-o-MATIC's privacy policy says it blocks
+  automated programs, and redump.org would mean a second host to be polite to.
+
+### Coverage per system
+
+| Systems | Spine | Trusted for "No known dump" |
+|---|---|---|
+| Nintendo, Sega, Atari, NEC, SNK, Bandai, Coleco, Mattel cartridges and handhelds | No-Intro | yes |
+| PlayStation, PS2, Saturn, Dreamcast, Mega-CD, PC Engine CD, GameCube | Redump | yes |
+| PSP | No-Intro (UMD and PSN) and Redump | yes |
+| Arcade, Neo Geo | MAME machine list | yes, from phase 7 |
+| C64, Amiga, ZX Spectrum, Amstrad CPC, Atari 8-bit and ST, MSX, DOS, Apple II | TOSEC, No-Intro's partial sets, libretro's own | no: Wikidata-only games show as today |
+| Game & Watch, Mac, CoCo, Dragon, SAM Coupé, PDP-1 | none | no |
+
+Computers are left untrusted (a decision recorded on 8cadcb0e): in the
+snapshot 46% of C64 Wikidata games, 32% of Apple II and 24% of DOS join no
+dump, and TOSEC lists are partial by its own description. A missing dump
+there says little.
+
+Digital-only releases: No-Intro has PSP (PSN), Wii (Digital), 3DS and Wii U
+(Digital), PS3 (PSN) and Xbox 360 (Digital) sets. Of the systems Liner Notes
+knows, only the PSP has one, and it is read with the UMD set. PSX2PSP, UMD
+Music and UMD Video are not games and are skipped.
+
+## 2. Data model
+
+Additive: no existing table changes meaning.
+
+```sql
+-- One row per verified dump (a DAT game entry). A disc's hash is its first track's.
+CREATE TABLE IF NOT EXISTS dumps (
+    system TEXT NOT NULL,
+    sha1 TEXT NOT NULL,
+    name TEXT NOT NULL,              -- the DAT's name: 'Ashura (Japan)'
+    crc32 TEXT, size INTEGER,
+    serial TEXT DEFAULT '',          -- Redump and PSP: 'SLUS-20062'
+    region TEXT DEFAULT '',          -- 'USA, Europe'
+    langs TEXT DEFAULT '',           -- as names.languages reads the name ('en,ja')
+    flags TEXT DEFAULT '',           -- unl, aftermarket, pirate, proto, demo, beta (space-separated)
+    source TEXT NOT NULL,            -- no-intro, redump, mame, tosec
+    title INTEGER NOT NULL,          -- titles.id
+    PRIMARY KEY (system, sha1)
+);
+CREATE INDEX IF NOT EXISTS dumps_title ON dumps(title);
+CREATE INDEX IF NOT EXISTS dumps_crc ON dumps(crc32, size);
+CREATE INDEX IF NOT EXISTS dumps_serial ON dumps(serial) WHERE serial != '';
+
+-- One game per system: a clone group of its dumps.
+CREATE TABLE IF NOT EXISTS titles (
+    id INTEGER PRIMARY KEY,
+    system TEXT NOT NULL,
+    grp TEXT NOT NULL,               -- clones.Groups.group's key
+    name TEXT NOT NULL,              -- the best dump's title: World, USA, Europe, then the rest
+    sort_name TEXT NOT NULL,
+    year INTEGER, month INTEGER,     -- the earliest the rdb gives for any of its dumps
+    developer TEXT DEFAULT '', publisher TEXT DEFAULT '', genre TEXT DEFAULT '',
+    kind TEXT DEFAULT '',            -- '' sold; unlicensed, aftermarket, compilation, not_game
+    qid TEXT,                        -- the Wikidata game it is, once joined
+    work_qid TEXT,                   -- a broader item for the same game on this system (below)
+    how TEXT DEFAULT '',             -- how it joined: label, alias, other, main, parts, correction
+    seen_at REAL NOT NULL,
+    gone_at REAL,                    -- left the dump lists: kept, not offered
+    UNIQUE (system, grp)
+);
+CREATE INDEX IF NOT EXISTS titles_qid ON titles(qid);
+
+-- The games inside a compilation dump (Retool's compilations, then Wikidata's P361).
+CREATE TABLE IF NOT EXISTS title_parts (
+    title INTEGER NOT NULL,          -- the compilation's titles.id
+    qid TEXT NOT NULL,               -- a game it carries
+    PRIMARY KEY (title, qid)
+);
+
+CREATE TABLE IF NOT EXISTS dump_state (
+    system TEXT PRIMARY KEY,
+    fetched_at REAL NOT NULL,
+    files TEXT DEFAULT '{}',         -- {path: GitHub blob sha} as last read
+    count INTEGER DEFAULT 0,
+    linked_at REAL DEFAULT 0
+);
+
+-- On the existing table: whether dumps back each Wikidata game on its system.
+ALTER TABLE catalog ADD COLUMN dumped INTEGER;  -- 1 dumped, 2 only inside a compilation,
+                                                -- 0 no known dump, NULL system not trusted or not read
+```
+
+How it fits the store:
+
+- **`catalog` stays the Wikidata layer**, keyed `(system, qid)` as every band,
+  rank, box art row and stamp override already is. `dumped` is written when
+  titles are joined. Queries that offer games add `AND c.dumped IS NOT 0`;
+  NULL keeps today's behaviour for untrusted and unread systems, so nothing
+  changes until a system's dumps are read.
+- **Foreign IDs stay on the Wikidata item.** IGDB (P5794) and MobyGames
+  (P1933, P11688) already arrive in `items.facts` under `identifiers`
+  (`history.py:433`); a title reaches them through its `qid`. Nothing from
+  IGDB or MobyGames is stored beyond their IDs.
+- **`known_names` keeps serving search** until phase 8, when its `libretro`
+  rows are made from `titles` and `dumps` instead of the `rdb`'s names.
+- **Identity.** `titles.id` is local and never leaves the install. Anything
+  shared (a link, a correction, a request) names a game by its `(system,
+  qid)` when it has one, else by `(system, sha1)` of any of its dumps: every
+  dump of a game resolves to that game, on every install, whatever the clone
+  lists did since. A page for a dump-only game is `#/item/<system>/d-<first
+  12 of a sha1>`, beside today's `#/item/<system>/<qid>`.
+- **A title that leaves the lists** (No-Intro renames, merges or drops a
+  dump) keeps its row with `gone_at`, so pins, requests and not-interested
+  marks don't dangle. A rebuild keeps a title's id when it still holds most
+  of its old hashes.
+
+## 3. Merging with Wikidata
+
+### Joining
+
+`names.link` already joins a system's name groups to its catalogue (label,
+then aliases, then names in other languages; romanized long vowels; main
+title; place of release; year). It is what raised the joined names from
+21,310 to 27,061. Phase 2 runs the same joiner over titles, with each
+title's names being all of its clone group's titles. A title joins when any
+of its names does, so the Japanese release's name brings in the American
+game, and the whole group lands on one item.
+
+Additions, each cheap and local:
+
+1. **Compilations.** Retool's `compilations` (`clones.Groups.parts`) name
+   the games on a compilation dump. A Wikidata game whose only presence on a
+   system is inside one (Sonic the Hedgehog on PS2 through the Sega Genesis
+   Collection; Galaxian on GBC through Namco Gallery) gets `dumped = 2` and a
+   `title_parts` row: "on the PS2 in Sega Genesis Collection", not a game of
+   its own. Wikidata's "part of" (P361) is a later fallback, since adding it to
+   `names_query` costs query time (that query already takes 27 s on PS2).
+2. **Work and version items.** Wikidata sometimes files a famous game's work
+   item under every platform and a separate item for one platform's version.
+   Tetris (Q71910, 95 sitelinks) and Tetris for NES (Q67387683, 7 sitelinks)
+   are both under NES; the dumps join the version; checked on Wikidata, the
+   version has no "edition of" (P629) link to the work. Rule: a Wikidata-only
+   game whose name key equals a dumped title's on the same system becomes that
+   title's `work_qid`, not a "No known dump" game. The page reads the
+   version's article when it has one, else the work's.
+3. **"Unreleased" never takes a retail dump.** In the snapshot, the SNES
+   dumps of SimCity join Q106936768, an item typed "unreleased" (a
+   prototype), on the year tie-break, leaving the real SimCity (Q7798922) with
+   no dump. The joiner should prefer an item with no `kind` over one marked
+   unreleased, and only let an unreleased item take dumps flagged proto or
+   beta (a bug today, filed separately).
+4. **Platforms Liner Notes merges.** `systems.py` reads the Game Boy's
+   platform (Q186437) into the Game Boy Color's catalogue, because GBC games
+   are often filed under the Game Boy. That is why 569 of GBC's 991 Wikidata
+   games join no GBC dump, and 496 of those have a Game Boy dump (snapshot).
+   With dumps as the spine a Game Boy item counts on GBC only when a GBC dump
+   joins it; otherwise it gets `dumped = 0` on GBC and stays a Game Boy game.
+
+### What wins on conflict
+
+| Fact | Wins | Why |
+|---|---|---|
+| The game exists on this system | Dumps (trusted systems) | The point of this design |
+| Display name | Wikidata's English label when joined, else the best dump title | Labels read better ("The Legend of Zelda" over "Legend of Zelda, The") |
+| Names in other regions and languages | Both, merged | Search and joining want all of them |
+| Year on this system | Dumps' year; Wikidata's day only when its year agrees | `catalog.year` is the first release on any platform (the query takes MIN over every P577), so Pac-Man on PSP reads 1980 (recorded decision) |
+| Regions and languages it was sold in | Dumps | Already the rule in `names.language_of` |
+| Developer, publisher, credits | Wikidata (linked items, people) | The rdb has plain text, used only when Wikidata has none |
+| Kind | Dump flags for proto, aftermarket, unlicensed; Wikidata for homebrew and hack | Each knows its own |
+| Fame, article, history | Wikidata and Wikipedia | Unchanged |
+| Anything a correction covers | The correction | Below |
+
+Each game on a trusted system ends in one of four states:
+
+- **Dumped and joined:** shown as today, with dump facts added.
+- **Only in a compilation:** shown on the compilation's page and as a line
+  on its own page, not as a game to request.
+- **No known dump:** a Wikidata claim the dumps don't back. Shown in its own
+  group, after the dumped games, and left out of suggestions, requests,
+  explore's reading and the best-known lists (recorded decision).
+- **Dump only:** a verified dump with no Wikidata item. NES has 1,451 of
+  2,575 (631 Asia-only), PS2 2,765 of 5,404 (1,464 Asia-only) (measured). A
+  sample shows homebrew, Japan-only releases and, on PS2, magazine demo discs
+  and Action Replay code discs. Shown on the system's page and in search with
+  dump facts only, never on Discover or the best-known lists (recorded
+  decision). Retool's categories and the dumps' flags drop the demos and
+  utilities first.
+
+### Where corrections attach
+
+For 840e81ce, without designing it: corrections are applied after joining and
+before `dumped` is computed, so they win over both sources. They can name a
+game only by IDs every install shares: `(system, qid)` for a Wikidata claim
+("not on this platform", "Japanese title is this English game"), `(system,
+sha1)` for a dump ("this dump is Q...", "these two dumps are one game", "this
+is a bootleg"). The local overrides that exist today (`matches` pins,
+`stamp_overrides`, `need_overrides`) stay as they are; a correction is the
+shared form of a pin. `titles.how = 'correction'` records that a join came
+from one.
+
+## 4. Fetching and refreshing politely
+
+- **One host, one gate.** Every file comes from `raw.githubusercontent.com`
+  through `boxart.GATE`, as names and pictures do today: one request at a
+  time, the descriptive User-Agent, and a 429 stopping the host for as long as
+  it asks, across restarts.
+- **When.** A system's dumps are read once its Wikidata catalogue is read
+  (as `names.refresh` waits for it today), then monthly (`REREAD_DAYS = 30`),
+  or on a refresh. Failures back off as names do: ten minutes doubling for
+  trouble that passes, a day, a week, a month for a refusal (`names._failure`).
+- **Only what changed.** A monthly pass first lists `metadat/no-intro/` and
+  `metadat/redump/` through GitHub's contents API (two requests; each entry
+  carries its blob sha) and fetches only the files whose sha moved since
+  `dump_state.files`. The API allows 60 unauthenticated requests an hour;
+  this uses two a month. The same check could spare today's monthly `rdb`
+  downloads too.
+- **Clone lists** are fetched by `clones.load` as today (kept a month in the
+  data folder), now for every followed trusted system rather than only for a
+  set merge.
+- **MAME** comes from the machine list `needs.py` already downloads monthly
+  (about 20 MB zipped); phase 7 reads it once for both.
+- **Wikidata and Wikipedia:** no new requests. Explore mode sends fewer:
+  games with no known dump are left out of `explore_order`, so their credits
+  and articles are not read.
+- **Never** DAT-o-MATIC or redump.org directly.
+
+## 5. Size and cost on rime
+
+| | Amount | Basis |
+|---|---|---|
+| Download, every console and handheld Liner Notes knows | 24.7 MB (13.3 MB No-Intro, 11.4 MB Redump) | GitHub's folder listings, 2026-12-14 |
+| The `rdb` files of the same systems, for comparison | about 77 MB in all | same |
+| Monthly refresh | two listing requests, plus whichever files changed | |
+| Parse time | 0.08 s NES (13,296 entries), 0.11 s PS2 (13,718), 0.02 s GBC, on this desktop | measured; rime is slower but this is seconds in all |
+| `dumps` rows | about 90,000 for every console and handheld (estimate: 24.7 MB at 240 to 310 bytes an entry, as NES and PS2 measured) | NES's No-Intro lists most carts twice, headered and headerless |
+| Database growth | about 20 to 30 MB with indexes (estimate) | today's `catalog` and `known_names` for 32 systems take about 35 MB with the trigram index |
+| Joining | the same `names.link` pass that runs today, over fewer, cleaner names | |
+
+A server following a handful of systems pays a fraction of this. Nothing is
+kept on disk but the rows: the DAT text is parsed and dropped.
+
+## 6. What it changes
+
+### Library mode
+
+- **Missing from your shelf** (`app._missing_where`) lists games with
+  `dumped IS NOT 0` as today, then a "No known dump" group under them, with
+  a line saying what it means and linking the correction flow once 840e81ce
+  exists. Counts per system (`missing_counts`) count the first group only.
+- **Requests** are offered only for dumped games: a request for a game no
+  dump list has can't be filled. Existing requests are left alone.
+- **Suggestions** (Discover's bands drawing from games you don't have, the
+  spotlight's archive, "Canon you're missing") skip `dumped = 0`.
+- **Owning a game counts by title**, so a Japanese copy counts as owning the
+  game, and a game page can list "Around the world" releases from `dumps`.
+- **Phase 6: identify library files by hash.** `cartridge.py` already
+  hashes cartridge files (crc32, sha1, headerless crc32) when their page
+  opens. A hash that is in `dumps` names the title, and through it the
+  Wikidata item, before `match.py` guesses from the file name. Discs are
+  better found by serial (not read today); hashing a 4 GB image is not worth it.
+
+### Explore mode
+
+- `follow.games_sql` (no library) and `history.explore_order` add `AND
+  c.dumped IS NOT 0`: "The best-known games" and every band built on them
+  tell only games that came out on the systems followed.
+- The explore reading skips games with no known dump: on consoles and
+  handhelds that is 17% of the catalogue (snapshot), fewer Wikimedia requests
+  for the same pages.
+- A followed system's page gains the dump-only games under the Wikidata
+  ones, so exploring the Famicom shows its Japan-only library too.
+- Task b8d8a6e9 (finish explore mode) is independent; whichever lands second
+  adds the `dumped` condition to what the other added.
+
+### Everywhere
+
+- Game pages show the dumps' year for that system beside the original's
+  (Pac-Man's PSP entry reads 1980 today, the arcade original's year) and
+  the regions it came out in.
+- The README's Roadmap item "A shared history dataset" is superseded: a
+  Wikidata snapshot would carry Wikidata's mistakes. Phase 8 rewrites it.
+
+## 7. Migration
+
+- **Schema:** `CREATE TABLE IF NOT EXISTS` for the new tables and one `ALTER
+  TABLE catalog ADD COLUMN dumped`, in `Store.__init__` the way `others` and
+  `places` were added. No `reread` is needed: `dumped` stays NULL, which means
+  "as before", until a system's dumps are read and joined.
+- **First read:** the next names pass reads each followed system's DATs
+  after its `rdb`, then joins. Until then every page behaves as today.
+- **Pins** (`matches.method = 'pinned'`) are keyed by library file and qid
+  and are untouched. **Stamp overrides**, **ranks** and **box art** are keyed
+  `(system, qid)` and untouched. **Not interested** is keyed by qid; dump-only
+  games need a key, so it gains `system` and `sha1` columns (NULL for the
+  rows there today). **Requests** gain a nullable `sha1` for a dump-only game,
+  beside the `qid` and title they have.
+- **Search:** unchanged until phase 8, which replaces `known_names`' libretro
+  rows with rows made from `titles` (bumping `names.READING`, as `settle`
+  already does for a new reading).
+- **Rollback:** dropping the condition `dumped IS NOT 0` restores today's
+  behaviour; the new tables can stay.
+
+## 8. Build plan
+
+Each phase is one Waybill task in liner-notes, small enough for a session,
+and leaves the app working.
+
+1. **Read verified dump lists into `dumps` and `titles`.** No-Intro and
+   Redump DATs per followed system, grouped by Retool's clone lists, makers
+   and years from the `rdb` by crc; `dump_state` with blob shas. No change on
+   screen. Depends on nothing.
+2. **Join titles to Wikidata and mark `catalog.dumped`.** `names.link` over
+   titles, compilations, work and version items, unreleased items, the
+   Game Boy on GBC, a trust flag per system in `systems.py`. Depends on 1.
+3. **Library mode from dumped games.** Missing from your shelf with the "No
+   known dump" group, requests only for dumped games, suggestions and bands
+   skip undumped ones. Depends on 2.
+4. **Explore mode from dumped games.** `games_sql`, `explore_order` and the
+   best-known lists; dump-only games on followed systems' pages. Depends on 2.
+5. **Dump facts on game pages.** The system's own year, regions and releases,
+   and pages for dump-only games (`#/item/<system>/d-<sha1>`). Depends on 2.
+6. **Identify library files by hash.** Cartridge hashes against `dumps`
+   before name matching. Depends on 1.
+7. **Arcade from MAME's machine list.** Parents as titles, clones as their
+   dumps, BIOS and devices skipped; arcade and Neo Geo become trusted. Depends
+   on 2.
+8. **Search from titles, and the README.** `known_names` from `titles` and
+   `dumps`, the README's sources and Roadmap. Depends on 3 and 4.
+
+Two bugs found on the way, filed on their own since they matter today:
+GoodTools' `[h]` and `[p]` tags are not skipped by `names.parse_name`, and an
+"unreleased" Wikidata item can take a retail game's dumps.
+
+## Left open
+
+- **Redump's terms.** Its downloads page states no licence. Each install
+  reads the DATs itself and publishes nothing, so this only matters if a
+  shared file ever carries Redump data; the corrections file should carry
+  only hashes, qids and our own judgments.
+- **How many "No known dump" games are real.** The task note's split (wrong
+  platform, compilation, cancelled, Japanese title, Game Boy on GBC) was
+  hand-sorted for five systems. After phase 2, the remaining group per
+  system is the list to review, and the first input to 840e81ce.
+- **Dump-only games' fame.** They have no sitelinks, so they sort by name.
+  Whether some other signal (release count, regions) is worth it waits until
+  they are on screen.
+
+## Sources
+
+- libretro-database: [README](https://github.com/libretro/libretro-database)
+  ("Precedence", "Sources"), folder listings of `metadat/no-intro`,
+  `metadat/redump`, `metadat/tosec`, `metadat/mame` and `rdb` through GitHub's
+  contents API, and the DATs and `rdb` files named above, all 2026-12-14.
+- No-Intro: [DAT-o-MATIC terms](https://datomatic.no-intro.org/terms.html),
+  2026-12-14.
+- Redump: [downloads page](http://redump.org/downloads/), 2026-12-14.
+- Retool clone lists: NES (No-Intro) and PS2 (Redump) lists and the folder
+  listing of [retool-clonelists-metadata](https://github.com/unexpectedpanda/retool-clonelists-metadata).
+- Wikidata: Q67387683, Q106936768 and Q840308 read with `wbgetentities`.
+- Code: `linernotes/names.py`, `clones.py`, `store.py`, `history.py`,
+  `follow.py`, `wiki/wikidata.py`, `app.py` (`_missing_where`, `missing`,
+  `known`), `cartridge.py`, `needs.py`, `systems.py`.
+- Task notes: 8cadcb0e (the measured table from 2026-12-13), 840e81ce.
