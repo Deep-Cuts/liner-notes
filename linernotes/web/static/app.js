@@ -2965,8 +2965,12 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
   return h("div", { class: "game" }, top,
     h("div", { class: "game-body" }, notes, side),
     h("div", { class: "game-foot" },
-      h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}Known from ${source}'s verified dumps for the ${g.system_name}; year and makers from `,
-        h("a", { href: "https://github.com/libretro/libretro-database", target: "_blank", rel: "noopener noreferrer" }, "libretro-database"), ". Wikidata has no entry for it yet: ",
+      h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}`,
+        // MAME's list of machines gives its year and maker itself; No-Intro's and Redump's lean on libretro's.
+        ...(source === "MAME" ? [`Known from MAME's list of the ${g.system_name}'s machines, year and maker with it. `]
+          : [`Known from ${source}'s verified dumps for the ${g.system_name}; year and makers from `,
+            h("a", { href: "https://github.com/libretro/libretro-database", target: "_blank", rel: "noopener noreferrer" }, "libretro-database"), ". "]),
+        "Wikidata has no entry for it yet: ",
         h("a", { href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer" }, "look for it there"), " or ",
         h("a", { href: "#", onclick: (e) => { e.preventDefault(); newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name); } }, "add it"), ".")));
 });
@@ -3262,7 +3266,7 @@ async function wantPage(system) {
     }
     const d = await api(query(offset));
     if (mine !== seq) return;
-    const after = " Games no dump list has for their console or handheld wait at the end, in a group of their own.";
+    const after = " Games no verified dump backs on their console, handheld or arcade board wait at the end, in a group of their own.";
     if (d.system && !MODE.library) {
       title.textContent = `${d.system.name}: its games`;
       lede.replaceChildren(`Every ${d.system.name} game Wikidata lists, the best known first. `,
