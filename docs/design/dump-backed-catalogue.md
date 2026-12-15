@@ -385,31 +385,31 @@ kept on disk but the rows: the DAT text is parsed and dropped.
 Each phase is one Waybill task in liner-notes, small enough for a session,
 and leaves the app working.
 
-1. **Read verified dump lists into `dumps` and `titles`.** No-Intro and
+1. (b7cb8966) **Read verified dump lists into `dumps` and `titles`.** No-Intro and
    Redump DATs per followed system, grouped by Retool's clone lists, makers
    and years from the `rdb` by crc; `dump_state` with blob shas. No change on
    screen. Depends on nothing.
-2. **Join titles to Wikidata and mark `catalog.dumped`.** `names.link` over
+2. (2687f3dd) **Join titles to Wikidata and mark `catalog.dumped`.** `names.link` over
    titles, compilations, work and version items, unreleased items, the
    Game Boy on GBC, a trust flag per system in `systems.py`. Depends on 1.
-3. **Library mode from dumped games.** Missing from your shelf with the "No
+3. (f13f31d9) **Library mode from dumped games.** Missing from your shelf with the "No
    known dump" group, requests only for dumped games, suggestions and bands
    skip undumped ones. Depends on 2.
-4. **Explore mode from dumped games.** `games_sql`, `explore_order` and the
+4. (36bf06c5) **Explore mode from dumped games.** `games_sql`, `explore_order` and the
    best-known lists; dump-only games on followed systems' pages. Depends on 2.
-5. **Dump facts on game pages.** The system's own year, regions and releases,
+5. (7df45ec8) **Dump facts on game pages.** The system's own year, regions and releases,
    and pages for dump-only games (`#/item/<system>/d-<sha1>`). Depends on 2.
-6. **Identify library files by hash.** Cartridge hashes against `dumps`
+6. (989bd0d6) **Identify library files by hash.** Cartridge hashes against `dumps`
    before name matching. Depends on 1.
-7. **Arcade from MAME's machine list.** Parents as titles, clones as their
+7. (e8a86eb4) **Arcade from MAME's machine list.** Parents as titles, clones as their
    dumps, BIOS and devices skipped; arcade and Neo Geo become trusted. Depends
    on 2.
-8. **Search from titles, and the README.** `known_names` from `titles` and
+8. (aa3ca526) **Search from titles, and the README.** `known_names` from `titles` and
    `dumps`, the README's sources and Roadmap. Depends on 3 and 4.
 
 Two bugs found on the way, filed on their own since they matter today:
 GoodTools' `[h]` and `[p]` tags are not skipped by `names.parse_name`, and an
-"unreleased" Wikidata item can take a retail game's dumps.
+"unreleased" Wikidata item can take a retail game's dumps (6f3225a5 and ad3bbb59).
 
 ## Left open
 
