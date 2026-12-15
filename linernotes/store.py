@@ -426,6 +426,9 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 
+MMAP_BYTES = 512 * 1024 * 1024  # the most of the database read through memory mapping
+
+
 class Store:
     def __init__(self, path: Path | str):
         self.path = str(path)
@@ -496,6 +499,9 @@ class Store:
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
+            # Read pages straight from the operating system's cache: on a NAS's ZFS, reading each
+            # one with a system call made Discover's queries four times slower (2026-12-14).
+            db.execute(f"PRAGMA mmap_size={MMAP_BYTES}")
             yield db
             db.commit()
         finally:
