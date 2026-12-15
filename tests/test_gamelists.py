@@ -271,6 +271,91 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(self.run_write()["result"]["written"], 0)
         self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
 
+    COMET = "lib/gb/Comet Garden (World).gb"
+
+    def rematch(self, qid, enwiki=None, lead=None, read=True):
+        """Comet Garden matched anew: to `qid` (None: to no game), its item read or not yet."""
+        st = self.svc.store
+        st.run("UPDATE matches SET qid=?, method=? WHERE key=?", (qid, "title" if qid else "none", self.COMET))
+        if qid and read:
+            self.read_item(qid, enwiki)
+        if enwiki:
+            st.run("INSERT INTO articles(title, revid, lead, fetched_at, checked_at) VALUES(?,?,?,?,?)",
+                   (enwiki, 9, lead, time.time(), time.time()))
+
+    def read_item(self, qid, enwiki=None):
+        self.svc.store.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,?)",
+                           (qid, "Other", enwiki, json.dumps({"facts": {}}), time.time()))
+
+    def edit(self, tag, text):
+        """The owner (or a scraper) changes Comet Garden's entry by hand."""
+        gl = self.gb / "gamelist.xml"
+        tree = ET.parse(gl)
+        for el in tree.getroot().iter("game"):
+            if el.findtext("path") == "./Comet Garden (World).gb":
+                el.find(tag).text = text
+        tree.write(gl)
+        library.save(self.svc.store, "lib", self.gb.parent)
+
+    def test_a_fixed_match_takes_back_what_the_wrong_one_wrote(self):
+        self.assertEqual(self.run_write()["state"], "done")
+        wrote = json.loads(self.svc.store.one("SELECT wrote FROM written WHERE key=?", (self.COMET,))["wrote"])
+        self.assertEqual({t: s["qid"] for t, s in wrote.items()},
+                         {"desc": "Q100", "developer": "Q100", "genre": "Q100", "releasedate": "Q100"})
+        self.edit("genre", "Puzzle")  # the owner's word now, not Liner Notes'
+        # Matched to a game whose item isn't read yet: nothing to put in place, so nothing moves.
+        self.rematch("Q200", read=False)
+        before = (self.gb / "gamelist.xml").read_bytes()
+        self.run_write()
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+        # Read, it has no article and no credits: what Q100 gave is taken out, the owner's genre stays.
+        self.read_item("Q200")
+        self.assertEqual(self.run_write()["result"]["written"], 1)
+        comet = self.entries()["./Comet Garden (World).gb"]
+        for tag in ("desc", "developer", "releasedate"):
+            self.assertIsNone(comet.find(tag), tag)
+        self.assertEqual(comet.findtext("genre"), "Puzzle")
+        self.assertEqual(self.entries()["./Kept (USA).gb"].findtext("desc"), "The scraper's own words.")
+        g = self.svc.store.one("SELECT description, developer FROM games WHERE key=?", (self.COMET,))
+        self.assertEqual((g["description"], g["developer"]), ("", ""))
+        self.assertEqual(self.svc.store.one("SELECT wrote FROM written WHERE key=?", (self.COMET,))["wrote"], "{}")
+        before = (self.gb / "gamelist.xml").read_bytes()
+        self.assertEqual(self.run_write()["result"]["written"], 0)
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+
+    def test_a_fixed_match_writes_its_own_article_in_place_of_the_old(self):
+        self.run_write()
+        self.rematch("Q300", "Comet Garden Deluxe", "<p><b>Comet Garden Deluxe</b> is the remake.</p>")
+        self.run_write()
+        comet = self.entries()["./Comet Garden (World).gb"]
+        self.assertEqual(comet.findtext("desc"), "Comet Garden Deluxe is the remake.\n\n"
+                         "From the Wikipedia article “Comet Garden Deluxe”, CC BY-SA 4.0.")
+        self.assertIsNone(comet.find("developer"))
+        # Unmatched altogether, the new article goes too.
+        self.rematch(None)
+        self.run_write()
+        self.assertIsNone(self.entries()["./Comet Garden (World).gb"].find("desc"))
+
+    def test_text_written_before_it_was_recorded(self):
+        """Writes from before ``written.wrote``: a description is Liner Notes' own only when it is the
+        credited article's lead word for word; credits and an edited description are left alone."""
+        self.run_write()
+        st = self.svc.store
+        st.run("UPDATE written SET wrote='{}'")
+        st.set_setting("written_adopted", None)
+        self.rematch(None)
+        # Kept's scraper text gains a credit line by hand: not Liner Notes' words, so it stays.
+        kept_text = "The scraper's own words.\n\n" + gamelists.CREDIT.format(title="Comet Garden")
+        gl = self.gb / "gamelist.xml"
+        gl.write_text(gl.read_text().replace("The scraper's own words.", kept_text))
+        library.save(st, "lib", self.gb.parent)
+        self.run_write()
+        comet = self.entries()["./Comet Garden (World).gb"]
+        self.assertIsNone(comet.find("desc"))
+        self.assertEqual(comet.findtext("developer"), "Lantern Works")  # can't be told from a scraper's
+        self.assertEqual(self.entries()["./Kept (USA).gb"].findtext("desc"), kept_text)
+        self.assertTrue(st.setting("written_adopted"))
+
     def test_igdb_brings_box_and_screenshots(self):
         fake = FakeIgdb([
             {"id": 5, "slug": "comet-garden", "name": "Comet Garden", "cover": {"image_id": "c1"},

@@ -4096,6 +4096,7 @@ class Service:
             report = {"games": 0, "written": 0, "pictures": 0, "matched": 0, "stopped": "", "error": ""}
             client = self.igdb_client()
             igdb.forget_old_names(self.store)
+            gamelists.adopt(self.store)
             games = gamelists.todo(self.store, client is not None, set(roots))
             if client is not None:
                 want = gamelists.to_match(self.store, games)
@@ -4143,7 +4144,7 @@ class Service:
                     try:
                         for g in group[i:i + gamelists.CHUNK]:
                             fills.append(gamelists.plan(self.store, g, sdir, self.config.data / "art", pictures))
-                            done.append((g["key"], g["new_sig"]))
+                            done.append((g, fills[-1]))
                     except igdb.Stopped:
                         report["stopped"] = "stopped"
                     except Exception as e:

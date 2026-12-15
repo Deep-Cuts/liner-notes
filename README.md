@@ -737,7 +737,14 @@ has gaps, Liner Notes fills them in the library itself:
   `<game>-screenshot2` and so on, the names front ends look for.
 
 A field is written only when it is empty, and a picture only under a name no
-file has, so nothing your scraper or you put there is ever replaced. Each
+file has, so nothing your scraper or you put there is ever replaced. Liner Notes
+remembers the text it wrote and which game it wrote it for, so when a game's
+match changes (a wrong match fixed, by a pin or by a better matcher), that text
+gives way to what the right game has, or goes when it has nothing, as long as
+it still reads exactly as written: an edit of yours keeps it. Of the text
+written before Liner Notes kept that record, only descriptions are known as
+its own (word for word the credited article's lead, or IGDB's summary); older
+credits, genres and dates stay. Each
 gamelist is written whole to a temporary file and renamed into place, keeping
 its permissions; one that isn't valid XML is left alone. A game is written once
 for what is known of it, and looked at again only when something new arrives

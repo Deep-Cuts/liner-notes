@@ -23,6 +23,10 @@ gamelist entry. So Liner Notes fills the gaps in the library itself:
 
 Nothing the library has is replaced: a field is written only when it is empty,
 and a picture tag only when it is missing or names a file that isn't there. The
+one exception is text Liner Notes wrote itself for a match that has since changed
+(a wrong match fixed, by the matcher or by a pin): while the gamelist still says
+exactly what was written, it is replaced with what the game's match gives now, or
+taken out when that gives nothing. Text changed since is the owner's and stays. The
 gamelist is written whole to a temporary file and renamed into place (keeping
 its permissions), so a reader never sees half of one; one that can't be read as
 XML is left alone. ``LOCK`` keeps this and anything else that edits a gamelist (a plugin) from
@@ -32,6 +36,12 @@ Each game is written once for what is known of it. The ``written`` table keeps
 what that was (``sig``: when its Wikidata item was read, its article's revision,
 its IGDB match, the pictures fetched for it); a game is looked at again only
 when one of those changes, so a game nobody knows anything about costs nothing.
+It also keeps what was written (``wrote``: each text field's words and the
+Wikidata item or IGDB game they came from), the provenance a changed match is
+checked against. Writes from before ``wrote`` was kept left no record: of those
+only descriptions are known to be Liner Notes' own, when they are word for word
+the credited article's lead or the IGDB summary (``adopt``); credits, genres and
+dates written then can't be told from a scraper's and are left alone.
 Only libraries Liner Notes may write to, and only while the setting
 ``write_library`` is on (it is unless the owner turns it off).
 """
@@ -56,6 +66,11 @@ LEAD_MAX = 2400  # characters of the article's lead written into a description
 CHUNK = 100  # games written into a gamelist at a time
 COVER_TAGS = ("thumbnail", "boxart", "cover")  # Knulli and Batocera read thumbnail; ES-DE cover
 CREDIT = "From the Wikipedia article “{title}”, CC BY-SA 4.0."
+IGDB_CREDIT = "From IGDB."
+LOST = "?"  # the item an old description was written for, known only not to be the game's now
+# The gamelist's text tags Liner Notes writes, and the games column each is read into.
+TEXT_TAGS = {"desc": "description", "developer": "developer", "publisher": "publisher",
+             "genre": "genre", "releasedate": "released"}
 
 
 def on(store) -> bool:
@@ -71,14 +86,15 @@ def writable(path: Path) -> bool:
 TODO_SQL = """SELECT g.key, g.library, g.folder, g.system, g.path, g.name, g.description, g.developer,
                      g.publisher, g.released, g.genre, g.cover, g.screenshots,
                      m.qid, i.fetched_at AS item_at, i.enwiki, a.revid,
-                     ig.game AS igdb_game, ig.tried_at AS igdb_at, w.sig
+                     ig.game AS igdb_game, ig.tried_at AS igdb_at, w.sig, w.wrote, m.key AS matched
               FROM games g LEFT JOIN matches m ON m.key = g.key
               LEFT JOIN items i ON i.qid = m.qid
               LEFT JOIN articles a ON a.title = i.enwiki AND a.lead != ''
               LEFT JOIN igdb ig ON ig.key = g.key
               LEFT JOIN written w ON w.key = g.key
               WHERE g.hidden = 0 AND (g.description = '' OR g.developer = '' OR g.publisher = ''
-                    OR g.released = '' OR g.genre = '' OR g.cover = '' OR g.screenshots IN ('', '[]'))"""
+                    OR g.released = '' OR g.genre = '' OR g.cover = '' OR g.screenshots IN ('', '[]')
+                    OR w.wrote != '{}')"""
 
 
 def lacks_pictures(g: dict) -> bool:
@@ -101,8 +117,35 @@ def sig(g: dict, art: dict[str, str], igdb_on: bool) -> str:
     return json.dumps([g["item_at"], g["revid"], pictures])
 
 
+def wrote(g: dict) -> dict:
+    """What Liner Notes wrote into a game's gamelist entry: {tag: {"text", and "qid" or "igdb"}}."""
+    try:
+        out = json.loads(g.get("wrote") or "{}")
+    except ValueError:
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
+def stale(g: dict) -> set[str]:
+    """The text tags Liner Notes wrote for a match the game no longer has: from a Wikidata item (or
+    its article) that isn't the game's now, or from an IGDB game it has been matched away from. A
+    game not matched yet, or matched to an item not read yet, waits: nothing is known yet to put in
+    the text's place, and a match being made again must not empty a gamelist in between."""
+    out = set()
+    for tag, src in wrote(g).items():
+        if "igdb" in src:
+            moved = bool(g.get("igdb_at")) and g.get("igdb_game") != src["igdb"]
+        else:
+            moved = bool(g.get("matched")) and g.get("qid") != src.get("qid") \
+                and not (g.get("qid") and not g.get("item_at"))
+        if moved:
+            out.add(tag)
+    return out
+
+
 def todo(store, igdb_on: bool, libraries: set[str] | None = None) -> list[dict]:
-    """Library games with a gap that something new may fill, each with its ``sig``."""
+    """Library games with a gap that something new may fill, or with text written for a match they
+    no longer have, each with its ``sig``."""
     art = fetched(store)
     out = []
     for g in store.all(TODO_SQL):
@@ -110,9 +153,56 @@ def todo(store, igdb_on: bool, libraries: set[str] | None = None) -> list[dict]:
             continue
         g["art"] = art.get(g["key"], {})
         g["new_sig"] = sig(g, g["art"], igdb_on)
-        if g["new_sig"] != g["sig"]:
+        if g["new_sig"] != g["sig"] or stale(g):
             out.append(g)
     return out
+
+
+def adopt(store) -> int:
+    """Once, for the writes made before ``written.wrote`` was kept: the descriptions that are Liner
+    Notes' own word for word, the lead of the article their credit names as Liner Notes writes it,
+    or the summary of the game's IGDB match with IGDB's credit. A credited article that isn't the
+    game's article now was written for an earlier match, and is marked ``LOST``. Anything else (a
+    description edited since, any credit, genre or date) can't be told from a scraper's and is never
+    touched. Returns how many were adopted."""
+    if store.setting("written_adopted"):
+        return 0
+    rows = store.all("""SELECT g.key, g.description, m.qid, i.enwiki, ig.game AS igdb_game, ig.data AS igdb_data,
+                               w.sig, w.wrote, w.at
+                        FROM games g LEFT JOIN matches m ON m.key = g.key
+                        LEFT JOIN items i ON i.qid = m.qid
+                        LEFT JOIN igdb ig ON ig.key = g.key
+                        LEFT JOIN written w ON w.key = g.key
+                        WHERE g.description LIKE '%CC BY-SA 4.0.' OR g.description LIKE ?""",
+                     ("%" + IGDB_CREDIT,))
+    prefix, suffix = CREDIT.split("{title}")
+    keep = []
+    for r in rows:
+        had = wrote(r)
+        if "desc" in had:
+            continue
+        text = r["description"]
+        src = None
+        last = text.rsplit("\n\n", 1)[-1]
+        if last.startswith(prefix) and last.endswith(suffix):
+            title = last[len(prefix):-len(suffix)]
+            if text == article_text(store, title):
+                src = {"qid": r["qid"] if r["enwiki"] == title else LOST}
+        elif last == IGDB_CREDIT and r["igdb_game"] is not None:
+            try:
+                summary = igdb.facts(json.loads(r["igdb_data"] or "{}"))["summary"]
+            except ValueError:
+                summary = ""
+            if summary and text == f"{summary}\n\n{IGDB_CREDIT}":
+                src = {"igdb": r["igdb_game"]}
+        if src is None:
+            continue
+        had["desc"] = {"text": text, **src}
+        keep.append((r["key"], r["sig"] if r["sig"] is not None else "", json.dumps(had, ensure_ascii=False),
+                     r["at"] if r["at"] is not None else time.time()))
+    store.many("INSERT OR REPLACE INTO written(key, sig, wrote, at) VALUES(?,?,?,?)", keep)
+    store.set_setting("written_adopted", True)
+    return len(keep)
 
 
 def to_match(store, games: list[dict]) -> list[dict]:
@@ -199,9 +289,15 @@ class Fill:
     fields: dict = field(default_factory=dict)
     cover: str = ""
     shots: list = field(default_factory=list)
+    sources: dict = field(default_factory=dict)  # tag -> {"qid": ...} or {"igdb": ...}, what each field came from
+    replace: dict = field(default_factory=dict)  # tag -> the text Liner Notes wrote there for an old match
+    # What apply did: the text tags it wrote ({tag: text}), and those no longer Liner Notes' own
+    # (taken out, or changed in the gamelist since they were written).
+    put: dict = field(default_factory=dict)
+    let_go: set = field(default_factory=set)
 
     def empty(self) -> bool:
-        return not (self.fields or self.cover or self.shots)
+        return not (self.fields or self.cover or self.shots or self.replace)
 
 
 def _free(images: Path, stem: str, what: str, ext: str) -> Path:
@@ -281,20 +377,29 @@ def plan(store, g: dict, sdir: Path, art_root: Path, pictures: Pictures | None) 
         except ValueError:
             ig = {}
     from_igdb = igdb.facts(ig) if ig else {}
-    if not g["description"]:
+    had = wrote(g)
+    for tag in stale(g):
+        fill.replace[tag] = had[tag]["text"]
+    gap = {tag: not g[col] or tag in fill.replace for tag, col in TEXT_TAGS.items()}
+    by_wd, by_igdb = {"qid": g.get("qid")}, {"igdb": g.get("igdb_game")}
+    if gap["desc"]:
         text = article_text(store, g.get("enwiki")) if g.get("revid") else ""
-        if not text and from_igdb.get("summary"):
-            text = f"{from_igdb['summary']}\n\nFrom IGDB."
         if text:
-            fill.fields["desc"] = text
+            fill.fields["desc"], fill.sources["desc"] = text, by_wd
+        elif from_igdb.get("summary"):
+            fill.fields["desc"], fill.sources["desc"] = f"{from_igdb['summary']}\n\n{IGDB_CREDIT}", by_igdb
     wd = wikidata_fields(store, g)
     for tag in ("developer", "publisher", "genre"):
-        if not g[tag] and (wd.get(tag) or from_igdb.get(tag)):
+        if gap[tag] and (wd.get(tag) or from_igdb.get(tag)):
             fill.fields[tag] = wd.get(tag) or from_igdb[tag]
-    if not g["released"]:
-        day = es_date(wd.get("released") or "") or es_date(from_igdb.get("released") or "")
+            fill.sources[tag] = by_wd if wd.get(tag) else by_igdb
+    if gap["releasedate"]:
+        day = es_date(wd.get("released") or "")
         if day:
-            fill.fields["releasedate"] = day
+            fill.fields["releasedate"], fill.sources["releasedate"] = day, by_wd
+        elif es_date(from_igdb.get("released") or ""):
+            fill.fields["releasedate"] = es_date(from_igdb["released"])
+            fill.sources["releasedate"] = by_igdb
     images = sdir / "images"
     art = g.get("art") or {}
 
@@ -374,15 +479,30 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
         changed = 0
         for f in fills:
             el = entries.get(f.path)
+            if el is None and not (f.fields or f.cover or f.shots):
+                f.let_go |= set(f.replace)  # its entry is gone: nothing of Liner Notes' is left to undo
+                continue
             if el is None:
                 el = ET.SubElement(root, "game")
                 _set(el, "path", f"./{f.path}")
                 _set(el, "name", f.name)
                 entries[f.path] = el
             before = ET.tostring(el)
+            for tag, old in f.replace.items():
+                now = _text(el, tag)
+                if now != old.strip():
+                    f.let_go.add(tag)  # changed since: the owner's now (or already empty: filled below)
+                elif tag in f.fields:
+                    _set(el, tag, f.fields[tag])
+                    f.put[tag] = f.fields[tag]
+                else:
+                    el.remove(el.find(tag))
+                    f.let_go.add(tag)
             for tag, value in f.fields.items():
                 if not _text(el, tag):
                     _set(el, tag, value)
+                    f.put[tag] = value
+                    f.let_go.discard(tag)
             cover = f"./{f.cover}" if f.cover else ""
             if cover:
                 for tag in COVER_TAGS:
@@ -482,7 +602,16 @@ def _drop_dates(sdir: Path, dates: dict[str, str]) -> int:
         return dropped
 
 
-def remember(store, written: list[tuple[str, str]]) -> None:
-    """(key, sig) for each game written (or found to have nothing to write)."""
+def remember(store, done: list[tuple[dict, Fill]]) -> None:
+    """Each game written (or found to have nothing to write), with the fill `apply` took: its sig, and
+    the text it holds that Liner Notes wrote and where that came from."""
     now = time.time()
-    store.many("INSERT OR REPLACE INTO written(key, sig, at) VALUES(?,?,?)", [(k, s, now) for k, s in written])
+    rows = []
+    for g, f in done:
+        had = wrote(g)
+        for tag in f.let_go:
+            had.pop(tag, None)
+        for tag, text in f.put.items():
+            had[tag] = {"text": text, **f.sources.get(tag, {"qid": g.get("qid")})}
+        rows.append((g["key"], g["new_sig"], json.dumps(had, ensure_ascii=False), now))
+    store.many("INSERT OR REPLACE INTO written(key, sig, wrote, at) VALUES(?,?,?,?)", rows)

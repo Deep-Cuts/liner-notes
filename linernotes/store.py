@@ -338,6 +338,7 @@ CREATE TABLE IF NOT EXISTS igdb (
 CREATE TABLE IF NOT EXISTS written (
     key TEXT PRIMARY KEY,            -- games.key
     sig TEXT NOT NULL,
+    wrote TEXT NOT NULL DEFAULT '{}', -- the text it wrote: {tag: {"text", "qid" or "igdb": its source}}
     at REAL NOT NULL
 );
 
@@ -573,6 +574,9 @@ class Store:
                 # No correction moved a dump yet, so each is in its own group's game.
                 db.execute("ALTER TABLE dumps ADD COLUMN grp TEXT")
                 db.execute("UPDATE dumps SET grp = (SELECT t.grp FROM titles t WHERE t.id = dumps.title)")
+            if "wrote" not in {r[1] for r in db.execute("PRAGMA table_info(written)")}:
+                # What was written before is unknown: gamelists.adopt finds the descriptions it can.
+                db.execute("ALTER TABLE written ADD COLUMN wrote TEXT NOT NULL DEFAULT '{}'")
             if "fixed" not in {r[1] for r in db.execute("PRAGMA table_info(titles)")}:
                 db.execute("ALTER TABLE titles ADD COLUMN fixed TEXT DEFAULT '{}'")
             self.trigram = _trigram(db)
