@@ -132,10 +132,14 @@ CREATE TABLE IF NOT EXISTS opened (
     key TEXT PRIMARY KEY,            -- games.key
     at REAL NOT NULL
 );
--- Games you told Discover you don't want ("Not interested").
+-- Games you told Discover you don't want ("Not interested"). A game only the dump lists know is
+-- named by its system and one of its dumps' sha1, under the key '<system>:<sha1>' in qid, so the
+-- column never holds NULL (which would make every `qid NOT IN` here false).
 CREATE TABLE IF NOT EXISTS not_interested (
     qid TEXT PRIMARY KEY,
-    at REAL NOT NULL
+    at REAL NOT NULL,
+    system TEXT,                     -- a dump-only game's (dumps.py), else NULL
+    sha1 TEXT
 );
 -- Hidden gems (gems.py): English Wikipedia's video game articles that speak of a cult following,
 -- from one search a month. Discover's band draws from those that map to catalogue games.
@@ -307,6 +311,7 @@ CREATE TABLE IF NOT EXISTS requests (
     system TEXT NOT NULL,
     title TEXT NOT NULL,
     qid TEXT,                        -- the Wikidata game asked for, when known
+    sha1 TEXT,                       -- else one of its dumps', for a game only the dump lists know
     release TEXT DEFAULT '',         -- the release chosen in Prowlarr
     indexer TEXT DEFAULT '',
     size INTEGER DEFAULT 0,
@@ -551,6 +556,11 @@ class Store:
                            "AND NOT EXISTS (SELECT 1 FROM games WHERE hidden = 0)")
                 db.execute("ALTER TABLE known_names ADD COLUMN chip TEXT DEFAULT ''")
                 db.execute("ALTER TABLE known_names ADD COLUMN size INTEGER")
+            if "sha1" not in {r[1] for r in db.execute("PRAGMA table_info(not_interested)")}:
+                db.execute("ALTER TABLE not_interested ADD COLUMN system TEXT")
+                db.execute("ALTER TABLE not_interested ADD COLUMN sha1 TEXT")
+            if "sha1" not in {r[1] for r in db.execute("PRAGMA table_info(requests)")}:
+                db.execute("ALTER TABLE requests ADD COLUMN sha1 TEXT")
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")

@@ -543,23 +543,172 @@ PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk
 def unlisted(store, system_id: str, q: str = "") -> list[dict]:
     """The games the dump lists say came out on the system that joined no Wikidata game: sold
     (no ``titles.kind``), still in the lists, by name. Each is ``{name, sort_name, year, developer,
-    publisher, genre, langs, promo}``, ``langs`` every language its dumps were sold in ("en,ja"),
-    ``promo`` whether it is a promotional disc (PROMO_RE). `q` keeps the games whose name holds it.
-    A system page lists them under the Wikidata games, less the promotional discs (app.dump_only)."""
+    publisher, genre, langs, sha1, ref, promo}``, ``langs`` every language its dumps were sold in
+    ("en,ja"), ``sha1`` the least of its dumps' and ``ref`` its page's key (``ref``), ``promo`` whether
+    it is a promotional disc (PROMO_RE). `q` keeps the games whose name holds it; games you passed on
+    (not_interested) are left out. A system page lists them under the Wikidata games, less the
+    promotional discs (app.dump_only)."""
     args: list = [system_id]
     where = ""
     if q.strip():
         where = " AND t.name LIKE ?"
         args.append(f"%{q.strip()}%")
+    # Subqueries, not a join grouped by title, which SQLite plans over every system's titles (12 ms, not 3, on the NES).
     rows = store.all(f"""SELECT t.name, t.sort_name, t.year, t.developer, t.publisher, t.genre,
-                                (SELECT GROUP_CONCAT(d.langs) FROM dumps d WHERE d.title = t.id) AS langs
+                                (SELECT GROUP_CONCAT(d.langs) FROM dumps d WHERE d.title = t.id) AS langs,
+                                (SELECT MIN(d.sha1) FROM dumps d WHERE d.title = t.id) AS sha1
                          FROM titles t WHERE t.system = ? AND t.qid IS NULL AND t.kind = ''
-                         AND t.gone_at IS NULL{where} ORDER BY t.sort_name, t.id""", args)
+                         AND t.gone_at IS NULL{where}
+                         AND t.id NOT IN (SELECT d.title FROM not_interested n
+                                          JOIN dumps d ON d.system = n.system AND d.sha1 = n.sha1
+                                          WHERE n.system = ?)
+                         ORDER BY t.sort_name, t.id""", [*args, system_id])
     for r in rows:
         r["promo"] = bool(PROMO_RE.search(r["name"]))
         r["name"] = names.display(r["name"])
         r["langs"] = ",".join(sorted({x for x in (r["langs"] or "").split(",") if x}))
+        r["ref"] = ref(r["sha1"])
     return rows
+
+
+# -- a game's page ---------------------------------------------------------------------------------
+
+# A dump-only game's page is #/item/<system>/d-<the first 12 or more of any of its dumps' sha1>: every
+# dump of a game names it, on every install, whatever the clone lists did since. Liner Notes links
+# by the least sha1 of the game's dumps (``ref``).
+REF_RE = re.compile(r"d-([0-9a-f]{12,40})")
+# A page tells these apart from the game as sold: "plus 2 prototypes and a demo".
+UNSOLD = {"proto": "proto", "beta": "proto", "demo": "demo", "addon": "addon"}
+# The regions a page lists first, then the rest by name.
+PAGE_REGIONS = {"world": 0, "usa": 1, "europe": 2, "japan": 3}
+SOURCE_NAMES = {"no-intro": "No-Intro", "redump": "Redump"}
+
+
+def ref(sha1: str) -> str:
+    """A dump-only game's page key from one of its dumps' sha1: 'd-0f3a91c2b7de'."""
+    return "d-" + sha1[:12]
+
+
+def resolve(store, system_id: str, key: str) -> dict | None:
+    """The game (its ``titles`` row) one of whose dumps on the system a page key names, or None.
+    Dumps that left the lists are not kept, so neither is their key."""
+    m = REF_RE.fullmatch((key or "").strip().lower())
+    if not m:
+        return None
+    p = m.group(1)
+    return store.one("SELECT t.* FROM dumps d JOIN titles t ON t.id = d.title "
+                     "WHERE d.system = ? AND d.sha1 >= ? AND d.sha1 < ? ORDER BY d.sha1 LIMIT 1",
+                     (system_id, p, p + "g"))  # 'g' sorts after every hex digit
+
+
+def sha1s(store, title_id: int) -> list[str]:
+    """Every sha1 of a game's dumps, least first (the first names its page)."""
+    return [r["sha1"] for r in store.all("SELECT sha1 FROM dumps WHERE title = ? ORDER BY sha1", (title_id,))]
+
+
+def _title(name: str) -> str:
+    """A dump's name as a game's: tags cut, "Legend of Zelda, The" turned round."""
+    return names.display(names.CUT_RE.split(name, maxsplit=1)[0].strip()) or name
+
+
+def releases(ds: list[dict], name: str, also: tuple[str, ...] = ()) -> dict:
+    """What a game's dumps say of where it came out, for its page: ``regions`` (World, USA, Europe,
+    Japan, then by name), ``releases`` one row per region with the names it went by there other
+    than `name` and `also` (its games' own) and the serials of its discs, ``unsold`` how many dumps are prototypes, demos
+    and add-ons, ``count`` the dumps and ``sources`` the lists they come from."""
+    own = {names.name_key(n) for n in (name, *also)}
+    rows: dict[str, dict] = {}
+    unsold: collections.Counter = collections.Counter()
+    for d in ds:
+        f = set((d["flags"] or "").split())
+        other = sorted({UNSOLD[x] for x in f if x in UNSOLD})
+        if other:
+            unsold[other[0]] += 1
+            continue
+        title = _title(d["name"])
+        for r in (x.strip() for x in (d["region"] or "").split(",")):
+            if not r:
+                continue
+            row = rows.setdefault(r, {"region": r, "names": [], "serials": []})
+            if names.name_key(title) not in own and title not in row["names"]:
+                row["names"].append(title)
+            for s in (x.strip() for x in (d["serial"] or "").split(",")):
+                if s and s not in row["serials"]:
+                    row["serials"].append(s)
+    out = sorted(rows.values(), key=lambda r: (PAGE_REGIONS.get(r["region"].lower(), 9), r["region"]))
+    return {"regions": [r["region"] for r in out], "releases": out, "unsold": dict(unsold), "count": len(ds),
+            "sources": sorted({SOURCE_NAMES.get(d["source"], d["source"]) for d in ds})}
+
+
+def facts(store, system_id: str, name: str, qid: str | None = None, title_id: int | None = None) -> dict | None:
+    """What the dump lists say of a game on a system, for its page: the Wikidata game `qid` (the
+    games joined to it, or whose broader item it is), or one game, `title_id`. ``releases``' rows,
+    with ``year`` the earliest the rdb gives for its dumps here (the year on this system, where the
+    catalogue's is the first on any), ``on`` the compilations here that carry it ({name, qid, ref})
+    and ``parts`` the games a compilation carries ({name, qid, ref}). None when the lists say nothing."""
+    if qid:
+        ts = store.all("SELECT * FROM titles WHERE system = ? AND qid = ? AND gone_at IS NULL "
+                       "UNION SELECT * FROM titles WHERE system = ? AND work_qid = ? AND gone_at IS NULL",
+                       (system_id, qid, system_id, qid))
+    else:
+        ts = store.all("SELECT * FROM titles WHERE id = ? AND system = ?", (title_id, system_id))
+    ids = [t["id"] for t in ts]
+    marks = ",".join("?" * len(ids))
+    ds = store.all(f"SELECT name, region, serial, flags, source FROM dumps WHERE title IN ({marks})", ids) if ids else []
+    on = store.all("""SELECT t.name, t.qid, (SELECT MIN(d.sha1) FROM dumps d WHERE d.title = t.id) AS sha1
+                      FROM title_parts p JOIN titles t ON t.id = p.title
+                      WHERE p.qid = ? AND t.system = ? AND t.gone_at IS NULL ORDER BY t.sort_name""",
+                   (qid, system_id)) if qid else []
+    parts = store.all(f"SELECT name, qid FROM title_parts WHERE title IN ({marks}) ORDER BY name", ids) if ids else []
+    if not ds and not on:
+        return None
+    for p in parts:  # a game on it with no Wikidata game may have dumps of its own here
+        own = None if p["qid"] else store.one(
+            "SELECT (SELECT MIN(d.sha1) FROM dumps d WHERE d.title = t.id) AS sha1 FROM titles t "
+            "WHERE t.system = ? AND t.grp = ? AND t.gone_at IS NULL", (system_id, clones._group_key(p["name"])))
+        p["sha1"] = own["sha1"] if own else None
+    sold = [t["year"] for t in ts if t["year"] and t["kind"] not in ("proto", "demo")]
+    link = lambda r: {"name": names.display(r["name"]), "qid": r["qid"],  # noqa: E731
+                      "ref": ref(r["sha1"]) if r.get("sha1") and not r["qid"] else None}
+    return {**releases(ds, name, tuple(t["name"] for t in ts)), "year": min(sold) if sold else None,
+            "on": [link(r) for r in on], "parts": [link(p) for p in parts]}
+
+
+def of_file(store, key: str) -> int | None:
+    """The game (``titles.id``) a library file is by its sha1, while the file is as the library last
+    read it; None when its hashes weren't read or name no dump by sha1."""
+    r = store.one("""SELECT d.title FROM cartridge c JOIN games g ON g.key = c.key
+                     JOIN dumps d ON d.system = g.system AND d.sha1 = c.sha1
+                     WHERE c.key = ? AND c.size = g.size AND c.mtime = g.mtime""", (key,))
+    return r["title"] if r else None
+
+
+def owned(store, system_id: str, title_id: int) -> str | None:
+    """The key of a library file on the system that is one of the game's dumps (``find``'s rule:
+    by sha1, else by the crc32 and size of the file or its body), or None."""
+    ds = store.all("SELECT sha1, crc32, size, title FROM dumps WHERE title = ?", (title_id,))
+    by_crc: dict[tuple, list[dict]] = collections.defaultdict(list)
+    for d in ds:
+        if d["crc32"]:
+            by_crc[(d["crc32"], d["size"])].append(d)
+    index = ({d["sha1"]: d for d in ds}, by_crc)
+    rows = store.all("SELECT c.key, c.sha1, c.facts FROM cartridge c JOIN games g ON g.key = c.key "
+                     "WHERE g.system = ? AND g.hidden = 0 AND c.sha1 IS NOT NULL AND c.size = g.size "
+                     "AND c.mtime = g.mtime ORDER BY g.sort_name, g.key", (system_id,))
+    hit = next((r["key"] for r in rows if r["sha1"] in index[0]), None)
+    if hit or not by_crc:
+        return hit
+    crcs = {c for c, _ in by_crc}
+    for r in rows:
+        if not any(c in (r["facts"] or "") for c in crcs):  # read only the few that might be
+            continue
+        try:
+            got = json.loads(r["facts"] or "{}")
+        except ValueError:
+            continue
+        if isinstance(got, dict) and _match(index, None, got):
+            return r["key"]
+    return None
 
 # -- naming library files by their hashes ----------------------------------------------------------
 

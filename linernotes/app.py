@@ -1501,7 +1501,18 @@ class Service:
             "needs": needs.shown(need), "needs_cleared": needs.cleared(self.store, key),
             "need_kinds": [{"id": n.id, "label": n.label, "group": n.group} for n in needs.NEEDS.values()],
             "contact": bool(self.contact()), **rank,
+            "dumps": self._game_dumps(g, m["qid"] if m else None, (item or {}).get("label") or g["name"]),
         }
+
+    def _game_dumps(self, g: dict, qid: str | None, name: str) -> dict | None:
+        """What the dump lists say of a library game on its system (dumps.facts): of its Wikidata
+        game, else of the game its file's sha1 is a dump of."""
+        if qid:
+            got = dumps.facts(self.store, g["system"], name, qid=qid)
+            if got:
+                return got
+        tid = dumps.of_file(self.store, g["key"])
+        return dumps.facts(self.store, g["system"], name, title_id=tid) if tid else None
 
     def _credits(self, item: dict | None, system: str, key: str = "") -> tuple[list, list, list]:
         """A Wikidata item's credits (facts), its releases, and links to it (Wikidata and the
@@ -1662,7 +1673,7 @@ class Service:
             "facts": facts, "releases": releases, "article": notes, "links": links,
             "local_links": self._local_links(notes), "contact": bool(self.contact()),
             "not_interested": bool(self.store.one("SELECT 1 AS x FROM not_interested WHERE qid=?", (qid,))),
-            "dumped": cat["dumped"],
+            "dumped": cat["dumped"], "dumps": dumps.facts(self.store, system, name, qid=qid),
             **self._rank_fields({**(self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?",
                                                   (system, qid)) or {}), "qid": qid}),
         }
@@ -1677,13 +1688,75 @@ class Service:
         return {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0, "detail": r["detail"] or "",
                 "fetchable": self._fetchable(system)} if r else None
 
-    def item_request(self, system: str, qid: str) -> dict:
+    def item_request(self, system: str, qid: str, ref: str = "") -> dict:
         """How the request on an item page is going, for the page to watch while it downloads. Asks
-        SABnzbd in the background, as the Requests page does."""
+        SABnzbd in the background, as the Requests page does. `ref` names a dump-only game's page."""
+        if ref:
+            t = dumps.resolve(self.store, system, ref)
+            if not t:
+                raise KeyError(ref)
+            self._poll_soon()
+            return {"request": self._dump_request(system, t)}
         if not re.fullmatch(r"Q\d+", qid or ""):
             raise KeyError(qid)
         self._poll_soon()
         return {"request": self._item_request(system, qid)}
+
+    def _dump_request(self, system: str, t: dict) -> dict | None:
+        """The last request for a dump-only game that wasn't cancelled: by any of its dumps' sha1, or
+        one made by its name alone."""
+        shas = dumps.sha1s(self.store, t["id"])
+        r = self.store.one(
+            f"""SELECT id, state, progress, detail FROM requests WHERE system = ? AND state != 'cancelled'
+                AND (sha1 IN ({",".join("?" * len(shas))}) OR (qid IS NULL AND sha1 IS NULL AND lower(title) = lower(?)))
+                ORDER BY id DESC LIMIT 1""", (system, *shas, names.display(t["name"])))
+        return {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0, "detail": r["detail"] or "",
+                "fetchable": self._fetchable(system)} if r else None
+
+    # What a dump-only game's page says it is, when it is no game as sold (titles.kind).
+    DUMP_KINDS = {"proto": "A prototype: every known dump of it is unreleased.",
+                  "demo": "A demo: every known dump of it is one.",
+                  "not_game": "Not a game: an add-on, a utility or a system's own software.",
+                  "compilation": "A compilation of other games.",
+                  "pirate": "A pirate cartridge.",
+                  "aftermarket": "An aftermarket release, made after the system's day.",
+                  "unlicensed": "An unlicensed release."}
+
+    def dump_item(self, system: str, ref: str) -> dict | None:
+        """The page for a game only the dump lists know (#/item/<system>/d-<sha1>): what its dumps
+        say (dumps.facts), its year, makers and genre from libretro's rdb, its request and whether
+        you passed on it. Any of its dumps' sha1 names it. None when no dump here has that sha1.
+        {"item": qid} once it has joined a Wikidata game, for the page to go there; {"owned": key}
+        when a library file is one of its dumps. Nothing is read from the network."""
+        if not systems.get(system):
+            return None
+        t = dumps.resolve(self.store, system, ref)
+        if not t:
+            return None
+        if t["qid"]:
+            return {"item": t["qid"]}
+        have = dumps.owned(self.store, system, t["id"])
+        if have:
+            return {"owned": have}
+        name = names.display(t["name"])
+        shas = dumps.sha1s(self.store, t["id"])
+        said = dumps.facts(self.store, system, name, title_id=t["id"])
+        langs = sorted({x for r in self.store.all("SELECT langs FROM dumps WHERE title = ?", (t["id"],))
+                        for x in (r["langs"] or "").split(",") if x})
+        links: list[dict] = []
+        self._further_reading(links, None, name, system)
+        marks = ",".join("?" * len(shas))
+        out = {"ref": dumps.ref(shas[0]), "sha1": shas[0], "system": system, "system_name": systems.display(system),
+               "short": systems.short(system), "name": name, "year": t["year"], "month": t["month"],
+               "developer": t["developer"] or "", "publisher": t["publisher"] or "", "genre": t["genre"] or "",
+               "kind": t["kind"] or "", "kind_note": self.DUMP_KINDS.get(t["kind"] or "", ""),
+               "langs": ",".join(langs), "dumps": said, "links": links, "contact": bool(self.contact()),
+               "not_interested": bool(self.store.one(
+                   f"SELECT 1 AS x FROM not_interested WHERE system = ? AND sha1 IN ({marks})", (system, *shas))),
+               "request": self._dump_request(system, t)}
+        self._add_languages([out])
+        out["language_names"] = [names.LANGUAGE_NAMES.get(x, x) for x in langs]
+        return out
 
     def _item_pictures(self, system: str, qid: str) -> dict:
         """An item page's art tag and the fetched pictures to ask /media/item for: a title screen and a
@@ -2716,21 +2789,29 @@ class Service:
         qid = str(body.get("qid") or "") or None
         if qid and not re.fullmatch(r"Q\d+", qid):
             raise ValueError("That is not a Wikidata id.")
+        sha1, dumped = None, None  # a game only the dump lists know, by its page key
+        if body.get("ref") and not qid:
+            dumped = dumps.resolve(self.store, sysdef.id, str(body["ref"]))
+            if not dumped:
+                raise ValueError("No such game in that system's dump lists.")
+            sha1 = dumps.sha1s(self.store, dumped["id"])[0]
         device_id = int(body["device"]) if body.get("device") else None
         if device_id is not None:
             self._device(device_id)
-        have = self._in_library(sysdef.id, title, qid)
+        have = self._in_library(sysdef.id, title, qid) or (dumped and dumps.owned(self.store, sysdef.id, dumped["id"]))
         if have:
             raise ValueError(f"{title} is already in your library.")
-        open_ = self._open_request(sysdef.id, title, qid, OPEN_REQUEST)
+        open_ = self._dump_request(sysdef.id, dumped) if dumped else None
+        open_ = open_ if open_ and open_["state"] in OPEN_REQUEST else None
+        open_ = open_ or self._open_request(sysdef.id, title, qid, OPEN_REQUEST)
         if open_:
             return {"id": open_["id"], "state": open_["state"], "already": True,
                     "fetchable": self._fetchable(sysdef.id)}
         self._need_dump(sysdef.id, qid, title)
         now = time.time()
         rid = self.store.insert(
-            "INSERT INTO requests(system, title, qid, state, detail, device_id, created_at, updated_at) "
-            "VALUES(?,?,?, 'wanted', '', ?,?,?)", (sysdef.id, title, qid, device_id, now, now))
+            "INSERT INTO requests(system, title, qid, sha1, state, detail, device_id, created_at, updated_at) "
+            "VALUES(?,?,?,?, 'wanted', '', ?,?,?)", (sysdef.id, title, qid, sha1, device_id, now, now))
         self.store.log("requests", f"Requested {title} ({sysdef.name})")
         self.notify(f"Requested **{_md(title)}** ({systems.display(sysdef.id)}).")
         return {"id": rid, "state": "wanted", "fetchable": self._fetchable(sysdef.id)}
@@ -2829,6 +2910,9 @@ class Service:
         done = 0
         for r in self.store.all("SELECT * FROM requests WHERE state='wanted'"):
             key = self._in_library(r["system"], r["title"], r["qid"])
+            if not key and r.get("sha1"):  # a game only the dump lists know: a file that is one of its dumps
+                t = self.store.one("SELECT title FROM dumps WHERE system=? AND sha1=?", (r["system"], r["sha1"]))
+                key = dumps.owned(self.store, r["system"], t["title"]) if t else None
             if not key or not self.store.run(
                     "UPDATE requests SET state='done', detail='Arrived in the library', game_key=?, updated_at=? "
                     "WHERE id=? AND state='wanted'", (key, time.time(), r["id"])):
@@ -3910,8 +3994,8 @@ class Service:
         a dump, joined to no Wikidata game, so a followed system's page shows its whole library
         (the Famicom's Japan-only games too). By name, those in a language you read first; the
         rest carry a note on the card. ``foreign`` counts the rest, ``promos`` the demo and magazine
-        discs left out (dumps.PROMO_RE). Cards as ``known``'s for a name only libretro knows: no page
-        of their own yet."""
+        discs left out (dumps.PROMO_RE). Games you passed on are left out too. Cards as ``known``'s
+        for a name only libretro knows, with ``ref``, the key of their page (dump_item)."""
         sysdef = systems.get(sid)
         if not sysdef:
             raise KeyError(sid)
@@ -3925,7 +4009,8 @@ class Service:
         games = [{"qid": None, "name": r["name"], "label": r["name"], "year": r["year"], "enwiki": None,
                   "links": 0, "system": sid, "system_name": systems.display(sid), "short": systems.short(sid),
                   "box": "", "developer": r["developer"] or "", "publisher": r["publisher"] or "",
-                  "genre": r["genre"] or "", "langs": r["langs"], "fan_langs": ""} for r in page]
+                  "genre": r["genre"] or "", "langs": r["langs"], "fan_langs": "",
+                  "ref": r["ref"], "sha1": r["sha1"]} for r in page]
         self._add_request_state(games)
         self._add_languages(games)
         return {"system": {"id": sysdef.id, "name": sysdef.name}, "total": len(rows),
@@ -4010,6 +4095,11 @@ class Service:
                     f"SELECT id, qid, state, progress FROM requests WHERE qid IN ({','.join('?' * len(chunk))}) "
                     "AND state != 'cancelled' ORDER BY id", chunk):
                 asked[r["qid"]] = {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0}
+        by_sha: dict[tuple[str, str], dict] = {}
+        if any(g.get("sha1") for g in games):
+            for r in self.store.all("SELECT id, system, sha1, state, progress FROM requests "
+                                    "WHERE sha1 IS NOT NULL AND state != 'cancelled' ORDER BY id"):
+                by_sha[(r["system"], r["sha1"])] = {"id": r["id"], "state": r["state"], "progress": r["progress"] or 0}
         by_name: dict[tuple[str, str], dict] = {}
         if any(not g.get("qid") for g in games):
             for r in self.store.all("SELECT id, system, title, state, progress FROM requests "
@@ -4018,10 +4108,25 @@ class Service:
                     "id": r["id"], "state": r["state"], "progress": r["progress"] or 0}
         for g in games:
             g["request"] = asked.get(g["qid"]) if g.get("qid") else \
+                by_sha.get((g.get("system"), g.get("sha1"))) or \
                 by_name.get((g.get("system"), names.name_key(g.get("name") or "")))
             g["requested"] = g["request"]["state"] if g["request"] else None
 
-    def not_interested(self, qid: str, on: bool = True) -> dict:
+    def not_interested(self, qid: str, on: bool = True, system: str = "", ref: str = "") -> dict:
+        """Pass on a game, or take it back: a Wikidata game by `qid`, a game only the dump lists know
+        by its system and page key (`ref`), kept as the least sha1 of its dumps."""
+        if ref:
+            t = dumps.resolve(self.store, system, ref)
+            if not t:
+                raise ValueError("No such game in that system's dump lists.")
+            shas = dumps.sha1s(self.store, t["id"])
+            if on:
+                self.store.run("INSERT OR REPLACE INTO not_interested(qid, at, system, sha1) VALUES(?,?,?,?)",
+                               (f"{system}:{shas[0]}", time.time(), system, shas[0]))
+            else:
+                self.store.run(f"DELETE FROM not_interested WHERE system = ? AND sha1 IN ({','.join('?' * len(shas))})",
+                               (system, *shas))
+            return {"ok": True}
         if not re.fullmatch(r"Q\d+", qid or ""):
             raise ValueError("Not a Wikidata item.")
         if on:

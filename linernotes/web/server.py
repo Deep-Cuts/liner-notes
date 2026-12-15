@@ -273,6 +273,11 @@ class Handler(BaseHTTPRequestHandler):
             # Only the page itself says open=1, and only then is its history read from Wikimedia.
             g = s.item(q.get("system", ""), q.get("qid", ""), open_=q.get("open") == "1")
             return self._json(g) if g else self._error(404, "No such game in that system's catalogue.")
+        if path == "/api/dump_item":
+            # A game only the dump lists know, by any of its dumps' sha1 (dumps.REF_RE); {"item": qid}
+            # once it joined a Wikidata game, {"owned": key} when a library file is one of its dumps.
+            g = s.dump_item(q.get("system", ""), q.get("ref", "")[:44])
+            return self._json(g) if g else self._error(404, "No such game in that system's dump lists.")
         if path == "/api/cartridge":
             return self._json(s.cartridge(q.get("key", "")))
         if path == "/api/candidates":
@@ -310,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/requests":
             return self._json(s.requests())
         if path == "/api/requests/item":
-            return self._json(s.item_request(q.get("system", ""), q.get("qid", "")))
+            return self._json(s.item_request(q.get("system", ""), q.get("qid", ""), q.get("ref", "")[:44]))
         if path == "/api/requests/systems":
             return self._json(s.requestable_systems())
         if path == "/api/sets":
@@ -467,7 +472,8 @@ class Handler(BaseHTTPRequestHandler):
             s.choose_file(int(b.get("id", 0)), str(b.get("path", "")))
             return self._json({"ok": True})
         if path == "/api/not-interested":
-            return self._json(s.not_interested(str(b.get("qid", "")), bool(b.get("on", True))))
+            return self._json(s.not_interested(str(b.get("qid", "") or ""), bool(b.get("on", True)),
+                                               str(b.get("system", "") or ""), str(b.get("ref", "") or "")[:44]))
         if path == "/api/follow":
             return self._json(s.follow_system(str(b.get("system", "")), bool(b.get("on", True))))
         if path == "/api/gems/seen":

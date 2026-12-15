@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import boxart, dat, dumps, history, library, names, systems
+from linernotes import boxart, clones, dat, dumps, history, library, names, systems
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
@@ -621,6 +621,121 @@ class ServiceTest(unittest.TestCase):
                              {"qid": "Q1", "method": "dump"})
             self.assertEqual(svc.cartridge(key)["dump"], {"name": "Lantern Moth (Japan)", "source": "no-intro"})
             self.assertIn("Q1", svc._sure_qids("pcengine"))
+
+
+def hx(n: int) -> str:
+    """A sha1 whose first 12 digits differ from the next one's, as real ones do."""
+    return f"{n:04x}" + "ab" * 18
+
+
+class PageTest(unittest.TestCase):
+    """Dump facts on a game's page, and pages for the games only the dump lists know."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        (root / "lib").mkdir()
+        self.svc = svc = Service(Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0))
+        self.st = st = svc.store
+
+        def d(name, n, flags="", serial="", langs="ja"):
+            return {"sha1": hx(n), "name": name, "crc32": f"{n:08x}", "size": n, "serial": serial,
+                    "region": dumps.region(name), "langs": langs, "flags": flags, "source": "no-intro"}
+
+        def t(name, ds, year=None, kind="", parts=(), developer=""):
+            return {"grp": clones._group_key(name), "name": name, "sort_name": library.sort_key(name), "year": year,
+                    "month": None, "developer": developer, "publisher": "", "genre": "Shooter", "kind": kind,
+                    "dumps": ds, "parts": list(parts)}
+
+        dumps._keep(st, "nes", [
+            t("Ashura", [d("Ashura (Japan)", 1), d("Secret Command (Europe)", 2, langs="en"),
+                         d("Ashura (Japan) (Proto)", 3, "proto")], year=1986),
+            t("Moth Lantern", [d("Moth Lantern (Japan)", 0x20), d("Moth Lantern (Japan) (Rev 1)", 0x10)],
+              year=1988, developer="Hudson Soft"),
+            t("Two in One", [d("Two in One (USA, Europe)", 0x30, langs="en")], kind="compilation",
+              parts=("Ashura", "Moth Lantern", "Kite Song")),
+        ], {})
+        st.run("UPDATE titles SET qid = 'Q1' WHERE name = 'Ashura'")
+        st.run("UPDATE title_parts SET qid = 'Q1' WHERE name = 'Ashura'")
+        st.run("INSERT INTO catalog(system, qid, label, year, dumped) VALUES('nes', 'Q1', 'Ashura', 1980, 1)")
+        st.run("INSERT INTO catalog(system, qid, label, year, dumped) VALUES('nes', 'Q9', 'Other Game', 1990, 1)")
+        self.moth = dumps.ref(hx(0x10))
+
+    def test_a_wikidata_game_page_tells_what_its_dumps_say(self):
+        got = self.svc.item("nes", "Q1")["dumps"]
+        self.assertEqual(got["year"], 1986)  # on the NES; the catalogue's 1980 is its first anywhere
+        self.assertEqual(got["regions"], ["Europe", "Japan"])
+        self.assertEqual(got["releases"], [{"region": "Europe", "names": ["Secret Command"], "serials": []},
+                                           {"region": "Japan", "names": [], "serials": []}])
+        self.assertEqual((got["unsold"], got["count"], got["sources"]), ({"proto": 1}, 3, ["No-Intro"]))
+        self.assertEqual(got["on"], [{"name": "Two in One", "qid": None, "ref": dumps.ref(hx(0x30))}])
+        self.assertEqual(got["parts"], [])
+        self.assertIsNone(self.svc.item("nes", "Q9")["dumps"])  # nothing the lists say
+        two = self.svc.dump_item("nes", dumps.ref(hx(0x30)))
+        self.assertEqual(two["dumps"]["parts"], [
+            {"name": "Ashura", "qid": "Q1", "ref": None},
+            {"name": "Kite Song", "qid": None, "ref": None},  # no dumps of its own here
+            {"name": "Moth Lantern", "qid": None, "ref": self.moth}])
+        self.assertEqual((two["kind"], two["dumps"]["regions"]), ("compilation", ["USA", "Europe"]))
+
+    def test_any_dump_names_a_dump_only_game(self):
+        svc = self.svc
+        page = svc.dump_item("nes", self.moth)
+        self.assertEqual((page["name"], page["year"], page["developer"], page["ref"]),
+                         ("Moth Lantern", 1988, "Hudson Soft", self.moth))
+        self.assertEqual((page["language"], page["dumps"]["count"], page["request"], page["not_interested"]),
+                         ("Japanese only", 2, None, False))
+        self.assertEqual(page["dumps"]["releases"], [{"region": "Japan", "names": [], "serials": []}])
+        for key in (dumps.ref(hx(0x20)), "d-" + hx(0x20), self.moth.upper().replace("D-", "d-")):
+            self.assertEqual(svc.dump_item("nes", key)["name"], "Moth Lantern")
+        for key in ("d-" + hx(0x99), "d-0000", "Q1", ""):
+            self.assertIsNone(svc.dump_item("nes", key))
+        self.assertIsNone(svc.dump_item("snes", self.moth))
+        self.assertEqual(svc.dump_item("nes", dumps.ref(hx(2))), {"item": "Q1"})  # joined: its Wikidata page
+        self.assertEqual([g["ref"] for g in svc.dump_only("nes")["games"]], [self.moth])
+
+    def test_passing_on_a_dump_only_game(self):
+        svc, st = self.svc, self.st
+        svc.not_interested("", True, "nes", dumps.ref(hx(0x20)))
+        self.assertEqual(dict(st.one("SELECT qid, system, sha1 FROM not_interested")),
+                         {"qid": f"nes:{hx(0x10)}", "system": "nes", "sha1": hx(0x10)})
+        self.assertTrue(svc.dump_item("nes", self.moth)["not_interested"])
+        self.assertEqual(svc.dump_only("nes")["total"], 0)
+        # Wikidata's games are still offered: the key is never NULL, which `NOT IN` would choke on.
+        self.assertEqual([r["qid"] for r in st.all("SELECT qid FROM catalog WHERE qid NOT IN "
+                                                   "(SELECT qid FROM not_interested) ORDER BY qid")], ["Q1", "Q9"])
+        svc.not_interested("", False, "nes", "d-" + hx(0x20))  # by another of its dumps
+        self.assertFalse(svc.dump_item("nes", self.moth)["not_interested"])
+        with self.assertRaises(ValueError):
+            svc.not_interested("", True, "nes", "d-" + hx(0x99))
+
+    def test_asking_for_a_dump_only_game(self):
+        svc, st = self.svc, self.st
+        r = svc.want({"system": "nes", "title": "Moth Lantern", "ref": self.moth})
+        self.assertEqual(st.one("SELECT sha1 FROM requests WHERE id = ?", (r["id"],))["sha1"], hx(0x10))
+        self.assertEqual(svc.dump_item("nes", self.moth)["request"]["state"], "wanted")
+        self.assertEqual(svc.item_request("nes", "", "d-" + hx(0x20))["request"]["id"], r["id"])
+        self.assertEqual(svc.dump_only("nes")["games"][0]["requested"], "wanted")
+        self.assertTrue(svc.want({"system": "nes", "title": "Moth Lantern", "ref": self.moth})["already"])
+        # A file that is one of its dumps arrives, under a name of its own: the request is done.
+        st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, size, mtime, added_at, seen_at) "
+               "VALUES('lib/nes/m.nes', 'lib', 'nes', 'nes', 'm.nes', 'Mosu Rantan', 'mosu rantan', 5, 5, 0, 0)")
+        st.run("INSERT INTO cartridge(key, size, mtime, crc32, sha1, facts) VALUES('lib/nes/m.nes', 5, 5, '0', ?, '{}')",
+               (hx(0x20),))
+        self.assertEqual(svc.settle_wanted(), 1)
+        self.assertEqual(svc.dump_item("nes", self.moth), {"owned": "lib/nes/m.nes"})
+        self.assertEqual(svc.game("lib/nes/m.nes")["dumps"]["releases"],
+                         [{"region": "Japan", "names": [], "serials": []}])
+
+    def test_a_headered_file_is_its_dump_by_its_body(self):
+        st = self.st
+        st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, size, mtime, added_at, seen_at) "
+               "VALUES('lib/nes/h.nes', 'lib', 'nes', 'nes', 'h.nes', 'H', 'h', 9, 9, 0, 0)")
+        st.run("INSERT INTO cartridge(key, size, mtime, crc32, sha1, facts) VALUES('lib/nes/h.nes', 9, 9, 'ffff', ?, ?)",
+               ("f" * 40, json.dumps({"crc32": "ffffffff", "size": 9, "headerless_crc32": f"{0x20:08x}",
+                                      "headerless_size": 0x20})))
+        self.assertEqual(self.svc.dump_item("nes", self.moth), {"owned": "lib/nes/h.nes"})
 
 
 if __name__ == "__main__":
