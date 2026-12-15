@@ -318,6 +318,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/known":
             return self._json(s.known(q.get("q", "")[:120], int(q.get("offset", "0") or 0)
                                       if q.get("offset", "0").isdigit() else 0))
+        if path == "/api/dump_only":
+            return self._json(s.dump_only(q.get("system", ""), q.get("q", "")[:120],
+                                          int(q.get("offset", "0")) if q.get("offset", "0").isdigit() else 0,
+                                          int(q.get("limit", "60")) if q.get("limit", "60").isdigit() else 60))
         if path == "/api/missing":
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
                                         int(q.get("offset", "0") or 0), q.get("sort", "mixed"),

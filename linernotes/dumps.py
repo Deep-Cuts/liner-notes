@@ -531,6 +531,36 @@ def link(store, system_id: str) -> dict | None:
     return counts
 
 
+
+# Discs the lists keep as sold that are no game: a magazine's or a shop's demo disc, a kiosk's, a
+# preview or trial disc. Their dumps carry no (Demo) tag, so ``_kind`` calls them sold; on 2026-12-15
+# they were about 850 of the 12,000 games no Wikidata game joined, most on the PlayStations and GameCube.
+# Case matters: "Doko Demo Issho" and "Ohitorisama demo Utemasu!" are games.
+PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk)\b|\bPreviews?\b"
+                      r"|\bTrial (Disc|Edition)\b|\bDemonstration Disc\b|\bOfficial\b.*\bMagazine\b|\bMagazine Ufficiale\b")
+
+
+def unlisted(store, system_id: str, q: str = "") -> list[dict]:
+    """The games the dump lists say came out on the system that joined no Wikidata game: sold
+    (no ``titles.kind``), still in the lists, not a promotional disc (PROMO_RE), by name. Each is
+    ``{name, sort_name, year, developer, publisher, genre, langs}``, ``langs`` every language its
+    dumps were sold in ("en,ja"). `q` keeps the games whose name holds it. A system page lists them
+    under the Wikidata games (app.dump_only)."""
+    args: list = [system_id]
+    where = ""
+    if q.strip():
+        where = " AND t.name LIKE ?"
+        args.append(f"%{q.strip()}%")
+    rows = store.all(f"""SELECT t.name, t.sort_name, t.year, t.developer, t.publisher, t.genre,
+                                (SELECT GROUP_CONCAT(d.langs) FROM dumps d WHERE d.title = t.id) AS langs
+                         FROM titles t WHERE t.system = ? AND t.qid IS NULL AND t.kind = ''
+                         AND t.gone_at IS NULL{where} ORDER BY t.sort_name, t.id""", args)
+    rows = [r for r in rows if not PROMO_RE.search(r["name"])]
+    for r in rows:
+        r["name"] = names.display(r["name"])
+        r["langs"] = ",".join(sorted({x for x in (r["langs"] or "").split(",") if x}))
+    return rows
+
 # -- naming library files by their hashes ----------------------------------------------------------
 
 # How a game joined Wikidata (titles.how) firmly enough that its dumps name the item a library file

@@ -3905,6 +3905,29 @@ class Service:
                     "SELECT 1 AS x FROM catalog_state" + (" WHERE system=?" if sid else " LIMIT 1"),
                     (sid,) if sid else ()))}
 
+    def dump_only(self, sid: str, q: str = "", offset: int = 0, limit: int = 60) -> dict:
+        """A system's games that only the dump lists know (dumps.unlisted): sold there, verified by
+        a dump, joined to no Wikidata game, so a followed system's page shows its whole library
+        (the Famicom's Japan-only games too). By name, those in a language you read first; the
+        rest carry a note on the card. ``foreign`` counts the rest. Cards as ``known``'s for a name
+        only libretro knows: no page of their own yet."""
+        sysdef = systems.get(sid)
+        if not sysdef:
+            raise KeyError(sid)
+        rows = dumps.unlisted(self.store, sid, (q or "")[:120])
+        yours = set(names.readers(self.store)[0])
+        foreign = [bool(r["langs"]) and not yours & set(r["langs"].split(",")) for r in rows]
+        rows = [r for _, r in sorted(zip(foreign, rows), key=lambda p: p[0])]  # stable: by name within each
+        page = rows[max(0, offset):max(0, offset) + max(1, min(limit, 120))]
+        games = [{"qid": None, "name": r["name"], "label": r["name"], "year": r["year"], "enwiki": None,
+                  "links": 0, "system": sid, "system_name": systems.display(sid), "short": systems.short(sid),
+                  "box": "", "developer": r["developer"] or "", "publisher": r["publisher"] or "",
+                  "genre": r["genre"] or "", "langs": r["langs"], "fan_langs": ""} for r in page]
+        self._add_request_state(games)
+        self._add_languages(games)
+        return {"system": {"id": sysdef.id, "name": sysdef.name}, "total": len(rows),
+                "foreign": sum(foreign), "games": games}
+
     def known(self, q: str = "", offset: int = 0, limit: int = 60) -> dict:
         """Games you don't have whose names match the text: every name libretro-database and the
         Wikidata catalogues know for the library's systems (names.search), best match first,

@@ -1441,8 +1441,8 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   const sys = all.find((s) => s.id === id);
   if (!sys) return notFollowed(id);
   // A system you follow with no games here: its best-known games in place of your shelf's.
-  const games = () => (sys.games ? browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" })
-    : bestKnown(sys));
+  const games = async () => (sys.games ? browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" })
+    : [await bestKnown(sys), await dumpOnlyShelf(sys)]);
   if (!m || !m.name) {
     if (sys.games) return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
     return h("div", {}, h("div", { class: "row system-head" }, h("h1", { class: "page-title" }, sys.name), h("span", { class: "spacer" }), followButton(sys)),
@@ -1497,6 +1497,52 @@ async function bestKnown(sys) {
     h("p", { class: "muted" }, "Its list of games hasn't been read from Wikidata yet. It comes with the next reading in the background."));
   return h("section", { class: "shelf" }, head, h("div", { class: "grid one-system" }, d.games.map(wantCard)));
 }
+
+// Under a followed system's best-known games: those only the dump lists know there, a dozen by name.
+// Hidden when there are none, as on a system whose dumps aren't read.
+async function dumpOnlyShelf(sys) {
+  const d = await api(`/api/dump_only?system=${encodeURIComponent(sys.id)}&limit=12`).catch(() => null);
+  if (!d || !d.total) return null;
+  return h("section", { class: "shelf" },
+    h("div", { class: "shelf-head" }, h("h2", {}, "Known from the dump lists"),
+      h("span", { class: "sub" }, `${sys.name} games Wikidata has no entry for yet`),
+      h("a", { class: "all", href: `${sysHref(sys.id)}/dumps` }, `All ${d.total.toLocaleString()}`)),
+    h("div", { class: "grid one-system" }, d.games.map(nameCard)));
+}
+
+// Every game only the dump lists know on one system, by name, those in a language you read first.
+route(/^\/system\/([^/]+)\/dumps$/, async ([id]) => {
+  const grid = h("div", { class: "grid one-system" });
+  const count = h("span", { class: "muted" });
+  const more = h("button", { class: "btn", style: "margin:20px auto 0;display:none" }, "Show more");
+  const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
+  const title = h("h1", { class: "page-title" }, "Known from the dump lists");
+  const lede = h("p", { class: "lede" });
+  let offset = 0, seq = 0;
+  async function load(reset) {
+    const mine = ++seq;
+    if (reset) offset = 0;
+    const d = await api(`/api/dump_only?system=${encodeURIComponent(id)}&q=${encodeURIComponent(search.value)}&offset=${offset}`);
+    if (mine !== seq) return;
+    const name = d.system.name;
+    title.textContent = `${name}: known from the dump lists`;
+    lede.replaceChildren(`Games that came out on the ${name}, going by verified dumps of real copies, that Wikidata has no entry for yet. `,
+      d.foreign === 1 ? "The one game in a language you don't read comes after the rest. "
+        : d.foreign ? `The ${d.foreign.toLocaleString()} games in a language you don't read come after the rest. ` : "",
+      "Demo and magazine discs are left out. ", h("a", { href: sysHref(id) }, "Back to the system"));
+    if (reset) grid.replaceChildren();
+    grid.append(...d.games.map(nameCard));
+    offset += d.games.length;
+    count.textContent = plural(d.total, "game");
+    more.style.display = offset < d.total ? "flex" : "none";
+    if (!d.total) grid.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : "The dump lists know no game here that Wikidata doesn't."));
+  }
+  let t;
+  search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
+  more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
+  await load(true);
+  return h("div", {}, title, lede, h("div", { class: "filters" }, search, h("span", { class: "spacer" }), count), grid, more);
+});
 
 route(/^\/all$/, async (_m, params) => {
   const all = await api("/api/systems");

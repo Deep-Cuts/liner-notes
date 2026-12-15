@@ -255,6 +255,45 @@ class NoLibraryTest(unittest.TestCase):
         self.assertEqual([g["qid"] for g in svc.year(1982)["games"]], [])
         self.assertEqual([g["qid"] for g in svc.year(1992)["games"]], ["Q1", "Q3"])
 
+    def test_a_system_page_lists_the_games_only_the_dump_lists_know(self):
+        svc, st = self.svc, self.svc.store
+        svc.update_settings({"followed_systems": ["nes"]})
+
+        def title(name, kind="", qid=None, langs="en", gone=None, year=None):
+            st.run("INSERT INTO titles(system, grp, name, sort_name, year, kind, qid, seen_at, gone_at) "
+                         "VALUES('nes', ?, ?, ?, ?, ?, ?, 0, ?)",
+                         (name.lower(), name, library.sort_key(names.display(name)), year, kind, qid, gone))
+            tid = st.one("SELECT id FROM titles WHERE grp = ?", (name.lower(),))["id"]
+            for i, lang in enumerate(langs.split("|")):
+                st.run("INSERT INTO dumps(system, sha1, name, langs, source, title) VALUES('nes', ?, ?, ?, 'no-intro', ?)",
+                       (f"{name}{i}", f"{name} (X)", lang, tid))
+
+        title("Joined Game", qid="Q1")
+        title("Tin Knight", year=1988)
+        title("Moth Lantern", langs="ja")
+        title("Bell Tower", langs="ja|en,fr")  # one dump in Japanese, one in English and French
+        title("Prototype Cart", kind="proto")
+        title("Pirate Cart", kind="pirate")
+        title("Gone Away", gone=1.0)
+        title("Euro Demo 16")
+        title("Doko Demo Issho")
+        title("Hollow Family, The")
+        d = svc.dump_only("nes")
+        self.assertEqual([g["name"] for g in d["games"]],
+                         ["Bell Tower", "Doko Demo Issho", "The Hollow Family", "Tin Knight", "Moth Lantern"])
+        self.assertEqual((d["total"], d["foreign"], d["system"]["id"]), (5, 1, "nes"))
+        tin = d["games"][3]
+        self.assertEqual((tin["qid"], tin["year"], tin["system"], tin["language"]), (None, 1988, "nes", ""))
+        self.assertEqual(d["games"][-1]["language"], "Japanese only")
+        self.assertEqual([g["name"] for g in svc.dump_only("nes", "tower")["games"]], ["Bell Tower"])
+        self.assertEqual([g["name"] for g in svc.dump_only("nes", offset=3, limit=1)["games"]], ["Tin Knight"])
+        st.set_setting("languages", ["ja"])
+        self.assertEqual(svc.dump_only("nes")["games"][0]["name"], "Bell Tower")
+        self.assertEqual(svc.dump_only("nes")["foreign"], 3)  # Doko Demo Issho, The Hollow Family, Tin Knight: English only
+        self.assertEqual(svc.dump_only("snes")["total"], 0)
+        with self.assertRaises(KeyError):
+            svc.dump_only("nosuch")
+
     def test_a_refused_body_changes_nothing(self):
         svc = self.svc
         for bad in ({"followed_systems": None}, {"followed_systems": ["nosuch"]}, {"explore": "yes"}):
