@@ -1,3 +1,4 @@
+import difflib
 import json
 import os
 import stat
@@ -133,6 +134,24 @@ class NamesTest(unittest.TestCase):
                  {"id": 2, "names": ["After Burner"], "platforms": [64]}]
         self.assertEqual(igdb.best("After Burner", twice, (64,))[0], 1)  # one game listed twice
         self.assertIsNone(igdb.best("After Burner", twice, (26,))[0])  # two type-ins
+
+    def test_names_that_fail_the_rules_cost_no_ratio(self):
+        # A library of thousands of titles is held against a list of thousands of names, so the
+        # ratio, the costly part, is worked out only for names that pass the rules: working it out
+        # for every pair kept a core busy for an hour and made every page wait (2026-12-14).
+        listed = igdb.prepare([{"id": i, "names": [f"Zork {w} Adventure", f"Galaxian {w}"], "platforms": [15]}
+                               for i, w in enumerate(("Gold", "Silver", "Bronze", "Copper") * 50)]
+                              + [{"id": 999, "names": ["Mega Man 2"], "platforms": [15]}])
+        made = []
+        real = difflib.SequenceMatcher
+        with unittest.mock.patch.object(difflib, "SequenceMatcher", lambda *a: made.append(a) or real(*a)):
+            self.assertIsNone(igdb.best("Mega Man 3", listed, (15,))[0])
+            self.assertEqual(made, [])
+            self.assertIsNone(igdb.best("Chuckie Egg", listed, (15,))[0])
+            self.assertEqual(made, [])
+            self.assertEqual(igdb.best("Mega Man II", listed, (15,))[0], 999)
+        self.assertEqual(igdb.best("Mega Man II", listed, (15,)),
+                         igdb.best("Mega Man II", [{"id": 999, "names": ["Mega Man 2"], "platforms": [15]}], (15,)))
 
     def test_name_matches_are_made_again_when_the_rules_change(self):
         with tempfile.TemporaryDirectory() as d:

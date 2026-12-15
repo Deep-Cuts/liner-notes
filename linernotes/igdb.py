@@ -40,6 +40,7 @@ instead, which keeps its shape.
 from __future__ import annotations
 
 import difflib
+import functools
 import http.client
 import json
 import re
@@ -326,7 +327,7 @@ def align(t: str, n: str) -> tuple[list[str], list[str], int, bool]:
                             if not any(used[j:j + k]) and "".join(nw[j:j + k]) == w), None)
             if not hit and len(w) >= 5:
                 hit = next(((j, j) for j, c in enumerate(nw) if not used[j] and len(c) >= 5
-                            and difflib.SequenceMatcher(None, w, c).ratio() >= FUZZ), None)
+                            and _close(w, c)), None)
             if not hit:
                 missing.append(w)
                 units += 1
@@ -349,6 +350,18 @@ def canon(normed: str) -> str:
     return "".join(str(ROMAN[w]) if w in ROMAN and w != "i" else w for w in normed.split())
 
 
+def _close(w: str, c: str) -> bool:
+    """Two spellings of one long word: difflib's ratio at least FUZZ. Its bound from the lengths
+    alone comes first: a title's words meet most of a platform list's, and few are near in length."""
+    return 2 * min(len(w), len(c)) >= FUZZ * (len(w) + len(c)) and _ratio_close(w, c)
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def _ratio_close(w: str, c: str) -> bool:
+    m = difflib.SequenceMatcher(None, w, c)
+    return m.quick_ratio() >= FUZZ and m.ratio() >= FUZZ
+
+
 def name_score(t: str, n: str) -> float:
     """How well IGDB's normalized name `n` fits the normalized title `t`. A one-word title
     must be IGDB's name exactly: library names of computer games are often short folder
@@ -358,37 +371,87 @@ def name_score(t: str, n: str) -> float:
     numbers. IGDB may add up to two words only to a title of three words or more that it
     keeps in order and together ("Adventures of Tintin: Prisoners of the Sun"): added to two
     words it is another game too often (Grand Prix, TT Grand Prix)."""
-    s = similar(t, n)
-    if len(canon(t)) < 2:
-        return 0.0  # a letter: the library's A to Z folders, not a game
-    if canon(t) == canon(n):
+    return _fit(_form(t), _form(n))
+
+
+def _form(normed: str) -> tuple[str, str, set[str], str, list[str]]:
+    """A normalized name as _fit reads it: itself, its canon form, its sequel numbers, its letters
+    run together, and its short significant words less a last letter. A short word can only be
+    paired with the same word, its plural or words run together (align), so a name whose
+    letters lack one fails without the work of pairing every word."""
+    short = [w[:-1] for w in normed.split() if 1 < len(w) < 5 and _significant(w)]
+    return normed, canon(normed), numbers(normed), normed.replace(" ", ""), short
+
+
+def _fit(title: tuple, name: tuple, gate: bool = False) -> float | None:
+    """name_score, for two of _form's tuples. With `gate`, None for a name that fails the rules,
+    without the costly ratio that says by how much: most of a platform list fails them, and the
+    ratio was most of the work. Such a name scores 0.7 at most, under MIN_SCORE however IGDB's
+    platforms lift it, so it could neither be taken nor tie with one that is."""
+    t, tc, tn, _flat, short = title
+    n, nc, nn, flat, _short = name
+    if len(tc) < 2:
+        return None if gate else 0.0  # a letter: the library's A to Z folders, not a game
+    if tc == nc:
         return 1.0
-    if numbers(t) != numbers(n):
-        return s - 0.3
+    if tn != nn:
+        return None if gate else similar(t, n) - 0.3
+    if gate and any(w not in flat for w in short):
+        return None
     missing, added, units, run = align(t, n)
     if missing or units < 2:
-        return s - 0.3
+        return None if gate else similar(t, n) - 0.3
+    s = similar(t, n)
     if not added:
         return s
-    return max(s, 0.84) if run and units >= 3 and len(added) <= 2 else s - 0.3
+    if run and units >= 3 and len(added) <= 2:
+        return max(s, 0.84)
+    return None if gate else s - 0.3
 
 
-def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
-    """How well a platform list entry (``{names, platforms}``) fits a library title."""
+class Prepared(list):
+    """A platform list with each game's names normalized once (``prepare``), for ``best``."""
+
+
+def _names(names) -> list[tuple]:
+    return [_form(norm(n)) for n in names]
+
+
+def prepare(games: list[dict]) -> Prepared:
+    """Each platform list entry (``{id, names, platforms}``) as ``best`` reads it: its names, the
+    parts before a colon and after an owner ("Disney's"), normalized, and its platforms. A
+    library's thousands of titles are each held against the same list."""
+    out = Prepared()
+    for g in games:
+        names = [n for n in g.get("names") or [] if n]
+        out.append((g["id"], set(g.get("platforms") or []), _names(names),
+                    # 'Adventure Island II' is IGDB's 'Adventure Island II: Aliens in Paradise',
+                    _names(n.split(":")[0] for n in names if ":" in n),
+                    # and 'The Lion King' its "Disney's The Lion King".
+                    _names(m.group(1) for n in names for m in [OWNER.match(n)] if m)))
+    return out
+
+
+def _title(title: str, platforms: tuple[int, ...]) -> tuple:
     t = norm(title)
-    names = [n for n in game.get("names") or [] if n]
-    if not t or not names:
-        return 0.0
-    best = max(name_score(t, norm(n)) for n in names)
-    # 'Adventure Island II' is IGDB's 'Adventure Island II: Aliens in Paradise', and
-    # 'The Lion King' its "Disney's The Lion King".
-    shorter = [n.split(":")[0] for n in names if ":" in n and ":" not in title]
     # An owner on a computer only for a title of three words or more: its library names are
     # often generic type-in titles, and "Grand Prix" is not "Nigel Mansell's Grand Prix".
-    if not (platforms and platforms[0] in COMPUTERS) or sum(map(_significant, t.split())) >= 3:
-        shorter += [m.group(1) for n in names for m in [OWNER.match(n)] if m]
-    best = max([best] + [name_score(t, norm(n)) - 0.04 for n in shorter])
-    on = set(game.get("platforms") or [])
+    owners = not (platforms and platforms[0] in COMPUTERS) or sum(map(_significant, t.split())) >= 3
+    return _form(t), ":" not in title, owners
+
+
+def _score(tt: tuple, game: tuple, platforms: tuple[int, ...], gate: bool = False) -> float | None:
+    t, colons, owners = tt
+    _id, on, full, colon, owner = game
+    if not t[0] or not full:
+        return None if gate else 0.0
+    fits = [_fit(t, n, gate) for n in full]
+    shorter = (colon if colons else []) + (owner if owners else [])
+    fits += [f - 0.04 for f in (_fit(t, n, gate) for n in shorter) if f is not None]
+    fits = [f for f in fits if f is not None]
+    if not fits:
+        return None
+    best = max(fits)
     if platforms and platforms[0] in on:
         best += 0.03
     elif not on & set(platforms):
@@ -396,18 +459,30 @@ def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
     return best
 
 
-def best(title: str, games: list[dict], platforms: tuple[int, ...]) -> tuple[int | None, float]:
+def score(title: str, game: dict, platforms: tuple[int, ...]) -> float:
+    """How well a platform list entry (``{names, platforms}``) fits a library title."""
+    return _score(_title(title, platforms), prepare([{"id": None, **game}])[0], platforms)
+
+
+def best(title: str, games: list[dict] | Prepared, platforms: tuple[int, ...]) -> tuple[int | None, float]:
     """The IGDB id that fits the title best, and its score; None under MIN_SCORE, or when another
     game fits as well ("Lands of Lore" is both "Lands of Lore: The Throne of Chaos" and
-    "Lands of Lore: Guardians of Destiny")."""
+    "Lands of Lore: Guardians of Destiny"). `games` is a platform list, or ``prepare``'s form of
+    one when many titles are held against it. Names that fail name_score's rules are passed
+    over, so a title with no match may say 0.0 where some name came near."""
+    games = games if isinstance(games, Prepared) else prepare(games)
+    tt = _title(title, platforms)
     top, top_score, second = None, 0.0, 0.0
     for g in games:
-        s = score(title, g, platforms)
+        s = _score(tt, g, platforms, gate=True)
+        if s is None:
+            continue
+        gid = g[0]
         if s > top_score:
-            if g["id"] != top:
+            if gid != top:
                 second = top_score
-            top, top_score = g["id"], s
-        elif s > second and g["id"] != top:
+            top, top_score = gid, s
+        elif s > second and gid != top:
             second = s
     # An exact name twice on a console is the same game listed twice (After Burner); on a
     # computer it is two type-ins that share a name (The Boss).
@@ -478,6 +553,7 @@ def match(store, client: Client, data: Path, games: list[dict], stop=None, progr
         listed: list[dict] = []
         for p in platforms:
             listed += client.platform_list(data, p, stop)
+        listed = prepare(listed)
         picks: dict[str, tuple[int | None, float]] = {}
         for g in group:
             if stop is not None and stop.is_set():
