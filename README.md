@@ -284,6 +284,15 @@ from How do you know? as its reference), or a prefilled GitHub issue for
 Liner Notes' shared list when no source can say it. Liner Notes posts
 nothing itself.
 
+The shared list is `corrections/<system>.tsv` in this repository: what no
+source will take, such as the Game Boy games Wikidata rightly files under the
+Game Boy that the Game Boy Color's catalogue reads in. It comes with the app,
+and each install reads GitHub's copy once a month for lines added since. Your
+own corrections win over it, and **Set aside** at the foot of a game's page
+turns one of its corrections off on your install (**Bring it back** undoes
+that). `make check` checks the list's form; a CI job checks that every item
+and dump it names exists (`scripts/check_corrections.py --online`).
+
 A game Wikidata has no item for can get one from you. **Not there? Add it**
 on its page (or the + on a search card) drafts the item from what Liner
 Notes knows: its name, video game, the system's platform, the year, and the
@@ -1071,10 +1080,10 @@ Lantern Moth and Orbit Relay are made up.
 
 - **SteamOS devices.**
 - **Corrections.** A Wikidata game can be corrected on your own install
-  now (**Something wrong?**), and each fix shared where the mistake was
-  made (**Share**). Still to come: dumps joined to the wrong item,
-  corrections on a system's page, export, and the shared list itself, for
-  what no source takes ([the design](docs/design/corrections.md)). This
+  now (**Something wrong?**), each fix shared where the mistake was made
+  (**Share**), and the shared list carries what no source takes. Still to
+  come: dumps joined to the wrong item, corrections on a system's page, and
+  export ([the design](docs/design/corrections.md)). This
   replaces the old plan of a shared history dataset, which would have handed
   Wikidata's mistakes to every install.
 - More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).

@@ -140,7 +140,8 @@ CREATE TABLE IF NOT EXISTS corrections (
     evidence TEXT DEFAULT '',        -- a link, or the facts Liner Notes read from your copy (below)
     ref TEXT DEFAULT '',             -- shared only: the GitHub issue it came from ('#12')
     at REAL NOT NULL,                -- when it was made (shared: the day it was added to the list)
-    state TEXT DEFAULT '',           -- '' applies; agrees (the sources say so now); waiting (subject not read)
+    state TEXT DEFAULT '',           -- '' applies; agrees (the sources say so now); waiting (subject not read);
+                                     -- aside (a shared row you set aside; as built in phase 4)
     UNIQUE (source, system, kind, subject)
 );
 CREATE INDEX IF NOT EXISTS corrections_subject ON corrections(system, subject);
@@ -447,8 +448,9 @@ GitHub under their own account, and the server stores nothing of theirs.
 - **Nothing to convert.** Pins, stamp overrides, need overrides and not
   interested stay in their tables. Once phase 8 below lands, a new pin on a
   file with a known hash also saves an `is`.
-- **The shared list** starts empty; the first fetch after phase 6 finds
-  whatever Nate has committed by then.
+- **The shared list** started with 359 lines for the Game Boy Color (phase 4
+  as built, below); each install reads it at its first start of a version
+  that brings it.
 - **`kind = 'elsewhere'`** is a new value. Every query that offers games
   tests `COALESCE(kind, '') = ''` and so leaves it out; the item page shows
   it with its footer line. As built, eleven of those queries also test
@@ -481,9 +483,9 @@ and leaves the app working. Ids are the tasks filed with this note.
    `newitem.link`, the No-Intro and Redump links, Report as a prefilled
    GitHub issue, the "exactly what will be sent" view. Depends on 2. As
    built, below.
-4. (0f60006d) **The shared corrections list.** `corrections/` with its header, the
+4. (0f60006d, done) **The shared corrections list.** `corrections/` with its header, the
    offline check in `make check`, the ID check job on `corrections/**`, the
-   monthly fetch into shared rows, Set aside. Depends on 1.
+   monthly fetch into shared rows, Set aside. Depends on 1. As built, below.
 5. (85fb9780) **Export, import and the mirror file.** Settings' line, the TSV round
    trip, `BIG_BODIES`, filling an empty table from the mirror. Depends on 1.
 6. (83de2457) **Correct dumps: is, same, apart.** `apply_groups` in the dump build,
@@ -620,6 +622,86 @@ Tests: `tests/test_corrections.py`, the commands each kind drafts and the
 links they open, a Game Boy game in the Game Boy Color's catalogue, the
 issue's URL and that its body names no other game, the dump lists, and the
 HTTP route saving nothing.
+
+### Phase 4 as built
+
+`corrections/<system>.tsv` holds the list, each file the header of section 6
+then one line a correction. `corrections.read_list` reads a file as every
+install does; `corrections.check_file` adds what only the repository must
+meet (the file named for a system Liner Notes reads a catalogue for, the
+header exactly, a new line at the end), and `tests/test_shared_list.py` runs it
+over every file in `make check`. A line has seven fields: the file's system, a
+kind of section 1, a subject and value of the forms that kind takes (`not_on`
+names an item, `is` and `apart` a dump, `same` two of one form), evidence with
+no tab or doubled space, a ref that is `#` and an issue number or empty, and
+the day. Of two lines on one kind and subject, or that can't both hold
+(`not_on` and `kind` on one item, `not_on` an item an `is` names), the first
+stands and the second fails the check. A kind this version doesn't know is
+skipped and counted, never an error at home; a file of a newer format is
+skipped whole. Rows of kinds no pass applies yet (`is`, `same`, `apart`) are
+stored and wait for phase 6.
+
+`scripts/check_corrections.py --online` is the ID check, run by
+`.github/workflows/corrections.yml` when `corrections/**` changes: every qid
+asked of Wikidata, 50 a request with a descriptive User-Agent, failing on one
+missing or merged into another; every sha1 read against the system's No-Intro
+and Redump DATs in libretro-database's `metadat/` (`dumps.files`), MAME's
+systems noted as not checked. A `not_on` whose item Wikidata now files under
+the system's own platform is printed for a look, not failed, since Wikidata
+can change under a line that was right.
+
+Where the code differs from section 6:
+
+- **The list ships with the app.** `corrections.BUNDLED` is the repository's
+  `corrections/`, which the Dockerfile copies beside `linernotes/`. At each
+  start (`Service.settle_shared`, before the first rerank) a file whose blob
+  sha differs from the one the last version brought replaces that system's
+  shared rows, unless GitHub's copy of the same bytes was read already; a file
+  a version stops bringing goes, unless GitHub's copy was read over it. So a
+  new install has the list with no request.
+- **Fetching** (`corrections.fetch_shared`) lists `corrections/` through the
+  contents API, then fetches, through the GitHub gate, each changed file of a
+  followed system or of one already read, and keeps it only when its bytes
+  hash to the listing's sha (raw.githubusercontent.com can lag the API; the
+  file waits a month). A file gone from the listing takes its rows. It runs
+  in the names job (`Service.gather_names`), due monthly
+  (`corrections.shared_due`: `names.REREAD_DAYS`, `names._failure`'s backoff,
+  kind `shared corrections`). What was read is in the `shared corrections`
+  setting: each system's blob sha, the bundled ones, and when. Each file read
+  is a line in the events log (kind `corrections`).
+- **A 404 is quiet.** The repository is private for now, so GitHub answers
+  404 to every install. That is taken as "not published": what came with the
+  version stays, no failure is recorded, and it is asked again in a month.
+- **Set aside** (`corrections.set_aside`, `POST /api/corrections {aside: id}`)
+  saves a row of yours with `aside = 1` for the shared row's kind and subject;
+  the shared row's state becomes `aside`. The foot of the page reads
+  "Corrected by Liner Notes' shared list (#12): never came out on the Game Boy
+  Color. Set aside", and once set aside "Set aside: Liner Notes' shared list
+  says it never came out on the Game Boy Color. Bring it back", which is Undo
+  on your row. When a correction of yours on the same kind already wins, Set
+  aside is refused and not offered. Saving a correction of yours keeps a
+  set-aside of the shared list's rival kind (`not_on` beside `kind`), so
+  undoing it doesn't bring that one back.
+
+**The first lines.** `corrections/gbc.tsv` holds 359 `not_on` lines, one for
+each Game Boy Color catalogue game that all of these prove, on rime's data of
+2026-12-15 and checked again against Wikidata and No-Intro that day: Wikidata
+files it under the Game Boy (Q186437) and not the Game Boy Color (Q203992)
+(the item's P400 as read into `items.facts`, and wbgetentities); a No-Intro
+Game Boy dump of a sold title joins it; no Game Boy Color dump does
+(`dumped = 0`); and no Game Boy Color dump or title has the name key of its
+label or of any of those Game Boy dumps, so it isn't a join the joiner missed.
+Each line's evidence names one such Game Boy dump by sha1 and no DAT name.
+Left out: 150 whose statements were never read, 29 Wikidata files under the
+Game Boy Color too (Wikidata's to fix, or a join missed), 21 with no Game Boy
+dump, 3 with a kind and 3 whose name a Game Boy Color dump shares. None had a
+ref: they came from no issue.
+
+Tests: `tests/test_shared_list.py`, the committed files, the forms a line may
+take, duplicates and contradictions, a load replacing a system's rows, yours
+winning, Set aside and Bring it back, the bundled copy read once and dropped
+when gone, the monthly fetch asking only for what moved, a file that doesn't
+hash to its listing, the quiet 404 and the backoff, and the service's routes.
 
 ## Left open
 
