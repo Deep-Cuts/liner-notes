@@ -9,6 +9,7 @@ import offline  # noqa: F401  (before any Service: no downloads, no folder remov
 from linernotes import history, library, names
 from linernotes.app import Service
 from linernotes.config import Config, Library
+from linernotes.store import Store
 from test_app import FakeWiki
 from test_library import make_library
 
@@ -99,6 +100,114 @@ class ReadTest(unittest.TestCase):
         self.assertLess(names.alike(["tin", "knight", "2"], ["tin", "knight", "3"]), names.FUZZY)
 
 
+class LinkTest(unittest.TestCase):
+    """Joining libretro-database's names to the Wikidata catalogue (names.link)."""
+
+    def setUp(self):
+        self.st = Store(":memory:")
+        self.addCleanup(self.st._memory.close)
+
+    def game(self, qid, label, aliases=(), others=(), places="", year=None, system="nes"):
+        self.st.run("INSERT INTO catalog(system, qid, label, aliases, others, places, year) VALUES(?,?,?,?,?,?,?)",
+                    (system, qid, label, json.dumps([label, *aliases]), json.dumps(list(others)), places, year))
+
+    def dump(self, title, langs="", year=None, system="nes"):
+        self.st.run("INSERT INTO known_names(system, key, title, search, year, source, langs) "
+                    "VALUES(?,?,?,?,?,'libretro',?)",
+                    (system, names.name_key(title), title, names.words(title), year, langs))
+
+    def joined(self, system="nes"):
+        names.link(self.st, system)
+        return {r["title"]: r["qid"] for r in self.st.all(
+            "SELECT title, qid FROM known_names WHERE system = ? AND source = 'libretro'", (system,))}
+
+    def test_a_game_by_its_label_before_one_by_an_alias(self):
+        # The Lost Levels came first, and Wikidata gives it the American game's name as an alias.
+        self.game("Q1", "Super Mario Bros.: The Lost Levels", ["Super Mario Bros. 2", "Super Mario Bros. 2 (Japan)"],
+                  places="Q17", year=1986)
+        self.game("Q2", "Super Mario Bros. 2", ["Super Mario USA"], places="Q49 Q46 Q17", year=1988)
+        self.dump("Super Mario Bros. 2", "en", 1988)
+        self.dump("Super Mario Bros. 2 Rev PRG0", "en", 1988)
+        self.dump("Super Mario USA", "en,ja", 1992)
+        self.assertEqual(self.joined(), {"Super Mario Bros. 2": "Q2", "Super Mario Bros. 2 Rev PRG0": "Q2",
+                                         "Super Mario USA": "Q2"})  # every name of its own
+        # The Lost Levels, with no dump of its own here, came out where Wikidata says: Japan.
+        own = self.st.one("SELECT title, langs FROM known_names WHERE qid = 'Q1'")
+        self.assertEqual(own, {"title": "Super Mario Bros.: The Lost Levels", "langs": "ja"})
+        self.assertEqual(names.language_of(self.st, [("nes", "Q1")])[("nes", "Q1")], {"langs": ["ja"], "fan": []})
+
+    def test_where_and_when_it_came_out_settle_a_tie(self):
+        self.game("Q1", "Moon Patrol", places="Q17", year=1982)
+        self.game("Q2", "Moon Patrol", places="Q49", year=1983)
+        self.game("Q3", "Tetris", year=1985)
+        self.game("Q4", "Tetris", year=1989)
+        self.dump("Moon Patrol", "en", 1982)
+        self.dump("Tetris", "en", 1989)
+        self.assertEqual(self.joined(), {"Moon Patrol": "Q2", "Tetris": "Q4"})
+
+    def test_a_name_written_another_way(self):
+        self.game("Q1", "Shining Force Gaiden", ["Shining Force Gaiden: Ensei \u2013 Jashin no Kuni he"], system="gamegear")
+        self.game("Q2", "Jikky\u014d Powerful Pro Yaky\u016b 13", system="gamegear")
+        self.dump("Shining Force Gaiden - Ensei, Jashin no Kuni e", "ja", system="gamegear")
+        self.dump("Jikkyou Powerful Pro Yakyuu 13", "ja", system="gamegear")
+        self.assertEqual(self.joined("gamegear"), {"Shining Force Gaiden - Ensei, Jashin no Kuni e": "Q1",
+                                                   "Jikkyou Powerful Pro Yakyuu 13": "Q2"})
+
+    def test_pocket_monsters_and_revisions(self):
+        self.game("Q1", "Pok\u00e9mon Green", ["Pokemon Green"], year=1996, system="gb")
+        self.game("Q2", "Pok\u00e9mon Silver", system="gb")
+        for title, langs in (("Pocket Monsters - Midori", "ja"), ("Pocket Monsters - Midori Rev 0", "ja"),
+                             ("Pocket Monsters - Midori Rev 1", ""), ("Pokemon - Silver Version", "en"),
+                             ("Pocket Monsters Gin", "ja"), ("Pocket Monsters - Aka", "ja")):
+            self.dump(title, langs, system="gb")
+        self.assertEqual(self.joined("gb"), {"Pocket Monsters - Midori": "Q1", "Pocket Monsters - Midori Rev 0": "Q1",
+                                             "Pocket Monsters - Midori Rev 1": "Q1", "Pokemon - Silver Version": "Q2",
+                                             "Pocket Monsters Gin": "Q2", "Pocket Monsters - Aka": None})
+
+    def test_names_in_other_languages_come_after_its_own(self):
+        self.game("Q1", "Mega Man 4", others=["Rockman 4"])
+        self.game("Q2", "Rockman 4")  # another item, named so
+        self.game("Q3", "Romance of the Three Kingdoms II", others=["Sangokushi II"])
+        self.dump("Rockman 4", "ja")
+        self.dump("Sangokushi II", "ja")
+        self.assertEqual(self.joined(), {"Rockman 4": "Q2", "Sangokushi II": "Q3"})
+
+    def test_a_name_by_its_main_title(self):
+        self.game("Q1", "Dragon Quest V", ["Dragon Quest V: Hand of the Heavenly Bride"], places="Q17", year=2004,
+                  system="ps2")
+        self.game("Q2", "Shining Force Gaiden II: Jashin no Mezame", year=1993, system="ps2")
+        self.game("Q3", "Shin Megami Tensei", year=1992, system="ps2")
+        self.game("Q4", "Super Mario World 2: Yoshi's Island", ["Super Mario: Yoshi Island"], year=1995, system="ps2")
+        self.game("Q5", "Sorcerian", year=1987, system="ps2")
+        self.game("Q6", "Tom & Jerry", year=1989, system="ps2")
+        self.game("Q7", "Desert Strike", places="Q49", system="ps2")
+        for title, langs, year in (
+                ("Dragon Quest V - Tenkuu no Hanayome", "ja", None),  # the game is named just that
+                ("Shining Force Gaiden II - Jashin no Kakusei", "ja", 1993),  # both begin so, the same year
+                ("Shin Megami Tensei - Persona 3", "en", None),  # a number the game's names don't have
+                ("Super Mario - The Last GBA Quest", "en", None),  # begins as one, no year to tell
+                ("Sorcerian - Shichisei Mahou no Shito", "ja", 2000),  # years apart
+                ("Tom & Jerry - Hunting High and Low", "en", None),  # two names left begin so
+                ("Tom & Jerry - Yankee Doodle", "en", None),
+                ("Desert Strike - Wangan Sakusen", "ja", 1993)):  # sold where the game didn't come out
+            self.dump(title, langs, year, system="ps2")
+        got = self.joined("ps2")
+        self.assertEqual({t: q for t, q in got.items() if q}, {"Dragon Quest V - Tenkuu no Hanayome": "Q1",
+                                                               "Shining Force Gaiden II - Jashin no Kakusei": "Q2"})
+
+    def test_romanized_one_way(self):
+        self.assertEqual(names.romanized(["koubouki", "kooboki", "yakyuu", "kuni", "he", "ai", "wo"]),
+                         ["koboki", "koboki", "yakyu", "kuni", "e", "ai", "o"])
+        self.assertEqual(names.romanized(["he", "man"]), ["he", "man"])  # a first word stays
+
+    def test_place_langs(self):
+        self.assertEqual(names.place_langs("Q17"), {"ja"})
+        self.assertEqual(names.place_langs("Q17 Q49 Q46"), {"ja", "en"})
+        self.assertIn("de", names.place_langs("Q46", wide=True))
+        self.assertIsNone(names.place_langs(""))
+        self.assertIsNone(names.place_langs("Q17 Q13780930"))  # worldwide says no one language
+
+
 class SearchTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -173,6 +282,14 @@ class SearchTest(unittest.TestCase):
         self.assertIn("Q305", missing())
         with self.assertRaises(ValueError):
             self.svc.update_settings({"languages": ["xx"]})
+
+    def test_a_game_with_several_names_shows_once(self):
+        self.data = rdb(GB_DUMPS + [{"name": "Lantern Moth Rev 1 (Japan)"}])
+        self.svc.refresh_names(["gb"])
+        self.assertEqual(self.svc.store.one("SELECT qid FROM known_names WHERE title = 'Lantern Moth Rev 1'")["qid"],
+                         "Q301")
+        self.assertEqual(self.found("lantern moth"), [("Lantern Moth", "Q301")])
+        self.assertEqual(names.language_of(self.svc.store, [("gb", "Q301")])[("gb", "Q301")]["langs"], ["en", "ja"])
 
     def test_a_new_reading_reads_them_again_once(self):
         self.svc.refresh_names(["gb"])

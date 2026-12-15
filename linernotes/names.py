@@ -445,45 +445,188 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     return len(rows)
 
 
+# -- joining names to the catalogue --------------------------------------------------------------
+
+# Wikidata's places of release (P577's P291) as the language a dump sold there is in, as
+# REGION_LANGS has a dump's region: Europe's in English, unless its dumps list their languages.
+PLACES = {
+    "Q17": "ja", "Q49": "en", "Q30": "en", "Q16": "en", "Q2017699": "en", "Q19464773": "en", "Q145": "en",
+    "Q408": "en", "Q45256": "en", "Q664": "en", "Q46": "en", "Q2729044": "en", "Q105973": "en", "Q458": "en",
+    "Q466039": "en", "Q21195": "en", "Q34": "en", "Q183": "de", "Q142": "fr", "Q38": "it", "Q29": "es",
+    "Q155": "pt", "Q159": "ru", "Q148": "zh", "Q865": "zh", "Q8646": "zh", "Q884": "ko", "Q18097": "ko",
+}
+EUROPE = {"Q46", "Q2729044", "Q105973", "Q458", "Q466039", "Q21195", "Q34"}  # and its languages' dumps
+EUROPEAN = frozenset({"en", "fr", "de", "es", "it", "nl", "sv", "pt", "da", "no", "fi", "pl", "el"})
+# Wikidata's English titles for the Pokémon games No-Intro names in Japanese ("Pocket Monsters -
+# Midori"): no Wikidata name of theirs is romanized, so these words are the only way to them.
+POCKET_MONSTERS = {"aka": "red", "midori": "green", "ao": "blue", "pikachu": "yellow", "kin": "gold",
+                   "gin": "silver"}
+REVISION_RE = re.compile(r"\s+(?:Rev\s+[\w.]+|v\d+(?:\.\d+)+[a-z]?)$", re.I)  # "Midori Rev 0", "PRG1"
+SUBTITLE_RE = re.compile(r"\s+[-\u2013\u2014]\s+|:\s+")  # "Dragon Quest V - Tenkuu no Hanayome", "Gaiden: Ensei"
+YEARS_APART = 1  # a name joined by its main title alone must be this close to the game's year
+
+
+def place_langs(places: str | None, wide: bool = False) -> set[str] | None:
+    """The languages a game came out in, from where Wikidata says it was released; None when it
+    doesn't say, or names a place (worldwide, Asia, a publisher) that says no one language.
+    `wide`: Europe's dumps in any of its languages, as a name's dumps may be ("(Germany)")."""
+    langs: set[str] = set()
+    for p in (places or "").split():
+        if p not in PLACES:
+            return None
+        langs |= EUROPEAN if wide and p in EUROPE else {PLACES[p]}
+    return langs or None
+
+
+def _fits(name_langs: str, langs: set[str] | None) -> bool:
+    """Whether a name's dumps were sold where the game came out (true when either doesn't say)."""
+    have = {x for x in (name_langs or "").split(",") if x}
+    return not have or langs is None or bool(have & langs)
+
+
+def romanized(toks: list[str]) -> list[str]:
+    """A name's words with its long vowels and particles written one way: "Kōbōki", "Koubouki" and
+    "Kooboki" all as "koboki"; "Jashin no Kuni he" as "kuni e"; "Ai wo" as "ai o"."""
+    out = []
+    for t in toks:
+        t = {"he": "e", "wo": "o"}.get(t, t) if out else t
+        for long, short in (("ou", "o"), ("oo", "o"), ("uu", "u"), ("aa", "a")):
+            t = t.replace(long, short)
+        out.append(t)
+    return out
+
+
+def loose_keys(title: str) -> list[str]:
+    """Other keys a name may be filed under: romanized one way, without a revision ("Rev 1"), a
+    Satellaview "BS ", or a trailing "Version" or "Edition", and Pokémon's Japanese colours."""
+    forms = [title]
+    bare = REVISION_RE.sub("", title)
+    if bare.startswith("BS "):
+        bare = bare[3:]
+    forms.append(bare)
+    toks = match.tokens(bare)
+    if len(toks) > 2 and toks[-1] in ("version", "edition"):
+        forms.append(" ".join(toks[:-1]))
+    if toks[:2] == ["pocket", "monsters"]:
+        forms.append(" ".join(["pokemon", *(POCKET_MONSTERS.get(t, t) for t in toks[2:])]))
+    keys = []
+    for f in forms:
+        t = match.tokens(f)
+        keys += ["".join(t), "".join(romanized(t))]
+    return [k for k in dict.fromkeys(keys) if k]
+
+
+def _main(title: str) -> tuple[str, str] | None:
+    """A name's main title and subtitle, as keys: ("dragonquest5", "tenkuunohanayome")."""
+    parts = SUBTITLE_RE.split(title, maxsplit=1)
+    if len(parts) < 2:
+        return None
+    main, sub = "".join(romanized(match.tokens(parts[0]))), "".join(match.tokens(parts[1]))
+    return (main, sub) if main and sub else None
+
+
 def link(store, system_id: str) -> int:
-    """Join the system's names to its Wikidata catalogue: a name any of a catalogue game's names
-    has (as match.key has it) becomes that game, and searches by its aliases too. Catalogue games
-    no name matched are added as names of their own. Returns how many names were joined."""
-    cat = store.all("SELECT qid, label, aliases, year, kind FROM catalog WHERE system=?", (system_id,))
-    rows = store.all("SELECT id, key, title, search, qid FROM known_names "
+    """Join the system's names to its Wikidata catalogue. A name goes to the catalogue game one of
+    whose names it is (as match.key has it, or written another way: loose_keys); its label before
+    its aliases, those before its names in other languages; then one released where the name's
+    dumps were sold (place_langs), then one from the name's year. A game takes every name that is
+    its own: its Japanese release's, its European one's. A name still left whose main title
+    ("Dragon Quest V - Tenkuu no Hanayome") is one game's, the only one it can be, goes to it.
+    Joined names search by the game's names too. Catalogue games no name matched are added as
+    names of their own, in the languages of where Wikidata says they came out (place_langs).
+    Returns how many names were joined."""
+    cat = store.all("SELECT qid, label, aliases, others, places, year, kind FROM catalog WHERE system=?",
+                    (system_id,))
+    rows = store.all("SELECT id, key, title, search, qid, langs, year FROM known_names "
                      "WHERE system=? AND source='libretro'", (system_id,))
-    by_key = {r["key"]: r for r in rows}
-    joined: dict[int, tuple[str, str]] = {}  # id -> (qid, search)
-    extra = []
+    games = []
+    exact: dict[str, dict[int, int]] = collections.defaultdict(dict)  # key -> {game: tier}
+    loose: dict[str, dict[int, int]] = collections.defaultdict(dict)
+    fulls: dict[str, set[int]] = collections.defaultdict(set)  # a name's key, romanized -> games
+    mains: dict[str, set[int]] = collections.defaultdict(set)  # its main title's -> games
     for c in cat:
         if (c["kind"] or "") in CATALOG_SKIP:
             continue
-        try:
-            aliases = [a for a in json.loads(c["aliases"] or "[]") if isinstance(a, str)]
-        except ValueError:
-            aliases = []
-        names = list(dict.fromkeys([c["label"], *aliases]))
-        keys = [k for k in dict.fromkeys(name_key(n) for n in names) if k]
-        hit = next((by_key[k] for k in keys if k in by_key and by_key[k]["id"] not in joined), None)
-        said = " ".join(dict.fromkeys(words(n) for n in names))
-        if hit:
-            own = words(hit["title"])
-            more = " ".join(w for w in dict.fromkeys(words(n) for n in names) if w != own)
-            joined[hit["id"]] = (c["qid"], f"{own} {more}".strip())
-        elif keys:
-            extra.append((system_id, keys[0], c["label"], said, c["year"], c["qid"]))
+        own = list(dict.fromkeys([c["label"], *_strings(c["aliases"])]))
+        others = [n for n in _strings(c["others"]) if n not in own]
+        gi = len(games)
+        games.append({**c, "names": own, "langs": place_langs(c["places"], wide=True)})
+        for tier, ns in ((0, [c["label"]]), (1, own[1:]), (2, others)):
+            for n in ns:
+                k = name_key(n)
+                if k:
+                    exact[k].setdefault(gi, tier)
+                    fulls["".join(romanized(match.tokens(n)))].add(gi)
+                for lk in loose_keys(n):
+                    loose[lk].setdefault(gi, tier)
+                m = _main(n)
+                if m:
+                    mains[m[0]].add(gi)
+
+    def rank(r, gi, tier, how):
+        g = games[gi]
+        gap = abs(r["year"] - g["year"]) if r["year"] and g["year"] else 0
+        return (tier, how, not _fits(r["langs"], g["langs"]), gap, gi)
+
+    joined: dict[int, int] = {}  # name id -> game
+    for r in rows:
+        found = [rank(r, gi, tier, 0) for gi, tier in exact.get(r["key"], {}).items()]
+        found += [rank(r, gi, tier, 1) for k in loose_keys(r["title"]) for gi, tier in loose.get(k, {}).items()]
+        if found:
+            joined[r["id"]] = min(found)[-1]
+    # Main titles: the name's must be one game's, and no other name left over's. A game named
+    # just that ("Dragon Quest V") is it, unless their years are apart; one that only begins so
+    # ("Shining Force Gaiden II: Jashin no Mezame") must be from the same year as well.
+    left = [(r, _main(r["title"])) for r in rows if r["id"] not in joined]
+    by_main = collections.Counter(m[0] for _, m in left if m)
+    for r, m in left:
+        can = fulls.get(m[0], set()) | mains.get(m[0], set()) if m else set()
+        if len(can) != 1 or by_main[m[0]] != 1:
+            continue
+        gi = next(iter(can))
+        g = games[gi]
+        numbers = match.numbers(match.tokens(r["title"]))
+        if numbers - set().union(*(match.numbers(match.tokens(n)) for n in g["names"])):
+            continue  # "Persona 3" is not Persona
+        dated = bool(r["year"] and g["year"])
+        if not _fits(r["langs"], g["langs"]) or (dated and abs(r["year"] - g["year"]) > YEARS_APART) \
+                or (gi not in fulls.get(m[0], ()) and not dated):
+            continue
+        joined[r["id"]] = gi
+    has = set(joined.values())
+    extra = []
+    for gi, g in enumerate(games):
+        if gi not in has:
+            keys = [k for k in dict.fromkeys(name_key(n) for n in g["names"]) if k]
+            if keys:
+                said = " ".join(dict.fromkeys(words(n) for n in g["names"]))
+                # No dump says what language it came out in: where Wikidata says it was released does.
+                langs = ",".join(sorted(place_langs(g["places"]) or ()))
+                extra.append((system_id, keys[0], g["label"], said, g["year"], g["qid"], langs))
     changes = []
     for r in rows:
-        qid, search = joined.get(r["id"], (None, words(r["title"])))
+        gi = joined.get(r["id"])
+        qid, search = None, words(r["title"])
+        if gi is not None:
+            qid = games[gi]["qid"]
+            more = " ".join(w for w in dict.fromkeys(words(n) for n in games[gi]["names"]) if w != search)
+            search = f"{search} {more}".strip()
         if (qid, search) != (r["qid"], r["search"]):
             changes.append((qid, search, r["id"]))
     with store._write_lock, store.connect() as db:
         db.execute("DELETE FROM known_names WHERE system=? AND source='wikidata'", (system_id,))
         db.executemany("UPDATE known_names SET qid=?, search=? WHERE id=?", changes)
-        db.executemany("INSERT OR IGNORE INTO known_names(system, key, title, search, year, source, qid) "
-                       "VALUES(?,?,?,?,?,'wikidata',?)", extra)
+        db.executemany("INSERT OR IGNORE INTO known_names(system, key, title, search, year, source, qid, langs) "
+                       "VALUES(?,?,?,?,?,'wikidata',?,?)", extra)
         db.execute("UPDATE known_state SET linked_at=? WHERE system=?", (time.time(), system_id))
     return len(joined)
+
+
+def _strings(raw: str | None) -> list[str]:
+    try:
+        return [a for a in json.loads(raw or "[]") if isinstance(a, str)]
+    except ValueError:
+        return []
 
 
 # -- search ---------------------------------------------------------------------------------------
@@ -535,9 +678,19 @@ def search(store, q: str) -> list[dict]:
                 found[r["id"]] = r
     # The name itself first; then, of those with every word, the games Wikidata knows, best known
     # first (how many Wikipedias write about them), so "zelda" leads with Nintendo's and not a fan's;
-    # then the rest; names alike only with a typo last.
-    return sorted(found.values(), key=lambda r: (r["tier"] > 0, r["tier"] == 3, -r["links"], r["tier"],
-                                                 -r["score"], len(r["search"]), r["title"].lower()))
+    # then the rest; names alike only with a typo last. A game with several names (its Japanese
+    # release's, its European one's) shows once, by its best.
+    ranked = sorted(found.values(), key=lambda r: (r["tier"] > 0, r["tier"] == 3, -r["links"], r["tier"],
+                                                   -r["score"], len(r["search"]), r["title"].lower()))
+    seen: set[tuple[str, str]] = set()
+    out = []
+    for r in ranked:
+        if r["qid"]:
+            if (r["system"], r["qid"]) in seen:
+                continue
+            seen.add((r["system"], r["qid"]))
+        out.append(r)
+    return out
 
 
 FAME = "LEFT JOIN catalog c ON c.system = k.system AND c.qid = k.qid"

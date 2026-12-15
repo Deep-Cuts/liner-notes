@@ -318,14 +318,16 @@ donations. Liner Notes follows the
   neither the daily limit nor the slower paces hold them back.
 - **It asks for a system at a time, in bulk.** One SPARQL query lists every
   game on a platform, with its first release year and, when Wikidata knows
-  it to the day, the day it came out; credits come 50 items per call;
+  it to the day, the day it came out; a second lists their names in other
+  languages and where they were released (one query ran past the 60 s
+  limit on PlayStation 2; two take about 25 s and 6 s); credits come 50 items per call;
   article freshness is checked 50 titles per call. Hidden gems cost one
   Wikipedia search a month, plus about three requests for each gem read
   ahead (its credits, the names they mention and its article), at most 20
   gems a day; a gem already read costs none. The Timeline costs one
   request per year on your shelf every six months. When an update stores
-  something new from that query, each system's catalogue is read once more
-  at the next sync, one query per system at the usual pace.
+  something new from those queries, each system's catalogue is read once more
+  at the next sync, two queries per system at the usual pace.
 - **It reads once.** Each catalogue, game's credits and article is read
   once, and new games once as they arrive. Nothing is read again on a
   schedule: a second sync of an unchanged library sends no requests, however
@@ -880,7 +882,14 @@ Spectrum) once its Wikidata catalogue has been read, through the same gate as
 the pictures, and again a month later or when you refresh. A file GitHub
 refuses is asked for again after a day, then a week, then a month. The dumps
 of one game become one name per system; prototypes, demos, hacks and pirate
-copies are left out.
+copies are left out. A name joins the Wikidata game it is a name of: by its
+label, its aliases, or its names in other languages ("Rockman 4", "Sangokushi
+II"), however its long vowels are written ("Kōbōki", "Koubouki"), without a
+"Rev 1", or by its main title when only one game can have it ("Dragon Quest
+V - Tenkuu no Hanayome"); of two games, the one released where the dumps
+were sold, then the one from the same year. A game takes all its names, so
+its Japanese release counts toward the languages it came out in. A game no
+dump is joined to goes by where Wikidata says it was released.
 
 What arcade machines need comes from MAME's own machine list (`-listxml`, in
 every [MAME release](https://github.com/mamedev/mame/releases)), and what
