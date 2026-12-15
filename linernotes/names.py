@@ -359,13 +359,20 @@ def collapse(recs) -> list[dict]:
 
 # Raised when what is read from the dumps' names changes, so every system's are read again once.
 READING = 3
+# Raised when how names are joined to the catalogue changes (link), so every system's are joined
+# again once, without reading them again.
+LINKING = 2
 
 
 def settle(store) -> None:
-    """Read every system's names again at the next pass when they were read by an older READING."""
+    """Read every system's names again at the next pass when they were read by an older READING,
+    and join them again when they were joined by an older LINKING."""
     if int(store.setting("names_reading", 1) or 1) < READING:
         store.run("UPDATE known_state SET fetched_at = 0")
         store.set_setting("names_reading", READING)
+    if int(store.setting("names_linking", 1) or 1) < LINKING:
+        store.run("UPDATE known_state SET linked_at = 0")
+        store.set_setting("names_linking", LINKING)
 
 
 def _due(state: dict | None, since: float | None = None, now: float | None = None) -> bool:
@@ -539,8 +546,9 @@ def link(store, system_id: str) -> int:
     dumps were sold (place_langs), then one from the name's year. A game takes every name that is
     its own: its Japanese release's, its European one's. A name still left whose main title
     ("Dragon Quest V - Tenkuu no Hanayome") is one game's, the only one it can be, goes to it.
-    Joined names search by the game's names too. Catalogue games no name matched are added as
-    names of their own, in the languages of where Wikidata says they came out (place_langs).
+    Joined names search by the game's names too. A game sold comes before one Wikidata marks
+    unreleased. Catalogue games no name matched are added as names of their own, in the languages
+    of where Wikidata says they came out (place_langs).
     Returns how many names were joined."""
     cat = store.all("SELECT qid, label, aliases, others, places, year, kind FROM catalog WHERE system=?",
                     (system_id,))
@@ -570,10 +578,16 @@ def link(store, system_id: str) -> int:
                 if m:
                     mains[m[0]].add(gi)
 
+    # A name an unreleased game shares is the game sold under it: SNES SimCity's dumps went to its
+    # prototype's item (Q106936768) on the year. An unreleased game still takes a name no game sold
+    # has: a prototype MAME names without the tag (Dan-Ku-Ga), or one Wikidata calls unreleased
+    # though it came out on other systems (Spy vs. Spy: The Island Caper).
+    unreleased = {gi for gi, g in enumerate(games) if g["kind"] == "unreleased"}
+
     def rank(r, gi, tier, how):
         g = games[gi]
         gap = abs(r["year"] - g["year"]) if r["year"] and g["year"] else 0
-        return (tier, how, not _fits(r["langs"], g["langs"]), gap, gi)
+        return (gi in unreleased, tier, how, not _fits(r["langs"], g["langs"]), gap, gi)
 
     joined: dict[int, int] = {}  # name id -> game
     for r in rows:
@@ -588,6 +602,7 @@ def link(store, system_id: str) -> int:
     by_main = collections.Counter(m[0] for _, m in left if m)
     for r, m in left:
         can = fulls.get(m[0], set()) | mains.get(m[0], set()) if m else set()
+        can = (can - unreleased) or can
         if len(can) != 1 or by_main[m[0]] != 1:
             continue
         gi = next(iter(can))

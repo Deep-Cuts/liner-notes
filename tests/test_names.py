@@ -206,6 +206,20 @@ class LinkTest(unittest.TestCase):
         self.assertEqual({t: q for t, q in got.items() if q}, {"Dragon Quest V - Tenkuu no Hanayome": "Q1",
                                                                "Shining Force Gaiden II - Jashin no Kakusei": "Q2"})
 
+    def test_a_game_sold_before_an_unreleased_one(self):
+        # SNES SimCity: its prototype's item is nearer the dumps' year than the game sold.
+        self.game("Q7798922", "SimCity", places="Q17 Q49", year=1989, system="snes")
+        self.game("Q106936768", "Sim City", year=1991, system="snes")
+        self.game("Q3", "Moth Odyssey", year=1994, system="snes")  # its only item: a prototype's dump
+        self.game("Q4", "Lantern Moth Saga", year=1993, system="snes")
+        self.game("Q5", "Lantern Moth Saga: Night", year=1993, system="snes")
+        self.st.run("UPDATE catalog SET kind = 'unreleased' WHERE qid IN ('Q106936768', 'Q3', 'Q5')")
+        self.dump("SimCity", "en,ja", 1991, system="snes")
+        self.dump("Moth Odyssey", "en", 1994, system="snes")
+        self.dump("Lantern Moth Saga - Yoru no Shou", "ja", 1993, system="snes")  # by its main title
+        self.assertEqual(self.joined("snes"), {"SimCity": "Q7798922", "Moth Odyssey": "Q3",
+                                               "Lantern Moth Saga - Yoru no Shou": "Q4"})
+
     def test_romanized_one_way(self):
         self.assertEqual(names.romanized(["koubouki", "kooboki", "yakyuu", "kuni", "he", "ai", "wo"]),
                          ["koboki", "koboki", "yakyu", "kuni", "e", "ai", "o"])
@@ -311,6 +325,20 @@ class SearchTest(unittest.TestCase):
         self.svc.refresh_names(["gb"])
         names.settle(self.svc.store)
         self.assertFalse(names.due(self.svc.store, "gb"))
+
+    def test_a_new_joining_joins_them_again_once(self):
+        self.svc.refresh_names(["gb"])
+        st = self.svc.store
+        st.run("UPDATE catalog_state SET fetched_at = ? WHERE system = 'gb'", (time.time(),))
+        self.svc.refresh_names(["gb"])
+        self.assertFalse(names.due(st, "gb"))
+        st.set_setting("names_linking", 1)
+        names.settle(st)
+        self.assertTrue(names.due(st, "gb"))
+        self.svc.refresh_names(["gb"])
+        names.settle(st)
+        self.assertFalse(names.due(st, "gb"))
+        self.assertEqual(len(self.urls), 1)  # joined again, not read again
 
     def test_a_typo_still_finds_it(self):
         self.svc.refresh_names(["gb"])
