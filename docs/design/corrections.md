@@ -486,8 +486,9 @@ and leaves the app working. Ids are the tasks filed with this note.
 4. (0f60006d, done) **The shared corrections list.** `corrections/` with its header, the
    offline check in `make check`, the ID check job on `corrections/**`, the
    monthly fetch into shared rows, Set aside. Depends on 1. As built, below.
-5. (85fb9780) **Export, import and the mirror file.** Settings' line, the TSV round
+5. (85fb9780, done) **Export, import and the mirror file.** Settings' line, the TSV round
    trip, `BIG_BODIES`, filling an empty table from the mirror. Depends on 1.
+   As built, below.
 6. (83de2457) **Correct dumps: is, same, apart.** `apply_groups` in the dump build,
    `apply_titles` in the join, "Same game as…" on dump-only pages, their
    Report. Depends on 3; the catalogue tasks it named (b7cb8966, 2687f3dd and
@@ -702,6 +703,59 @@ take, duplicates and contradictions, a load replacing a system's rows, yours
 winning, Set aside and Bring it back, the bundled copy read once and dropped
 when gone, the monthly fetch asking only for what moved, a file that doesn't
 hash to its listing, the quiet 404 and the backoff, and the service's routes.
+
+### Phase 5 as built
+
+`corrections.export` writes every correction of yours in the shared list's
+format: the header, a comment line saying what the file is and the day, then
+one line each by system and game, a set-aside as `aside:<kind>` with no
+value, evidence on one line (`_cell`), `ref` empty, and the day it was made.
+`GET /api/corrections/export` serves it as `liner-notes-corrections.tsv`.
+`corrections.import_text` reads such a file (`read_export`, each line through
+`list_line` for its own system, which takes `aside` for a set-aside) and
+`POST /api/corrections/import {text, preview}` saves it or, with `preview`,
+counts what it would do inside a write it rolls back. The route is in
+`BIG_BODIES`; `IMPORT_MAX` caps the text at 8 MB. After each save, undo, set
+aside and import, `Service._write_mirror` writes the export to
+`corrections.tsv` in the data folder (a `.part` file renamed over it), and
+`Service.__init__` runs `corrections.settle_mirror` before the server can
+take a write. Each import and each refill is a line in the events log.
+
+Where the code differs from section 7:
+
+- **Settings has a Corrections panel**, not a line in another: one sentence
+  on the data folder's copy, then "Your corrections: 7" with **Export** (only
+  when there is one) and **Import**. Import's dialog shows the file's
+  sentence, "12 corrections: 9 new, 2 already here, 1 for a system not read
+  yet.", and a button saving the new and newer ones.
+- **Newer is by day.** A line carries only its day, so a line replaces a
+  correction of yours when its day is later; on the same day yours stays.
+  The file's own lines go oldest first, so of two in one file the newer
+  stays too. A line replaces what saving it would: the same kind on the same
+  game, and `not_on` and `kind` each other, keeping a set-aside of the
+  shared list's rival. The preview's counts are new, newer than yours,
+  already here (the same kind, value and set-aside), older than yours (left
+  out), for a system not read yet, kept for a later version, lines that
+  would not read, and lines of a kind this version doesn't know.
+- **A set-aside is kept with nothing to set aside yet.** A refill runs
+  before the shared list is read at start, so an `aside:` line is saved
+  whether or not the shared row exists, and holds once it does.
+- **Kinds this version doesn't apply** (`is`, `same`, `apart`, and `kind`,
+  `name` or `year` on a dump), which a later version's export may hold, are
+  saved and wait as the shared list's do.
+- **The refill asks for no correction of yours, not an empty table.** It
+  runs in `Service.__init__`, before `settle_shared`, so on a new database
+  both mean the same; asking for yours also covers a database an older
+  version started first, which would read the shared list into it. A start
+  with corrections of yours and no mirror (the first of this version) writes
+  the mirror; otherwise a start leaves it alone. Ranks are worked out again
+  after a refill, at the start of the schedule.
+
+Tests: `tests/test_corrections.py`, the round trip with a set-aside between
+two installs, the newer of two (yours, the file's own, and `not_on` over
+`kind`), files that aren't corrections, a database deleted and started again
+filling from the mirror and applying once the catalogue is read, the first
+start writing the mirror, and the HTTP routes with a body over `MAX_BODY`.
 
 ## Left open
 
