@@ -1,5 +1,5 @@
 # An example. Point the library volume at your own ROM folder. Keep it
-# read-only (:ro) unless you turn on requests, which file games into it.
+# read-only (:ro) unless you want pictures and history written into it.
 # Leave it out to only explore: Liner Notes starts without a library.
 services:
   liner-notes:
@@ -19,15 +19,7 @@ services:
       LINER_NOTES_PASSWORD: "${LINER_NOTES_PASSWORD:?put LINER_NOTES_PASSWORD in .env}"
       # Names you open the page by, besides an IP address (comma separated).
       # LINER_NOTES_HOSTNAMES: "notes.home.arpa"
-      # Requests (optional): your own Prowlarr and SABnzbd. Keys go in .env.
-      # LINER_NOTES_PROWLARR: "http://192.168.1.50:9696"
-      # LINER_NOTES_PROWLARR_KEY: "${PROWLARR_KEY}"
-      # LINER_NOTES_SABNZBD: "http://192.168.1.50:8080"
-      # LINER_NOTES_SABNZBD_KEY: "${SABNZBD_KEY}"
-      # LINER_NOTES_DOWNLOADS: "/downloads"
-      # LINER_NOTES_SABNZBD_DOWNLOADS: "/downloads/complete/liner-notes"
     volumes:
+      # The data folder: database, keys, pictures, and plugins/ if you add any.
       - ./data:/data
       - /path/to/roms:/library:ro
-      # With requests on: drop :ro above, and mount SABnzbd's finished folder.
-      # - /path/to/sabnzbd/complete/liner-notes:/downloads

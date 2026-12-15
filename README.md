@@ -257,12 +257,9 @@ press **Send to device** and the game is on your Knulli handheld.
   any cover of a game you don't have. A request waits until the game turns
   up in your library, however it gets there; the next library read marks it
   done (by its Wikidata match, or by name), and sends it on to a handheld if
-  you asked. Optional: with your own Prowlarr and SABnzbd, **Find it**
-  searches Prowlarr, you pick the release, SABnzbd fetches it, and Liner
-  Notes files it in the library (named after its No-Intro entry when the DATs
-  know it). A fetch that fails or that you stop leaves the game requested.
-- **Discord.** Optional: a webhook message when a game is requested, fetched,
-  arrives or fails, and when a send finishes or fails.
+  you asked.
+- **Discord.** Optional: a webhook message when a game is requested or
+  arrives, and when a send finishes or fails.
 - **Writing into your library.** A game whose gamelist has no pictures or no
   description gets them: the box and screenshots, the lead of its Wikipedia
   article, and its developer, publisher, genre and release day from Wikidata.
@@ -572,8 +569,8 @@ S-DD1, Sega's SVP). Title screens and snaps come from libretro-thumbnails in
 the background as each game is read, best known first, one every two
 seconds, of the kinds switched on under Pictures; covers come when a page
 first shows a game. Request, Send,
-Requests, Devices and Storage stay hidden until there's a library to file
-into or send from, or until downloads are set up.
+Requests, Devices and Storage stay hidden until there's a library for a game
+to turn up in or to send from.
 
 Follow more at any time from Settings (**The systems you follow**, which
 also changes the setup's choice) or with **Follow** on a system's page. A
@@ -664,14 +661,6 @@ right owner.
 | `LINER_NOTES_DATS` | | folder of No-Intro DAT files |
 | `LINER_NOTES_HOSTNAMES` | | names you reach the page by, comma separated, besides an IP address or `localhost` (a `.local` name, or a reverse proxy's) |
 | `LINER_NOTES_OPEN` | | `1` to listen beyond this computer without a password |
-| `LINER_NOTES_PROWLARR` | | Prowlarr's address, to fetch requests |
-| `LINER_NOTES_PROWLARR_KEY` | | Prowlarr's API key |
-| `LINER_NOTES_SABNZBD` | | SABnzbd's address |
-| `LINER_NOTES_SABNZBD_KEY` | | SABnzbd's API key |
-| `LINER_NOTES_DOWNLOADS` | | the folder SABnzbd puts each finished request in (its category's folder), as Liner Notes sees it |
-| `LINER_NOTES_SABNZBD_DOWNLOADS` | | that folder as SABnzbd names it, when the two differ |
-| `LINER_NOTES_SABNZBD_CATEGORY` | `liner-notes` | SABnzbd category for requests |
-| `LINER_NOTES_CLAMD` | | ClamAV's clamd as `host:port` (e.g. `clamav:3310`): fetched DOS games are scanned before they are filed |
 | `LINER_NOTES_IGDB_ID` | | a Twitch developer app's client id, for pictures from IGDB (or give it during setup or on Settings) |
 | `LINER_NOTES_IGDB_SECRET` | | and its client secret |
 
@@ -782,117 +771,30 @@ non-commercial use.
 
 ## Requests
 
-Requests need nothing set up. **Request** on a game you don't have, or the
-form on the **Requests** page, puts it on the list, and it stays there until
-the game is in your library or you remove it. Liner Notes looks for each
-requested game after every library read and about once a minute: a library
-game on the same system matched to the same Wikidata item, or with the same
-name, settles the request.
+Requests are a list of the games you want, and need nothing set up.
+**Request** on a game you don't have, or the form on the **Requests** page,
+puts it on the list, and it stays there until the game is in your library or
+you remove it. Liner Notes looks for each requested game after every library
+read and about once a minute: a library game on the same system matched to
+the same Wikidata item, or with the same name, settles the request, and a
+game asked for with a device goes on to it. How the game reaches your library
+is up to you; Liner Notes never fetches one.
 
-### Fetching requests (optional)
+## Plugins
 
-Fetching stays off, and **Find it** hidden, until the first five request
-settings above (both addresses, both keys and the downloads folder) are set.
-Liner Notes ships with no indexer and no download site: it talks only to the
-Prowlarr and SABnzbd you point it at, and what you fetch through them, and
-whether you may, is up to you.
+A plugin is a Python package in the data folder's `plugins/` folder
+(`<data>/plugins/<name>/`), loaded when Liner Notes starts. With no
+`plugins/` folder nothing is loaded. Since the data folder is the volume an
+install already keeps, adding one is copying its folder there and
+restarting; no image change. Settings lists what loaded, and what didn't and
+why: a broken plugin is logged and skipped, and never stops the app.
 
-1. In SABnzbd, add a category named `liner-notes` (or set
-   `LINER_NOTES_SABNZBD_CATEGORY` to one you have), so these downloads land
-   in their own folder.
-2. Give Liner Notes that category's finished-downloads folder as
-   `LINER_NOTES_DOWNLOADS`: the one that holds a folder per download, and
-   nothing else. Liner Notes deletes each download from it once filed, so it
-   refuses to start if that folder is, holds, or sits inside a library.
-   If SABnzbd runs in a container and calls it something else (say
-   `/downloads/complete/liner-notes`), put SABnzbd's name for it in
-   `LINER_NOTES_SABNZBD_DOWNLOADS`.
-3. Give `LINER_NOTES_PROWLARR` an address SABnzbd can reach too: Prowlarr's
-   download links point back at the address it was asked at, and SABnzbd
-   fetches them.
-4. Make the first library writable. Requested games are filed there, in the
-   system's folder.
-
-Then choose **Find it** on a requested game, on the Requests page or the
-game's own page. Each release is read for you: the game's name, the system it
-is for, its region, what kind of download it is, and what the acronyms in its
-name mean (`SMD.VC.WII` is the Mega Drive game in a Wii Virtual Console
-package, which Liner Notes can't take the game out of). Releases that fit the
-system come first; those for another system, wrapped in another system's
-package, or not the game (trainers, updates) fold away below. **Show release
-names** switches to the names as posted. A release posted to several indexers
-is listed once, and films, music and TV episodes are left out. Once SABnzbd
-finishes, Liner Notes takes only the game files from the download (never
-programs, scripts, NFOs or leftover archives), copies them into the library
-without ever replacing a file, reads that system folder again, and deletes
-the finished download. When a download holds several games, the Requests page
-asks which one you wanted. A fetch that fails, or that you stop, puts the game
-back on the list with the reason, ready for another **Find it**. Games that
-are folders of files are different. A fetched MS-DOS game is kept packed:
-its download's folder, without the par2, NFO and sample files, goes into the
-library as one `.zip`, so no program sits loose on the library's share. Sent
-to a device, it arrives unpacked as the game's folder, like any other DOS
-game there. If it holds a disc image, the request says it may need
-installing in DOSBox first.
-
-Before a DOS game is filed, every file in it is looked at by what it is, not
-by its name:
-
-- Programs for Windows, Linux or macOS are left out (GOG releases bring a
-  Windows DOSBox and an uninstaller); DOSBox never runs them. A DOS
-  extender's program stays.
-- A shortcut, screen saver, script or Windows installer package (`.lnk`,
-  `.scr`, `.vbs`, `.msi` and the like), a `.pif` that is really a program, or
-  a password-locked zip means a fake post: the download is refused and
-  deleted.
-- A download with no DOS program left is refused too, and deleted when it
-  held programs for another system: it is not the game it says.
-- A Windows installer (GOG's Inno Setup) is unpacked with innoextract, which
-  never runs it, and the game inside is looked at the same way.
-- With `LINER_NOTES_CLAMD` set, ClamAV scans every file first; anything it
-  finds refuses and deletes the download, and nothing is filed while the
-  scanner can't be reached.
-
-For the cartridge systems Usenet carries only as whole sets (NES, SNES,
-Game Boy and Color, GBA, Mega Drive, Master System, Game Gear, PC Engine,
-32X, ColecoVision, N64), the Requests page offers **Get the set**, also on
-each requested game of those systems. A set is downloaded once and merged
-into the library, then deleted, so nothing of it stays but the games you
-lacked. The merge needs the No-Intro DATs (`LINER_NOTES_DATS`):
-
-- every ROM is checked against the DAT by CRC; one it doesn't know (a bad
-  dump, a GoodTools hack or trainer) is left out, and so are prototypes,
-  betas, demos, pirates, homebrew, aftermarket games, BIOS files and
-  Sachen's unlicensed games;
-- of a game's versions one is kept: one in your language, an original over
-  a re-release, USA, then World, then Europe, then Japan, the latest
-  revision; a game in no language you read is left out;
-- a game the library has is left alone, and no save loses its ROM, unless
-  its copy is a dump no DAT knows (a GoodTools name, a cracktro, a bad
-  dump): then the set's verified dump takes its place and takes over its
-  save, art and gamelist entry. A game is known by its file's title, the name the library shows,
-  any region's title for it (Secret Command, Rambo - First Blood Part II and
-  Ashura are one game) and its Wikidata item, when both titles match that
-  item exactly (a near match is no proof); the set's own versions of one
-  game are one game the same way, and a compilation of games the library
-  has (Hang On & Astro Warrior) is had;
-- a dump no name list or Wikidata item knows anything of is taken for
-  homebrew or a utility and left out, as is one Wikidata calls homebrew, a
-  hack, a bootleg, unreleased or an accessory, or Retool files under
-  applications, demos or BIOS;
-- the kept ROM takes its No-Intro name and the extension its system folder
-  uses, and requests for the games it brought are filled.
-
-A set over 2 GB asks before it is fetched. When SABnzbd fails a part of a
-set for one stray file it couldn't join or unpack, what did arrive is merged
-(every ROM is checked against the DAT anyway) and the set's summary says
-which parts came incomplete.
-
-SABnzbd aborts a download holding the extensions in its **Unwanted
-extensions** list (Config > Switches). Take `exe`, `com` and `bat` off it,
-or DOS games can't be fetched; Radarr and Sonarr import only video, so a
-stray program in a movie post never reaches their libraries. The API keys
-stay on the server: the page never sees them, nor Prowlarr's download links.
+A plugin is code that runs with the app's rights, so install only what you
+trust. **The project lists and ships no plugin that obtains games**, links to
+none, and never fetches, updates or suggests a plugin; what you install is
+your choice and your responsibility. The interface a plugin gets (routes,
+request states, Settings, schedule work, its own page script) is in
+[the design](docs/design/plugins.md).
 
 ## Knulli devices
 
