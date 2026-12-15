@@ -10,6 +10,8 @@ dates and art from it; files the gamelist does not name are still listed,
 named after the file. A folder inside a system folder is one game (a
 multi-disc set, or a computer game kept with its extras), unless it holds
 folders only, or many files of unrelated games: then it is a shelf of games.
+A game whose gamelist gives no date takes the year Wikidata or IGDB knows
+(``borrow_years``), kept here and never written into the gamelist.
 
 Nothing here writes to the library.
 """
@@ -511,6 +513,7 @@ def save(store, library: str, root: Path, progress=None, folders: list[str] | No
                    screenshots=excluded.screenshots, size=excluded.size,
                    mtime=excluded.mtime, hidden=excluded.hidden, seen_at=excluded.seen_at""",
             rows)
+        borrow_years(store, library, folder)
         keys = {r[0] for r in rows}
         added += len(keys - before)
         updated += len(keys & before)
@@ -523,6 +526,27 @@ def save(store, library: str, root: Path, progress=None, folders: list[str] | No
                           (library, *present)) or 0
     return {"added": added, "updated": updated, "removed": gone or 0,
             "seconds": round(time.time() - started, 1)}
+
+
+# The year a game with no date of its own is given: its Wikidata game's on its system, else the year
+# of IGDB's first release (which IGDB may know only to the year, dated 31 December).
+BORROWED_YEAR = """COALESCE(
+    (SELECT c.year FROM matches m JOIN catalog c ON c.system = games.system AND c.qid = m.qid
+     WHERE m.key = games.key),
+    (SELECT CAST(strftime('%Y', json_extract(i.data, '$.first_release_date'), 'unixepoch') AS INTEGER)
+     FROM igdb i WHERE i.key = games.key AND i.game IS NOT NULL))"""
+
+
+def borrow_years(store, library: str | None = None, folder: str | None = None) -> int:
+    """Give the games whose gamelist has no date the year Wikidata or IGDB knows (BORROWED_YEAR), or
+    none when neither does: games.year only, never the gamelist, where a year alone would read as
+    1 January. Run after each read of a folder and whenever matches change. Only `library`'s
+    `folder` when named. Returns how many years changed."""
+    where, args = "", ()
+    if library is not None:
+        where, args = " AND library = ? AND folder = ?", (library, folder)
+    return store.run(f"UPDATE games SET year = {BORROWED_YEAR} WHERE released = ''"
+                     f" AND year IS NOT {BORROWED_YEAR}{where}", args) or 0
 
 
 def _json(v) -> str:

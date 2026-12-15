@@ -720,9 +720,11 @@ class Service:
     # -- ranks and stamps (ranking.py) ---------------------------------------------------
 
     def rerank(self) -> dict:
-        """Rank every game again from what is stored; quick (about a second for 30,000 games)."""
+        """Rank every game again from what is stored; quick (about a second for 30,000 games). The
+        games with no date of their own take their year again first, as the matches now say."""
         with self._rank_lock:
             try:
+                library.borrow_years(self.store)
                 return ranking.rerank(self.store)
             except Exception as e:  # a bad rank must never stop a sync or a scan
                 self.store.log("history", f"Ranking failed: {type(e).__name__}: {e}")
@@ -4685,6 +4687,8 @@ class Service:
                         raise
                     report.update(stopped="IGDB unreachable", error=str(e))
                     client = None  # what can be written without it is; IGDB's part comes next time
+                finally:
+                    library.borrow_years(self.store)  # IGDB's years for the games with no date of their own
                 if want:
                     games = gamelists.todo(self.store, client is not None, set(roots))
             report["games"] = len(games)

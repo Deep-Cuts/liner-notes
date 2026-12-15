@@ -359,6 +359,33 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(len(fake.queries), queries)
         self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
 
+    def test_a_year_igdb_knows_only_roughly_is_kept_in_liner_notes_only(self):
+        # Arkanoid II: no date in its gamelist, no Wikidata game, and IGDB knows only its year.
+        self.svc.igdb_post = FakeIgdb([
+            {"id": 6, "slug": "arkanoid-ii", "name": "Arkanoid II", "platforms": [33],
+             "first_release_date": 567907200, "release_dates": [{"date": 567907200, "date_format": 2}]}])
+        self.svc.store.set_setting("igdb", {"id": "id", "secret": "secret"})
+        self.svc.igdb_get = Images({})
+        self.assertEqual(self.run_write()["state"], "done")
+        st = self.svc.store
+        ark = "lib/gb/Arkanoid II (Japan) (En).gb"
+        game = lambda: st.one("SELECT released, year FROM games WHERE key = ?", (ark,))  # noqa: E731
+        self.assertEqual(game(), {"released": "", "year": 1987})
+        self.assertIsNone(self.entries()["./Arkanoid II (Japan) (En).gb"].find("releasedate"))  # never a day
+        self.assertIn("Arkanoid II", [c["name"] for c in self.svc.year(1987)["games"]])
+        self.assertIsNone(st.one("SELECT year FROM games WHERE key = 'lib/gb/Kept (USA).gb'")["year"])
+        library.save(st, "lib", self.gb.parent)  # read again: the year stays
+        self.assertEqual(game(), {"released": "", "year": 1987})
+        # A Wikidata year wins over IGDB's, and the gamelist's own date over both.
+        st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?,?,?,?)", (ark, "Q200", "title", time.time()))
+        st.run("INSERT INTO catalog(system, qid, label, year) VALUES('gb', 'Q200', 'Arkanoid II', 1986)")
+        self.svc.rerank()
+        self.assertEqual(game()["year"], 1986)
+        gamelists.apply(self.gb, [gamelists.Fill(path="Arkanoid II (Japan) (En).gb", name="Arkanoid II",
+                                                 fields={"releasedate": "19880301T000000"})])
+        library.save(st, "lib", self.gb.parent)
+        self.assertEqual(game(), {"released": "1988-03-01", "year": 1988})
+
     def test_the_image_tag_moves_from_the_box_to_a_screen(self):
         fill = gamelists.Fill(path="Kept (USA).gb", name="Kept", shots=["images/Kept (USA)-screenshot.png"])
         (self.gb / "images" / "Kept (USA)-screenshot.png").write_bytes(PNG)
