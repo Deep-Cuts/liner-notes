@@ -21,7 +21,7 @@ import json
 import re
 import time
 
-from . import bands, history, spotlight
+from . import bands, follow, history, spotlight
 from .wiki import client as wclient
 
 ENGINES: list[dict] = [
@@ -165,10 +165,11 @@ def _engines_of(tagged: set[str], facts: dict) -> set[str]:
 def _all(store) -> dict[str, dict[str, dict]]:
     """Every engine's games on your shelf: ``{id: {qid: {first, label, system}}}``, first the year
     the first copy of yours the engine ran came out, system that copy's machine."""
-    rows = store.all("""SELECT m.qid, g.system, i.enwiki, i.facts, MIN(COALESCE(c.year, g.year)) AS first_year, MIN(i.label) AS label
-                        FROM matches m JOIN games g ON g.key = m.key AND g.hidden = 0 JOIN items i ON i.qid = m.qid
-                        LEFT JOIN catalog c ON c.qid = m.qid AND c.system = g.system
-                        GROUP BY m.qid, g.system ORDER BY first_year IS NULL, first_year""")
+    sql, args = follow.games_sql(store)
+    rows = store.all(f"""SELECT o.qid, o.system, i.enwiki, i.facts, MIN(COALESCE(c.year, o.year)) AS first_year, MIN(i.label) AS label
+                         FROM ({sql}) o JOIN items i ON i.qid = o.qid
+                         LEFT JOIN catalog c ON c.qid = o.qid AND c.system = o.system
+                         GROUP BY o.qid, o.system ORDER BY first_year IS NULL, first_year""", args)
     tagged: dict[str, set[str]] = {}
     for r in store.all("SELECT title, tag FROM article_tags WHERE tag LIKE 'engine:%'"):
         tagged.setdefault(r["title"], set()).add(r["tag"][7:])

@@ -19,7 +19,7 @@ import json
 import re
 import time
 
-from . import bands, history, spotlight, systems
+from . import bands, follow, history, spotlight, systems
 from .wiki import client as wclient
 
 REFRESH = 30 * 86400  # a machine's item and article are read again after this long
@@ -172,9 +172,8 @@ def facts_of(ent: dict) -> dict:
 
 
 def shelf_systems(store) -> list[str]:
-    """The systems on your shelf, oldest first."""
-    rows = [r["system"] for r in store.all("SELECT DISTINCT system FROM games WHERE hidden = 0")]
-    return sorted((s for s in rows if systems.get(s)), key=lambda s: (systems.get(s).year, s))
+    """The systems you follow (follow.py): those on your shelf and those picked to explore, oldest first."""
+    return follow.followed(store)
 
 
 def due(store, now: float | None = None) -> list[str]:

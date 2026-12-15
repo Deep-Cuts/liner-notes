@@ -16,7 +16,7 @@ import re
 import time
 from html.parser import HTMLParser
 
-from . import bands, history, machines, systems
+from . import bands, follow, history, machines, systems
 from .wiki import client as wclient
 
 YEAR_MIN = 20  # games first released in a year on your shelf, for its article to be read
@@ -38,8 +38,14 @@ def title(year: int) -> str:
 
 
 def shelf_years(store) -> list[int]:
-    """The years with YEAR_MIN games or more on your shelf, oldest first."""
+    """The years with YEAR_MIN games or more on your shelf, oldest first. With no library, those of
+    the systems you follow (follow.games_sql: their games read so far)."""
     last = datetime.date.today().year
+    if not follow.has_library(store):
+        sql, args = follow.games_sql(store)
+        return [r["year"] for r in store.all(f"""SELECT year FROM (SELECT DISTINCT qid, year FROM ({sql}))
+                                                WHERE year BETWEEN ? AND ? GROUP BY year HAVING COUNT(*) >= ?
+                                                ORDER BY year""", (*args, FIRST, last, YEAR_MIN))]
     return [r["year"] for r in store.all("""SELECT year FROM games WHERE hidden = 0 AND year BETWEEN ? AND ?
                                            GROUP BY year HAVING COUNT(*) >= ? ORDER BY year""", (FIRST, last, YEAR_MIN))]
 
@@ -140,7 +146,8 @@ def events(store, year: int) -> list[dict]:
 # -- what the events and the catalogue say about a year ----------------------------------------
 
 def _shelf_systems(store) -> list[str]:
-    return [r["system"] for r in store.all("SELECT DISTINCT system FROM games WHERE hidden = 0")]
+    """The systems you follow (follow.py)."""
+    return follow.followed(store)
 
 
 def _owned(store) -> set[str]:

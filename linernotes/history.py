@@ -35,6 +35,12 @@ day and goes on.
 
 Every request goes through one ``Polite`` client, so the whole sync is a
 single, paced stream of requests however many games there are.
+
+Systems picked to explore (follow.py) are read too, after the library:
+their catalogues with the library's, then, once the library's own credits
+and articles are read, every catalogue game of theirs, best known first
+(``explore_order``): credits 50 at a time, then one article each. A server
+with no library reads only these.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ import json
 import threading
 import time
 
-from . import match, names, systems
+from . import follow, match, names, systems
 from .wiki import wikidata, wikipedia
 from .wiki.client import Spent, Stopped, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 from .wiki.client import _day
@@ -85,6 +91,11 @@ def clear_failure(store, kind: str, key: str) -> None:
 
 def library_systems(store) -> list[str]:
     return [r["system"] for r in store.all("SELECT DISTINCT system FROM games ORDER BY system")]
+
+
+def followed_systems(store) -> list[str]:
+    """The systems the sync reads: the library's, then those picked to explore (follow.py)."""
+    return list(dict.fromkeys(library_systems(store) + follow.picked(store)))
 
 
 def first_systems(store) -> list[str]:
@@ -561,6 +572,74 @@ def refresh_articles(store, client, titles: list[str] | None = None, stop=None,
     return {"new": len(new), "changed": len(changed), "fetched": fetched, "failed": failed}
 
 
+# -- 5. the systems picked to explore -----------------------------------------------
+
+def explore_order(store, system_ids: list[str] | None = None) -> list[dict]:
+    """The catalogue games of the systems picked to explore (follow.picked; of those in
+    `system_ids` when given), in the order to read them: the best-known 15% of each system first,
+    then the rest, and within each the systems keep pace by share of their own list, as in
+    ``reading_order``. Games the library has are left out: the library's reading has them. Only
+    real releases (no ``catalog.kind``). Each row is ``{qid, system, title, links, band, share}``,
+    ``title`` the catalogue's English article (None for a game without one); a game listed on
+    two followed systems comes once, at its earlier place."""
+    picked = follow.picked(store)
+    if system_ids is not None:
+        picked = [s for s in picked if s in system_ids]
+    if not picked:
+        return []
+    marks = ",".join("?" * len(picked))
+    rows = store.all(f"""
+        SELECT c.system, c.qid, NULLIF(c.enwiki, '') AS title, COALESCE(c.links, 0) AS links,
+               ROW_NUMBER() OVER (PARTITION BY c.system ORDER BY COALESCE(c.links, 0) DESC, c.label, c.qid) AS rn,
+               COUNT(*) OVER (PARTITION BY c.system) AS n
+        FROM catalog c
+        WHERE c.system IN ({marks}) AND COALESCE(c.kind, '') = ''
+          AND c.qid NOT IN (SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
+                            WHERE m.qid IS NOT NULL)""", picked)
+    place = {s: n for n, s in enumerate(picked)}
+    out = []
+    for r in rows:
+        famous = r["links"] > 0 and r["rn"] <= max(1, (r["n"] * HEADLINERS_PER_100 + 99) // 100)
+        out.append({"qid": r["qid"], "system": r["system"], "title": r["title"], "links": r["links"],
+                    "band": 0 if famous else 1, "share": (r["rn"] - 1) / r["n"], "rn": r["rn"]})
+    out.sort(key=lambda r: (r["band"], r["share"], place[r["system"]], r["rn"]))
+    seen: set[str] = set()
+    return [r for r in out if not (r["qid"] in seen or seen.add(r["qid"]))]
+
+
+def explore_todo(store, system_ids: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """What the explore reading still has to do, in ``explore_order``: the items whose credits were
+    never read, and the articles never read (by the credits' English title once read, else the
+    catalogue's). Reads the database only."""
+    order = explore_order(store, system_ids)
+    if not order:
+        return [], []
+    items: dict[str, str | None] = {}
+    qids = [r["qid"] for r in order]
+    for i in range(0, len(qids), 500):
+        batch = qids[i:i + 500]
+        items.update({r["qid"]: r["enwiki"] for r in store.all(
+            f"SELECT qid, enwiki FROM items WHERE qid IN ({','.join('?' * len(batch))})", batch)})
+    due = [q for q in qids if q not in items]
+    titles = list(dict.fromkeys(t for t in ((items[r["qid"]] if r["qid"] in items else r["title"])
+                                            for r in order) if t))
+    have = {r["title"] for r in store.all("SELECT title FROM articles")}
+    return due, [t for t in titles if t not in have]
+
+
+def read_explored(store, client, system_ids: list[str] | None = None, stop=None, progress=None) -> dict:
+    """Read the games of the systems picked to explore (``explore_order``): their credits, 50 at a
+    time, then their articles, one request each, best known first. What was read is never asked for
+    again, so a sync that finds nothing new sends no request; an article that failed lately waits
+    out its backoff (``refresh_articles``)."""
+    due, _ = explore_todo(store, system_ids)
+    say = (lambda m: progress(f"Exploring: {m}")) if progress else None
+    facts = refresh_facts(store, client, due, stop=stop, progress=say) if due else 0
+    _, titles = explore_todo(store, system_ids)  # with the titles the credits just brought
+    articles = refresh_articles(store, client, titles, stop=stop, progress=say) if titles else {}
+    return {"facts": facts, "articles": articles}
+
+
 # -- all together -------------------------------------------------------------
 
 def _patient(store, stop, work):
@@ -616,7 +695,7 @@ def _sync(store, client, system_ids, stop, progress, since, then=None, first=Non
     report: dict = {"systems": {}, "on_this_day": {}, "facts": 0, "articles": {}}
     # Catalogues, matches and credits for every system first: they are cheap,
     # and the article order below needs the fame they bring.
-    _catalogues(store, client, system_ids or library_systems(store), stop, progress, since, report)
+    _catalogues(store, client, system_ids or followed_systems(store), stop, progress, since, report)
     if first is not None:
         try:
             first()
@@ -634,6 +713,8 @@ def _sync(store, client, system_ids, stop, progress, since, then=None, first=Non
                       f"{type(e).__name__}: {e}")
     report["facts"] = refresh_facts(store, client, stop=stop, progress=progress)
     report["articles"] = refresh_articles(store, client, stop=stop, progress=progress)
+    # Then the systems picked to explore, for those of them this sync covers.
+    report["explored"] = read_explored(store, client, system_ids, stop=stop, progress=progress)
     return report
 
 
@@ -670,7 +751,7 @@ def scope_qids(store, scope: str, system: str | None = None) -> list[str]:
 
 def scope_systems(store, scope: str, system: str | None = None) -> list[str]:
     """The systems whose catalogues a refresh reads again: none for the library alone."""
-    return [system] if scope == "system" else library_systems(store) if scope == "all" else []
+    return [system] if scope == "system" else followed_systems(store) if scope == "all" else []
 
 
 def refresh(store, client, scope: str, since: float, system: str | None = None, stop=None,

@@ -16,7 +16,7 @@ import datetime
 import json
 import re
 
-from . import ranking, spotlight, systems
+from . import follow, ranking, spotlight, systems
 
 CANDIDATES = 5  # subjects sent per band: the day's, and four for "Another"
 CHAIN_REACH = 3  # games walked each way from the featured one along follows / followed by
@@ -78,10 +78,11 @@ class _Names:
 
 
 def _owned(store) -> dict[str, list[str]]:
-    """qid -> the systems you have it on."""
+    """qid -> the systems you have it on: with no library, the systems you follow that it was read
+    for (follow.games_sql)."""
     out: dict[str, list[str]] = {}
-    for r in store.all("""SELECT DISTINCT m.qid, g.system FROM matches m JOIN games g ON g.key = m.key
-                          WHERE g.hidden = 0 AND m.qid IS NOT NULL ORDER BY g.system"""):
+    sql, args = follow.games_sql(store)
+    for r in store.all(f"SELECT DISTINCT o.qid, o.system FROM ({sql}) o ORDER BY o.system", args):
         out.setdefault(r["qid"], []).append(r["system"])
     return out
 
@@ -103,12 +104,13 @@ def lineage(store, day: datetime.date) -> list[dict]:
     """Where a game you have sits in its series: the games before and after it along Wikidata's
     follows (P155) and followed by (P156), up to CHAIN_REACH each way. Only chains of three games
     or more count. Each subject: ``{qid, title, series, games: [(system, qid)], focus, owned}``."""
-    rows = store.all("""
-        SELECT m.qid, MIN(g.system) AS system, MAX(COALESCE(c.links, 0)) AS links
-        FROM matches m JOIN games g ON g.key = m.key JOIN items i ON i.qid = m.qid
-        LEFT JOIN catalog c ON c.qid = m.qid
-        WHERE g.hidden = 0 AND (i.facts LIKE '%"P155"%' OR i.facts LIKE '%"P156"%')
-        GROUP BY m.qid ORDER BY links DESC LIMIT ?""", (POOL,))
+    sql, args = follow.games_sql(store)
+    rows = store.all(f"""
+        SELECT o.qid, MIN(o.system) AS system, MAX(COALESCE(c.links, 0)) AS links
+        FROM ({sql}) o JOIN items i ON i.qid = o.qid
+        LEFT JOIN catalog c ON c.qid = o.qid
+        WHERE (i.facts LIKE '%"P155"%' OR i.facts LIKE '%"P156"%')
+        GROUP BY o.qid ORDER BY links DESC LIMIT ?""", (*args, POOL))
     if not rows:
         return []
     owned = _owned(store)
@@ -239,7 +241,7 @@ def launch_day(store, day: datetime.date) -> list[dict]:
     says came out on its first day, and the first year's games on your shelf. Only systems whose
     catalogue names a launch game. Each subject: ``{system, date, place, years, days, games:
     [(system, qid)], launch, first_year}``, ``launch`` counting the launch games among ``games``."""
-    mine = [r["system"] for r in store.all("SELECT DISTINCT system FROM games WHERE hidden = 0")]
+    mine = follow.followed(store)
     owned = _owned(store)
     order = []
     for sid in mine:
@@ -302,12 +304,13 @@ def world(store, day: datetime.date) -> list[dict]:
     """How long a game you have took to reach each region: games whose first and last regions are
     WORLD_GAP days apart or more, drawn by fame. Each subject: ``{qid, system, games: [(system,
     qid)], lanes: [{date, place}], gap}``, ``gap`` the days from its first lane to its last."""
-    rows = store.all("""
-        SELECT m.qid, MIN(g.system) AS system, i.facts, MAX(COALESCE(c.links, 0)) AS links
-        FROM matches m JOIN games g ON g.key = m.key JOIN items i ON i.qid = m.qid
-        LEFT JOIN catalog c ON c.qid = m.qid AND c.system = g.system
-        WHERE g.hidden = 0 AND i.facts LIKE '%"places"%'
-        GROUP BY m.qid ORDER BY links DESC LIMIT ?""", (POOL,))
+    sql, args = follow.games_sql(store)
+    rows = store.all(f"""
+        SELECT o.qid, MIN(o.system) AS system, i.facts, MAX(COALESCE(c.links, 0)) AS links
+        FROM ({sql}) o JOIN items i ON i.qid = o.qid
+        LEFT JOIN catalog c ON c.qid = o.qid AND c.system = o.system
+        WHERE i.facts LIKE '%"places"%'
+        GROUP BY o.qid ORDER BY links DESC LIMIT ?""", (*args, POOL))
     names = _Names(store)
     out = []
     for r in spotlight.draw(rows, _seed("world", day)):
@@ -440,7 +443,7 @@ def canon(store, day: datetime.date, missing: tuple[str, str, list] = (CANON_FRO
     drawn by how much of their canon is missing. Each subject: ``{system, games: [(system, qid)],
     missing, canon}``: the canon games missing there and all of its canon."""
     source, where, args = missing
-    mine = [r["system"] for r in store.all("SELECT DISTINCT system FROM games WHERE hidden = 0")]
+    mine = follow.followed(store)
     if not mine:
         return []
     marks = ",".join("?" * len(mine))

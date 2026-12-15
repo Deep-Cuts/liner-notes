@@ -15,7 +15,7 @@ import hashlib
 import json
 import re
 
-from . import bands, spotlight
+from . import bands, follow, spotlight
 
 TECHNIQUES: list[dict] = [
     {"id": "mode7", "name": "Mode 7", "year": 1990, "links": ["Mode 7"],
@@ -104,11 +104,12 @@ def index(store) -> int:
 def games(store, tid: str) -> list[dict]:
     """Your games whose article names technique `tid`, oldest first: ``[{qid, first, label}]``,
     first the year it first came out."""
-    return store.all("""SELECT m.qid, MIN(COALESCE(c.year, g.year)) AS first, MIN(i.label) AS label
-                        FROM article_tags t JOIN items i ON i.enwiki = t.title JOIN matches m ON m.qid = i.qid
-                        JOIN games g ON g.key = m.key AND g.hidden = 0
-                        LEFT JOIN catalog c ON c.qid = m.qid AND c.system = g.system
-                        WHERE t.tag = ? GROUP BY m.qid ORDER BY first IS NULL, first, label""", (f"technique:{tid}",))
+    sql, args = follow.games_sql(store)
+    return store.all(f"""SELECT o.qid, MIN(COALESCE(c.year, o.year)) AS first, MIN(i.label) AS label
+                         FROM article_tags t JOIN items i ON i.enwiki = t.title JOIN ({sql}) o ON o.qid = i.qid
+                         LEFT JOIN catalog c ON c.qid = o.qid AND c.system = o.system
+                         WHERE t.tag = ? GROUP BY o.qid ORDER BY first IS NULL, first, label""",
+                     (*args, f"technique:{tid}"))
 
 
 def of_article(store, title: str | None) -> list[dict]:
@@ -148,10 +149,11 @@ def band(store, day) -> list[dict]:
     """Discover's How they did it: a few techniques with MIN_GAMES of your games or more, drawn for
     the day, the better used likelier."""
     pool = []
+    sql, args = follow.games_sql(store)
     for t in TECHNIQUES:
-        n = store.one("""SELECT COUNT(DISTINCT m.qid) AS n FROM article_tags t JOIN items i ON i.enwiki = t.title
-                         JOIN matches m ON m.qid = i.qid JOIN games g ON g.key = m.key AND g.hidden = 0
-                         WHERE t.tag = ?""", (f"technique:{t['id']}",))["n"]
+        n = store.one(f"""SELECT COUNT(DISTINCT o.qid) AS n FROM article_tags t JOIN items i ON i.enwiki = t.title
+                          JOIN ({sql}) o ON o.qid = i.qid
+                          WHERE t.tag = ?""", (*args, f"technique:{t['id']}"))["n"]
         if n >= MIN_GAMES:
             pool.append({"qid": t["id"], "links": n})
     out = []

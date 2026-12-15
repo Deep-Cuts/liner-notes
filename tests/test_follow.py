@@ -1,0 +1,276 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
+from linernotes import config, follow, history, library, machines, welcome, years
+from linernotes.app import Service
+from linernotes.config import Config, Library
+from linernotes.store import Store
+from test_app import wait_for
+from test_history import DayWiki, days_from_today
+from test_library import make_library
+
+
+class FollowedSystemsTest(unittest.TestCase):
+    """One answer to "which systems are yours": the shelf's, and those picked to explore."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+
+    def game(self, system, n=1, hidden=0):
+        for i in range(n):
+            key = f"lib/{system}/{i}"
+            self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, "
+                           "seen_at, hidden) VALUES(?, 'lib', ?, ?, ?, ?, ?, 1, 1, ?)",
+                           (key, system, system, key, key, key, hidden))
+
+    def test_with_no_picks_it_is_the_shelf_oldest_first(self):
+        self.game("gba")
+        self.game("nes")
+        self.game("snes", hidden=1)  # a hidden game is not on the shelf
+        self.assertEqual(follow.followed(self.store), ["nes", "gba"])
+        self.assertEqual(follow.followed(self.store), follow.shelf(self.store))
+        # Every place that used to ask the games table on its own now asks this.
+        self.assertEqual(machines.shelf_systems(self.store), ["nes", "gba"])
+        self.assertEqual(sorted(years._shelf_systems(self.store)), ["gba", "nes"])
+
+    def test_picked_systems_join_the_shelf(self):
+        self.game("gb")
+        follow.set_picked(self.store, ["snes", "megadrive", "gb"])
+        self.assertEqual(follow.picked(self.store), ["snes", "megadrive", "gb"])
+        self.assertEqual(follow.followed(self.store), ["megadrive", "gb", "snes"])  # oldest first
+        self.assertEqual(history.followed_systems(self.store), ["gb", "snes", "megadrive"])  # the library first
+        self.assertEqual(history.library_systems(self.store), ["gb"])  # what a library read matches
+
+    def test_with_no_library_the_picks_are_everything(self):
+        self.assertFalse(follow.has_library(self.store))
+        self.assertEqual(follow.followed(self.store), [])
+        follow.set_picked(self.store, ["pcengine"])
+        self.assertEqual(follow.followed(self.store), ["pcengine"])
+        self.assertEqual(machines.shelf_systems(self.store), ["pcengine"])
+
+    def test_only_systems_wikidata_lists_games_for_can_be_followed(self):
+        for bad in (None, "snes", ["snes", "nosuch"], [1], ["pdp1x"]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                follow.set_picked(self.store, bad)
+        self.store.set_setting(follow.SETTING, ["snes", "nosuch", 3, "snes"])  # a hand-edited setting
+        self.assertEqual(follow.picked(self.store), ["snes"])
+
+    def test_follow_and_unfollow_one(self):
+        follow.follow(self.store, "snes")
+        follow.follow(self.store, "nes")
+        follow.follow(self.store, "snes")  # again: still once
+        self.assertEqual(follow.picked(self.store), ["nes", "snes"])
+        follow.follow(self.store, "nes", on=False)
+        self.assertEqual(follow.picked(self.store), ["snes"])
+
+    def test_exploring_is_the_choice_and_until_then_no_games(self):
+        self.assertTrue(follow.exploring(self.store))
+        self.game("gb")
+        self.assertFalse(follow.exploring(self.store))
+        self.store.set_setting("explore", True)
+        self.assertTrue(follow.exploring(self.store))
+
+    def test_the_bands_tell_the_library_or_else_the_read_games_of_the_followed(self):
+        st = self.store
+        follow.set_picked(st, ["snes"])
+        st.run("INSERT INTO catalog(system, qid, label, links) VALUES('snes', 'Q1', 'Read', 9), "
+               "('snes', 'Q2', 'Unread', 8), ('nes', 'Q3', 'Not followed', 7)")
+        st.run("INSERT INTO items(qid, label, fetched_at) VALUES('Q1', 'Read', 0), ('Q3', 'Not followed', 0)")
+        sql, args = follow.games_sql(st)
+        self.assertEqual(st.all(sql, args), [{"system": "snes", "qid": "Q1", "year": None}])
+        self.game("gb")
+        st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES('lib/gb/0', 'Q9', 'title', 0)")
+        sql, args = follow.games_sql(st)
+        self.assertEqual(st.all(sql, args), [{"system": "gb", "qid": "Q9", "year": None}])
+
+
+class ExploreReadingTest(unittest.TestCase):
+    """The systems picked to explore are read from their catalogues, best known first."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+
+    def catalogue(self, system, count, kind=""):
+        for i in range(1, count + 1):
+            self.store.run("INSERT INTO catalog(system, qid, label, enwiki, links, kind) VALUES(?,?,?,?,?,?)",
+                           (system, f"Q{system}{i}", f"{system} {i}", f"{system} {i}", 100 - i, kind))
+
+    def test_headliners_of_every_system_first_and_the_systems_keep_pace(self):
+        self.catalogue("snes", 20)
+        self.catalogue("megadrive", 10)
+        follow.set_picked(self.store, ["snes", "megadrive"])
+        order = history.explore_order(self.store)
+        self.assertEqual(len(order), 30)
+        # The best-known 15% of each (3 of 20, 2 of 10) come before anything else.
+        self.assertEqual({r["qid"] for r in order[:5]}, {"Qsnes1", "Qsnes2", "Qsnes3", "Qmegadrive1", "Qmegadrive2"})
+        self.assertEqual(order[0]["qid"], "Qsnes1")
+        # Then by share of each list: the Mega Drive's 6th of 10 waits behind the SNES's 11th of 20.
+        rest = [r["qid"] for r in order[5:]]
+        self.assertLess(rest.index("Qsnes11"), rest.index("Qmegadrive7"))
+
+    def test_owned_games_and_what_is_not_a_release_are_left_out(self):
+        self.catalogue("snes", 3)
+        self.catalogue("snes", 0)
+        self.store.run("INSERT INTO catalog(system, qid, label, links, kind) VALUES('snes', 'Qhack', 'Hack', 99, 'hack')")
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                       "VALUES('lib/snes/a', 'lib', 'snes', 'snes', 'a', 'a', 'a', 1, 1)")
+        self.store.run("INSERT INTO matches(key, qid, method, matched_at) VALUES('lib/snes/a', 'Qsnes2', 'title', 0)")
+        follow.set_picked(self.store, ["snes"])
+        self.assertEqual([r["qid"] for r in history.explore_order(self.store)], ["Qsnes1", "Qsnes3"])
+
+    def test_a_game_on_two_followed_systems_is_read_once(self):
+        self.catalogue("gb", 2)
+        self.store.run("INSERT INTO catalog(system, qid, label, enwiki, links) VALUES('gbc', 'Qgb1', 'gb 1', 'gb 1', 99)")
+        follow.set_picked(self.store, ["gb", "gbc"])
+        self.assertEqual([r["qid"] for r in history.explore_order(self.store)], ["Qgb1", "Qgb2"])
+
+    def test_nothing_picked_reads_nothing(self):
+        self.catalogue("snes", 3)
+        self.assertEqual(history.explore_order(self.store), [])
+        self.assertEqual(history.explore_todo(self.store), ([], []))
+
+    def test_a_sync_with_no_library_reads_the_catalogue_then_the_games_best_known_first(self):
+        elsewhen = f"1992-{days_from_today(10):%m-%d}"
+        wiki = DayWiki([("Q1", "Famous", elsewhen, 90), ("Q2", "Known", elsewhen, 50), ("Q3", "Faint", elsewhen, 5)])
+        follow.set_picked(self.store, ["nes"])
+        report = history.sync(self.store, wiki)
+        self.assertEqual(wiki.asked, [
+            ("catalogue",),
+            ("credits", ["Q1", "Q2", "Q3"]),  # 50 to a request, best known first
+            ("article", "Famous"), ("article", "Known"), ("article", "Faint")])
+        self.assertEqual(report["explored"]["facts"], 3)
+        # What was read is never asked for again.
+        wiki.asked.clear()
+        history.sync(self.store, wiki)
+        self.assertEqual(wiki.asked, [])
+        self.assertEqual(history.explore_todo(self.store), ([], []))
+
+    def test_the_library_is_read_before_the_systems_picked_to_explore(self):
+        elsewhen = f"1992-{days_from_today(10):%m-%d}"
+        wiki = DayWiki([("Q1", "Owned", elsewhen, 10), ("Q2", "Explored", elsewhen, 90)])
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                       "VALUES('lib/nes/0', 'lib', 'nes', 'nes', '0', 'Owned', 'owned', 1, 1)")
+        history.pin(self.store, "lib/nes/0", "Q1")
+        follow.set_picked(self.store, ["nes"])
+        history.sync(self.store, wiki)
+        self.assertEqual(wiki.asked, [("catalogue",), ("credits", ["Q1"]), ("article", "Owned"),
+                                      ("credits", ["Q2"]), ("article", "Explored")])
+
+
+class NoLibraryTest(unittest.TestCase):
+    """A server with no library mount: it starts, sets up for exploring and shows what it follows."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        # As the Docker image without a library mount: LINER_NOTES_LIBRARY points at nothing.
+        self.cfg = config.load({"LINER_NOTES_DATA": str(self.root / "data"),
+                                "LINER_NOTES_LIBRARY": str(self.root / "library")})
+        self.svc = Service(self.cfg)
+
+    def test_the_config_loads_and_a_library_read_finds_nothing(self):
+        self.assertEqual([l.name for l in self.cfg.libraries], ["library"])
+        self.assertFalse(self.cfg.libraries[0].path.exists())
+        self.svc.scan_library()
+        self.assertEqual(wait_for(self.svc, "scan")["state"], "done")
+        self.svc.scan_library()
+        wait_for(self.svc, "scan")
+        said = [r["message"] for r in self.svc.store.all("SELECT message FROM events WHERE message LIKE '%not a folder%'")]
+        self.assertEqual(len(said), 1)  # said once, not at every scheduled read
+
+    def test_the_pages_answer_with_nothing_on_the_shelf(self):
+        svc = self.svc
+        home = svc.home()
+        self.assertEqual(home["counts"]["games"], 0)
+        self.assertFalse(home["setup_done"])
+        w = svc.welcome()
+        self.assertTrue(w["explore"])
+        self.assertEqual(w["counts"]["games"], 0)
+        ids = {s["id"] for s in w["follow"]["systems"]}
+        self.assertIn("snes", ids)
+        self.assertNotIn("pdp1x", ids)
+        self.assertTrue(all(s["era"] in {e["id"] for e in w["follow"]["eras"]} for s in w["follow"]["systems"]))
+        groups = {g["id"]: g["systems"] for g in w["follow"]["groups"]}
+        self.assertIn("snes", groups["16bit"])
+        self.assertIn("gba", groups["nintendo"])
+        self.assertTrue(all(follow.readable(s) for g in groups.values() for s in g))
+        b = svc.badges()
+        self.assertEqual((b["library"], b["send"], b["request"], b["exploring"]), (False, False, False, True))
+        for page in (svc.timeline, svc.systems_list, svc.machines_view, svc.gems, svc.bands, svc.reading):
+            page()  # each answers
+
+    def test_setup_for_exploring_follows_systems_and_estimates_their_reading(self):
+        svc = self.svc
+        s = svc.update_settings({"explore": True, "followed_systems": ["snes", "megadrive"]})
+        self.assertEqual((s["explore"], s["followed_systems"]), (True, ["snes", "megadrive"]))
+        e = svc.welcome()["estimate"]
+        self.assertEqual(e["explore"]["systems"], ["snes", "megadrive"])
+        guess = 2 + sum(-(-welcome.CATALOGUE_GAMES[x] * welcome.REQUESTS_PER_CATALOGUE_GAME // 1)
+                        for x in ("snes", "megadrive"))
+        self.assertEqual(e["explore"]["requests"], guess)
+        self.assertEqual(e["requests"], guess)  # no library: the explore reading is all of it
+        self.assertNotEqual(e["explore"]["says"], "no time")
+        tiles = {t["id"]: t for t in svc.systems_list()}
+        self.assertEqual(set(tiles), {"snes", "megadrive"})
+        self.assertEqual((tiles["snes"]["games"], tiles["snes"]["picked"]), (0, True))
+        self.assertEqual({l["id"] for l in svc.timeline()["launches"]}, {"snes", "megadrive"})
+        b = svc.badges()
+        self.assertEqual([f["id"] for f in b["followed"]], ["megadrive", "snes"])
+
+    def test_a_refused_body_changes_nothing(self):
+        svc = self.svc
+        for bad in ({"followed_systems": None}, {"followed_systems": ["nosuch"]}, {"explore": "yes"}):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                svc.update_settings({**bad, "interval": 5})
+        s = svc.settings()
+        self.assertEqual((s["followed_systems"], s["interval"]), ([], 1.0))
+
+    def test_the_bands_tell_the_best_known_games_of_the_followed_systems(self):
+        svc, st = self.svc, self.svc.store
+        svc.update_settings({"followed_systems": ["snes"]})
+        for i in range(1, 5):
+            st.run("INSERT INTO catalog(system, qid, label, aliases, year, links, enwiki) VALUES('snes', ?, ?, '[]', ?, ?, ?)",
+                   (f"Q{i}", f"Racer {i}", 1990 + i, 50 - i, f"Racer {i}"))
+            facts = '{"facts": {"P86": [{"id": "Q99"}]}}'
+            st.run("INSERT INTO items(qid, label, description, enwiki, facts, fetched_at) VALUES(?,?,'',?,?,0)",
+                   (f"Q{i}", f"Racer {i}", f"Racer {i}", facts))
+            st.run("INSERT INTO article_tags(title, tag) VALUES(?, 'technique:mode7')", (f"Racer {i}",))
+        st.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q99', 'A Composer', NULL, 0)")
+        bands = {b["id"]: b["items"] for b in svc.bands()["bands"]}
+        self.assertEqual(bands["techniques"][0]["count"], 4)
+        self.assertEqual([g["qid"] for g in bands["techniques"][0]["games"]], ["Q1", "Q2", "Q3", "Q4"])
+        self.assertEqual(bands["people"][0]["name"], "A Composer")
+        self.assertFalse(any(g.get("key") for g in bands["techniques"][0]["games"]))  # none of them yours
+
+    def test_following_from_a_system_page(self):
+        v = self.svc.follow_system("nes")
+        self.assertEqual(v["picked"], ["nes"])
+        self.assertEqual(self.svc.follow_system("nes", False)["picked"], [])
+        with self.assertRaises(ValueError):
+            self.svc.follow_system("nosuch")
+
+
+class LibraryUnchangedTest(unittest.TestCase):
+    """An install with a library and nothing picked behaves as before: Send and Request stay."""
+
+    def test_a_library_keeps_send_and_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            make_library(root / "lib")
+            svc = Service(Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0))
+            library.save(svc.store, "lib", root / "lib")
+            b = svc.badges()
+            self.assertEqual((b["library"], b["send"], b["request"], b["exploring"], b["picked"]),
+                             (True, True, True, False, []))
+            self.assertEqual(history.followed_systems(svc.store), history.library_systems(svc.store))
+            self.assertEqual(svc.welcome()["estimate"]["explore"]["requests"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

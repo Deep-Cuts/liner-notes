@@ -226,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.bands())
         if path == "/api/badges":
             return self._json(s.badges())
+        if path == "/api/follow":
+            return self._json({**s.follow_choices(), **s.mode()})
         if path == "/api/systems":
             return self._json(s.systems_list())
         if path == "/api/year_review":
@@ -461,6 +463,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/not-interested":
             return self._json(s.not_interested(str(b.get("qid", "")), bool(b.get("on", True))))
+        if path == "/api/follow":
+            return self._json(s.follow_system(str(b.get("system", "")), bool(b.get("on", True))))
         if path == "/api/gems/seen":
             return self._json(s.gem_seen(str(b.get("title", ""))))
         if path == "/api/requests/cancel":

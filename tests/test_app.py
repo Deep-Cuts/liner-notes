@@ -270,7 +270,9 @@ class AppTest(unittest.TestCase):
         self.assertIn("developer", card)
         self.assertIn("blurb", card)
         self.assertEqual(home["systems"][0]["id"], "gb")  # the most games first
-        self.assertEqual(self.svc.badges(), {"requests": 0, "devices": 0, "setup": True})  # a new install
+        b = self.svc.badges()
+        self.assertEqual({k: b[k] for k in ("requests", "devices", "setup")},
+                         {"requests": 0, "devices": 0, "setup": True})  # a new install
 
     def test_home_shelves_show_a_game_on_two_systems_once(self):
         st = self.svc.store

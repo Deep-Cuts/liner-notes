@@ -17,7 +17,7 @@ import json
 import re
 import time
 
-from . import bands, history, spotlight
+from . import bands, follow, history, spotlight
 from .wiki import client as wclient
 
 MIN_READ = 2  # games of yours a studio needs for its item to be read
@@ -85,10 +85,11 @@ def reduce(qid: str, ent: dict) -> dict:
 
 def _shelf(store) -> list[dict]:
     """Your games as ``{qid, year, facts}``, year the first release of yours, once each."""
-    rows = store.all("""SELECT m.qid, MIN(COALESCE(c.year, g.year)) AS first_year, MAX(i.facts) AS facts
-                        FROM matches m JOIN games g ON g.key = m.key AND g.hidden = 0 JOIN items i ON i.qid = m.qid
-                        LEFT JOIN catalog c ON c.qid = m.qid AND c.system = g.system
-                        GROUP BY m.qid""")
+    sql, args = follow.games_sql(store)
+    rows = store.all(f"""SELECT o.qid, MIN(COALESCE(c.year, o.year)) AS first_year, MAX(i.facts) AS facts
+                         FROM ({sql}) o JOIN items i ON i.qid = o.qid
+                         LEFT JOIN catalog c ON c.qid = o.qid AND c.system = o.system
+                         GROUP BY o.qid""", args)
     return [{"qid": r["qid"], "year": r["first_year"], "facts": bands._facts(r["facts"])} for r in rows]
 
 

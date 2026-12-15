@@ -23,13 +23,27 @@ from __future__ import annotations
 
 import math
 
-from . import art, history, systems
+from . import art, follow, history, systems
 from .wiki import client as wclient
 
 # A first sync, measured: about 5,700 requests for a library of 15,000 games (catalogues, credits 50
 # at a time, then one request per article), which took 2 to 2.5 hours at one request a second.
 REQUESTS_PER_GAME = 5700 / 15000
 SLOW = 1.4  # the pauses after slow requests and retries: 5,700 requests at 1 s took about 2.2 h
+# Exploring a system reads its whole catalogue: credits 50 at a time and an article for each game
+# that has one, about half of them (counted on 2026-12-14 in the SNES, C64 and PlayStation lists).
+REQUESTS_PER_CATALOGUE_GAME = 0.6
+# Games with a year in each system's Wikidata catalogue, counted on one install on 2026-12-14: what a
+# system picked to explore is guessed to hold before its catalogue has been read.
+CATALOGUE_GAMES = {
+    "nes": 1164, "snes": 1350, "n64": 399, "gb": 462, "gbc": 375, "gba": 847, "gamecube": 648,
+    "megadrive": 977, "mastersystem": 242, "gamegear": 158, "sega32x": 34, "segacd": 147, "saturn": 482,
+    "dreamcast": 406, "psx": 1920, "ps2": 2674, "psp": 1008, "pcengine": 320, "atari2600": 342,
+    "atari5200": 58, "atari7800": 23, "lynx": 40, "jaguar": 43, "colecovision": 93, "ngpc": 36,
+    "neogeo": 138, "arcade": 1737, "zxspectrum": 1469, "c64": 2362, "amiga": 1609, "apple2": 29,
+    "dos": 2286,
+}
+CATALOGUE_GUESS = 150  # for a system not counted there
 
 
 def used_before(store) -> bool:
@@ -152,6 +166,23 @@ def history_requests(store, only: list[str] | None = None) -> int:
     return n + math.ceil(credits / 50)
 
 
+def explore_requests(store, only: list[str] | None = None) -> int:
+    """About how many requests to Wikimedia the systems picked to explore (follow.picked, or those
+    of `only`) still need: their catalogues and, for each game, its credits (50 to a request) and its
+    article. A catalogue not read yet counts by its guessed size (``CATALOGUE_GAMES``)."""
+    ids = [s for s in follow.picked(store) if only is None or s in only]
+    if not ids:
+        return 0
+    catalogued = {r["system"] for r in store.all("SELECT system FROM catalog_state")}
+    n = sum(1 + math.ceil(CATALOGUE_GAMES.get(s, CATALOGUE_GUESS) * REQUESTS_PER_CATALOGUE_GAME)
+            for s in ids if s not in catalogued)
+    read = [s for s in ids if s in catalogued]
+    if read:
+        due, titles = history.explore_todo(store, read)
+        n += math.ceil(len(due) / 50) + len(titles)
+    return n
+
+
 def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> dict:
     """How long the first reading takes at this pace, and the background's pictures at theirs: numbers,
     and the words the page shows.
@@ -162,7 +193,8 @@ def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> di
     ``days`` says over how many days the reading spreads: the more of the
     days its length takes and the days the ceiling allows (1 when it fits);
     ``ceiling_days`` is the second, so the page can say why."""
-    requests = history_requests(store)
+    explore = explore_requests(store)
+    requests = history_requests(store) + explore
     seconds = requests * max(float(interval), 0.0) * SLOW
     ceiling_days = max(1, math.ceil(requests / ceiling)) if ceiling > 0 else 1
     days = max(ceiling_days, math.ceil(seconds / 86400))
@@ -178,6 +210,8 @@ def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> di
             "first": {"systems": chosen, "requests": first, "says": rough(first_seconds)},
             "days": days, "ceiling_days": ceiling_days, "ceiling": ceiling,
             "readable": readable_games(store),
+            "explore": {"systems": follow.picked(store), "requests": explore,
+                        "says": rough(explore * max(float(interval), 0.0) * SLOW)},
             "pictures": pictures, "picture_kinds": kinds, "picture_seconds": round(picture_seconds),
             "pictures_say": rough(picture_seconds)}
 

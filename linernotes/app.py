@@ -19,7 +19,7 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, gamelists, gems, history, igdb,
+from . import (art, bands, boxart, cartridge, clones, dat, devices, downloads, follow, gamelists, gems, history, igdb,
                engines, fits, library, machines, making, screens, sounds, techniques, match, names, needs, newitem, ranking, romsets, screen, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
@@ -136,6 +136,7 @@ class Service:
         era = self.store.setting("pictures_era", 0)
         self._era = era if isinstance(era, int) and era > 0 else 0
         self._disk: tuple[float, dict] | None = None  # (when, sizes): the pictures counted on disk
+        self._said_missing: set[Path] = set()  # library folders the log has said are missing
 
     # -- settings ----------------------------------------------------------------------
 
@@ -155,6 +156,9 @@ class Service:
             "fan_translations": names.readers(self.store)[1],
             "language_names": names.LANGUAGE_NAMES,
             "first_systems": history.first_systems(self.store),
+            "followed_systems": follow.picked(self.store),
+            "explore": follow.exploring(self.store),
+            "follow": self.follow_choices(),
             "picture_kinds": art.kinds_on(self.store),
             "write_library": gamelists.on(self.store),
             "writable": {l.name: gamelists.writable(l.path) for l in self.config.libraries},
@@ -171,6 +175,10 @@ class Service:
     def update_settings(self, body: dict) -> dict:
         if "setup_done" in body and not isinstance(body["setup_done"], bool):
             raise ValueError("setup_done takes true or false.")
+        if "explore" in body and not isinstance(body["explore"], bool):
+            raise ValueError("explore takes true or false.")
+        if "followed_systems" in body:
+            follow.check(body["followed_systems"])
         if "contact" in body:
             c = str(body["contact"] or "").strip()
             if c:
@@ -215,6 +223,12 @@ class Service:
                     isinstance(s, str) and systems.get(s) for s in chosen):
                 raise ValueError("first_systems takes a list of system ids.")
             self.store.set_setting("first_systems", list(dict.fromkeys(chosen)))
+        if "explore" in body:  # the setup's choice: "Just explore" (True) or "From my library"
+            self.store.set_setting("explore", body["explore"])
+        if "followed_systems" in body:  # null is refused; [] follows only the shelf's systems
+            before = set(follow.picked(self.store))
+            if set(follow.set_picked(self.store, body["followed_systems"])) - before:
+                self._explore_soon()
         if "picture_kinds" in body:  # which pictures art.py may fetch: "box", "title", "snap"
             self.store.set_setting("picture_kinds", art.check_kinds(body["picture_kinds"]))
         if "write_library" in body:
@@ -231,6 +245,40 @@ class Service:
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
         return self.settings()
+
+    def follow_choices(self) -> dict:
+        """Every system that can be followed, for setup's "What to explore" and Settings: a column per
+        era (welcome.ERAS), each system with its games on the shelf and whether it is followed, and
+        the quick picks (follow.GROUPS)."""
+        shelf = {r["system"]: r["n"] for r in self.store.all(
+            "SELECT system, COUNT(*) AS n FROM games WHERE hidden = 0 GROUP BY system")}
+        picked = set(follow.picked(self.store))
+        return {"systems": [{"id": s.id, "name": s.name, "short": welcome.tile_name(s), "year": s.year,
+                             "era": welcome.era(s), "games": shelf.get(s.id, 0), "picked": s.id in picked}
+                            for s in systems.SYSTEMS if follow.readable(s.id)],
+                "eras": [{"id": i, "name": n} for i, n in welcome.ERAS],
+                "groups": [{"id": i, "name": n, "systems": [x for x in ids if follow.readable(x)]}
+                           for i, n, ids in follow.GROUPS]}
+
+    def follow_system(self, sid: str, on: bool = True) -> dict:
+        """Follow a system, or stop: from its page. A new one starts its reading when setup is done."""
+        before = set(follow.picked(self.store))
+        follow.follow(self.store, sid, on)
+        if on and sid not in before:
+            self._explore_soon()
+        return follow.view(self.store)
+
+    def _explore_soon(self) -> None:
+        """A system was just followed: start the history sync, which reads its catalogue and then its
+        games, best known first, when the schedule would start one (setup done, a contact, history
+        on its own, nothing stopped) and none is running."""
+        if not welcome.done(self.store) or not self.contact() or not self.store.setting("auto_history", True) \
+                or self.jobs.busy("wiki") or self._paused:
+            return
+        try:
+            self.sync_history()
+        except (wclient.ContactMissing, Paused):
+            pass
 
     def _finish_setup(self) -> None:
         """End setup (welcome.finish), and when that ended it just now, warm the spotlight."""
@@ -265,6 +313,9 @@ class Service:
             "contact_from_server": bool(self.config.contact),  # LINER_NOTES_CONTACT: the screen is skipped
             "systems": welcome.library_systems(self.store),
             "eras": [{"id": i, "name": n} for i, n in welcome.ERAS],
+            # "From my library" or "Just explore", and every system there is to follow (follow.py).
+            "explore": follow.exploring(self.store),
+            "follow": self.follow_choices(),
             "first_systems": history.first_systems(self.store),  # in the order they are read
             # What every request to Wikimedia carries, for the contact screen to show with yours in it.
             "user_agent": wclient.user_agent(EXAMPLE_CONTACT),
@@ -303,8 +354,12 @@ class Service:
             report = {}
             for lib in self.config.libraries:
                 if not lib.path.is_dir():
-                    self.store.log("library", f"{lib.path} is not a folder")
+                    # Said once a start: a server with no library mount reads nothing every few hours.
+                    if lib.path not in self._said_missing:
+                        self._said_missing.add(lib.path)
+                        self.store.log("library", f"{lib.path} is not a folder")
                     continue
+                self._said_missing.discard(lib.path)
                 report[lib.name] = library.save(self.store, lib.name, lib.path,
                                                 progress=lambda m: setattr(job, "progress", m))
             total = self.store.one("SELECT COUNT(*) n FROM games")["n"]
@@ -412,8 +467,8 @@ class Service:
             return self._refresh_one(qid, [art.item_key(system, qid)])
         if scope not in history.SCOPES:
             raise ValueError(f"A refresh is one of: game, item, {', '.join(history.SCOPES)}.")
-        if scope == "system" and system not in history.library_systems(self.store):
-            raise ValueError(f"{system} is not one of the library's systems.")
+        if scope == "system" and system not in history.followed_systems(self.store):
+            raise ValueError(f"{system} is not one of the systems you follow.")
         if not self.contact():
             raise wclient.ContactMissing(
                 "Add a contact under Settings first: Wikimedia asks every client for one.")
@@ -451,7 +506,7 @@ class Service:
                            (f"; picture names for {', '.join(systems.display(x) for x in behind)} could not be "
                             "read, so it is not finished: refresh again to carry on" if behind else ""))
             if not behind:
-                done = [sid] + (["library"] + [_scope_id("system", x) for x in history.library_systems(self.store)]
+                done = [sid] + (["library"] + [_scope_id("system", x) for x in history.followed_systems(self.store)]
                                 if scope == "all" else [])
                 for d in done:
                     self._stamp(d, at=since, began=None)
@@ -512,7 +567,7 @@ class Service:
                 out.update(done=history.refreshed(self.store, qids, out["began"]), of=len(qids))
             return out
         return {"all": view("all"), "library": view("library"),
-                "systems": {x: view("system", x) for x in history.library_systems(self.store)}}
+                "systems": {x: view("system", x) for x in history.followed_systems(self.store)}}
 
     # -- stop for now ------------------------------------------------------------------------
 
@@ -551,10 +606,22 @@ class Service:
                 LEFT JOIN articles a ON a.title = i.enwiki WHERE g.hidden = 0""", self.CREDIT_PROPS)
         sizes = self._on_disk()
         return {"games": row["games"], "credits": row["credits"] or 0, "articles": row["articles"] or 0,
+                "explored": self._explored_counts(),
                 "pictures": sizes["art"], "covers": sizes["boxart"], "stopped": self._paused,
                 "requests": self._requests_today(), "refreshed": self.refresh_state(),
                 "systems": sorted(({"id": s, "name": systems.display(s)}
-                                   for s in history.library_systems(self.store)), key=lambda s: s["name"])}
+                                   for s in history.followed_systems(self.store)), key=lambda s: s["name"])}
+
+    def _explored_counts(self) -> dict:
+        """How far the reading of the systems picked to explore has got: their catalogue games (less
+        the library's), and of those, how many have their credits read and an article read."""
+        order = history.explore_order(self.store)
+        if not order:
+            return {"games": 0, "credits": 0, "articles": 0}
+        read = {r["qid"]: r["enwiki"] for r in self.store.all("SELECT qid, enwiki FROM items WHERE label IS NOT NULL")}
+        have = {r["title"] for r in self.store.all("SELECT title FROM articles")}
+        return {"games": len(order), "credits": sum(1 for r in order if r["qid"] in read),
+                "articles": sum(1 for r in order if (read.get(r["qid"]) or r["title"]) in have)}
 
     def _on_disk(self) -> dict:
         """The fetched pictures' count and size, per folder. Walking tens of thousands of files is
@@ -766,7 +833,7 @@ class Service:
         return {"shelves": [s for s in shelves if s["games"]], "systems": tiles,
                 "missing": {"games": want["games"], "total": self.missing(limit=1)["total"]} if want["catalog"] else None,
                 "counts": counts, "needs_contact": not self.contact(), "on_devices": od,
-                "setup_done": welcome.done(self.store), "spotlight": spot}
+                "setup_done": welcome.done(self.store), "spotlight": spot, "mode": self.mode()}
 
     # -- the spotlight (spotlight.py) ------------------------------------------------------
 
@@ -1052,7 +1119,15 @@ class Service:
         open_ = self.store.one("SELECT COUNT(*) AS n FROM requests WHERE state IN ('downloading', 'importing', 'choose')")
         online = sum(1 for d in self.store.all("SELECT status FROM devices")
                      if (d["status"] or "").startswith("{") and json.loads(d["status"]).get("online"))
-        return {"requests": open_["n"], "devices": online, "setup": not welcome.done(self.store)}
+        return {"requests": open_["n"], "devices": online, "setup": not welcome.done(self.store),
+                **self.mode()}
+
+    def mode(self) -> dict:
+        """How the page presents itself: ``library`` (the server has games of its own), ``send``
+        (Send and Devices, which need games), ``request`` (Request and Requests: a library to file
+        into or downloads set up), ``exploring`` (the setup's choice) and the systems you follow."""
+        v = follow.view(self.store)
+        return {**v, "send": v["library"], "request": v["library"] or self.downloads_on()}
 
     def on_devices_summary(self) -> dict:
         """How many library games are on devices, in all and per device."""
@@ -1074,6 +1149,10 @@ class Service:
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki
                WHERE g.hidden=0 GROUP BY g.system""")
+        # The systems you follow with no games here have a tile too: the catalogue's count.
+        have = {r["system"] for r in rows}
+        picked = follow.picked(self.store)
+        rows += [{"system": sid, "games": 0, "notes": 0, "sample": None} for sid in picked if sid not in have]
         missing = self.missing_counts()
         out = []
         for r in rows:
@@ -1082,7 +1161,8 @@ class Service:
                         "short": systems.short(r["system"]),
                         "maker": s.maker if s else "", "year": s.year if s else None,
                         "kind": s.kind if s else "", "games": r["games"],
-                        "notes": r["notes"] or 0, "missing": missing.get(r["system"])})
+                        "notes": r["notes"] or 0, "missing": missing.get(r["system"]),
+                        "picked": r["system"] in picked})
         out.sort(key=lambda s: (s["year"] or 9999, s["name"]))
         return out
 
@@ -1196,10 +1276,12 @@ class Service:
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki
                WHERE g.hidden=0 AND g.year IS NOT NULL GROUP BY g.year ORDER BY g.year""")
+        if not rows and not follow.has_library(self.store):
+            rows = self._explored_years()
         firsts = {}
         for s in systems.SYSTEMS:
             firsts.setdefault(s.year, []).append(s.name)
-        present = {r["system"] for r in self.store.all("SELECT DISTINCT system FROM games")}
+        present = set(follow.followed(self.store))
         launches = [{"year": s.year, "name": s.name, "id": s.id} for s in systems.SYSTEMS
                     if s.id in present]
         out = {"years": rows, "launches": sorted(launches, key=lambda l: l["year"])}
@@ -1302,9 +1384,36 @@ class Service:
             p["reading"] = True
         return p
 
+    def _explored(self) -> tuple[str, list]:
+        """The catalogue games of the systems picked to explore, one row per game (its best-known
+        system's): SQL over ``catalog c`` and its arguments, for the Timeline with no library."""
+        ids = follow.picked(self.store) or [""]
+        return (f"""SELECT * FROM (SELECT c.*, ROW_NUMBER() OVER (PARTITION BY c.qid ORDER BY c.links DESC, c.system) AS one
+                    FROM catalog c WHERE c.system IN ({','.join('?' * len(ids))}) AND COALESCE(c.kind, '') = ''
+                    AND c.year IS NOT NULL) c WHERE c.one = 1""", ids)
+
+    def _explored_years(self) -> list[dict]:
+        """The Timeline's years with no library: the followed systems' games by year, those with an
+        article read counted as with notes."""
+        sql, args = self._explored()
+        return self.store.all(f"""SELECT c.year, COUNT(*) AS games,
+                                         SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes
+                                  FROM ({sql}) c LEFT JOIN items i ON i.qid = c.qid
+                                  LEFT JOIN articles a ON a.title = COALESCE(i.enwiki, c.enwiki)
+                                  GROUP BY c.year ORDER BY c.year""", args)
+
     def year(self, year: int, to: int | None = None) -> dict:
-        """The games first released in a year, or in year..to (both included) for a run of quiet years."""
+        """The games first released in a year, or in year..to (both included) for a run of quiet years.
+        With no library, the followed systems' games of those years, best known first, as want cards."""
         to = max(int(year), int(to)) if to else int(year)
+        if not follow.has_library(self.store):
+            sql, args = self._explored()
+            rows = self.store.all(f"SELECT * FROM ({sql}) c WHERE c.year BETWEEN ? AND ? "
+                                  "ORDER BY c.links DESC, c.label LIMIT 200", (*args, int(year), to))
+            out = {"year": year, "games": self._want_cards([{**r, "systems": [r["system"]]} for r in rows])}
+            if to != year:
+                out["to"] = to
+            return out
         rows = self.store.all(self.CARD_SQL + " AND g.year BETWEEN ? AND ? ORDER BY g.year, g.released, g.sort_name",
                               (int(year), to))
         out = {"year": year, "games": self._cards(rows)}
@@ -3534,7 +3643,7 @@ class Service:
     def gather_names(self):
         """Read the game names of every library system that is due, in the background."""
         def work(job):
-            report = self.refresh_names(history.system_order(self.store, history.library_systems(self.store)),
+            report = self.refresh_names(history.system_order(self.store, history.followed_systems(self.store)),
                                         job=job)
             read = {k: v for k, v in report.items() if v}
             if read:
@@ -3580,7 +3689,7 @@ class Service:
         return "mame" in due or ("wikipedia" in due and bool(self.contact()))
 
     def _names_due(self) -> bool:
-        return any(names.due(self.store, s) for s in history.library_systems(self.store))
+        return any(names.due(self.store, s) for s in history.followed_systems(self.store))
 
     def boxart_image(self, sid: str, qid: str, region: str = "") -> Path | None:
         if not re.fullmatch(r"Q\d+", qid or "") or (region and region not in boxart.REGIONS):
