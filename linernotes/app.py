@@ -90,6 +90,7 @@ class Service:
         self.store = store or Store(config.db)
         welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
         names.settle(self.store)  # names read by an older reading of their tags are read again
+        history.settle_catalogues(self.store)  # catalogues read by an older query are read again
         self._refilled = self._settle_mirror()  # before the page can save one: a new database's corrections
         if int(self.store.setting("cartridge_reading", 1) or 1) < CARTRIDGE_READING:
             # Files too large to read whole were left unhashed: read_cartridges hashes them now.

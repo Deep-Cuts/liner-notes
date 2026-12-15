@@ -117,7 +117,7 @@ Each row is a table an install fills today, and the code that fills it.
 
 | Source | Store tables | Filled today by | Licence | In a pressing |
 |---|---|---|---|---|
-| Wikidata catalogue (two SPARQL queries a system) | `catalog`, `catalog_state` | `history.refresh_catalog`, `wikidata.catalog` | CC0 | yes, without `dumped` and `fixed` (local) |
+| Wikidata catalogue (three to five SPARQL queries a system) | `catalog`, `catalog_state` | `history.refresh_catalog`, `wikidata.catalog` | CC0 | yes, without `dumped` and `fixed` (local) |
 | Wikidata credits, dates, external IDs | `items`, `labels` | `history.refresh_facts`, `wikidata.describe` | CC0 | yes, for every catalogue game, not only matched ones |
 | Wikidata studios and machines | `studios`, `machines` | `studios.py`, `machines.py` | CC0 | yes, in `shared` |
 | Wikipedia game articles | `articles` | `history.refresh_articles`, `wikipedia.fetch` | CC BY-SA 4.0 | yes, with title and revid per article |
@@ -372,7 +372,10 @@ It starts from the previous pressing and reads only what changed.
   API and the REST article fetches alike. The User-Agent names the pressings
   build, this repository and the owner's contact (Left open).
 - **Catalogues:** two SPARQL queries a system, every month (37 s for the
-  NES's pair, measured, the 5 s query-service pause included).
+  NES's pair, measured, the 5 s query-service pause included). Since
+  2026-12-15 a third looks for games filed under a platform ranked below a
+  preferred one, and two more read those by id when there are any (48 s
+  for the NES's five).
 - **Credits:** `wbgetentities` with `props=info`, 50 items a call, for each
   item's `lastrevid`; then the full read only for items that moved and the
   labels they name that `shared` lacks. Measured: 50 of the NES's best known

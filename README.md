@@ -417,14 +417,18 @@ donations. Liner Notes follows the
   game on a platform, with its first release year and, when Wikidata knows
   it to the day, the day it came out; a second lists their names in other
   languages and where they were released (one query ran past the 60 s
-  limit on PlayStation 2; two take about 25 s and 6 s); credits come 50 items per call;
+  limit on PlayStation 2; two take about 25 s and 6 s); a third finds the
+  games Wikidata files under the platform below a platform it prefers (The
+  Bugs Bunny Crazy Castle prefers the Famicom Disk System, and is an NES
+  and Game Boy game too), and two small queries read those few by id;
+  credits come 50 items per call;
   article freshness is checked 50 titles per call. Hidden gems cost one
   Wikipedia search a month, plus about three requests for each gem read
   ahead (its credits, the names they mention and its article), at most 20
   gems a day; a gem already read costs none. The Timeline costs one
   request per year on your shelf every six months. When an update stores
   something new from those queries, each system's catalogue is read once more
-  at the next sync, two queries per system at the usual pace.
+  at the next sync, three to five queries per system at the usual pace.
 - **It reads once.** Each catalogue, game's credits and article is read
   once, and new games once as they arrive. Nothing is read again on a
   schedule: a second sync of an unchanged library sends no requests, however

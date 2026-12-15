@@ -119,6 +119,16 @@ def system_order(store, system_ids: list[str]) -> list[str]:
 
 # -- 1. catalogue -------------------------------------------------------------
 
+def settle_catalogues(store) -> None:
+    """Read every system's catalogue again, once, when it was read by an older
+    ``wikidata.CATALOG_READING``. Marked to read again (reread), each keeps its age, so box art
+    isn't listed again, and the next sync reads them one system at a time at the query
+    service's pace (``refresh_catalog``)."""
+    if int(store.setting("catalog_reading", 1) or 1) < wikidata.CATALOG_READING:
+        store.run("UPDATE catalog_state SET reread = 1")
+        store.set_setting("catalog_reading", wikidata.CATALOG_READING)
+
+
 def catalog_due(state: dict | None, since: float | None = None) -> bool:
     """Whether a system's catalogue wants reading: never read (or marked for a new column), or,
     for a refresh that began at `since`, last read before it."""

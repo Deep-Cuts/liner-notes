@@ -70,16 +70,52 @@ IDENTIFIERS = frozenset(further.PROPS)
 # its page is opened (history.facts_due), so a longer list costs one request per page opened, not
 # a sync of every item. Raise it when IDENTIFIERS gains a property.
 IDENTIFIERS_READ = 2
+# Raised when what the catalogue reads changes, so every system's catalogue is read again once
+# (history.settle_catalogues). 2: the games filed under a platform ranked normal (hidden_query).
+CATALOG_READING = 2
 
 
-def catalog_query(platforms: list[str]) -> str:
+def _ids(qids) -> str:
+    return " ".join(f"wd:{q}" for q in qids if q.startswith("Q") and q[1:].isdigit())
+
+
+def _games(values: str, items: str) -> str:
+    """The pattern that picks the games: those filed under the platforms, or, given `items`, those."""
+    if items:
+        return f"VALUES ?item {{ {items} }}"
+    return f"VALUES ?platform {{ {values} }}\n  ?item wdt:P400 ?platform ."
+
+
+def hidden_query(platforms: list[str]) -> str:
+    # The items filed under the platforms by a statement ranked normal that wdt:P400 doesn't read:
+    # it reads the best rank only, so a platform marked preferred hides the others. The Bugs Bunny
+    # Crazy Castle (Q3986143) prefers the Famicom Disk System, and no catalogue had it on the NES
+    # or the Game Boy (2026-12-15). They are few (19 games in 56 places over rime's 32
+    # catalogues), so catalog reads them apart, by id (catalog_query's `items`): reading every
+    # platform statement and its rank in the catalogue query itself ran past the query service's
+    # 60 s, even on the Game Boy, and the names query from 6 s to 70 s on PlayStation 2. This
+    # takes a few seconds (every system's platforms at once: 4.5 s); a full read of PlayStation 2's
+    # catalogue went from 2 queries to 5 and took 124 s with the rests between them.
+    return f"""
+SELECT DISTINCT ?item WHERE {{
+  VALUES ?platform {{ {_ids(platforms)} }}
+  ?hidden ps:P400 ?platform ; wikibase:rank wikibase:NormalRank .
+  ?item p:P400 ?hidden .
+  FILTER NOT EXISTS {{ ?item wdt:P400 ?platform }}
+}}
+"""
+
+
+def catalog_query(platforms: list[str], items: list[str] | None = None) -> str:
     # ?dates lists the best-rank release statements, the ones wdt:P577 (and
     # so ?year) reads, as "YYYY-MM-DD/p", p being Wikidata's precision (9
     # year, 10 month, 11 day); release_day picks the day from them. The
     # subquery repeats the platforms so it reads only this system's games,
     # and gives one row per game. On arcade it took 13 s where the same
     # statements read inline took 34 s (2026-12-12; the old query took 6 to 12 s).
-    values = " ".join(f"wd:{q}" for q in platforms if q.startswith("Q") and q[1:].isdigit())
+    # With `items`, those games instead of the platforms' (hidden_query).
+    values = _ids(platforms)
+    games = _games(values, _ids(items or []))
     langs = ", ".join(f'"{l}"' for l in LANGS)
     odd = " ".join(f"wd:{q}" for q in NOT_A_RELEASE)
     return f"""
@@ -92,8 +128,7 @@ SELECT ?item
   (MAX(?links) AS ?sitelinks)
   (SAMPLE(?odd) AS ?kind)
 WHERE {{
-  VALUES ?platform {{ {values} }}
-  ?item wdt:P400 ?platform .
+  {games}
   ?item wdt:P31/wdt:P279* wd:{VIDEO_GAME} .
   OPTIONAL {{ ?item rdfs:label|skos:altLabel ?name FILTER(LANG(?name) IN ({langs})) }}
   OPTIONAL {{ ?item wdt:P577 ?date }}
@@ -103,8 +138,8 @@ WHERE {{
   OPTIONAL {{ ?item wikibase:sitelinks ?links }}
   OPTIONAL {{
     SELECT ?item (GROUP_CONCAT(DISTINCT CONCAT(SUBSTR(STR(?t), 1, 10), "/", STR(?precision)); separator=" ") AS ?d) WHERE {{
-      VALUES ?platform {{ {values} }}
-      ?item wdt:P400 ?platform ; p:P577 ?st .
+      {games}
+      ?item p:P577 ?st .
       ?st a wikibase:BestRank ; psv:P577 [ wikibase:timeValue ?t ; wikibase:timePrecision ?precision ] .
     }} GROUP BY ?item
   }}
@@ -114,7 +149,7 @@ GROUP BY ?item
 """
 
 
-def names_query(platforms: list[str]) -> str:
+def names_query(platforms: list[str], items: list[str] | None = None) -> str:
     # What the catalogue query leaves out, read apart so neither runs long (both in one query
     # ran past the query service's 60 s on PlayStation 2, 2026-12-14; apart, 27 s and 6 s):
     # - ?others: the item's names in every other language, written in Latin letters (a
@@ -123,15 +158,16 @@ def names_query(platforms: list[str]) -> str:
     #   transliteration);
     # - ?places: where it was released (P577's place of publication), on this system or on none
     #   named, from the statements not deprecated.
-    # libretro-database's names are joined to the games by them (names.link).
-    values = " ".join(f"wd:{q}" for q in platforms if q.startswith("Q") and q[1:].isdigit())
+    # libretro-database's names are joined to the games by them (names.link). With `items`, those
+    # games' instead of the platforms' (hidden_query).
+    values = _ids(platforms)
+    games = _games(values, _ids(items or []))
     langs = ", ".join(f'"{l}"' for l in LANGS)
     return f"""
 SELECT ?item (SAMPLE(?o) AS ?others) (SAMPLE(?p) AS ?places) WHERE {{
   {{
     SELECT ?item (GROUP_CONCAT(DISTINCT ?s; separator="{SEP}") AS ?o) WHERE {{
-      VALUES ?platform {{ {values} }}
-      ?item wdt:P400 ?platform .
+      {games}
       {{ VALUES ?lp {{ rdfs:label skos:altLabel }} ?item ?lp ?x FILTER(LANG(?x) NOT IN ({langs})) }}
       UNION {{ VALUES ?tp {{ wdt:P1476 wdt:P1705 wdt:P1448 wdt:P2125 }} ?item ?tp ?x }}
       UNION {{ VALUES ?sp {{ p:P1476 p:P1705 p:P1448 }} VALUES ?qp {{ pq:P2125 pq:P2440 }} ?item ?sp ?ts . ?ts ?qp ?x }}
@@ -140,8 +176,8 @@ SELECT ?item (SAMPLE(?o) AS ?others) (SAMPLE(?p) AS ?places) WHERE {{
     }} GROUP BY ?item
   }} UNION {{
     SELECT ?item (GROUP_CONCAT(DISTINCT STRAFTER(STR(?place), "entity/"); separator=" ") AS ?p) WHERE {{
-      VALUES ?platform {{ {values} }}
-      ?item wdt:P400 ?platform ; p:P577 ?rs .
+      {games}
+      ?item p:P577 ?rs .
       ?rs pq:P291 ?place ; wikibase:rank ?rank .
       FILTER(?rank IN (wikibase:NormalRank, wikibase:PreferredRank))
       OPTIONAL {{ ?rs pq:P400 ?on }}
@@ -220,16 +256,29 @@ def catalog(client, platforms: list[str]) -> list[dict]:
     """Every video game Wikidata files under any of `platforms`."""
     if not platforms:
         return []
-    # A 500 from the query service is usually a timeout: asking again at
-    # once only adds load, so only 429 and 503 are retried.
-    doc = client.json(SPARQL, {"format": "json", "query": catalog_query(platforms)},
-                      retry=frozenset({429, 503}))
-    bindings = doc.get("results", {}).get("bindings", [])
-    more = client.json(SPARQL, {"format": "json", "query": names_query(platforms)},
-                       retry=frozenset({429, 503})) if bindings else {}
+
+    def ask(query: str) -> list[dict]:
+        # A 500 from the query service is usually a timeout: asking again at
+        # once only adds load, so only 429 and 503 are retried.
+        doc = client.json(SPARQL, {"format": "json", "query": query}, retry=frozenset({429, 503}))
+        return doc.get("results", {}).get("bindings", [])
+
+    def item(b: dict) -> str:
+        return b["item"]["value"].rsplit("/", 1)[-1]
+
+    bindings = ask(catalog_query(platforms))
+    if not bindings:
+        return []
+    more = ask(names_query(platforms))
+    # The games filed under these platforms by a statement wdt:P400 doesn't read, by id.
+    listed = {item(b) for b in bindings}
+    hidden = sorted({item(b) for b in ask(hidden_query(platforms))} - listed)
+    if hidden:
+        bindings = bindings + ask(catalog_query(platforms, hidden))
+        more = more + ask(names_query(platforms, hidden))
     others: dict[str, list[str]] = {}
     places: dict[str, list[str]] = {}
-    for b in more.get("results", {}).get("bindings", []):
+    for b in more:
         qid = b["item"]["value"].rsplit("/", 1)[-1]
         if b.get("others", {}).get("value"):
             others[qid] = [n for n in b["others"]["value"].split(SEP) if n.strip() and LATIN_RE.match(n)]

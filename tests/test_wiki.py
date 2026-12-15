@@ -926,8 +926,8 @@ class WikidataTest(unittest.TestCase):
 
         class C:
             def json(self, url, params, retry=None):
-                if "?places" in params["query"]:
-                    return {}  # the other names: none
+                if "?places" in params["query"] or "?hidden" in params["query"]:
+                    return {}  # the other names and the hidden games: none
                 self.query = params["query"]
                 return {"results": {"bindings": [
                     game("Qday", 1980, "1980-05-22/11 1980-01-01/9"),
@@ -957,6 +957,8 @@ class WikidataTest(unittest.TestCase):
 
             def json(self, url, params, retry=None):
                 C.queries.append(params["query"])
+                if "?hidden" in params["query"]:
+                    return {"results": {"bindings": [item("Q1")]}}  # read already
                 if "?places" in params["query"]:
                     return {"results": {"bindings": [
                         item("Q1", others=wikidata.SEP.join(["Pocket Monsters Midori", "Pokémon Green",
@@ -966,7 +968,7 @@ class WikidataTest(unittest.TestCase):
                 return {"results": {"bindings": [
                     item("Q1", label="Pokémon Green", names="Pokémon Green"), item("Q2", label="Tin Knight")]}}
         cat = {x["qid"]: x for x in wikidata.catalog(C(), ["Q186437", "Q203992"])}
-        self.assertEqual(len(C.queries), 2)
+        self.assertEqual(len(C.queries), 3)  # none hidden: no game read by id
         self.assertIn("wd:Q186437, wd:Q203992", C.queries[1])  # releases on this system, or on none named
         self.assertNotIn("DeprecatedRank", C.queries[1])
         self.assertEqual(cat["Q1"]["others"], ["Pocket Monsters Midori", "Pokémon Vert", "Pokemon Grün"])
@@ -1041,10 +1043,52 @@ class WikidataTest(unittest.TestCase):
         # A year-only date says nothing about the month.
         self.assertEqual(day("1990-01-01/9 1990-06-14/11", 1990), "1990-06-14")
 
-    def test_catalog_query_reads_best_rank_statements(self):
+    def test_catalog_query_reads_best_rank_release_statements(self):
         q = wikidata.catalog_query(["Q172742"])
         self.assertIn("?st a wikibase:BestRank", q)
-        self.assertNotIn("DeprecatedRank", q)
+
+    def test_catalog_reads_the_games_a_preferred_platform_hides(self):
+        # The Bugs Bunny Crazy Castle prefers the Famicom Disk System: wdt:P400 (best rank only)
+        # hides its NES and Game Boy statements, ranked normal.
+        def item(qid, **values):
+            return {"item": {"value": f"http://www.wikidata.org/entity/{qid}"},
+                    **{k: {"value": v} for k, v in values.items()}}
+
+        class C:
+            queries = []
+
+            def json(self, url, params, retry=None):
+                q = params["query"]
+                C.queries.append(q)
+                by_id = "VALUES ?item" in q
+                if "?hidden" in q:
+                    return {"results": {"bindings": [item("Q1"), item("Q3986143")]}}
+                if "?places" in q:
+                    return {"results": {"bindings": [item("Q3986143", places="Q17")] if by_id else []}}
+                return {"results": {"bindings": [
+                    item("Q3986143", label="The Bugs Bunny Crazy Castle", year="1989") if by_id
+                    else item("Q1", label="Super Mario Bros.", year="1985")]}}
+        cat = {x["qid"]: x for x in wikidata.catalog(C(), ["Q172742"])}
+        self.assertEqual(sorted(cat), ["Q1", "Q3986143"])
+        self.assertEqual(cat["Q3986143"]["names"], ["The Bugs Bunny Crazy Castle"])
+        self.assertEqual(cat["Q3986143"]["places"], ["Q17"])
+        self.assertEqual(len(C.queries), 5)
+        hidden = C.queries[2]
+        self.assertIn("wd:Q172742", hidden)
+        self.assertIn("wikibase:NormalRank", hidden)
+        self.assertIn("FILTER NOT EXISTS { ?item wdt:P400 ?platform }", hidden)
+        # Q1 was read with the platform's games: only the hidden one is read again, by id.
+        for q in C.queries[3:]:
+            self.assertIn("VALUES ?item { wd:Q3986143 }", q)
+            self.assertNotIn("wdt:P400", q)
+        self.assertIn("wd:Q172742", C.queries[4])  # its releases on this system, or on none named
+
+    def test_by_id_the_catalog_query_reads_only_those(self):
+        q = wikidata.catalog_query(["Q172742"], ["Q3986143", "Q1 } DELETE {"])
+        self.assertEqual(q.count("VALUES ?item { wd:Q3986143 }"), 2)  # and in its release days
+        self.assertNotIn("wdt:P400", q)
+        self.assertNotIn("DELETE", q)
+        self.assertEqual(wikidata.catalog_query(["Q172742"], []), wikidata.catalog_query(["Q172742"]))
 
     def test_catalog_query_rejects_odd_ids(self):
         q = wikidata.catalog_query(["Q1", "Q2 } DELETE {", "P31"])

@@ -293,8 +293,8 @@ class DayWiki:
         self.asked = []
 
     def json(self, url, params=None, data=None, retry=None):
-        if "query.wikidata.org" in url and "?places" in params["query"]:
-            return {"results": {"bindings": []}}  # the catalogue's other names: part of its read
+        if "query.wikidata.org" in url and ("?places" in params["query"] or "?hidden" in params["query"]):
+            return {"results": {"bindings": []}}  # the catalogue's other names and hidden games: part of its read
         if "query.wikidata.org" in url:
             self.asked.append(("catalogue",))
             return {"results": {"bindings": [
@@ -528,7 +528,7 @@ class CatalogDaysMigrationTest(unittest.TestCase):
 
         class Wiki:
             def json(self, url, params=None, data=None, retry=None):
-                if "query" in params and "?places" in params["query"]:
+                if "query" in params and ("?places" in params["query"] or "?hidden" in params["query"]):
                     return {"results": {"bindings": []}}
                 if "query" in params:
                     asked.extend(sid for sid in ("nes", "gb") if all(
@@ -559,6 +559,16 @@ class CatalogDaysMigrationTest(unittest.TestCase):
         store = Store(self.path)
         self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 0), "gb": (self.WEEK_AGO, 0)})
         self.assertEqual(self.catalogues_read(store), [])
+
+    def test_a_new_catalogue_query_reads_each_again_once(self):
+        store = Store(self.path)
+        self.catalogues_read(store)
+        history.settle_catalogues(store)  # read by the query before CATALOG_READING
+        self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 1), "gb": (self.WEEK_AGO, 1)})
+        self.assertEqual(self.catalogues_read(store), ["gb", "nes"])
+        self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 0), "gb": (self.WEEK_AGO, 0)})  # ages kept
+        history.settle_catalogues(store)
+        self.assertEqual(self.catalogues_read(store), [])  # once
 
     def test_the_read_again_does_not_list_box_art_again(self):
         store = Store(self.path)
