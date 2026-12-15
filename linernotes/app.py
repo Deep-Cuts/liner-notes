@@ -1182,8 +1182,16 @@ class Service:
 
     # Wikidata items the library has on some system. A game owned on one system is not missing on
     # another: Lunar on Sega CD is not a gap in the Mega Drive shelf because Wikidata lists both.
+    # Owning counts by the dumps' game (titles): a copy matched to Tetris for the NES owns Tetris,
+    # the broader item the same dumps stand for there (work_qid), and the other way round.
     OWNED_SQL = """SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
-                   WHERE g.hidden = 0 AND m.qid IS NOT NULL"""
+                   WHERE g.hidden = 0 AND m.qid IS NOT NULL
+                   UNION SELECT t.work_qid FROM titles t JOIN matches m ON m.qid = t.qid
+                         JOIN games g ON g.key = m.key AND g.system = t.system
+                         WHERE g.hidden = 0 AND t.work_qid IS NOT NULL
+                   UNION SELECT t.qid FROM titles t JOIN matches m ON m.qid = t.work_qid
+                         JOIN games g ON g.key = m.key AND g.system = t.system
+                         WHERE g.hidden = 0 AND t.qid IS NOT NULL"""
 
     # Wikidata items that credit someone (a person or company) whose name contains the text.
     CREDITED_SQL = """SELECT i.qid FROM items i, json_each(i.facts, '$.facts') p, json_each(p.value) v
@@ -1310,7 +1318,8 @@ class Service:
         and while a sync keeps changing it, at most every STORIES_EVERY."""
         mark = tuple(tuple((self.store.one(sql) or {}).values()) for sql in (
             "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM articles WHERE title LIKE '% in video games'",
-            "SELECT COUNT(*) AS n FROM catalog", "SELECT COUNT(*) AS n, MAX(seen_at) AS at FROM games WHERE hidden = 0",
+            "SELECT COUNT(*) AS n FROM catalog", "SELECT MAX(linked_at) AS at FROM dump_state",
+            "SELECT COUNT(*) AS n, MAX(seen_at) AS at FROM games WHERE hidden = 0",
             "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches", "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM machines"))
         cached = getattr(self, "_stories_cache", None)
         if cached and (cached[0] == mark or time.time() - cached[2] < STORIES_EVERY):
@@ -1650,6 +1659,7 @@ class Service:
             "facts": facts, "releases": releases, "article": notes, "links": links,
             "local_links": self._local_links(notes), "contact": bool(self.contact()),
             "not_interested": bool(self.store.one("SELECT 1 AS x FROM not_interested WHERE qid=?", (qid,))),
+            "dumped": cat["dumped"],
             **self._rank_fields({**(self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?",
                                                   (system, qid)) or {}), "qid": qid}),
         }
@@ -2713,6 +2723,7 @@ class Service:
         if open_:
             return {"id": open_["id"], "state": open_["state"], "already": True,
                     "fetchable": self._fetchable(sysdef.id)}
+        self._need_dump(sysdef.id, qid, title)
         now = time.time()
         rid = self.store.insert(
             "INSERT INTO requests(system, title, qid, state, detail, device_id, created_at, updated_at) "
@@ -2748,6 +2759,8 @@ class Service:
             if not wanted:
                 raise ValueError("That request is no longer waiting for a release.")
         wanted = wanted or self._open_request(sysdef.id, title, qid, ("wanted",))
+        if not wanted:  # a request already made is fetched whatever the dumps say
+            self._need_dump(sysdef.id, qid, title)
         now = time.time()
         if wanted:
             rid = wanted["id"]
@@ -2780,6 +2793,14 @@ class Service:
         """A fetch that came to nothing: the game goes back on the list of games you want, saying why."""
         self._request_state(rid, "wanted", f"Last fetch failed: {why}", progress=0, nzo_id=None,
                             storage="", files="[]")
+
+    def _need_dump(self, sid: str, qid: str | None, title: str) -> None:
+        """A request is made only for a game some dump backs on the system: no dump list has one it
+        doesn't (catalog.dumped 0), so nothing could fill it. A game asked for by name alone, or on a
+        system whose dumps don't decide, can always be asked for."""
+        if qid and self.store.one("SELECT 1 AS x FROM catalog WHERE system=? AND qid=? AND dumped = 0", (sid, qid)):
+            raise ValueError(f"No dump of {title} is known for the {systems.display(sid)}, "
+                             "so there is nothing a request could find.")
 
     def _in_library(self, sid: str, title: str, qid: str | None) -> str | None:
         """The key of a library game on this system that is this game: matched to its Wikidata item,
@@ -3791,11 +3812,15 @@ class Service:
             g.pop("fan_langs", None)
             g["language"] = names.language_note(self.store, got["langs"], got["fan"]) if got else ""
 
-    def _missing_where(self, sid: str = "", q: str = "") -> tuple[str, list]:
+    def _missing_where(self, sid: str = "", q: str = "", nodump: bool = False) -> tuple[str, list]:
         """The catalogue games that count as missing: not owned on any system, a real release,
-        not passed on, and in a language you read unless the settings ask for every game (names.
-        unreadable_sql). Across all systems,
-        only the systems switched on for suggestions; a system's own page lists all of its games."""
+        not passed on, in a language you read unless the settings ask for every game (names.
+        unreadable_sql), and backed by a dump on that system (``catalog.dumped``; NULL, a system
+        whose dumps don't decide, counts). Across all systems,
+        only the systems switched on for suggestions; a system's own page lists all of its games.
+
+        `nodump`: the "No known dump" group instead, the same games that no dump backs there: across
+        all systems, those no dump backs on any of them, so a game is in one group or the other."""
         where = [f"c.qid NOT IN ({self.OWNED_SQL})", "COALESCE(c.kind, '') = ''",
                  "c.qid NOT IN (SELECT qid FROM not_interested)"]
         args: list = []
@@ -3814,7 +3839,13 @@ class Service:
         if q.strip():
             where.append("(c.label LIKE ? OR c.aliases LIKE ?)")
             args += [f"%{q.strip()}%"] * 2
-        return " AND ".join(where), args
+        if not nodump:
+            return " AND ".join(where + ["c.dumped IS NOT 0"]), args
+        base = " AND ".join(where)
+        if sid:  # one row a game on one system
+            return f"{base} AND c.dumped = 0", args
+        return (f"{base} AND c.dumped = 0 AND c.qid NOT IN "
+                f"(SELECT c.qid {self.MISSING_FROM} WHERE {base} AND c.dumped IS NOT 0)"), args + args
 
     MISSING_FROM = """FROM catalog c LEFT JOIN boxart b ON b.system = c.system AND b.qid = c.qid
                       LEFT JOIN ranks rk ON rk.system = c.system AND rk.qid = c.qid"""
@@ -3829,17 +3860,18 @@ class Service:
         return counts
 
     def missing(self, sid: str = "", q: str = "", offset: int = 0, sort: str = "mixed",
-                limit: int = 120, covers_only: bool = False, stamp: str = "") -> dict:
+                limit: int = 120, covers_only: bool = False, stamp: str = "", nodump: bool = False) -> dict:
         """Games Wikidata lists that the library has on no system.
 
         With no system, every catalogue at once, each game once. `sort`: "mixed" takes turns
         between systems, each system's best known game first, so the 2000s (which more
         Wikipedias write about) don't bury the NES; "rank" is by rank tier, best first;
-        "known" is best known overall; "name". `stamp` keeps one stamp ("none": unstamped)."""
+        "known" is best known overall; "name". `stamp` keeps one stamp ("none": unstamped).
+        `nodump`: the games no dump backs (_missing_where), listed apart and never requested."""
         sysdef = systems.get(sid) if sid else None
         if sid and not sysdef:
             raise KeyError(sid)
-        where, args = self._missing_where(sid, q)
+        where, args = self._missing_where(sid, q, nodump)
         if covers_only:
             where += " AND b.name IS NOT NULL"
         if stamp in ranking.STAMPS:
@@ -3852,7 +3884,7 @@ class Service:
                  "known": "c.links DESC, c.label COLLATE NOCASE"}.get(
             sort, "c.rk, c.score DESC, c.links DESC, c.label COLLATE NOCASE")
         # Grouped by item: a game on three systems is one card, shown where it has a cover.
-        inner = f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, b.name AS box,
+        inner = f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, c.dumped, b.name AS box,
                            rk.rank, rk.score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                            MAX(b.name IS NOT NULL) AS has_box
                     {self.MISSING_FROM} WHERE {where} GROUP BY c.qid"""
@@ -3900,7 +3932,7 @@ class Service:
     def _known_card(self, r: dict) -> dict:
         c = None
         if r["qid"]:
-            c = self.store.one(f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, b.name AS box,
+            c = self.store.one(f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, c.dumped, b.name AS box,
                                           rk.rank, rk.score, rk.stamp, rk.rank_reason, rk.stamp_reason
                                    {self.MISSING_FROM} WHERE c.system = ? AND c.qid = ?""",
                                (r["system"], r["qid"]))
@@ -3930,7 +3962,7 @@ class Service:
         return {"qid": r["qid"], "name": r["label"], "label": r["label"], "year": r["year"],
                 "enwiki": r["enwiki"], "links": r["links"] or 0, "system": r["system"],
                 "system_name": systems.display(r["system"]), "short": systems.short(r["system"]),
-                "box": self._box_tag(r["box"]), **self._rank_fields(r)}
+                "box": self._box_tag(r["box"]), "dumped": r.get("dumped"), **self._rank_fields(r)}
 
     def _box_tag(self, name: str | None) -> str:
         """A Discover cover's tag: its picture's name, and how often pictures were forgotten."""
@@ -3987,6 +4019,7 @@ class Service:
                 "SELECT COUNT(*) AS n, SUM(rank) AS at FROM ranks",
                 "SELECT COUNT(*) AS n FROM not_interested",
                 "SELECT COUNT(*) AS n FROM catalog",
+                "SELECT MAX(linked_at) AS at FROM dump_state",  # which games a dump backs
                 "SELECT COUNT(*) AS n FROM cartridge",
                 "SELECT MAX(id) AS n FROM known_names",  # their chips, for Inside the cartridge with no library
                 "SELECT COUNT(*) AS n FROM article_tags",

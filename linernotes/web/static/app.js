@@ -255,7 +255,7 @@ function wantCard(g) {
         rankLine(g),
         g.links > 1 ? h("p", {}, `Written about in ${g.links} Wikipedias.`) : null,
         h("div", { class: "acts" },
-          !asked && MODE.request ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
+          !asked && MODE.request && g.dumped !== 0 ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
             onclick: async () => {
               try { g.request = await wantGame(g); el.replaceWith(wantCard(g)); } catch (e) { toast(e.message); }
             } }, svg(ICON.bell), h("span", {}, "Request")) : null,
@@ -2840,8 +2840,12 @@ function itemActions(g) {
     const rs = requestState(r);
     if (!rs) {
       // Without a library or downloads there is nowhere for a request to go: reading is the one action.
-      box.replaceChildren(...(MODE.request ? [busyButton({ class: "btn primary", type: "button" }, h("span", {}, "Request"), async () => paint(await wantGame(g)))] : []),
-        notInterested(g));
+      // Nor for a game no dump list has on this system: nothing could fill it.
+      const ask = !MODE.request ? [] : g.dumped === 0
+        ? [h("span", { class: "nodump-note", title: "Wikidata files it here, but no verified dump of it is known for this system." },
+            `No known dump for the ${g.system_name}`)]
+        : [busyButton({ class: "btn primary", type: "button" }, h("span", {}, "Request"), async () => paint(await wantGame(g)))];
+      box.replaceChildren(...ask, notInterested(g));
       return;
     }
     box.replaceChildren(h(rs.cls === "need" ? "a" : "span", { class: `spill ${rs.cls}`, href: rs.cls === "need" ? "#/requests" : null, title: r.detail || null },
@@ -3070,12 +3074,39 @@ async function wantPage(system) {
   const stampSel = stampSelect("");
   const title = h("h1", { class: "page-title" }, MODE.library ? "Missing from your shelf" : "The best-known games");
   const lede = h("p", { class: "lede" });
-  let offset = 0, seq = 0;
+  // The games no dump list has for their system: after the rest, in a group of their own, never requested.
+  const noGrid = h("div", { class: system ? "grid one-system" : "grid" });
+  const noMore = h("button", { class: "btn", style: "margin:20px auto 0;display:none" }, "Show more");
+  const noCount = h("span", { class: "sub" });
+  const noLede = h("p", { class: "lede" });
+  const noBox = h("section", { class: "nodump", style: "display:none" },
+    h("div", { class: "shelf-head" }, h("h2", {}, "No known dump"), noCount), noLede, noGrid, noMore);
+  const query = (offset) => `/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`;
+  let offset = 0, seq = 0, noOffset = 0, noSeq = 0;
+  async function loadNo(reset) {
+    const mine = ++noSeq;
+    if (reset) noOffset = 0;
+    const d = await api(`${query(noOffset)}&nodump=1`);
+    if (mine !== noSeq) return;
+    if (reset) noGrid.replaceChildren();
+    const where = d.system ? `the ${d.system.name}` : "your systems";
+    noLede.textContent = `Wikidata files these under ${where}, but no verified dump of them is known there. Most came out on another system or never came out at all; a few go by another name in the dump lists, or only came out on a compilation. They aren't suggested, and can't be requested.`;
+    noGrid.append(...d.games.map(wantCard));
+    noOffset += d.games.length;
+    noCount.textContent = plural(d.total, "game");
+    noMore.style.display = noOffset < d.total ? "flex" : "none";
+    noBox.style.display = d.total ? "" : "none";
+  }
   async function load(reset) {
     const mine = ++seq;
-    if (reset) offset = 0;
-    const d = await api(`/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`);
+    if (reset) {
+      offset = 0;
+      ++noSeq;
+      noBox.style.display = "none";
+    }
+    const d = await api(query(offset));
     if (mine !== seq) return;
+    const after = " Games no dump list has for their console or handheld wait at the end, in a group of their own.";
     if (d.system && !MODE.library) {
       title.textContent = `${d.system.name}: its games`;
       lede.replaceChildren(`Every ${d.system.name} game Wikidata lists, the best known first. `,
@@ -3085,9 +3116,9 @@ async function wantPage(system) {
       lede.replaceChildren(`Every ${d.system.name} game Wikidata lists that isn't on your server on any system, the best known first. `,
         h("a", { href: `#/system/${encodeURIComponent(system)}` }, "Back to the library"));
     } else if (!MODE.library) {
-      lede.replaceChildren("Every game Wikidata lists for the systems you follow. How many Wikipedias write about a game decides its place within its system, and the systems take turns, so the NES isn't buried under the 2000s. Homebrew, hacks, bootlegs and games that never came out are left out.");
+      lede.replaceChildren("Every game Wikidata lists for the systems you follow. How many Wikipedias write about a game decides its place within its system, and the systems take turns, so the NES isn't buried under the 2000s. Homebrew, hacks, bootlegs and games that never came out are left out." + after);
     } else {
-      lede.replaceChildren("Every game Wikidata lists for your systems that isn't on your server. How many Wikipedias write about a game decides its place within its system, and the systems take turns, so the NES isn't buried under the 2000s. Homebrew, hacks, bootlegs and games that never came out are left out, and Settings chooses which systems to suggest from.");
+      lede.replaceChildren("Every game Wikidata lists for your systems that isn't on your server. How many Wikipedias write about a game decides its place within its system, and the systems take turns, so the NES isn't buried under the 2000s. Homebrew, hacks, bootlegs and games that never came out are left out, and Settings chooses which systems to suggest from." + after);
     }
     if (reset) grid.replaceChildren();
     if (!d.catalog) {
@@ -3102,13 +3133,15 @@ async function wantPage(system) {
     count.textContent = plural(d.total, "game");
     more.style.display = offset < d.total ? "flex" : "none";
     if (!d.total) grid.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : MODE.library ? "You have every game Wikidata lists." : "Wikidata lists no games here."));
+    if (offset >= d.total && (reset || d.games.length)) await loadNo(true);  // the list is done: the group under it
   }
   let t;
   search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
   for (const el of [sort, stampSel]) el.addEventListener("change", () => load(true).catch((e) => toast(e.message)));
   more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
+  noMore.addEventListener("click", () => loadNo(false).catch((e) => toast(e.message)));
   await load(true);
-  return h("div", {}, title, lede, h("div", { class: "filters" }, search, stampSel, sort, h("span", { class: "spacer" }), count), grid, more);
+  return h("div", {}, title, lede, h("div", { class: "filters" }, search, stampSel, sort, h("span", { class: "spacer" }), count), grid, more, noBox);
 }
 
 // Find it: Prowlarr's releases for a requested game, read for people by default (the game's name, the system

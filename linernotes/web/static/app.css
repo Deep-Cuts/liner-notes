@@ -1079,6 +1079,9 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .spill.have { background: rgba(110,184,106,.18); color: #b4e3b0; border: 1px solid rgba(110,184,106,.5); }
 /* A request's state in a game page's title band, beside the buttons */
 .actions .spill { margin-top: 0; align-self: center; padding: 6px 12px; font-size: 13px; text-decoration: none; }
+.actions .nodump-note { color: var(--dim); font-size: 13px; }
+.nodump { margin-top: 44px; }
+.nodump .lede { margin-bottom: 18px; }
 .rq .pb { height: 4px; border-radius: 2px; background: rgba(255,255,255,.12); overflow: hidden; margin-top: 7px; }
 .rq .pb i { display: block; height: 100%; background: var(--accent); }
 

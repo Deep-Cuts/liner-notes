@@ -726,6 +726,60 @@ class WantTest(unittest.TestCase):
         self.assertEqual(self.svc.want({"system": "dos", "title": "Cave Crawler"})["state"], "wanted")
         self.assertTrue(next(s for s in self.svc.requestable_systems() if s["id"] == "dos")["fetch"])
 
+    def dumped_catalogue(self):
+        """Game Boy and NES lists whose dumps have been read: Q300 dumped on the Game Boy, Q301 on
+        neither, Q302 on a system whose dumps don't decide (NULL), Q303 on the NES only, Q304 nowhere."""
+        st = self.svc.store
+        st.many("INSERT INTO catalog(system, qid, label, aliases, links, dumped) VALUES(?, ?, ?, '[]', ?, ?)",
+                [("gb", "Q300", "Lantern Moth", 50, 1), ("gb", "Q301", "Moth Two", 40, 0),
+                 ("gb", "Q302", "Moth Three", 30, None), ("gb", "Q303", "Moth Four", 20, 0),
+                 ("nes", "Q303", "Moth Four", 20, 1), ("gb", "Q304", "Moth Five", 10, 0),
+                 ("nes", "Q304", "Moth Five", 10, 0)])
+        st.many("INSERT INTO catalog_state(system, fetched_at, count) VALUES(?, 1, 5)", [("gb",), ("nes",)])
+
+    def test_missing_lists_games_no_dump_backs_apart(self):
+        self.dumped_catalogue()
+        qids = lambda d: [(g["qid"], g["system"]) for g in d["games"]]
+        self.assertEqual(qids(self.svc.missing("gb", sort="known")), [("Q300", "gb"), ("Q302", "gb")])
+        no = self.svc.missing("gb", sort="known", nodump=True)
+        self.assertEqual((qids(no), no["total"]), ([("Q301", "gb"), ("Q303", "gb"), ("Q304", "gb")], 3))
+        self.assertEqual({g["dumped"] for g in no["games"]}, {0})
+        # Across systems a game is in one group or the other: Moth Four is the NES's to find.
+        self.assertEqual(qids(self.svc.missing(sort="known")), [("Q300", "gb"), ("Q302", "gb"), ("Q303", "nes")])
+        self.assertEqual([q for q, _ in qids(self.svc.missing(sort="known", nodump=True))], ["Q301", "Q304"])
+        self.assertEqual(self.svc.missing_counts(), {"gb": 2, "nes": 1})
+        self.assertEqual(self.svc.item("gb", "Q301")["dumped"], 0)
+        self.assertEqual(self.svc.item("nes", "Q303")["dumped"], 1)
+
+    def test_a_game_no_dump_backs_is_not_requested(self):
+        self.dumped_catalogue()
+        st = self.svc.store
+        st.run("INSERT INTO requests(system, title, qid, state, created_at, updated_at) "
+               "VALUES('gb', 'Moth Five', 'Q304', 'wanted', 0, 0)")
+        with self.assertRaises(ValueError) as e:
+            self.svc.want({"system": "gb", "title": "Moth Two", "qid": "Q301"})
+        self.assertIn("No dump of Moth Two is known for the Game Boy", str(e.exception))
+        self.assertTrue(self.svc.want({"system": "gb", "title": "Moth Five", "qid": "Q304"})["already"])  # left alone
+        self.assertEqual(self.svc.want({"system": "nes", "title": "Moth Four", "qid": "Q303"})["state"], "wanted")
+        self.assertEqual(self.svc.want({"system": "gb", "title": "Moth Three", "qid": "Q302"})["state"], "wanted")
+        self.assertEqual(self.svc.want({"system": "gb", "title": "Moth Two"})["state"], "wanted")  # by name alone
+
+    def test_owning_a_game_counts_by_the_dumps_game(self):
+        """A copy matched to the item the dumps joined owns their broader item there, and the other way
+        round: Tetris for the NES and Tetris are one game on the NES."""
+        st = self.svc.store
+        st.many("INSERT INTO catalog(system, qid, label, aliases, links, dumped) VALUES('gb', ?, ?, '[]', ?, 1)",
+                [("Q310", "Comet Garden for Game Boy", 5), ("Q311", "Comet Garden", 50), ("Q312", "Other", 1)])
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', 1, 3)")
+        st.run("INSERT INTO titles(system, grp, name, sort_name, qid, work_qid, seen_at) "
+               "VALUES('gb', 'comet', 'Comet Garden', 'comet garden', 'Q310', 'Q311', 0)")
+        missing = lambda: sorted(g["qid"] for g in self.svc.missing("gb")["games"])
+        self.assertEqual(missing(), ["Q310", "Q311", "Q312"])
+        history.pin(st, "lib/gb/Comet Garden (World).gb", "Q310")
+        self.assertEqual(missing(), ["Q312"])
+        history.pin(st, "lib/gb/Comet Garden (World).gb", "Q311")
+        self.assertEqual(missing(), ["Q312"])
+
     def test_a_game_you_have_is_not_wanted(self):
         with self.assertRaises(ValueError):
             self.svc.want({"system": "gb", "title": "The Orbit"})
