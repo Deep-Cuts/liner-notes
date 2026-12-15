@@ -1,0 +1,313 @@
+import json
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.parse
+from pathlib import Path
+from unittest import mock
+
+import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
+from linernotes import boxart, dat, dumps, names
+from linernotes.app import Service
+from linernotes.config import Config, Library
+from linernotes.store import Store
+from test_names import rdb
+
+
+def sha(n: int) -> str:
+    return f"{n:040x}"
+
+
+def game(name: str, n: int, rom: str = "", serial: str = "", crc: str = "") -> str:
+    """One game of a clrmamepro DAT, as libretro-database writes them."""
+    rom = rom or f"{name}.gb"
+    extra = f' serial "{serial}"' if serial else ""
+    head = f'\tserial "{serial}"\n' if serial else ""
+    return (f'game (\n\tname "{name}"\n\tregion "{dumps.region(name)}"\n{head}'
+            f'\trom ( name "{rom}" size {1024 * n} crc {crc or f"{n:08X}"} md5 {n:032X} sha1 {sha(n).upper()}{extra} )\n)\n')
+
+
+HEADER = 'clrmamepro (\n\tname "Nintendo - Game Boy"\n\tversion "2026.11.14"\n)\n\n'
+GB_DAT = HEADER + "".join([
+    game("Lantern Moth (USA)", 1, crc="01020304"),
+    game("Lantern Moth (Europe) (Rev 1)", 2),
+    game("Hotaru Ga (Japan)", 3),  # the same game, by the clone list
+    game("Lantern Moth (USA) (Proto)", 4),
+    game("Glow Kit (World)", 5, rom="Glow Kit (World) (Aftermarket) (Unl).gb"),  # libretro cut its tags
+    game("Palette Test (World)", 6),  # a utility, by the clone list's category
+    game("Hollow Family, The (Japan)", 7),
+    game("Snow Ward & Star Courier (USA)", 8),  # a compilation
+    game("Tin Knight (USA) (Demo)", 9),
+])
+CLONES = {"variants": [
+    {"group": "Lantern Moth", "titles": [{"searchTerm": "Lantern Moth"}, {"searchTerm": "Hotaru Ga"}]},
+    {"group": "Palette Test", "categories": ["Applications"], "titles": [{"searchTerm": "Palette Test"}]},
+    {"group": "Snow Ward", "titles": [{"searchTerm": "Snow Ward"}],
+     "compilations": [{"searchTerm": "Snow Ward & Star Courier"}]},
+]}
+RECS = [
+    {"name": "Lantern Moth (USA)", "crc": bytes.fromhex("01020304"), "releaseyear": 1992, "releasemonth": 7,
+     "developer": "Moth Works", "publisher": "Glowsoft"},
+    {"name": "Lantern Moth (Europe) (Rev 1)", "sha1": bytes.fromhex(sha(2)), "releaseyear": 1993,
+     "developer": "Moth Works", "genre": "Platform"},
+    {"name": "Hotaru Ga (Japan)", "sha1": bytes.fromhex(sha(3)), "releaseyear": 1991, "developer": "Hotaru"},
+]
+LIST_URL = dumps.LISTING.format(folder="no-intro")
+DAT_URL = dumps.RAW.format(path=urllib.parse.quote("no-intro/Nintendo - Game Boy.dat"))
+
+
+class Lists:
+    """GitHub, as far as the dump lists go: answers and counts each request."""
+
+    def __init__(self, text: str = GB_DAT, clones: dict | None = None):
+        self.text = text
+        self.clones = CLONES if clones is None else clones
+        self.urls = []
+
+    def listing(self, folder: str) -> list[dict]:
+        if folder == "redump":
+            return [{"type": "file", "name": "Sony - PlayStation 2.dat", "sha": "ffff"}]
+        return [{"type": "file", "name": "Nintendo - Game Boy.dat", "sha": dumps.blob_sha(self.text.encode())},
+                {"type": "file", "name": "Nintendo - Game Boy Color.dat", "sha": "eeee"},
+                {"type": "dir", "name": "old", "sha": "dddd"}]
+
+    def __call__(self, url, timeout=None):
+        self.urls.append(url)
+        for folder in dumps.FOLDERS:
+            if url == dumps.LISTING.format(folder=folder):
+                return json.dumps(self.listing(folder)).encode()
+        if url == DAT_URL:
+            return self.text.encode()
+        if "retool-clonelists-metadata" in url and "Game%20Boy%20%28No-Intro%29" in url:
+            return json.dumps(self.clones).encode()
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    def dat_reads(self) -> int:
+        return self.urls.count(DAT_URL)
+
+
+class ParseTest(unittest.TestCase):
+    def test_reads_every_field_and_flag(self):
+        rows = {r["name"]: r for r in dumps.parse(GB_DAT, "no-intro")}
+        moth = rows["Lantern Moth (USA)"]
+        self.assertEqual((moth["sha1"], moth["crc32"], moth["size"], moth["region"], moth["langs"], moth["flags"]),
+                         (sha(1), "01020304", 1024, "USA", "en", ""))
+        self.assertEqual(rows["Glow Kit (World)"]["flags"], "aftermarket unl")  # from its file's name
+        self.assertEqual(rows["Lantern Moth (USA) (Proto)"]["flags"], "proto")
+        self.assertEqual(rows["Tin Knight (USA) (Demo)"]["flags"], "demo")
+        self.assertEqual(rows["Hotaru Ga (Japan)"]["langs"], "ja")
+
+    def test_a_disc(self):
+        text = HEADER + game("Ashura (Japan) (Disc 1)", 1, rom="Ashura (Japan) (Disc 1) (Unl) (Track 01).bin",
+                             serial="SLPM-65002")
+        [row] = dumps.parse(text, "redump")
+        self.assertEqual((row["serial"], row["flags"], row["source"]), ("SLPM-65002", "unl", "redump"))
+
+    def test_quotes_and_odd_fields(self):
+        text = ('game (\n\tname "Say \\"Hi\\" (USA)"\n\tlanguage "English / French"\n'
+                '\trom ( name "Say \\"Hi\\" (USA).iso" size 4 crc 00000001 sha1 ' + sha(1) + ' )\n)\n'
+                'game (\n\tname "No Hash (USA)"\n\trom ( name "No Hash (USA).iso" size 4 crc 00000002 )\n)\n')
+        self.assertEqual([g["name"] for g in dat.games(text)], ['Say "Hi" (USA)', "No Hash (USA)"])
+        self.assertEqual([r["name"] for r in dumps.parse(text, "no-intro")], ['Say "Hi" (USA)'])  # none without a sha1
+
+    def test_flags(self):
+        self.assertEqual(dumps.flags("A (Japan) (Taikenban)"), {"demo"})
+        self.assertEqual(dumps.flags("A (USA) (Beta 2) (Pirate)"), {"beta", "pirate"})
+        self.assertEqual(dumps.flags("A (USA) (Theme)"), {"addon"})
+        self.assertEqual(dumps.flags("A (USA) (Rev 1)"), set())
+
+    def test_blob_sha_is_gits(self):
+        self.assertEqual(dumps.blob_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a")
+
+
+class ReadTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.store = Store(self.root / "db.sqlite")
+        self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 0)", (time.time(),))
+        self.lists = Lists()
+        self.rdb_urls = []
+        self.recs = RECS
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def refresh(self, system="gb", **kw):
+        def rdb_fetch(url, timeout=None):
+            self.rdb_urls.append(url)
+            return rdb(self.recs)
+        return names.refresh(self.store, system, rdb_fetch, gate=boxart.Gate(), clonelists=self.root / "clonelists",
+                             dumps_fetch=self.lists, **kw)
+
+    def titles(self) -> dict[str, dict]:
+        return {t["name"]: t for t in self.store.all("SELECT * FROM titles WHERE system = 'gb'")}
+
+    def test_reads_dumps_into_games(self):
+        self.assertTrue(dumps.due(self.store, "gb"))
+        self.refresh()
+        self.assertEqual(self.store.one("SELECT COUNT(*) AS n FROM dumps WHERE system = 'gb'")["n"], 9)
+        t = self.titles()
+        self.assertEqual(set(t), {"Lantern Moth", "Glow Kit", "Palette Test", "The Hollow Family",
+                                  "Snow Ward & Star Courier", "Tin Knight"})
+        moth = t["Lantern Moth"]  # USA's name; Japan's and the prototype's dumps in it
+        self.assertEqual((moth["year"], moth["month"], moth["developer"], moth["publisher"], moth["genre"],
+                          moth["kind"]), (1991, None, "Moth Works", "Glowsoft", "Platform", ""))
+        self.assertEqual(self.store.one("SELECT COUNT(*) AS n FROM dumps WHERE title = ?", (moth["id"],))["n"], 4)
+        self.assertEqual({k: t[k]["kind"] for k in ("Glow Kit", "Palette Test", "Snow Ward & Star Courier",
+                                                     "Tin Knight")},
+                         {"Glow Kit": "aftermarket", "Palette Test": "not_game",
+                          "Snow Ward & Star Courier": "compilation", "Tin Knight": "demo"})
+        self.assertEqual(t["The Hollow Family"]["sort_name"], "hollow family")
+        state = self.store.one("SELECT * FROM dump_state WHERE system = 'gb'")
+        self.assertEqual((json.loads(state["files"]), state["count"]),
+                         ({"no-intro/Nintendo - Game Boy.dat": dumps.blob_sha(GB_DAT.encode())}, 9))
+        self.assertFalse(dumps.due(self.store, "gb"))
+        # Two listings, the DAT, its clone list; the rdb once, for the names and the dumps alike.
+        self.assertEqual(len(self.lists.urls), 4)
+        self.assertEqual(len(self.rdb_urls), 1)
+
+    def test_only_when_they_change(self):
+        self.refresh()
+        ids = {k: v["id"] for k, v in self.titles().items()}
+        month_ago = time.time() - 31 * 86400
+        self.store.run("UPDATE dump_state SET fetched_at = ?", (month_ago,))
+        self.store.run("UPDATE known_state SET fetched_at = ?", (month_ago,))
+        self.lists.clones = {"variants": []}  # kept a month: not asked for again yet
+        self.refresh()
+        self.assertEqual(self.lists.dat_reads(), 1)  # the same sha: grouped again from the dumps kept
+        self.assertEqual(self.lists.urls.count(LIST_URL), 1)  # the listing kept a day
+        self.assertEqual({k: v["id"] for k, v in self.titles().items()}, ids)
+        self.assertGreater(self.store.one("SELECT fetched_at FROM dump_state")["fetched_at"], month_ago + 86400)
+
+        # No-Intro renames the Japanese release and drops the demo: read again, the games keep their ids.
+        self.lists.text = GB_DAT.replace("Hotaru Ga (Japan)", "Hotaru Ga (Japan) (Rev 1)").replace(
+            game("Tin Knight (USA) (Demo)", 9), "")
+        self.store.set_setting("dump_listing", {})
+        self.store.run("UPDATE dump_state SET fetched_at = 0")
+        self.refresh()
+        self.assertEqual(self.lists.dat_reads(), 2)
+        t = self.titles()
+        self.assertEqual(t["Lantern Moth"]["id"], ids["Lantern Moth"])
+        self.assertIsNotNone(t["Tin Knight"]["gone_at"])  # kept, so what names it doesn't dangle
+        self.assertIsNone(t["Lantern Moth"]["gone_at"])
+        self.assertEqual(self.store.one("SELECT name FROM dumps WHERE sha1 = ?", (sha(3),))["name"],
+                         "Hotaru Ga (Japan) (Rev 1)")
+
+    def test_a_game_regrouped_keeps_its_id_by_its_dumps(self):
+        self.refresh()
+        before = self.titles()["Lantern Moth"]
+        self.store.run("UPDATE titles SET qid = 'Q301' WHERE id = ?", (before["id"],))  # joined, as phase 2 will
+        # The clone list now names the group for its Japanese title.
+        self.lists.clones = {"variants": [{"group": "Hotaru Ga", "titles": [{"searchTerm": "Lantern Moth"},
+                                                                             {"searchTerm": "Hotaru Ga"}]}]}
+        for f in (self.root / "clonelists").iterdir():
+            f.unlink()
+        self.store.run("UPDATE dump_state SET fetched_at = 0")
+        self.refresh()
+        after = self.titles()["Lantern Moth"]
+        self.assertEqual((after["id"], after["grp"], after["qid"], after["seen_at"]),
+                         (before["id"], "group:hotaru ga", "Q301", before["seen_at"]))
+
+    def test_computers_and_arcade_are_not_read(self):
+        for system in ("msx", "arcade"):
+            self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES(?, ?, 0)", (system, time.time()))
+            self.assertFalse(dumps.due(self.store, system))
+            self.refresh(system)
+        self.assertEqual(self.lists.urls, [])
+
+    def test_waits_for_the_catalogue(self):
+        self.store.run("UPDATE catalog_state SET reread = 1")
+        self.assertFalse(dumps.due(self.store, "gb"))
+        self.store.run("DELETE FROM catalog_state")
+        self.assertFalse(dumps.due(self.store, "gb"))
+        self.assertFalse(names.due(self.store, "gb"))
+
+    def test_a_system_with_no_list_is_read_as_none(self):
+        self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('vectrex', ?, 0)", (time.time(),))
+        self.refresh("vectrex")
+        self.assertEqual(self.store.one("SELECT count, files FROM dump_state WHERE system = 'vectrex'"),
+                         {"count": 0, "files": "{}"})
+        self.assertFalse(dumps.due(self.store, "vectrex"))
+
+    def test_trouble_never_stops_the_names(self):
+        lists = self.lists
+
+        def down(url, timeout=None):
+            if "api.github.com" in url:
+                return lists(url)
+            raise urllib.error.HTTPError(url, 503, "Unavailable", {}, None)
+        self.lists = down
+        self.assertEqual(self.refresh(), 2)  # the names are read all the same
+        self.assertIn("Dump lists for Game Boy failed", self.store.events()[0]["message"])
+        self.assertFalse(dumps.due(self.store, "gb"))  # waits ten minutes
+        row = self.store.one("SELECT tries, retry_at FROM wiki_failures WHERE kind = ?", (dumps.FAILED,))
+        self.assertLess(row["retry_at"], time.time() + boxart.RETRY_SOON + 5)
+        self.lists = lists
+        self.store.run("UPDATE wiki_failures SET retry_at = 0")
+        self.refresh()
+        self.assertEqual(len(self.titles()), 6)
+        self.assertIsNone(self.store.one("SELECT 1 AS x FROM wiki_failures WHERE kind = ?", (dumps.FAILED,)))
+
+    def test_a_listing_refused_waits_a_day_for_every_system(self):
+        def refuse(url, timeout=None):
+            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+        self.lists = refuse
+        self.refresh()
+        self.assertIn("Dump lists failed", self.store.events()[0]["message"])
+        self.assertFalse(dumps.due(self.store, "gb"))
+        self.assertGreater(self.store.one("SELECT retry_at FROM wiki_failures WHERE kind = ? AND key = ''",
+                                          (dumps.FAILED,))["retry_at"], time.time() + 86000)
+
+    def test_a_429_stops_github_and_reads_nothing(self):
+        gate = boxart.Gate()
+
+        def limited(url, timeout=None):
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {"Retry-After": "120"}, None)
+        self.refresh()  # read once
+        self.store.run("UPDATE dump_state SET fetched_at = 0")
+        self.store.set_setting("dump_listing", {})
+        with self.assertRaises(boxart.RateLimited):
+            names.refresh(self.store, "gb", lambda url, timeout=None: rdb(RECS), gate=gate,
+                          clonelists=self.root / "clonelists", dumps_fetch=limited)
+        self.assertTrue(gate.closed("api.github.com"))
+        self.assertTrue(dumps.due(self.store, "gb"))  # no failure kept: the gate's stop is the wait
+        self.assertEqual(len(self.titles()), 6)
+
+    def test_a_refresh_reads_them_again(self):
+        self.refresh()
+        self.assertFalse(dumps.due(self.store, "gb"))
+        self.assertTrue(dumps.due(self.store, "gb", since=time.time() + 1))
+        self.refresh(since=time.time() + 1)
+        self.assertEqual(self.lists.urls.count(LIST_URL), 2)  # listed again for the refresh
+        self.assertEqual(self.lists.dat_reads(), 1)  # nothing changed
+
+    def test_a_new_reading_reads_them_again_once(self):
+        self.refresh()
+        names.settle(self.store)
+        self.assertFalse(dumps.due(self.store, "gb"))  # a first reading reads nothing again
+        with mock.patch.object(dumps, "READING", dumps.READING + 1):
+            names.settle(self.store)
+            self.assertTrue(dumps.due(self.store, "gb"))
+            self.refresh()
+            names.settle(self.store)
+            self.assertFalse(dumps.due(self.store, "gb"))
+
+
+class ServiceTest(unittest.TestCase):
+    def test_the_names_pass_reads_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lib").mkdir()
+            svc = Service(Config(data=root / "data", libraries=[Library("lib", root / "lib")], port=0))
+            svc.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 0)", (time.time(),))
+            svc.names_fetch = lambda url: rdb(RECS)
+            svc.dumps_fetch = Lists()
+            self.assertEqual(svc.refresh_names(["gb"]), {"gb": 2})
+            self.assertEqual(svc.store.one("SELECT count FROM dump_state WHERE system = 'gb'")["count"], 9)
+            self.assertTrue((root / "data" / "clonelists" / "Nintendo - Game Boy.json").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()

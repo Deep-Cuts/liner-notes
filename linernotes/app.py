@@ -97,6 +97,7 @@ class Service:
         self.boxart_bytes = boxart.fetch_bytes
         self.names_fetch = names.fetch_bytes  # libretro-database's files, through the same gate
         self.clones_fetch = names.fetch_bytes  # Retool's clone lists, for set merges
+        self.dumps_fetch = names.fetch_bytes  # No-Intro's and Redump's lists and their clone lists (dumps.py)
         self.needs_fetch = None  # MAME's machine list, from GitHub (needs.py); tests swap in a fake
         self.manifests = storage.Manifests(self)  # what belongs on a card filled for each device
         self._fills: dict[str, dict] = {}  # a card being filled from a browser: what it was told to copy
@@ -3630,7 +3631,8 @@ class Service:
     def refresh_names(self, system_ids: list[str], force: bool = False, job=None,
                       since: float | None = None) -> dict:
         """Read libretro-database's game names for the systems (names.refresh): once, a month
-        later, or for a refresh that began at `since`; and join them to catalogues read since."""
+        later, or for a refresh that began at `since`; and join them to catalogues read since.
+        The verified dump lists of the consoles and handhelds come with them (dumps.py)."""
         out = {}
         for sid in system_ids:
             if job is not None and job.stop.is_set():
@@ -3641,7 +3643,8 @@ class Service:
                 job.progress = f"Game names: {systems.display(sid)}"
             try:
                 out[sid] = names.refresh(self.store, sid, self.names_fetch, gate=self.github, since=since,
-                                         force=force)
+                                         force=force, clonelists=self.config.data / "clonelists",
+                                         dumps_fetch=self.dumps_fetch)
             except boxart.RateLimited:
                 break  # the rest wait for the next pass
             except Exception as e:  # GitHub down, or a file that would not read: the next pass tries again

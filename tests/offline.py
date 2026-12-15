@@ -3,10 +3,11 @@
 Tests never use the network, so they pass the same on a desk and on a CI runner whose address
 GitHub rate-limits. Every Service a test builds reads an empty file of names (names.refresh would
 otherwise download libretro-database), finds no libretro picture (an HTTP 404, as for a game
-libretro lacks) and no clone list, and any other request to a host that is not this machine fails at once. A test
-that wants names or pictures sets ``svc.names_fetch``, ``svc.boxart_fetch`` or ``svc.boxart_bytes``
-itself. The schedule never finds MAME's or Wikipedia's input facts due (needs.py), so it starts no
-job a test didn't ask for; a test of that reading deletes ``svc._needs_due``.
+libretro lacks), no clone list and no dump list for any system (dumps.py), and any other request
+to a host that is not this machine fails at once. A test that wants names, dumps or pictures sets
+``svc.names_fetch``, ``svc.dumps_fetch``, ``svc.boxart_fetch`` or ``svc.boxart_bytes`` itself.
+The schedule never finds MAME's or Wikipedia's input facts due (needs.py), so it starts no job a
+test didn't ask for; a test of that reading deletes ``svc._needs_due``.
 
 A temporary folder is never removed under a Service still writing to it. A job a test started (a
 send, a sync, a read) runs on its own thread and may write after the test's last line; removing
@@ -33,6 +34,14 @@ names.fetch_bytes = lambda url, timeout=None: EMPTY
 def _not_found(url, timeout=None):
     raise urllib.error.HTTPError(url, 404, "Not Found (tests are offline)", None, None)
 
+
+def _no_dumps(url, timeout=None):
+    """GitHub's listing of libretro-database's dump lists, with none any system reads."""
+    if url.startswith("https://api.github.com/"):
+        return b'[{"type": "file", "name": "Offline - Nothing.dat", "sha": "0"}]'
+    return _not_found(url)
+
+
 _urlopen = urllib.request.urlopen
 
 
@@ -53,6 +62,7 @@ _cleanup = tempfile.TemporaryDirectory.cleanup
 def _remembered(self, *args, **kwargs):
     _init(self, *args, **kwargs)
     self.boxart_fetch = self.boxart_bytes = self.clones_fetch = _not_found
+    self.dumps_fetch = _no_dumps
     self._needs_due = lambda: False
     _services.add(self)
 

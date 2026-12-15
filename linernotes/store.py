@@ -389,6 +389,54 @@ CREATE TABLE IF NOT EXISTS known_state (
     linked_at REAL DEFAULT 0         -- when the names were last joined to the catalogue
 );
 
+-- Every verified dump of a followed console's or handheld's games, from No-Intro's and Redump's
+-- lists (dumps.py), and the games they are: docs/design/dump-backed-catalogue.md.
+CREATE TABLE IF NOT EXISTS dumps (
+    system TEXT NOT NULL,
+    sha1 TEXT NOT NULL,              -- a disc's is its first track's
+    name TEXT NOT NULL,              -- the DAT's name: 'Ashura (Japan)'
+    crc32 TEXT,
+    size INTEGER,
+    serial TEXT DEFAULT '',          -- Redump and PSP: 'SLUS-20062'
+    region TEXT DEFAULT '',          -- 'USA, Europe'
+    langs TEXT DEFAULT '',           -- as names.languages reads the name ('en,ja')
+    flags TEXT DEFAULT '',           -- unl aftermarket pirate proto beta demo addon (dumps.flags)
+    source TEXT NOT NULL,            -- no-intro, redump
+    title INTEGER NOT NULL,          -- titles.id
+    PRIMARY KEY (system, sha1)
+);
+CREATE INDEX IF NOT EXISTS dumps_title ON dumps(title);
+CREATE INDEX IF NOT EXISTS dumps_crc ON dumps(crc32, size);
+CREATE INDEX IF NOT EXISTS dumps_serial ON dumps(serial) WHERE serial != '';
+-- One game per system: a clone group of its dumps.
+CREATE TABLE IF NOT EXISTS titles (
+    id INTEGER PRIMARY KEY,
+    system TEXT NOT NULL,
+    grp TEXT NOT NULL,               -- clones.Groups.group's key
+    name TEXT NOT NULL,              -- the best dump's title: World, USA, Europe, then the rest
+    sort_name TEXT NOT NULL,
+    year INTEGER,                    -- the earliest the rdb gives for any of its dumps
+    month INTEGER,
+    developer TEXT DEFAULT '',
+    publisher TEXT DEFAULT '',
+    genre TEXT DEFAULT '',
+    kind TEXT DEFAULT '',            -- '' sold; proto, demo, not_game, compilation, pirate, aftermarket, unlicensed
+    qid TEXT,                        -- the Wikidata game it is, once joined
+    work_qid TEXT,                   -- a broader item for the same game on this system
+    how TEXT DEFAULT '',             -- how it joined: label, alias, other, main, parts, correction
+    seen_at REAL NOT NULL,           -- when it was first read
+    gone_at REAL,                    -- when it left the lists: kept, not offered
+    UNIQUE (system, grp)
+);
+CREATE INDEX IF NOT EXISTS titles_qid ON titles(qid);
+CREATE TABLE IF NOT EXISTS dump_state (
+    system TEXT PRIMARY KEY,
+    fetched_at REAL NOT NULL,        -- when its lists were last read (fetched, or grouped again)
+    files TEXT DEFAULT '{}',         -- {path: GitHub blob sha} as last fetched
+    count INTEGER DEFAULT 0,
+    linked_at REAL DEFAULT 0         -- when its titles were last joined to the catalogue
+);
+
 -- Storage cards (storage.py): known by the id in the label file Liner Notes writes on each.
 CREATE TABLE IF NOT EXISTS cards (
     id TEXT PRIMARY KEY,             -- from the card's .liner-notes-card

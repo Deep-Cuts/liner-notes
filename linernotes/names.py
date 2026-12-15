@@ -377,13 +377,16 @@ LINKING = 2
 
 def settle(store) -> None:
     """Read every system's names again at the next pass when they were read by an older READING,
-    and join them again when they were joined by an older LINKING."""
+    and join them again when they were joined by an older LINKING; dump lists likewise
+    (dumps.settle)."""
     if int(store.setting("names_reading", 1) or 1) < READING:
         store.run("UPDATE known_state SET fetched_at = 0")
         store.set_setting("names_reading", READING)
     if int(store.setting("names_linking", 1) or 1) < LINKING:
         store.run("UPDATE known_state SET linked_at = 0")
         store.set_setting("names_linking", LINKING)
+    from . import dumps
+    dumps.settle(store)
 
 
 def _due(state: dict | None, since: float | None = None, now: float | None = None) -> bool:
@@ -392,30 +395,33 @@ def _due(state: dict | None, since: float | None = None, now: float | None = Non
         or (since is not None and state["fetched_at"] < since)
 
 
-def _failed(store, system_id: str) -> bool:
-    row = store.one("SELECT retry_at FROM wiki_failures WHERE kind = ? AND key = ?", (FAILED, system_id))
+def _failed(store, system_id: str, kind: str = FAILED) -> bool:
+    row = store.one("SELECT retry_at FROM wiki_failures WHERE kind = ? AND key = ?", (kind, system_id))
     return bool(row) and row["retry_at"] > time.time()
 
 
-def _failure(store, system_id: str, e: Exception) -> None:
+def _failure(store, system_id: str, e: Exception, kind: str = FAILED) -> None:
     """As a box art list's failure (boxart._names_failure): trouble that passes waits ten minutes,
     doubling up to a day; a refusal waits a day, then a week, then a month."""
-    row = store.one("SELECT tries FROM wiki_failures WHERE kind = ? AND key = ?", (FAILED, system_id))
+    row = store.one("SELECT tries FROM wiki_failures WHERE kind = ? AND key = ?", (kind, system_id))
     tries = (row["tries"] if row else 0) + 1
-    if boxart.transient(e):
+    if boxart.transient(e) or boxart.transient(e.__cause__):
         wait = min(boxart.RETRY_SOON * 2 ** (tries - 1), 86400)
     else:
         wait = RETRY_DAYS[min(tries, len(RETRY_DAYS)) - 1] * 86400
     store.run("INSERT OR REPLACE INTO wiki_failures(kind, key, tries, retry_at, error) VALUES(?,?,?,?,?)",
-              (FAILED, system_id, tries, time.time() + wait, str(e)[:300] or type(e).__name__))
+              (kind, system_id, tries, time.time() + wait, str(e)[:300] or type(e).__name__))
 
 
 def due(store, system_id: str) -> bool:
-    """Whether ``refresh`` would read the system's names, or join them to its catalogue again."""
+    """Whether ``refresh`` would read the system's names or its dump lists (dumps.due), or join
+    its names to its catalogue again."""
+    from . import dumps
     if not databases(system_id) or not _catalogued(store, system_id):
         return False
     state = store.one("SELECT * FROM known_state WHERE system=?", (system_id,))
-    return (_due(state) and not _failed(store, system_id)) or (state is not None and _link_due(store, state))
+    return (_due(state) and not _failed(store, system_id)) or (state is not None and _link_due(store, state)) \
+        or dumps.due(store, system_id)
 
 
 def _catalogued(store, system_id: str) -> bool:
@@ -428,16 +434,32 @@ def _link_due(store, state: dict) -> bool:
 
 
 def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None = None,
-            since: float | None = None, force: bool = False) -> int | None:
+            since: float | None = None, force: bool = False, clonelists=None, dumps_fetch=None) -> int | None:
     """Read the system's names if they were never read, were read a month ago, or (a refresh,
     `since`) before the refresh began; then join them to the catalogue if it was read since.
     The number of names kept, or None for a system libretro-database has no file for, or whose
-    Wikidata catalogue has not been read yet (the names wait for it, to be joined at once)."""
+    Wikidata catalogue has not been read yet (the names wait for it, to be joined at once).
+
+    Given the folder its `clonelists` are kept in, the same pass reads the system's dump lists
+    (dumps.read) when they are due, through `dumps_fetch` (else `fetch`): their years and makers
+    come from the records read here, so the names are read again with them. Their trouble is
+    logged and waits on its own; it never stops the names."""
+    from . import dumps, systems
     names = databases(system_id)
     if not names or not _catalogued(store, system_id):
         return None
     state = store.one("SELECT * FROM known_state WHERE system=?", (system_id,))
-    if not force and (not _due(state, since) or (since is None and _failed(store, system_id))):
+    names_due = force or (_due(state, since) and (since is not None or not _failed(store, system_id)))
+    listed = None
+    if clonelists is not None and dumps.trusted(system_id) and (force or dumps.due(store, system_id, since)):
+        try:
+            listed = dumps.listing(store, dumps_fetch or fetch, gate, since=since)
+        except boxart.NotNow:
+            if not names_due:
+                raise
+        except Exception as e:
+            store.log("history", f"Dump lists failed: {e}")
+    if not names_due and listed is None:
         if state is not None and _link_due(store, state):
             link(store, system_id)
         return state["count"] if state else None
@@ -467,6 +489,13 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
         db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
                    (system_id, time.time(), len(rows)))
     link(store, system_id)
+    if listed is not None:
+        try:
+            dumps.read(store, system_id, recs, listed, dumps_fetch or fetch, clonelists, gate, force=force)
+        except boxart.NotNow:
+            pass  # the gate keeps its stop; the lists are read at the next pass
+        except Exception as e:
+            store.log("history", f"Dump lists for {systems.display(system_id)} failed: {e}")
     return len(rows)
 
 

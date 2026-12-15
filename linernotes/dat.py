@@ -41,6 +41,35 @@ def parse(path: Path) -> dict[tuple[int, str], str]:
     return out
 
 
+CLR_FIELD = re.compile(r'(\w+)\s+("(?:[^"\\]|\\.)*"|[^\s()]+)')
+
+
+def _fields(text: str) -> dict[str, str]:
+    """A clrmamepro line's keys and values: 'size 16 crc 865709AB name "A (USA).nes"'."""
+    out: dict[str, str] = {}
+    for k, v in CLR_FIELD.findall(text):
+        if v.startswith('"'):
+            v = v[1:-1].replace('\\"', '"')
+        out.setdefault(k, v)
+    return out
+
+
+def games(text: str):
+    """Each game of a clrmamepro DAT (as libretro-database ships No-Intro's and Redump's) as
+    {name, region, serial, roms: [{name, size, crc, md5, sha1, serial}]}, the fields it has."""
+    for m in CLR_GAME.finditer(text):
+        game: dict = {"name": m.group(1).replace('\\"', '"'), "roms": []}
+        for line in m.group(2).splitlines():
+            line = line.strip()
+            if line.startswith("rom"):
+                inner = line[line.find("(") + 1:line.rfind(")")]
+                game["roms"].append(_fields(inner))
+            elif line:
+                for k, v in _fields(line).items():
+                    game.setdefault(k, v)
+        yield game
+
+
 def _loose(name: str) -> str:
     """A DAT name with its spaces and hyphens one space, and no case."""
     return re.sub(r"[\s-]+", " ", name).lower()

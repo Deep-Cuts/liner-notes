@@ -938,12 +938,22 @@ were sold, then the one from the same year. A game takes all its names, so
 its Japanese release counts toward the languages it came out in. A game no
 dump is joined to goes by where Wikidata says it was released.
 
+The same pass reads each followed console's and handheld's verified dump
+lists, No-Intro's for cartridges and Redump's for discs, from
+libretro-database's `metadat/` folder: every dump's name, size, hashes and
+serial, grouped into games by the system's Retool clone list, with years and
+makers from its `rdb`. A pass first lists the two folders (two requests to
+GitHub's API, kept a day) and downloads a system's lists again only when
+GitHub says they changed. Nothing on screen reads them yet: they are the start
+of a catalogue of games someone has actually dumped
+([the design](docs/design/dump-backed-catalogue.md)).
+
 What arcade machines need comes from MAME's own machine list (`-listxml`, in
 every [MAME release](https://github.com/mamedev/mame/releases)), and what
 console games need partly from English Wikipedia's categories. Only the
 controls and screens are kept, in the database.
 
-A set merge reads the system's clone list from
+A set merge and the dump lists read the system's clone list from
 [Retool's clone lists](https://github.com/unexpectedpanda/retool-clonelists-metadata)
 (BSD 3-Clause), which group a game's titles across regions. It is kept in
 the data folder (`clonelists/`) and read again after a month; a merge waits
