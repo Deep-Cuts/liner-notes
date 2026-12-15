@@ -91,6 +91,7 @@ class Service:
         self.store = store or Store(config.db)
         welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
         names.settle(self.store)  # names read by an older reading of their tags are read again
+        self._refilled = self._settle_mirror()  # before the page can save one: a new database's corrections
         if int(self.store.setting("cartridge_reading", 1) or 1) < CARTRIDGE_READING:
             # Files too large to read whole were left unhashed: read_cartridges hashes them now.
             self.store.run("DELETE FROM cartridge WHERE crc32 IS NULL AND size IS NOT NULL")
@@ -179,6 +180,7 @@ class Service:
             "igdb": self.igdb_info(),
             "setup_done": welcome.done(self.store),
             "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
+            "corrections": self.store.one("SELECT COUNT(*) AS n FROM corrections WHERE source = 'yours'")["n"],
             "suggest_systems": self.suggest_systems(),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
             "dats": str(self.config.dats) if self.config.dats else "",
@@ -4228,7 +4230,44 @@ class Service:
                                    str(body.get("subject") or ""), body.get("value"),
                                    str(body.get("evidence") or ""))
         self.rerank()
+        self._write_mirror()
         return out
+
+    def export_corrections(self) -> str:
+        """Every correction of yours as a file in the shared list's format (corrections.export)."""
+        return corrections.export(self.store)
+
+    def import_corrections(self, body: dict) -> dict:
+        """Read an exported file of corrections ({text}) into yours, or with `preview` say what it
+        would do and save nothing (corrections.import_text)."""
+        text = body.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Pick a file of corrections to import.")
+        preview = bool(body.get("preview"))
+        out = corrections.import_text(self.store, text, preview=preview)
+        if not preview:
+            self.store.log("corrections", f"Imported a file of corrections: {out['said']}")
+            if out["systems"]:
+                self.rerank()
+                self._write_mirror()
+        return out
+
+    def _settle_mirror(self) -> bool:
+        """Bring back your corrections from the data folder's mirror into a new database, or write
+        the mirror the first time (corrections.settle_mirror). Whether any came back."""
+        try:
+            return bool(corrections.settle_mirror(self.store, self.config.data))
+        except Exception as e:  # a bad file must not stop the start
+            self.store.log("corrections", f"Reading {corrections.MIRROR} failed: {type(e).__name__}: {e}")
+            return False
+
+    def _write_mirror(self) -> None:
+        """After each change: your corrections, written to the data folder, so a database made anew
+        gets them back."""
+        try:
+            corrections.write_mirror(self.store, self.config.data)
+        except OSError as e:
+            self.store.log("corrections", f"Writing {corrections.MIRROR} into the data folder failed: {e}")
 
     def share_correction(self, cid) -> dict:
         """What Share opens for a correction of yours (corrections.share): a draft for the user's own
@@ -4641,6 +4680,8 @@ class Service:
                       "write": time.time() - WRITE_EVERY + WRITE_FIRST,
                       "day": ""}  # the games on this day are looked at on the first tick, then daily
         self.settle_shared()  # a new version may bring new lines of the shared list
+        if self._refilled:
+            self.rerank()  # corrections brought back from the mirror say what some games are
         self.rerank_if_stale()  # a new version may rank by new rules
         while not self._stop.wait(60):
             try:

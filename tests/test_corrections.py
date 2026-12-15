@@ -304,6 +304,182 @@ class ShareTest(unittest.TestCase):
         self.assertEqual(corrections.evidence_link("My copy: SHA-1 ffff."), "")
 
 
+def day(at):
+    return time.strftime("%Y-%m-%d", time.gmtime(at))
+
+
+SHARED_PSP = "\n".join([corrections.LIST_HEADER,
+                        f"psp\tnot_on\t{LUMINES}\t\tWikidata files it under the PS2\t#7\t2026-12-15"]) + "\n"
+
+
+class ExportTest(unittest.TestCase):
+    """Export and import (corrections.export, import_text): your corrections and set-asides in the
+    shared list's format, read back the newer of two winning."""
+
+    def setUp(self):
+        self.st = Store(":memory:")
+        self.addCleanup(self.st._memory.close)
+        history.refresh_catalog(self.st, PspWiki(dict(GAMES)), "psp")
+
+    def kinds(self, st):
+        return {r["qid"]: r["kind"] or "" for r in st.all("SELECT qid, kind FROM catalog WHERE system = 'psp'")}
+
+    def mine(self, st):
+        return sorted((r["kind"], r["subject"], r["value"], bool(r["aside"]), day(r["at"])) for r in st.all(
+            "SELECT * FROM corrections WHERE source = 'yours'"))
+
+    def test_round_trip(self):
+        corrections.save(self.st, "psp", "not_on", PVZ, evidence="https://www.mobygames.com/\nand\tmore")
+        corrections.save(self.st, "psp", "name", DAXTER, "Daxter: The Lost Frontier")
+        corrections.load_shared(self.st, "psp", SHARED_PSP)
+        corrections.set_aside(self.st, self.st.one("SELECT id FROM corrections WHERE source = 'shared'")["id"])
+        text = corrections.export(self.st, now=0)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], corrections.LIST_HEADER)
+        self.assertTrue(lines[1].startswith("# Your corrections, from Liner Notes on 1970-01-01."))
+        today = day(time.time())
+        self.assertEqual(sorted(lines[2:]), sorted([
+            f"psp\tnot_on\t{PVZ}\t\thttps://www.mobygames.com/ and more\t\t{today}",
+            f"psp\tname\t{DAXTER}\tDaxter: The Lost Frontier\t\t\t{today}",
+            f"psp\taside:not_on\t{LUMINES}\t\t\t\t{today}"]))
+        # The shared list reads the file too, leaving the set-aside out as a kind it doesn't know.
+        rows, problems, unknown = corrections.read_list(text, "psp")
+        self.assertEqual((len(rows), problems, unknown), (2, [], 1))
+
+        other = Store(":memory:")
+        self.addCleanup(other._memory.close)
+        history.refresh_catalog(other, PspWiki(dict(GAMES)), "psp")
+        corrections.load_shared(other, "psp", SHARED_PSP)
+        self.assertEqual(self.kinds(other)[LUMINES], "elsewhere")
+        preview = corrections.import_text(other, text, preview=True)
+        self.assertEqual((preview["lines"], preview["new"], preview["said"]), (3, 3, "3 corrections: 3 new."))
+        self.assertEqual(self.mine(other), [])  # a preview saves nothing
+        out = corrections.import_text(other, text)
+        self.assertEqual((out["new"], out["systems"]), (3, ["psp"]))
+        self.assertEqual(self.mine(other), self.mine(self.st))
+        self.assertEqual(self.kinds(other), self.kinds(self.st))
+        self.assertEqual(self.kinds(other)[LUMINES], "")  # set aside
+        self.assertEqual(other.one("SELECT label FROM catalog WHERE qid = ?", (DAXTER,))["label"],
+                         "Daxter: The Lost Frontier")
+        again = corrections.import_text(other, text)
+        self.assertEqual((again["same"], again["new"], again["systems"]), (3, 0, []))
+        self.assertEqual(again["said"], "3 corrections: 3 already here.")
+
+    def test_the_newer_wins(self):
+        mine = corrections.save(self.st, "psp", "year", PVZ, "2010")["correction"]
+        self.st.run("UPDATE corrections SET at = ? WHERE id = ?", (time.time() - 10 * 86400, mine["id"]))
+        corrections.save(self.st, "psp", "kind", LUMINES, "hack")
+        head = corrections.LIST_HEADER
+        file = "\n".join([head,
+                          f"psp\tyear\t{PVZ}\t2011\t\t\t{day(time.time())}",  # newer than yours
+                          f"psp\tnot_on\t{LUMINES}\t\t\t\t{day(time.time() - 30 * 86400)}",  # older than your kind
+                          f"psp\tname\t{DAXTER}\tDaxter Lost\t\t\t2026-01-01",
+                          f"psp\tname\t{DAXTER}\tDaxter Found\t\t\t2026-02-01",  # the newer of two in the file replaces it
+                          f"gba\tnot_on\tQ9\t\t\t\t2026-02-01",  # a system not read yet
+                          "psp\tsoon\tQ9\t\t\t\t2026-02-01",  # a kind of a later version
+                          "psp\tyear\tQ9\tlater\t\t\t2026-02-01"]) + "\n"
+        out = corrections.import_text(self.st, file)
+        self.assertEqual({k: out[k] for k in ("lines", "new", "newer", "older", "waiting", "skipped", "unknown")},
+                         {"lines": 5, "new": 2, "newer": 2, "older": 1, "waiting": 1, "skipped": 1, "unknown": 1})
+        self.assertEqual(out["said"], "5 corrections: 2 new, 2 newer than yours, 1 older than yours, left out, "
+                         "1 for a system not read yet, 1 that would not read, 1 of a kind this version doesn't know.")
+        self.assertEqual(self.st.one("SELECT year FROM catalog WHERE qid = ?", (PVZ,))["year"], 2011)
+        self.assertEqual(self.kinds(self.st)[LUMINES], "hack")
+        self.assertEqual(self.st.one("SELECT label FROM catalog WHERE qid = ?", (DAXTER,))["label"], "Daxter Found")
+        self.assertEqual(self.st.one("SELECT state FROM corrections WHERE system = 'gba'")["state"], "waiting")
+        # A newer not_on replaces your kind, as saving it would.
+        out = corrections.import_text(self.st, f"{head}\npsp\tnot_on\t{LUMINES}\t\t\t\t2099-01-01\n")
+        self.assertEqual((out["newer"], self.kinds(self.st)[LUMINES]), (1, "elsewhere"))
+        self.assertEqual([r["kind"] for r in self.st.all(
+            "SELECT kind FROM corrections WHERE subject = ? AND source = 'yours'", (LUMINES,))], ["not_on"])
+
+    def test_not_a_file_of_corrections(self):
+        for text, said in (("hello\tworld\n", "isn't a file of corrections"),
+                           ("# Liner Notes corrections, format 9: ...\n", "newer Liner Notes")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, said):
+                corrections.import_text(self.st, text)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            corrections.import_text(self.st, corrections.LIST_HEADER + "\n" + "#" * corrections.IMPORT_MAX)
+        # A byte order mark and Windows line ends read.
+        out = corrections.import_text(self.st, "﻿" + corrections.LIST_HEADER + "\r\n"
+                                      f"psp\tnot_on\t{PVZ}\t\t\t\t2026-02-01\r\n")
+        self.assertEqual(out["new"], 1)
+
+
+class MirrorTest(unittest.TestCase):
+    """The mirror in the data folder: written after each change, and read into a database made anew."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        make_library(root / "lib")
+        self.cfg = Config(data=root / "data", libraries=[Library("lib", root / "lib")], host="127.0.0.1", port=0)
+        self.mirror = self.cfg.data / corrections.MIRROR
+
+    def service(self):
+        svc = Service(self.cfg)
+        history.refresh_catalog(svc.store, PspWiki(dict(GAMES)), "psp", since=time.time() + 1)
+        return svc
+
+    def kinds(self, svc):
+        return {r["qid"]: r["kind"] or "" for r in svc.store.all("SELECT qid, kind FROM catalog WHERE system = 'psp'")}
+
+    def test_a_rebuilt_database_gets_them_back(self):
+        svc = self.service()
+        self.assertFalse(self.mirror.exists())  # nothing of yours, nothing written
+        self.assertFalse(svc._refilled)
+        svc.correct({"system": "psp", "kind": "not_on", "subject": PVZ})
+        svc.correct({"system": "psp", "kind": "year", "subject": LUMINES, "value": "2005"})
+        corrections.load_shared(svc.store, "psp", SHARED_PSP)
+        svc.correct({"aside": svc.store.one("SELECT id FROM corrections WHERE source = 'shared'")["id"]})
+        self.assertEqual(self.mirror.read_text(), svc.export_corrections())
+        undone = svc.correct({"system": "psp", "kind": "name", "subject": DAXTER, "value": "Daxter X"})
+        svc.correct({"undo": undone["correction"]["id"]})
+        self.assertNotIn("Daxter X", self.mirror.read_text())
+        before = self.kinds(svc), svc.export_corrections()
+        self.assertEqual(svc.settings()["corrections"], 3)
+
+        # The database is deleted to rebuild: a new start fills the table from the mirror, the
+        # corrections wait for the catalogue and apply when it is read, and the set-aside holds
+        # once the shared list is read again.
+        for p in self.cfg.data.glob("liner-notes.sqlite*"):
+            p.unlink()
+        svc = Service(self.cfg)
+        self.assertTrue(svc._refilled)
+        self.assertEqual({r["state"] for r in svc.store.all("SELECT state FROM corrections")}, {"waiting", ""})
+        self.assertIn("Brought back your corrections", svc.store.events()[0]["message"])
+        history.refresh_catalog(svc.store, PspWiki(dict(GAMES)), "psp")
+        corrections.load_shared(svc.store, "psp", SHARED_PSP)
+        self.assertEqual((self.kinds(svc), svc.export_corrections()), before)
+        self.assertEqual(svc.store.one("SELECT year FROM catalog WHERE qid = ?", (LUMINES,))["year"], 2005)
+
+        # A start with corrections of yours leaves the mirror as it is, and one with none and no
+        # mirror reads nothing.
+        svc = Service(self.cfg)
+        self.assertFalse(svc._refilled)
+        self.assertEqual(svc.export_corrections(), before[1])
+
+    def test_the_first_start_writes_it(self):
+        svc = self.service()
+        corrections.save(svc.store, "psp", "not_on", PVZ)  # as an older version saved it: no mirror
+        self.assertFalse(self.mirror.exists())
+        Service(self.cfg)
+        self.assertIn(f"psp\tnot_on\t{PVZ}", self.mirror.read_text())
+
+    def test_import_writes_it_and_logs(self):
+        svc = self.service()
+        text = corrections.LIST_HEADER + f"\npsp\tnot_on\t{PVZ}\t\t\t\t2026-02-01\n"
+        self.assertEqual(svc.import_corrections({"text": text, "preview": True})["new"], 1)
+        self.assertFalse(self.mirror.exists())
+        self.assertEqual(svc.import_corrections({"text": text})["new"], 1)
+        self.assertIn(PVZ, self.mirror.read_text())
+        self.assertEqual(self.kinds(svc)[PVZ], "elsewhere")
+        self.assertTrue(svc.store.events()[0]["message"].startswith("Imported a file of corrections: 1 correction: 1 new."))
+        with self.assertRaisesRegex(ValueError, "Pick a file"):
+            svc.import_corrections({"text": ""})
+
+
 class MigrationTest(unittest.TestCase):
     def test_an_install_from_before_gains_the_table_and_the_column(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -403,6 +579,28 @@ class ServerTest(unittest.TestCase):
         self.assertIsNone(self.svc.game(key)["corrected"])
         self.post("/api/corrections", {"undo": c["list"][0]["id"]})
         self.assertEqual(self.svc.item("gb", "Q301")["name"], "Lantern Moth")
+
+    def test_export_and_import(self):
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year) "
+               "VALUES('gb', 'Q301', 'Lantern Moth', '[\"Lantern Moth\"]', 1991)")
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 1)", (time.time(),))
+        self.post("/api/corrections", {"system": "gb", "kind": "year", "subject": "Q301", "value": "1993"})
+        with urllib.request.urlopen(f"{self.base}/api/corrections/export") as r:
+            self.assertEqual(r.headers["Content-Type"], "text/tab-separated-values; charset=utf-8")
+            self.assertIn('filename="liner-notes-corrections.tsv"', r.headers["Content-Disposition"])
+            text = r.read().decode()
+        self.assertIn("gb\tyear\tQ301\t1993\t", text)
+        st.run("DELETE FROM corrections")
+        # Larger than MAX_BODY: the route takes a big body.
+        big = text + "# " + "x" * server.MAX_BODY + "\n"
+        status, out = self.post("/api/corrections/import", {"text": big, "preview": True})
+        self.assertEqual((status, out["said"]), (200, "1 correction: 1 new."))
+        self.assertIsNone(st.one("SELECT 1 AS x FROM corrections"))
+        status, out = self.post("/api/corrections/import", {"text": big})
+        self.assertEqual((status, out["new"]), (200, 1))
+        self.assertEqual(st.one("SELECT year FROM catalog WHERE qid = 'Q301'")["year"], 1993)
+        self.assertEqual(self.post("/api/corrections/import", {"text": "nope"})[0], 400)
 
     def test_share_is_a_draft_for_your_own_browser(self):
         st = self.svc.store

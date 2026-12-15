@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .. import config as configmod
+from .. import corrections
 from ..app import Service
 from ..devices import DeviceError
 from ..downloads import DownloadError
@@ -40,7 +41,8 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src '
 MAX_BODY = 64 * 1024
 # A card's file list, posted by the page that reads it: a full card is a hundred thousand files.
 CARD_BODY = 48 * 1024 * 1024
-BIG_BODIES = {"/api/cards/read", "/api/cards/filled"}
+# And a file of corrections to import (corrections.import_text caps it far lower).
+BIG_BODIES = {"/api/cards/read", "/api/cards/filled", "/api/corrections/import"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -282,6 +284,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.cartridge(q.get("key", "")))
         if path == "/api/candidates":
             return self._json(s.candidates(q.get("key", ""), q.get("q", "")[:120]))
+        if path == "/api/corrections/export":
+            # Every correction of yours, as a file in the shared list's format (corrections.export).
+            body = s.export_corrections().encode()
+            self._headers(200, "text/tab-separated-values; charset=utf-8", len(body),
+                          {"Cache-Control": "no-store",
+                           "Content-Disposition": f'attachment; filename="{corrections.EXPORT_NAME}"'})
+            return self.wfile.write(body)
         if path == "/api/corrections/share":
             # The draft Share opens in the user's own browser (corrections.share): nothing is sent from here.
             return self._json(s.share_correction(q.get("id", "")))
@@ -477,6 +486,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/not-interested":
             return self._json(s.not_interested(str(b.get("qid", "") or ""), bool(b.get("on", True)),
                                                str(b.get("system", "") or ""), str(b.get("ref", "") or "")[:44]))
+        if path == "/api/corrections/import":
+            # A file Export wrote, read into your corrections; with `preview` only counted.
+            return self._json(s.import_corrections(b))
         if path == "/api/corrections":
             # Save a correction of yours, with `undo` take one back, or with `aside` set the shared
             # list's aside (corrections.py).

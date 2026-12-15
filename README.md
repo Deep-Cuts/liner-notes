@@ -293,6 +293,15 @@ turns one of its corrections off on your install (**Bring it back** undoes
 that). `make check` checks the list's form; a CI job checks that every item
 and dump it names exists (`scripts/check_corrections.py --online`).
 
+Your corrections are the part of the database worth keeping when you delete
+it to rebuild. After each change Liner Notes writes them, set-asides
+included, to `corrections.tsv` in the data folder, and a start with an empty
+database reads them back from it. Settings' **Corrections** panel exports
+the same file (`liner-notes-corrections.tsv`, the shared list's format, a
+set-aside written as `aside:not_on` and so on) and imports one, first saying
+how many are new, already here or for a system not read yet. Of two for the
+same game and kind, the newer one stays.
+
 A game Wikidata has no item for can get one from you. **Not there? Add it**
 on its page (or the + on a search card) drafts the item from what Liner
 Notes knows: its name, video game, the system's platform, the year, and the
@@ -1082,8 +1091,8 @@ Lantern Moth and Orbit Relay are made up.
 - **Corrections.** A Wikidata game can be corrected on your own install
   now (**Something wrong?**), each fix shared where the mistake was made
   (**Share**), and the shared list carries what no source takes. Still to
-  come: dumps joined to the wrong item, corrections on a system's page, and
-  export ([the design](docs/design/corrections.md)). This
+  come: dumps joined to the wrong item and corrections on a system's page
+  ([the design](docs/design/corrections.md)). This
   replaces the old plan of a shared history dataset, which would have handed
   Wikidata's mistakes to every install.
 - More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).

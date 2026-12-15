@@ -5012,6 +5012,45 @@ function readingPanel(s, r, save) {
     h("p", { class: "note" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped."));
 }
 
+// Settings' line for your corrections: Export downloads them in the shared list's format, Import reads such
+// a file back after saying what it would do (corrections.import_text). The data folder keeps a copy too.
+function correctionsPanel(s) {
+  const file = h("input", { type: "file", accept: ".tsv,.txt,text/tab-separated-values,text/plain", hidden: true });
+  file.addEventListener("change", async () => {
+    const f = file.files[0];
+    file.value = "";
+    if (!f) return;
+    try { importCorrections(await f.text()); } catch (e) { toast(e.message); }
+  });
+  const n = s.corrections || 0;
+  return h("div", { class: "panel" },
+    h("h2", {}, "Corrections"),
+    h("p", { class: "muted" }, "What you told Liner Notes it has wrong. A copy is kept in the data folder too, so a database made anew gets them back."),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("span", { class: "muted" }, n ? `Your corrections: ${n.toLocaleString()}` : "No corrections of yours yet"),
+      h("span", { class: "spacer" }),
+      n ? h("a", { class: "btn ghost", href: "/api/corrections/export", download: "liner-notes-corrections.tsv" }, "Export") : null,
+      h("button", { class: "btn ghost", onclick: () => file.click() }, "Import"), file));
+}
+
+async function importCorrections(text) {
+  const out = await api("/api/corrections/import", { text, preview: true });
+  const saves = out.new + out.newer;
+  const go = busyButton({ class: "btn primary" }, saves === 1 ? "Import it" : `Import ${saves.toLocaleString()}`, async () => {
+    const done = await api("/api/corrections/import", { text });
+    close();
+    toast(`Imported: ${done.said}`);
+    render({ quiet: true });
+  });
+  const close = modal(
+    h("h2", {}, "Import corrections"),
+    h("p", {}, out.said),
+    out.older ? h("p", { class: "note" }, "Where yours and the file's disagree, the newer one stays.") : null,
+    out.problems.length ? h("p", { class: "note" }, out.problems.join(". ")) : null,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }),
+      h("button", { class: "btn", onclick: () => close() }, saves ? "Cancel" : "Close"), saves ? go : null));
+}
+
 route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
   const [s, r, events] = await Promise.all([api("/api/settings"), api("/api/reading"), api("/api/events")]);
   const follows = followPanel(s);
@@ -5096,6 +5135,7 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
           h("span", { class: "muted" }, s.not_interested ? `${plural(s.not_interested, "game")} marked Not interested` : "Nothing marked Not interested"),
           h("span", { class: "spacer" }),
           s.not_interested ? h("button", { class: "btn ghost", onclick: () => save({ clear_not_interested: true }, "They're back").then(() => render({ quiet: true })) }, "Suggest them again") : null)),
+      correctionsPanel(s),
       h("div", { class: "panel" },
         h("h2", {}, "Requests"),
         h("p", { class: "muted" }, "Request a game you don't have and it waits on the Requests page until it is in your library."),

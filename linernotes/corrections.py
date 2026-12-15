@@ -519,11 +519,12 @@ class UnknownKind(ValueError):
     """A line of a kind this version doesn't know: skipped and counted, never an error at home."""
 
 
-def list_line(fields: list[str], system: str) -> dict:
+def list_line(fields: list[str], system: str, aside: bool = False) -> dict:
     """One line of corrections/<system>.tsv as a correction, or ValueError saying what is wrong:
     seven fields, the file's system, a known kind, and a subject and value of the forms its kind
     takes (a Wikidata item, 'sha1:' and 40 hex digits, a kind of game, a name, a year), a ref
-    that is an issue number ('#12') or empty, and the day it was added."""
+    that is an issue number ('#12') or empty, and the day it was added. With `aside` (an
+    exported set-aside, ``aside:<kind>``) the value is empty: it only names what it sets aside."""
     if len(fields) != len(LIST_FIELDS):
         raise ValueError(f"{len(fields)} fields, not {len(LIST_FIELDS)}")
     line_system, kind, subject, value, evidence, ref, day = fields
@@ -540,7 +541,10 @@ def list_line(fields: list[str], system: str) -> dict:
         raise ValueError(f"{kind} names a dump: 'sha1:' and 40 lower-case hex digits")
     if not (qid or sha):
         raise ValueError(f"not a Wikidata item or a dump: {subject[:60]!r}")
-    if kind == "is":
+    if aside:
+        if value:
+            raise ValueError("a set-aside takes no value")
+    elif kind == "is":
         if not QID_RE.fullmatch(value):
             raise ValueError("is says which Wikidata item the dump is")
     elif kind == "same":
@@ -755,3 +759,155 @@ def fetch_shared(store, followed: list[str], fetch=None, gate=None, now: float |
     kept["at"] = now
     store.set_setting(SHARED, kept)
     return changed
+
+
+# -- export, import and the mirror ------------------------------------------------------------------
+# Your corrections are the work in the database worth keeping: the rest is mostly a cache of public
+# data that people delete to rebuild. Export writes them in the shared list's format, one file for
+# every system, a set-aside as ``aside:<kind>``; import reads such a file back, the newer of two for
+# one kind and subject winning. After each change the same file is written to the data folder
+# (MIRROR), and a start with no corrections of yours fills them from it.
+
+EXPORT_NAME = "liner-notes-corrections.tsv"  # what a download is called
+MIRROR = "corrections.tsv"  # in the data folder
+ASIDE = "aside:"
+IMPORT_MAX = 8 * 1024 * 1024  # characters: far more than anyone corrects by hand
+
+
+def export(store, now: float | None = None) -> str:
+    """Every correction of yours, set-asides included, as a file in the shared list's format: the
+    header, a comment saying what it is, then one line each, by system and game."""
+    _, today = _day(time.time() if now is None else now)
+    lines = [LIST_HEADER, f"# Your corrections, from Liner Notes on {today}. "
+             f"A line whose kind starts {ASIDE} sets aside the shared list's correction of that kind."]
+    for r in store.all("SELECT * FROM corrections WHERE source = 'yours' ORDER BY system, subject, kind, id"):
+        lines.append("\t".join([r["system"], (ASIDE if r["aside"] else "") + r["kind"], r["subject"],
+                                "" if r["aside"] else _cell(r["value"]), _cell(r["evidence"]), "",
+                                _day(r["at"])[1]]))
+    return "\n".join(lines) + "\n"
+
+
+def read_export(text: str) -> tuple[list[dict], list[str], int]:
+    """(the corrections an exported file says, its problems by line number, how many lines were of
+    a kind this version doesn't know). Each line is read as a line of the shared list is
+    (list_line), for its own system; a set-aside carries ``aside``. A file of a newer format, or
+    with no header, is all one problem."""
+    lines = text.splitlines()
+    head = LIST_HEADER_RE.fullmatch(lines[0].strip().lstrip("﻿")) if lines else None
+    if not head:
+        return [], ["line 1: not a file of corrections (its first line is " + repr(LIST_HEADER) + ")"], 0
+    if int(head.group(1)) > LIST_FORMAT:
+        return [], [f"line 1: format {head.group(1)}, newer than this version reads ({LIST_FORMAT})"], 0
+    rows, problems, unknown = [], [], 0
+    for n, raw in enumerate(lines[1:], 2):
+        line = raw.rstrip("\r")
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        aside = len(fields) > 1 and fields[1].startswith(ASIDE)
+        if aside:
+            fields[1] = fields[1][len(ASIDE):]
+        try:
+            rows.append({**list_line(fields, fields[0], aside), "aside": aside, "line": n})
+        except UnknownKind:
+            unknown += 1
+        except ValueError as e:
+            problems.append(f"line {n}: {e}")
+    return rows, problems, unknown
+
+
+def import_text(store, text: str, preview: bool = False) -> dict:
+    """Save the corrections an exported file says as yours, or with `preview` only count what it
+    would do. Each line is taken in the order of its day, as saving it would be: it replaces any
+    correction of yours on the same kind and game (and, as `not_on` and `kind` do each other, its
+    rival) when its day is later than theirs, and is left out when one of them says the same or is
+    as new. A set-aside is kept even before the shared list has what it sets aside.
+
+    {lines, new, newer (replacing one of yours), same (already here), older (one of yours is as
+    new or newer), waiting (of those saved, for a system whose catalogue isn't read yet), later
+    (of those saved, of a kind this version keeps but doesn't apply yet), skipped (lines that
+    would not read), unknown, problems (the first few), systems (those whose corrections moved),
+    said (all that as a sentence)}."""
+    if len(text) > IMPORT_MAX:
+        raise ValueError("That file is too large to be corrections.")
+    rows, problems, unknown = read_export(text)
+    if problems and problems[0].startswith("line 1: format"):
+        raise ValueError("That file comes from a newer Liner Notes: update this one to read it.")
+    if problems and problems[0].startswith("line 1:"):
+        raise ValueError("That isn't a file of corrections: Export writes one.")
+    out = {"lines": len(rows), "new": 0, "newer": 0, "same": 0, "older": 0, "waiting": 0, "later": 0,
+           "skipped": len(problems), "unknown": unknown, "problems": problems[:5], "systems": []}
+    moved: set[str] = set()
+    with store._write_lock, store.connect() as db:
+        read = {r[0] for r in db.execute("SELECT system FROM catalog_state WHERE fetched_at > 0").fetchall()}
+        for c in sorted(rows, key=lambda c: (c["at"], c["line"])):
+            kinds = [c["kind"]]
+            if not c["aside"] and c["kind"] in ("not_on", "kind"):
+                kinds = ["not_on", "kind"]
+            here = [dict(r) for r in db.execute(
+                f"SELECT id, kind, value, aside, at FROM corrections WHERE source = 'yours' AND system = ? "
+                f"AND subject = ? AND kind IN ({','.join('?' * len(kinds))})", (c["system"], c["subject"], *kinds))
+                    if r["kind"] == c["kind"] or not r["aside"]]
+            if any(r["kind"] == c["kind"] and bool(r["aside"]) == c["aside"] and r["value"] == c["value"]
+                   for r in here):
+                out["same"] += 1
+                continue
+            if any(_day(r["at"])[1] >= _day(c["at"])[1] for r in here):
+                out["older"] += 1
+                continue
+            out["newer" if here else "new"] += 1
+            out["waiting"] += c["system"] not in read
+            out["later"] += not c["aside"] and c["kind"] not in KINDS
+            db.executemany("DELETE FROM corrections WHERE id = ?", [(r["id"],) for r in here])
+            db.execute("INSERT INTO corrections(source, system, kind, subject, value, aside, evidence, at) "
+                       "VALUES('yours', ?, ?, ?, ?, ?, ?, ?)",
+                       (c["system"], c["kind"], c["subject"], c["value"], int(c["aside"]), c["evidence"], c["at"]))
+            moved.add(c["system"])
+        if preview:
+            db.rollback()
+        else:
+            for system in sorted(moved):
+                apply(db, system)
+    out["systems"] = sorted(moved)
+    out["said"] = import_said(out)
+    return out
+
+
+def import_said(out: dict) -> str:
+    """"12 corrections: 9 new, 2 already here, 1 for a system not read yet." """
+    n = out["lines"]
+    parts = [f"{out[k]:,} {say}" for k, say in (
+        ("new", "new"), ("newer", "newer than yours"), ("same", "already here"),
+        ("older", "older than yours, left out"), ("waiting", "for a system not read yet"),
+        ("later", "kept for a later version"), ("skipped", "that would not read"),
+        ("unknown", "of a kind this version doesn't know")) if out[k]]
+    head = f"{n:,} correction{'' if n == 1 else 's'}"
+    return f"{head}: {', '.join(parts)}." if parts else f"{head}."
+
+
+def write_mirror(store, folder: Path) -> None:
+    """Write the export to the data folder, whole or not at all."""
+    path = Path(folder) / MIRROR
+    tmp = path.with_name(MIRROR + ".part")
+    tmp.write_text(export(store), encoding="utf-8")
+    tmp.replace(path)
+
+
+def settle_mirror(store, folder: Path) -> dict | None:
+    """At start: with no corrections of yours (a database made anew) and a mirror in the data
+    folder, bring them back from it, and say so in the events log; with corrections of yours and
+    no mirror yet (the first start of a version that writes one), write it. What import_text
+    said when it brought some back, else None."""
+    path = Path(folder) / MIRROR
+    if store.one("SELECT 1 AS x FROM corrections WHERE source = 'yours' LIMIT 1"):
+        if not path.exists():
+            write_mirror(store, folder)
+        return None
+    if not path.is_file():
+        return None
+    out = import_text(store, path.read_text(encoding="utf-8", errors="replace"))
+    if not out["lines"]:
+        return None
+    store.log("corrections", f"Brought back your corrections from {MIRROR} in the data folder, "
+              f"the database being new: {out['said']}")
+    return out
