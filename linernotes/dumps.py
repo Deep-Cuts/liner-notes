@@ -546,15 +546,16 @@ def unlisted(store, system_id: str, q: str = "") -> list[dict]:
     publisher, genre, langs, sha1, ref, promo}``, ``langs`` every language its dumps were sold in
     ("en,ja"), ``sha1`` the least of its dumps' and ``ref`` its page's key (``ref``), ``promo`` whether
     it is a promotional disc (PROMO_RE). `q` keeps the games whose name holds it; games you passed on
-    (not_interested) are left out. A system page lists them under the Wikidata games, less the
-    promotional discs (app.dump_only)."""
+    (not_interested) and games you have (a library file is one of their dumps: ``owned_titles``) are
+    left out. A system page lists them under the Wikidata games, less the promotional discs
+    (app.dump_only)."""
     args: list = [system_id]
     where = ""
     if q.strip():
         where = " AND t.name LIKE ?"
         args.append(f"%{q.strip()}%")
     # Subqueries, not a join grouped by title, which SQLite plans over every system's titles (12 ms, not 3, on the NES).
-    rows = store.all(f"""SELECT t.name, t.sort_name, t.year, t.developer, t.publisher, t.genre,
+    rows = store.all(f"""SELECT t.id, t.name, t.sort_name, t.year, t.developer, t.publisher, t.genre,
                                 (SELECT GROUP_CONCAT(d.langs) FROM dumps d WHERE d.title = t.id) AS langs,
                                 (SELECT MIN(d.sha1) FROM dumps d WHERE d.title = t.id) AS sha1
                          FROM titles t WHERE t.system = ? AND t.qid IS NULL AND t.kind = ''
@@ -563,7 +564,10 @@ def unlisted(store, system_id: str, q: str = "") -> list[dict]:
                                           JOIN dumps d ON d.system = n.system AND d.sha1 = n.sha1
                                           WHERE n.system = ?)
                          ORDER BY t.sort_name, t.id""", [*args, system_id])
+    have = owned_titles(store, system_id)
+    rows = [r for r in rows if r["id"] not in have]
     for r in rows:
+        del r["id"]
         r["promo"] = bool(PROMO_RE.search(r["name"]))
         r["name"] = names.display(r["name"])
         r["langs"] = ",".join(sorted({x for x in (r["langs"] or "").split(",") if x}))
@@ -709,6 +713,38 @@ def owned(store, system_id: str, title_id: int) -> str | None:
         if isinstance(got, dict) and _match(index, None, got):
             return r["key"]
     return None
+
+
+def owned_titles(store, system_id: str) -> set[int]:
+    """The games (``titles.id``) on the system a library file is one of the dumps of, by ``owned``'s
+    rule, for the lists that leave out what you have. Reads the database only."""
+    rows = store.all("""SELECT c.facts, d.title FROM cartridge c JOIN games g ON g.key = c.key
+                        LEFT JOIN dumps d ON d.system = g.system AND d.sha1 = c.sha1
+                        WHERE g.system = ? AND g.hidden = 0 AND c.sha1 IS NOT NULL AND c.size = g.size
+                        AND c.mtime = g.mtime""", (system_id,))
+    out = {r["title"] for r in rows if r["title"] is not None}
+    wanted: list[dict] = []
+    for r in rows:
+        if r["title"] is None:  # a header the lists leave out: by the crc32 of its whole or its body
+            try:
+                got = json.loads(r["facts"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(got, dict):
+                wanted.append(got)
+    crcs = sorted({f[c] for f in wanted for c in ("crc32", "headerless_crc32") if isinstance(f.get(c), str)})
+    by_crc: dict[tuple, list[dict]] = collections.defaultdict(list)
+    for i in range(0, len(crcs), 500):
+        part = crcs[i:i + 500]
+        for d in store.all(f"SELECT crc32, size, title FROM dumps WHERE system = ? AND crc32 IN "
+                           f"({','.join('?' * len(part))})", (system_id, *part)):
+            by_crc[(d["crc32"], d["size"])].append(d)
+    for f in wanted:
+        d = _match(({}, by_crc), None, f)
+        if d is not None:
+            out.add(d["title"])
+    return out
+
 
 # -- naming library files by their hashes ----------------------------------------------------------
 

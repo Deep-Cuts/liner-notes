@@ -737,6 +737,20 @@ class PageTest(unittest.TestCase):
                                       "headerless_size": 0x20})))
         self.assertEqual(self.svc.dump_item("nes", self.moth), {"owned": "lib/nes/h.nes"})
 
+    def test_a_game_you_have_leaves_the_dump_only_list(self):
+        svc, st = self.svc, self.st
+        self.assertEqual(svc.dump_only("nes")["total"], 1)
+        st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, size, mtime, added_at, seen_at) "
+               "VALUES('lib/nes/h.nes', 'lib', 'nes', 'nes', 'h.nes', 'H', 'h', 9, 9, 0, 0)")
+        hashed = "INSERT OR REPLACE INTO cartridge(key, size, mtime, crc32, sha1, facts) VALUES('lib/nes/h.nes', 9, ?, '0', ?, ?)"
+        st.run(hashed, (8, hx(0x10), "{}"))  # hashed before the file changed: not had
+        self.assertEqual(svc.dump_only("nes")["total"], 1)
+        st.run(hashed, (9, hx(0x10), "{}"))  # by its sha1
+        self.assertEqual(svc.dump_only("nes")["total"], 0)
+        st.run(hashed, (9, "f" * 40, json.dumps({"crc32": "ffffffff", "size": 9, "headerless_crc32": f"{0x20:08x}",
+                                                 "headerless_size": 0x20})))  # by its body, its header cut
+        self.assertEqual(svc.dump_only("nes")["total"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
