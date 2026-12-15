@@ -19,6 +19,11 @@ box art alone, even when their page has been opened and its article read: a
 read for one of them must never move another game's rank or stamp, and those
 reads come one at a time, as pages are opened.
 
+With no library, the history sync reads the systems you follow instead, every
+catalogue game best known first (history.read_explored): the games read so far
+(follow.games_sql) count as the library's would. A page opened there reads a
+game the sync reads anyway, only sooner. A library's ranks never count them.
+
 Nothing here talks to the network: Service.rerank() calls rerank() after
 syncs, scans and pins, and the cards read the ranks table.
 """
@@ -31,7 +36,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from . import systems
+from . import follow, systems
 
 VERSION = 2  # bump when the rules change, so the next start ranks again
 
@@ -409,6 +414,9 @@ def rerank(store) -> dict:
     # so reading one never moves a rank or a stamp.
     read = {r["qid"] for r in store.all("SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key "
                                         "WHERE m.qid IS NOT NULL")}
+    if not follow.has_library(store):  # the explored reading stands in for the library's
+        sql, args = follow.games_sql(store)
+        read |= {r["qid"] for r in store.all(f"SELECT DISTINCT qid FROM ({sql})", args)}
     items = {r["qid"]: r for r in store.all("SELECT qid, enwiki, facts FROM items") if r["qid"] in read}
     words = {r["title"]: r for r in store.all("SELECT title, words, lead FROM articles")}
     box = {(r["system"], r["qid"]): r for r in store.all("SELECT system, qid, name, japan FROM boxart")}

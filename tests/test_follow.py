@@ -338,6 +338,22 @@ class ExploreStoriesTest(unittest.TestCase):
         self.shelf("gb")  # a library reads its own headers: the listed chips are not its story
         self.assertEqual(bands.cartridge(st, self.DAY), [])
 
+    def test_ranks_count_the_explored_reading_with_no_library(self):
+        st = self.store
+        follow.set_picked(st, ["snes"])
+        self.read("snes", 30)
+        self.read("snes", 1, lead="It has a cult following.", start=31)
+        st.run("INSERT INTO catalog(system, qid, label, enwiki, year, links) VALUES('snes', 'Qunread', 'Unread', 'Unread', 1990, 150)")
+        st.run("INSERT INTO articles(title, lead, words, fetched_at, checked_at) "
+               "VALUES('Unread', 'It has a cult following.', 800, 0, 0)")  # opened, not read for exploring
+        ranking.rerank(st)
+        stamp = {r["qid"]: r["stamp"] for r in st.all("SELECT qid, stamp FROM ranks WHERE system = 'snes'")}
+        self.assertEqual(stamp["Qsnes31"], "cult")
+        self.assertIsNone(stamp["Qunread"])  # no credits read: the catalogue alone
+        self.shelf("gb")  # with a library, only its games' reading counts, as before
+        ranking.rerank(st)
+        self.assertIsNone(st.one("SELECT stamp FROM ranks WHERE qid = 'Qsnes31'")["stamp"])
+
     def test_an_older_store_takes_the_chips_and_rereads_two_systems_with_no_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "old.db"
