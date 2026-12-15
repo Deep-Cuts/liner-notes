@@ -18,6 +18,7 @@ import json
 import mimetypes
 import os
 import re
+import sys
 import threading
 import time
 import traceback
@@ -532,9 +533,17 @@ def check_exposure(cfg) -> None:
             "LINER_NOTES_PASSWORD, or LINER_NOTES_OPEN=1 if only you can reach it.")
 
 
+# How long a thread holds the GIL before another may take it (Python's default is 5 ms). A page
+# makes hundreds of database calls, each one letting the GIL go; beside a background job that
+# keeps a core busy (matching a library's names on IGDB), each call waited out the job's 5 ms
+# and Discover took 40 s. At 0.5 ms the same page is a few times slower than alone, not 60.
+SWITCH_INTERVAL = 0.0005
+
+
 def serve(service: Service) -> None:
     cfg = service.config
     check_exposure(cfg)
+    sys.setswitchinterval(SWITCH_INTERVAL)
     Handler.service = service
     httpd = ThreadingHTTPServer((service.config.host, service.config.port), Handler)
     httpd.daemon_threads = True
