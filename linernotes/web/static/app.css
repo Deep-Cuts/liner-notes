@@ -649,7 +649,8 @@ a.local:hover { text-decoration: underline; }
 /* Not on the ... under a card in the "No known dump" group; the card dims once pressed. */
 .card .not-on { align-self: flex-start; max-width: 100%; margin-top: 4px; font-size: 12px; color: var(--faint);
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.card .not-on:hover { color: var(--text); }
+.card .not-on { text-decoration-color: var(--line2); text-underline-offset: 3px; }
+.card .not-on:hover { color: var(--text); text-decoration-color: currentColor; }
 .card.set-off > a, .card.set-off > .over { opacity: .38; }
 /* Something wrong? (corrections): the dialog's one-line choices, and a value a correction replaced. */
 .wrong-list { list-style: none; margin: 16px 0 4px; padding: 0; display: flex; flex-direction: column; }

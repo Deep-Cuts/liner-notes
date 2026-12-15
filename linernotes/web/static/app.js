@@ -3161,7 +3161,10 @@ function systemFixesList(first, after) {
   const act = (text, x, body, said) => busyButton({ class: "linkish", type: "button", "aria-label": `${text}: ${x.name}` }, text,
     async () => { done(await api("/api/corrections", body), said); });
   function row(x) {
-    const by = x.source === "yours" ? `Yours, ${fmtDay(x.at)}` : `Shared list${x.ref ? ` ${x.ref}` : ""}`;
+    // Whose only where it tells something: always for yours (with its day), for the shared list's when yours
+    // are in the list too or it came from an issue. A row with nothing more to say stays on one line.
+    const by = x.source === "yours" ? `Yours, ${fmtDay(x.at)}` : d.yours || x.ref ? `Shared list${x.ref ? ` ${x.ref}` : ""}` : null;
+    const note = [by, state(x)].filter(Boolean);
     const acts = x.source === "yours"
       ? [act("Undo", x, { undo: x.id }, "Taken back."),
         // Nothing to share once the sources say so too.
@@ -3171,8 +3174,8 @@ function systemFixesList(first, after) {
     return h("div", { class: `fix-row${x.state === "aside" || x.state === "agrees" ? " quiet" : ""}` },
       h("div", { class: "grow" },
         x.key ? h("a", { href: itemHref(sys.id, x.key), onclick: () => close() }, h("b", {}, x.name)) : h("b", {}, x.name),
-        " ", h("span", { class: "says" }, x.says),
-        h("div", { class: "note" }, by, state(x) ? [" · ", state(x)] : null)),
+        " ", h("span", { class: "says" }, x.says.replace(` on the ${sys.name}`, " here")),
+        note.length ? h("div", { class: "note" }, note.map((n, i) => [i ? " · " : null, n])) : null),
       h("div", { class: "fix-acts" }, acts.filter(Boolean).map((b, i) => [i ? " · " : null, b])));
   }
   async function load(reset) {
@@ -3208,8 +3211,10 @@ function systemFixesList(first, after) {
 function noDumpCard(g) {
   const el = wantCard(g);
   let id = null;
+  // A cover is narrow: "Not on the SNES" for the Super Nintendo Entertainment System, the whole name in its title.
+  const where = g.system_name.length > 14 && g.short ? g.short : g.system_name;
   const b = busyButton({ class: "linkish not-on", type: "button", title: `Say ${g.name} never came out on the ${g.system_name}` },
-    `Not on the ${g.system_name}`, async () => {
+    `Not on the ${where}`, async () => {
       if (id === null) {
         const out = await api("/api/corrections", { system: g.system, kind: "not_on", subject: g.qid });
         id = out.correction.id;
@@ -3218,7 +3223,7 @@ function noDumpCard(g) {
         id = null;
       }
       el.classList.toggle("set-off", id !== null);
-      b.textContent = id === null ? `Not on the ${g.system_name}` : "Undo";
+      b.textContent = id === null ? `Not on the ${where}` : "Undo";
       b.title = id === null ? `Say ${g.name} never came out on the ${g.system_name}` : `Take back: ${g.name} never came out on the ${g.system_name}`;
     });
   el.append(b);
