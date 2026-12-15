@@ -415,13 +415,13 @@ def _failure(store, system_id: str, e: Exception, kind: str = FAILED) -> None:
 
 def due(store, system_id: str) -> bool:
     """Whether ``refresh`` would read the system's names or its dump lists (dumps.due), or join
-    its names to its catalogue again."""
+    its names or its dumps' games (dumps.link_due) to its catalogue again."""
     from . import dumps
     if not databases(system_id) or not _catalogued(store, system_id):
         return False
     state = store.one("SELECT * FROM known_state WHERE system=?", (system_id,))
     return (_due(state) and not _failed(store, system_id)) or (state is not None and _link_due(store, state)) \
-        or dumps.due(store, system_id)
+        or dumps.due(store, system_id) or dumps.link_due(store, system_id)
 
 
 def _catalogued(store, system_id: str) -> bool:
@@ -443,7 +443,8 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     Given the folder its `clonelists` are kept in, the same pass reads the system's dump lists
     (dumps.read) when they are due, through `dumps_fetch` (else `fetch`): their years and makers
     come from the records read here, so the names are read again with them. Their trouble is
-    logged and waits on its own; it never stops the names."""
+    logged and waits on its own; it never stops the names. The dumps' games are joined to the
+    catalogue (dumps.link) when they or the catalogue were read since they last were."""
     from . import dumps, systems
     names = databases(system_id)
     if not names or not _catalogued(store, system_id):
@@ -462,6 +463,7 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     if not names_due and listed is None:
         if state is not None and _link_due(store, state):
             link(store, system_id)
+        _link_dumps(store, system_id)
         return state["count"] if state else None
     recs: list[dict] = []
     try:
@@ -496,7 +498,18 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
             pass  # the gate keeps its stop; the lists are read at the next pass
         except Exception as e:
             store.log("history", f"Dump lists for {systems.display(system_id)} failed: {e}")
+    _link_dumps(store, system_id)
     return len(rows)
+
+
+def _link_dumps(store, system_id: str) -> None:
+    """Join the system's dumped games to its catalogue when due (dumps.link). Trouble is logged."""
+    from . import dumps, systems
+    if dumps.link_due(store, system_id):
+        try:
+            dumps.link(store, system_id)
+        except Exception as e:
+            store.log("history", f"Joining the dump lists for {systems.display(system_id)} failed: {e}")
 
 
 # -- joining names to the catalogue --------------------------------------------------------------
@@ -579,21 +592,20 @@ def _main(title: str) -> tuple[str, str] | None:
     return (main, sub) if main and sub else None
 
 
-def link(store, system_id: str) -> int:
-    """Join the system's names to its Wikidata catalogue. A name goes to the catalogue game one of
-    whose names it is (as match.key has it, or written another way: loose_keys); its label before
-    its aliases, those before its names in other languages; then one released where the name's
-    dumps were sold (place_langs), then one from the name's year. A game takes every name that is
-    its own: its Japanese release's, its European one's. A name still left whose main title
-    ("Dragon Quest V - Tenkuu no Hanayome") is one game's, the only one it can be, goes to it.
-    Joined names search by the game's names too. A game sold comes before one Wikidata marks
-    unreleased. Catalogue games no name matched are added as names of their own, in the languages
-    of where Wikidata says they came out (place_langs).
-    Returns how many names were joined."""
-    cat = store.all("SELECT qid, label, aliases, others, places, year, kind FROM catalog WHERE system=?",
-                    (system_id,))
-    rows = store.all("SELECT id, key, title, search, qid, langs, year FROM known_names "
-                     "WHERE system=? AND source='libretro'", (system_id,))
+TIERS = ("label", "alias", "other")  # how a name joined, by the tier of the game's name it is
+
+
+def join(cat: list[dict], rows: list[dict]) -> tuple[list[dict], dict]:
+    """Which catalogue game each row of names is: (the games, {row id: (game index, how)}).
+
+    `cat` is the system's catalogue rows; each row is {id, names: [(key, title)], langs, year}, one
+    name for a libretro name, every name of its clone group for a game the dumps know (dumps.link).
+    A row goes to the catalogue game one of whose names one of its own is (as match.key has it, or
+    written another way: loose_keys); its label before its aliases, those before its names in other
+    languages; then one released where the row's dumps were sold (place_langs), then one from the
+    row's year. A game sold comes before one Wikidata marks unreleased. A row still left whose main
+    title ("Dragon Quest V - Tenkuu no Hanayome") is one game's, the only one it can be, goes to it.
+    `how` is label, alias, other or main. Games of a kind that is no game to search for are left out."""
     games = []
     exact: dict[str, dict[int, int]] = collections.defaultdict(dict)  # key -> {game: tier}
     loose: dict[str, dict[int, int]] = collections.defaultdict(dict)
@@ -629,32 +641,51 @@ def link(store, system_id: str) -> int:
         gap = abs(r["year"] - g["year"]) if r["year"] and g["year"] else 0
         return (gi in unreleased, tier, how, not _fits(r["langs"], g["langs"]), gap, gi)
 
-    joined: dict[int, int] = {}  # name id -> game
+    joined: dict = {}  # row id -> (game, how)
     for r in rows:
-        found = [rank(r, gi, tier, 0) for gi, tier in exact.get(r["key"], {}).items()]
-        found += [rank(r, gi, tier, 1) for k in loose_keys(r["title"]) for gi, tier in loose.get(k, {}).items()]
+        found = [rank(r, gi, tier, 0) for key, _ in r["names"] for gi, tier in exact.get(key, {}).items()]
+        found += [rank(r, gi, tier, 1) for _, title in r["names"] for k in loose_keys(title)
+                  for gi, tier in loose.get(k, {}).items()]
         if found:
-            joined[r["id"]] = min(found)[-1]
-    # Main titles: the name's must be one game's, and no other name left over's. A game named
+            best = min(found)
+            joined[r["id"]] = (best[-1], TIERS[best[1]])
+    # Main titles: the name's must be one game's, and no other row left over's. A game named
     # just that ("Dragon Quest V") is it, unless their years are apart; one that only begins so
     # ("Shining Force Gaiden II: Jashin no Mezame") must be from the same year as well.
-    left = [(r, _main(r["title"])) for r in rows if r["id"] not in joined]
-    by_main = collections.Counter(m[0] for _, m in left if m)
-    for r, m in left:
-        can = fulls.get(m[0], set()) | mains.get(m[0], set()) if m else set()
-        can = (can - unreleased) or can
-        if len(can) != 1 or by_main[m[0]] != 1:
-            continue
-        gi = next(iter(can))
-        g = games[gi]
-        numbers = match.numbers(match.tokens(r["title"]))
-        if numbers - set().union(*(match.numbers(match.tokens(n)) for n in g["names"])):
-            continue  # "Persona 3" is not Persona
-        dated = bool(r["year"] and g["year"])
-        if not _fits(r["langs"], g["langs"]) or (dated and abs(r["year"] - g["year"]) > YEARS_APART) \
-                or (gi not in fulls.get(m[0], ()) and not dated):
-            continue
-        joined[r["id"]] = gi
+    left = [(r, [(title, m) for _, title in r["names"] if (m := _main(title))]) for r in rows if r["id"] not in joined]
+    by_main = collections.Counter(m0 for _, ms in left for m0 in {m[0] for _, m in ms})
+    for r, ms in left:
+        for title, m in ms:
+            can = fulls.get(m[0], set()) | mains.get(m[0], set())
+            can = (can - unreleased) or can
+            if len(can) != 1 or by_main[m[0]] != 1:
+                continue
+            gi = next(iter(can))
+            g = games[gi]
+            numbers = match.numbers(match.tokens(title))
+            if numbers - set().union(*(match.numbers(match.tokens(n)) for n in g["names"])):
+                continue  # "Persona 3" is not Persona
+            dated = bool(r["year"] and g["year"])
+            if not _fits(r["langs"], g["langs"]) or (dated and abs(r["year"] - g["year"]) > YEARS_APART) \
+                    or (gi not in fulls.get(m[0], ()) and not dated):
+                continue
+            joined[r["id"]] = (gi, "main")
+            break
+    return games, joined
+
+
+def link(store, system_id: str) -> int:
+    """Join the system's names to its Wikidata catalogue (join). A game takes every name that is
+    its own: its Japanese release's, its European one's. Joined names search by the game's names
+    too. Catalogue games no name matched are added as names of their own, in the languages of where
+    Wikidata says they came out (place_langs).
+    Returns how many names were joined."""
+    cat = store.all("SELECT qid, label, aliases, others, places, year, kind FROM catalog WHERE system=?",
+                    (system_id,))
+    rows = store.all("SELECT id, key, title, search, qid, langs, year FROM known_names "
+                     "WHERE system=? AND source='libretro'", (system_id,))
+    games, found = join(cat, [{**r, "names": [(r["key"], r["title"])]} for r in rows])
+    joined = {i: gi for i, (gi, _) in found.items()}
     has = set(joined.values())
     extra = []
     for gi, g in enumerate(games):

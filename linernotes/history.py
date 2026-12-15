@@ -150,19 +150,25 @@ def refresh_catalog(store, client, system_id: str, since: float | None = None) -
         raise
     clear_failure(store, "catalog", system_id)
     with store._write_lock, store.connect() as db:
+        # What the dumps say of each game stays until they are joined again (dumps.link); a game
+        # new to the catalogue is NULL, as before, until then.
+        dumped = dict(db.execute("SELECT qid, dumped FROM catalog WHERE system=? AND dumped IS NOT NULL",
+                                 (system_id,)).fetchall())
         db.execute("DELETE FROM catalog WHERE system=?", (system_id,))
         db.executemany(
             "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki, links, kind, released, "
-            "others, places) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "others, places, dumped) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             [(system_id, it["qid"], it["names"][0], json.dumps(it["names"], ensure_ascii=False),
               it["year"], it["enwiki"], it.get("links", 0), it.get("kind", ""), it.get("released", ""),
-              json.dumps(it.get("others", []), ensure_ascii=False), " ".join(it.get("places", [])))
+              json.dumps(it.get("others", []), ensure_ascii=False), " ".join(it.get("places", [])),
+              dumped.get(it["qid"]))
              for it in items])
         fetched_at = state["fetched_at"] if only_reread else time.time()
         db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count, reread) VALUES(?,?,?,0)",
                    (system_id, fetched_at, len(items)))
         # A catalogue read for a new column keeps its age: its names are joined again all the same.
         db.execute("UPDATE known_state SET linked_at = 0 WHERE system=?", (system_id,))
+        db.execute("UPDATE dump_state SET linked_at = 0 WHERE system=?", (system_id,))
     return len(items)
 
 

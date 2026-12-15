@@ -8,8 +8,13 @@ thing. docs/design/dump-backed-catalogue.md says why, and what is built on them.
 
 Each followed console and handheld's lists are read after its names (names.refresh, which reads
 its ``rdb`` the same pass) into ``dumps``, one row per dump, and ``titles``, one game per clone
-group (Retool's clone lists, clones.py), with the year and makers the ``rdb`` gives its dumps.
-Computers and arcade are not read: their lists are partial or come from elsewhere.
+group (Retool's clone lists, clones.py), with the year and makers the ``rdb`` gives its dumps, and
+the games the lists say a compilation carries into ``title_parts``. Computers and arcade are not
+read: their lists are partial or come from elsewhere (systems.trusted).
+
+``link`` then joins the games to the system's Wikidata catalogue, by the names of every dump in
+their clone group (names.join), and marks each catalogue game ``catalog.dumped``: dumped, only on
+a compilation, or with no known dump.
 
 Fetching is polite: every request goes through the GitHub gate the pictures and names use. A
 pass first lists the two folders through GitHub's contents API (two requests, kept a day for the
@@ -17,7 +22,8 @@ other systems of the pass); a system's files are fetched again only when one of 
 moved since they were read. Otherwise its games are grouped again from the dumps already kept,
 which costs no request but the clone lists' own monthly one. The DAT text is not kept.
 
-Nothing on screen reads these tables yet.
+Nothing on screen reads these tables yet; the per-system count of games with no known dump is
+logged for review.
 """
 
 from __future__ import annotations
@@ -37,7 +43,6 @@ RAW = "https://raw.githubusercontent.com/libretro/libretro-database/master/metad
 FOLDERS = ("no-intro", "redump")  # read in this order: a dump both list keeps No-Intro's row
 LISTING_HOURS = 24  # a listing serves every system read within this long of it
 FAILED = "dump lists"  # the wiki_failures kind; the key is the system, or "" for the listing
-KINDS = ("console", "handheld")  # whose lists are trusted
 # Files a system has beside the ones named as its rdb (names.databases): the PSP's downloads.
 EXTRA = {"psp": ("Sony - PlayStation Portable (PSN)",)}
 # Retool's names for a Redump DAT's clone list, where they differ.
@@ -50,6 +55,9 @@ TRACK_RE = re.compile(r"\s\(Track \d+\)$")
 REGION_ORDER = {"world": 0, "usa": 1, "europe": 2}
 # Raised when what is kept from the lists changes, so every system's are read again once.
 READING = 1
+# Raised when how games are joined to the catalogue changes (link), so every system's are joined
+# again once, without reading them again.
+LINKING = 1
 
 
 def flags(name: str) -> set[str]:
@@ -89,17 +97,21 @@ def files(system_id: str, listing: dict[str, str]) -> list[str]:
 
 
 def trusted(system_id: str) -> bool:
-    s = systems.get(system_id)
-    return bool(s and s.kind in KINDS and names.databases(system_id))
+    """Whether the system's lists are read: trusted (systems.trusted) and named in libretro-database."""
+    return systems.trusted(system_id) and bool(names.databases(system_id))
 
 
 # -- when ------------------------------------------------------------------------------------------
 
 def settle(store) -> None:
-    """Read every system's lists again at the next pass when they were read by an older READING."""
+    """Read every system's lists again at the next pass when they were read by an older READING,
+    and join their games again when they were joined by an older LINKING."""
     if int(store.setting("dumps_reading", 1) or 1) < READING:
         store.run("UPDATE dump_state SET fetched_at = 0")
         store.set_setting("dumps_reading", READING)
+    if int(store.setting("dumps_linking", 1) or 1) < LINKING:
+        store.run("UPDATE dump_state SET linked_at = 0")
+        store.set_setting("dumps_linking", LINKING)
 
 
 def due(store, system_id: str, since: float | None = None, now: float | None = None) -> bool:
@@ -229,7 +241,8 @@ def _kind(ds: list[dict], best: dict, lists: list[clones.Groups]) -> str:
 
 def group(rows: list[dict], lists: list[tuple[str, clones.Groups]], recs: list[dict]) -> list[dict]:
     """The games a system's dumps are: one per clone group, {grp, name, sort_name, year, month,
-    developer, publisher, genre, kind, dumps}. `lists` are the system's clone lists with the source
+    developer, publisher, genre, kind, dumps, parts}: parts are the names of the games on a
+    compilation, as its clone list has them. `lists` are the system's clone lists with the source
     of the DAT each is for. A dump goes to the group a list of its own source puts it in, else
     another of the system's (the PSP's downloads go by its discs'), else its own title's.
     Year and makers come from the rdb's record of the same dump (by sha1, else crc32): the
@@ -264,7 +277,8 @@ def group(rows: list[dict], lists: list[tuple[str, clones.Groups]], recs: list[d
         titles.append({"grp": key, "name": name, "sort_name": library.sort_key(name), "year": year,
                        "month": None if month == 13 else month,
                        **{f: (c.most_common(1)[0][0] if c else "") for f, c in makers.items()},
-                       "kind": _kind(ds, best, every), "dumps": ds})
+                       "kind": _kind(ds, best, every), "dumps": ds,
+                       "parts": sorted({p for g in every for d in ds for p in g.part_names(d["name"])})})
     return titles
 
 
@@ -321,9 +335,10 @@ def read(store, system_id: str, recs: list[dict], listed: dict[str, str], fetch,
 
 
 def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> None:
-    """Write the system's games and dumps. A game keeps its id while its clone group does, or,
-    under a new group, while it holds most of the dumps it had; a game no longer in the lists
-    keeps its row, marked gone, so what names it does not dangle."""
+    """Write the system's games, their dumps and the games on its compilations. A game keeps its
+    id while its clone group does, or, under a new group, while it holds most of the dumps it had;
+    a game no longer in the lists keeps its row, marked gone, so what names it does not dangle. A
+    game on a compilation keeps the Wikidata game it was joined to until it is joined again."""
     now = time.time()
     with store._write_lock, store.connect() as db:
         old = {r["grp"]: dict(r) for r in db.execute("SELECT * FROM titles WHERE system=?", (system_id,))}
@@ -358,6 +373,12 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
             else:
                 db.execute("UPDATE titles SET system=?, grp=?, name=?, sort_name=?, year=?, month=?, developer=?, "
                            "publisher=?, genre=?, kind=?, seen_at=?, gone_at=NULL WHERE id=?", (*vals, t["id"]))
+        joined = {(r["title"], r["name"]): r["qid"] for r in db.execute(
+            "SELECT p.title, p.name, p.qid FROM title_parts p JOIN titles t ON t.id = p.title WHERE t.system = ?",
+            (system_id,))}
+        db.execute("DELETE FROM title_parts WHERE title IN (SELECT id FROM titles WHERE system = ?)", (system_id,))
+        db.executemany("INSERT INTO title_parts(title, name, qid) VALUES(?,?,?)",
+                       [(t["id"], n, joined.get((t["id"], n))) for t in titles for n in t.get("parts", ())])
         db.executemany("INSERT INTO dumps(system, sha1, name, crc32, size, serial, region, langs, flags, source, "
                        "title) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                        [(system_id, d["sha1"], d["name"], d["crc32"], d["size"], d["serial"], d["region"],
@@ -367,3 +388,135 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
                    "VALUES(?,?,?,?,COALESCE((SELECT linked_at FROM dump_state WHERE system=?), 0))",
                    (system_id, now, json.dumps(shas, sort_keys=True), sum(len(t["dumps"]) for t in titles),
                     system_id))
+
+
+# -- joining to the catalogue ----------------------------------------------------------------------
+
+def link_due(store, system_id: str) -> bool:
+    """Whether the system's games are to be joined to its catalogue again: its lists were read, or
+    its catalogue was, since they were last joined (and the catalogue isn't waiting to be read)."""
+    if not trusted(system_id):
+        return False
+    state = store.one("SELECT fetched_at, linked_at FROM dump_state WHERE system=?", (system_id,))
+    cat = store.one("SELECT fetched_at, reread FROM catalog_state WHERE system=?", (system_id,))
+    return bool(state and cat) and not cat["reread"] \
+        and (state["linked_at"] or 0) < max(cat["fetched_at"] or 0, state["fetched_at"] or 0, 1)
+
+
+def _names(dumps: list[dict], unsold: bool = False) -> list[tuple[str, str]]:
+    """A game's names to join by, as (key, title): each of its dumps' titles that is the game as
+    sold (names.parse_name), or, `unsold`, every dump's title, its tags cut."""
+    out = {}
+    for d in dumps:
+        title = names.display(names.CUT_RE.split(d["name"], maxsplit=1)[0].strip()) if unsold \
+            else names.parse_name(d["name"])
+        if title:
+            out.setdefault((names.name_key(title), title), None)
+    return list(out)
+
+
+def link(store, system_id: str) -> dict | None:
+    """Join the system's games to its Wikidata catalogue and mark what the dumps say of each
+    catalogue game (``catalog.dumped``). A game joins by any of its clone group's names (names.join),
+    so the Japanese release's name brings in the American game; an unreleased item comes after one
+    sold, so a prototype's item takes no retail game's dumps. A game only ever dumped as a prototype
+    or demo joins only an item Wikidata marks unreleased (NES SimCity). Then:
+
+    - a game on a compilation joins as its own game does when it has dumps of its own here, else by
+      its name;
+    - a catalogue game no dump joined, not unreleased, whose label is a joined game's name here is
+      that game's broader item (``work_qid``: Tetris, Q71910, beside Tetris for the NES, Q67387683);
+    - every catalogue game is marked 1 dumped (joined, or a joined game's broader item), 2 only on a
+      compilation, or 0 no known dump. A Game Boy game in the Game Boy Color's catalogue (systems.py
+      reads both platforms there) counts only when a Game Boy Color dump joins it.
+
+    A system not trusted, or whose lists hold no dumps, is marked NULL: as before. Logs how many of
+    the system's catalogue games have no known dump, for review. Returns the counts, or None."""
+    now = time.time()
+    state = store.one("SELECT count FROM dump_state WHERE system=?", (system_id,))
+    if not trusted(system_id) or not state or not state["count"]:
+        with store._write_lock, store.connect() as db:
+            db.execute("UPDATE catalog SET dumped = NULL WHERE system = ? AND dumped IS NOT NULL", (system_id,))
+            db.execute("UPDATE dump_state SET linked_at = ? WHERE system = ?", (now, system_id))
+        return None
+    cat = store.all("SELECT qid, label, aliases, others, places, year, kind, links, dumped FROM catalog "
+                    "WHERE system=?", (system_id,))
+    titles = {t["id"]: t for t in store.all("SELECT id, grp, year, kind, qid, work_qid, how FROM titles "
+                                            "WHERE system=? AND gone_at IS NULL", (system_id,))}
+    held: dict[int, list[dict]] = collections.defaultdict(list)
+    for d in store.all("SELECT title, name, langs FROM dumps WHERE system=?", (system_id,)):
+        if d["title"] in titles:
+            held[d["title"]].append(d)
+    parts = store.all("SELECT p.title, p.name, p.qid FROM title_parts p JOIN titles t ON t.id = p.title "
+                      "WHERE t.system = ? AND t.gone_at IS NULL", (system_id,))
+
+    rows, unsold, by_grp = [], [], {t["grp"]: i for i, t in titles.items()}
+    for i, t in titles.items():
+        if t["kind"] in ("proto", "demo"):  # some demos' tags names.parse_name keeps: "(Taikenban)"
+            t["names"] = []
+            t["langs"] = ",".join(sorted({x for d in held[i] for x in d["langs"].split(",") if x}))
+            unsold.append({"id": i, "names": _names(held[i], unsold=True), "langs": t["langs"], "year": t["year"]})
+            continue
+        kept = [d for d in held[i] if names.parse_name(d["name"])]
+        t["names"] = _names(kept)
+        t["langs"] = ",".join(sorted({x for d in kept for x in d["langs"].split(",") if x}))
+        rows.append({"id": i, "names": t["names"], "langs": t["langs"], "year": t["year"]})
+    for p in parts:
+        if p["name"] and clones._group_key(p["name"]) not in by_grp:  # no dumps of its own here
+            title = names.display(p["name"])
+            rows.append({"id": ("part", p["title"], p["name"]), "names": [(names.name_key(title), title)],
+                         "langs": titles[p["title"]]["langs"], "year": None})
+    games, joined = names.join(cat, rows)
+    found = {i: (games[gi]["qid"], how) for i, (gi, how) in joined.items()}
+    if unsold:
+        cut, early = names.join([c for c in cat if c["kind"] == "unreleased"], unsold)
+        found.update({i: (cut[gi]["qid"], how) for i, (gi, how) in early.items()})
+
+    qid = {i: found.get(i, (None, "")) for i in titles}
+    # A catalogue game no dump joined whose label is a joined game's name is its broader item. Its
+    # aliases are not: "Super Mario Bros. 2" is one of The Lost Levels', which the NES never had.
+    keys: dict[str, set[int]] = collections.defaultdict(set)  # a joined game's name key -> its ids
+    for i, t in titles.items():
+        if qid[i][0]:
+            for k, _ in t["names"]:  # a prototype's: none
+                keys[k].add(i)
+    has = {q for q, _ in qid.values() if q}
+    work_qid: dict[int, str] = {}  # the best known, when two are
+    for g in sorted(games, key=lambda g: (-(g["links"] or 0), g["qid"])):
+        if g["qid"] not in has and g["kind"] != "unreleased":
+            for i in keys.get(names.name_key(g["label"]), ()):
+                work_qid.setdefault(i, g["qid"])
+
+    part_qid = {}
+    for p in parts:
+        own = by_grp.get(clones._group_key(p["name"])) if p["name"] else None
+        if own is not None:
+            part_qid[(p["title"], p["name"])] = qid[own][0]
+        else:
+            hit = joined.get(("part", p["title"], p["name"]))
+            part_qid[(p["title"], p["name"])] = games[hit[0]]["qid"] if hit else None
+    one = has | set(work_qid.values())
+    two = {q for q in part_qid.values() if q} - one
+    marks = {c["qid"]: 1 if c["qid"] in one else 2 if c["qid"] in two else 0 for c in cat}
+
+    with store._write_lock, store.connect() as db:
+        db.executemany("UPDATE titles SET qid=?, work_qid=?, how=? WHERE id=?",
+                       [(qid[i][0], work_qid.get(i), qid[i][1], i) for i, t in titles.items()
+                        if (t["qid"], t["work_qid"], t["how"]) != (qid[i][0], work_qid.get(i), qid[i][1])])
+        db.executemany("UPDATE title_parts SET qid=? WHERE title=? AND name=?",
+                       [(q, t, n) for (t, n), q in part_qid.items()])
+        db.executemany("UPDATE catalog SET dumped=? WHERE system=? AND qid=?",
+                       [(marks[c["qid"]], system_id, c["qid"]) for c in cat if c["dumped"] != marks[c["qid"]]])
+        db.execute("UPDATE dump_state SET linked_at = ? WHERE system = ?", (now, system_id))
+
+    # For review: the games Wikidata files here that no dump backs, and how many of them are dumped
+    # on another system (filed under a platform they didn't come out on, or a sibling's: the Game Boy's).
+    none = {c["qid"] for c in cat if marks[c["qid"]] == 0 and (c["kind"] or "") not in names.CATALOG_SKIP}
+    elsewhere = {r["qid"] for r in store.all("SELECT DISTINCT qid FROM catalog WHERE system != ? AND dumped IN (1, 2)",
+                                             (system_id,))} & none
+    counts = {"titles": len(titles), "joined": sum(1 for q, _ in qid.values() if q), "dumped": len(one),
+              "compilation": len(two), "none": len(none), "elsewhere": len(elsewhere), "catalog": len(cat)}
+    store.log("history", f"Dump lists for {systems.display(system_id)}: no known dump for {len(none):,} of its "
+              f"{len(cat):,} Wikidata games ({len(elsewhere):,} of them dumped on another system); "
+              f"{counts['joined']:,} of its {len(titles):,} dumped games joined Wikidata")
+    return counts

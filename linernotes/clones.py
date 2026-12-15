@@ -128,10 +128,14 @@ class Groups:
         hit = self._entry(name)
         return bool(hit and hit[3])
 
+    def part_names(self, name: str) -> list[str]:
+        """For a compilation, the names of the games on it, as the list's groups have them
+        ("King of Fighters 2000, The"); [] for a single game."""
+        return sorted({g for _req, g in self._fits(self._parts.get(short(name), []), name)})
+
     def parts(self, name: str) -> list[set[str]]:
         """For a compilation, the keys each of its games is known by; [] for a single game."""
-        groups = sorted({g for _req, g in self._fits(self._parts.get(short(name), []), name)})
-        return [{_group_key(g), names.name_key(g)} for g in groups]
+        return [{_group_key(g), names.name_key(g)} for g in self.part_names(name)]
 
 
 def load(dat: str, folder: Path, fetch=None, now: float | None = None, source: str = "No-Intro") -> Groups:

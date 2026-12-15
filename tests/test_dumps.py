@@ -8,10 +8,11 @@ from pathlib import Path
 from unittest import mock
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import boxart, dat, dumps, names
+from linernotes import boxart, dat, dumps, history, names, systems
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
+from test_app import FakeWiki
 from test_names import rdb
 
 
@@ -196,9 +197,10 @@ class ReadTest(unittest.TestCase):
                          "Hotaru Ga (Japan) (Rev 1)")
 
     def test_a_game_regrouped_keeps_its_id_by_its_dumps(self):
+        self.store.run("INSERT INTO catalog(system, qid, label) VALUES('gb', 'Q301', 'Hotaru Ga')")
         self.refresh()
         before = self.titles()["Lantern Moth"]
-        self.store.run("UPDATE titles SET qid = 'Q301' WHERE id = ?", (before["id"],))  # joined, as phase 2 will
+        self.assertEqual(before["qid"], "Q301")  # joined by its Japanese name
         # The clone list now names the group for its Japanese title.
         self.lists.clones = {"variants": [{"group": "Hotaru Ga", "titles": [{"searchTerm": "Lantern Moth"},
                                                                              {"searchTerm": "Hotaru Ga"}]}]}
@@ -293,6 +295,165 @@ class ReadTest(unittest.TestCase):
             self.refresh()
             names.settle(self.store)
             self.assertFalse(dumps.due(self.store, "gb"))
+
+
+class LinkTest(unittest.TestCase):
+    """Joining the dumps' games to the Wikidata catalogue and marking catalog.dumped (dumps.link)."""
+
+    def setUp(self):
+        self.st = Store(":memory:")
+        self.addCleanup(self.st._memory.close)
+        self.n = 0
+
+    def game(self, qid, label, aliases=(), year=None, places="", kind="", links=0, system="nes"):
+        self.st.run("INSERT INTO catalog(system, qid, label, aliases, year, places, kind, links) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (system, qid, label, json.dumps([label, *aliases]), year, places, kind, links))
+
+    def lists(self, system, games):
+        """The system's dump lists, read: each game {name: [dump names], year, parts, kind}."""
+        titles = []
+        for name, g in games.items():
+            ds = []
+            for d in g["dumps"]:
+                self.n += 1
+                ds.append({"sha1": sha(self.n), "name": d, "crc32": None, "size": None, "serial": "",
+                           "region": dumps.region(d), "langs": ",".join(sorted(names.languages(d)[0])),
+                           "flags": " ".join(sorted(dumps.flags(d))), "source": "no-intro"})
+            titles.append({"grp": "group:" + name.lower(), "name": name, "sort_name": name.lower(),
+                           "year": g.get("year"), "month": None, "developer": "", "publisher": "", "genre": "",
+                           "kind": g.get("kind", ""), "dumps": ds, "parts": g.get("parts", [])})
+        self.st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES(?, ?, 0)", (system, time.time()))
+        dumps._keep(self.st, system, titles, {})
+
+    def marks(self, system="nes"):
+        return {r["qid"]: r["dumped"] for r in self.st.all("SELECT qid, dumped FROM catalog WHERE system = ?",
+                                                           (system,))}
+
+    def titles(self, system="nes"):
+        return {r["name"]: (r["qid"], r["work_qid"], r["how"])
+                for r in self.st.all("SELECT * FROM titles WHERE system = ?", (system,))}
+
+    def test_a_game_joins_by_any_of_its_clone_groups_names(self):
+        self.game("Q1", "Secret Command", year=1986, places="Q46", system="mastersystem")
+        self.game("Q2", "Lunar Pool", year=1987, system="mastersystem")  # no dump of it
+        self.game("Q3", "Moth Hack", kind="hack", system="mastersystem")
+        self.lists("mastersystem", {"Rambo - First Blood Part II": {
+            "dumps": ["Rambo - First Blood Part II (USA)", "Ashura (Japan)", "Secret Command (Europe)",
+                      "Rambo - First Blood Part II (USA) (Proto)"], "year": 1986}})
+        self.assertTrue(dumps.link_due(self.st, "mastersystem"))
+        counts = dumps.link(self.st, "mastersystem")
+        self.assertEqual(self.titles("mastersystem"), {"Rambo - First Blood Part II": ("Q1", None, "label")})
+        self.assertEqual(self.marks("mastersystem"), {"Q1": 1, "Q2": 0, "Q3": 0})
+        self.assertEqual((counts["none"], counts["joined"]), (1, 1))  # a hack's item is not counted for review
+        self.assertIn("Dump lists for Master System: no known dump for 1 of its 3 Wikidata games",
+                      self.st.events()[0]["message"])
+        self.assertFalse(dumps.link_due(self.st, "mastersystem"))
+
+    def test_an_unreleased_item_takes_no_retail_games_dumps(self):
+        # SNES SimCity: its prototype's item is nearer the dumps' year than the game sold, whose year is
+        # the PC original's. The game sold takes the dumps; the prototype's item is no broader item.
+        self.game("Q7798922", "SimCity", year=1989, places="Q17 Q49", links=40, system="snes")
+        self.game("Q106936768", "Sim City", year=1991, kind="unreleased", system="snes")
+        self.lists("snes", {"SimCity": {"dumps": ["SimCity (USA)", "SimCity (Japan)", "SimCity (Europe)",
+                                                  "SimCity (USA) (Proto)"], "year": 1991}})
+        dumps.link(self.st, "snes")
+        self.assertEqual(self.titles("snes"), {"SimCity": ("Q7798922", None, "label")})
+        self.assertEqual(self.marks("snes"), {"Q7798922": 1, "Q106936768": 0})
+
+    def test_a_game_only_dumped_unsold_joins_only_an_unreleased_item(self):
+        # The NES never had SimCity but for a prototype; a game sold elsewhere takes no prototype's dump.
+        self.game("Q106936768", "Sim City", year=1991, kind="unreleased")
+        self.game("Q2", "Moth Odyssey", year=1994)
+        self.lists("nes", {"SimCity": {"dumps": ["SimCity (USA) (Proto)", "SimCity (USA) (Proto 2)"], "kind": "proto"},
+                           "Moth Odyssey": {"dumps": ["Moth Odyssey (USA) (Proto)"], "kind": "proto"},
+                           "Moth Odyssey Taikenban": {"dumps": ["Moth Odyssey (Japan) (Taikenban)"], "kind": "demo"}})
+        dumps.link(self.st, "nes")
+        self.assertEqual(self.titles(), {"SimCity": ("Q106936768", None, "label"), "Moth Odyssey": (None, None, ""),
+                                         "Moth Odyssey Taikenban": (None, None, "")})
+        self.assertEqual(self.marks(), {"Q106936768": 1, "Q2": 0})
+
+    def test_a_work_item_beside_its_version(self):
+        # Wikidata files Tetris under the NES and the NES version as an item of its own; the dumps join the version.
+        self.game("Q71910", "Tetris", year=1984, links=95)
+        self.game("Q67387683", "Tetris", year=1989, links=7)
+        self.game("Q3", "Tetris 2", year=1993)
+        self.game("Q4", "Tetris", year=1988, kind="unreleased")
+        self.lists("nes", {"Tetris": {"dumps": ["Tetris (USA)", "Tetris (Europe)"], "year": 1989}})
+        dumps.link(self.st, "nes")
+        self.assertEqual(self.titles(), {"Tetris": ("Q67387683", "Q71910", "label")})
+        self.assertEqual(self.marks(), {"Q71910": 1, "Q67387683": 1, "Q3": 0, "Q4": 0})
+
+    def test_a_game_only_on_a_compilation(self):
+        self.game("Q1", "Snow Ward", system="gb")
+        self.game("Q2", "Star Courier", system="gb")
+        self.game("Q3", "Snow Ward & Star Courier", system="gb")
+        self.lists("gb", {"Snow Ward & Star Courier": {"dumps": ["Snow Ward & Star Courier (USA)"],
+                                                       "kind": "compilation", "parts": ["Snow Ward", "Star Courier"]},
+                          "Snow Ward": {"dumps": ["Snow Ward (Japan)"]}})
+        dumps.link(self.st, "gb")
+        self.assertEqual(self.marks("gb"), {"Q1": 1, "Q2": 2, "Q3": 1})  # Snow Ward has dumps of its own
+        self.assertEqual({r["name"]: r["qid"] for r in self.st.all("SELECT name, qid FROM title_parts")},
+                         {"Snow Ward": "Q1", "Star Courier": "Q2"})
+
+    def test_a_game_boy_game_counts_on_the_color_only_with_a_color_dump(self):
+        # systems.py reads the Game Boy's platform into the Color's catalogue.
+        for system in ("gb", "gbc"):
+            self.game("Q1", "Pocket Pals", year=1996, system=system)
+        self.game("Q2", "Moth Color", year=1999, system="gbc")
+        self.lists("gb", {"Pocket Pals": {"dumps": ["Pocket Pals (USA)"]}})
+        self.lists("gbc", {"Moth Color": {"dumps": ["Moth Color (USA)"]}})
+        dumps.link(self.st, "gb")
+        counts = dumps.link(self.st, "gbc")
+        self.assertEqual((self.marks("gb"), self.marks("gbc")), ({"Q1": 1}, {"Q1": 0, "Q2": 1}))
+        self.assertEqual((counts["none"], counts["elsewhere"]), (1, 1))
+
+    def test_as_before_where_the_dumps_say_nothing(self):
+        self.game("Q1", "Lantern Moth", system="msx")  # a computer: not trusted
+        self.game("Q2", "Lantern Moth", system="vectrex")  # trusted, but its lists hold no dumps
+        self.lists("vectrex", {})
+        self.st.run("UPDATE catalog SET dumped = 0")
+        self.assertIsNone(dumps.link(self.st, "msx"))
+        self.assertIsNone(dumps.link(self.st, "vectrex"))
+        self.assertEqual(self.marks("vectrex"), {"Q2": None})
+        self.assertFalse(systems.trusted("msx") or systems.trusted("arcade"))
+        self.assertTrue(systems.trusted("nes") and systems.trusted("gbc"))
+
+    def test_joined_again_once_for_a_new_joining(self):
+        self.game("Q1", "Tetris")
+        self.lists("nes", {"Tetris": {"dumps": ["Tetris (USA)"]}})
+        dumps.link(self.st, "nes")
+        names.settle(self.st)
+        self.assertFalse(dumps.link_due(self.st, "nes"))
+        with mock.patch.object(dumps, "LINKING", dumps.LINKING + 1):
+            names.settle(self.st)
+            self.assertTrue(dumps.link_due(self.st, "nes"))
+
+
+class CatalogueTest(unittest.TestCase):
+    """The names pass joins the dumps' games when they or the catalogue are read."""
+
+    def test_joined_after_reading_and_after_the_catalogue_is_read_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root / "db.sqlite")
+            history.refresh_catalog(store, FakeWiki(), "gb")  # Q100 Comet Garden and Q200 The Orbit
+            store.run("INSERT INTO catalog(system, qid, label) VALUES('gb', 'Q301', 'Hotaru Ga')")
+            lists = Lists()
+            names.refresh(store, "gb", lambda url, timeout=None: rdb(RECS), gate=boxart.Gate(),
+                          clonelists=root / "clonelists", dumps_fetch=lists)
+            marks = lambda: {r["qid"]: r["dumped"] for r in store.all("SELECT qid, dumped FROM catalog")}  # noqa: E731
+            self.assertEqual(marks(), {"Q100": 0, "Q200": 0, "Q301": 1})
+            self.assertFalse(names.due(store, "gb"))
+            # Read again, the catalogue keeps its marks until they are joined again; Q301 is gone from it.
+            history.refresh_catalog(store, FakeWiki(), "gb", since=time.time() + 1)
+            self.assertEqual(marks(), {"Q100": 0, "Q200": 0})
+            self.assertTrue(dumps.link_due(store, "gb") and names.due(store, "gb"))
+            store.run("UPDATE catalog SET label = 'Lantern Moth' WHERE qid = 'Q200'")
+            names.refresh(store, "gb", lambda url, timeout=None: rdb(RECS), gate=boxart.Gate(),
+                          clonelists=root / "clonelists", dumps_fetch=lists)
+            self.assertEqual(marks(), {"Q100": 0, "Q200": 1})
+            self.assertEqual(lists.dat_reads(), 1)  # joined again, not read again
 
 
 class ServiceTest(unittest.TestCase):

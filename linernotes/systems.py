@@ -127,6 +127,12 @@ SYSTEMS: tuple[System, ...] = (
 )
 
 BY_ID: dict[str, System] = {s.id: s for s in SYSTEMS}
+
+# The kinds of system whose verified dump lists (No-Intro's, Redump's) are whole enough to say which
+# games came out on it, so that a game none of its dumps backs is taken for one that didn't
+# (dumps.py, docs/design/dump-backed-catalogue.md). Arcade waits for MAME's machine list; computers'
+# lists are partial (TOSEC's by its own say), so a dump missing there says little.
+TRUSTED_KINDS = ("console", "handheld")
 ALIASES: dict[str, str] = {}
 for _s in SYSTEMS:
     ALIASES[_s.id] = _s.id
@@ -149,6 +155,12 @@ def canonical(folder: str) -> str | None:
 
 def get(system_id: str) -> System | None:
     return BY_ID.get(system_id)
+
+
+def trusted(system_id: str) -> bool:
+    """Whether the system's dump lists decide which games came out on it (TRUSTED_KINDS)."""
+    s = BY_ID.get(system_id)
+    return bool(s and s.kind in TRUSTED_KINDS)
 
 
 def display(system_id: str) -> str:

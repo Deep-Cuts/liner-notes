@@ -81,6 +81,8 @@ CREATE TABLE IF NOT EXISTS catalog (
     released TEXT DEFAULT '',        -- YYYY-MM-DD of the first release, when known to the day; or ''
     others TEXT DEFAULT '[]',        -- its names in other languages, in Latin letters, and romanized
     places TEXT DEFAULT '',          -- where it was released, Wikidata ids ("Q17 Q49"); '' unknown
+    dumped INTEGER,                  -- what the dumps say (dumps.link): 1 dumped, 2 only on a compilation,
+                                     -- 0 no known dump; NULL the system's dumps not trusted or not read
     PRIMARY KEY (system, qid)
 );
 -- The best known first, for the spotlight's archive (spotlight.archive_games).
@@ -429,6 +431,15 @@ CREATE TABLE IF NOT EXISTS titles (
     UNIQUE (system, grp)
 );
 CREATE INDEX IF NOT EXISTS titles_qid ON titles(qid);
+-- The games on a compilation dump, as Retool's clone lists name them, and the Wikidata game each
+-- is once joined (dumps.link).
+CREATE TABLE IF NOT EXISTS title_parts (
+    title INTEGER NOT NULL,          -- the compilation's titles.id
+    name TEXT NOT NULL,              -- a game on it, as the clone list names it: 'King of Fighters 2000, The'
+    qid TEXT,                        -- that game's Wikidata item, once joined
+    PRIMARY KEY (title, name)
+);
+CREATE INDEX IF NOT EXISTS title_parts_qid ON title_parts(qid);
 CREATE TABLE IF NOT EXISTS dump_state (
     system TEXT PRIMARY KEY,
     fetched_at REAL NOT NULL,        -- when its lists were last read (fetched, or grouped again)
@@ -524,6 +535,9 @@ class Store:
                 db.execute("UPDATE catalog_state SET reread = 1")
                 db.execute("ALTER TABLE catalog ADD COLUMN others TEXT DEFAULT '[]'")
                 db.execute("ALTER TABLE catalog ADD COLUMN places TEXT DEFAULT ''")
+            if "dumped" not in {r[1] for r in db.execute("PRAGMA table_info(catalog)")}:
+                # NULL is "as before" until a system's dumps are joined (dumps.link): nothing to read again.
+                db.execute("ALTER TABLE catalog ADD COLUMN dumped INTEGER")
             if "langs" not in {r[1] for r in db.execute("PRAGMA table_info(known_names)")}:
                 # Their languages come from reading the names again (names.settle).
                 db.execute("ALTER TABLE known_names ADD COLUMN langs TEXT DEFAULT ''")
