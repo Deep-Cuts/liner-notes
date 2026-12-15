@@ -513,8 +513,7 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   the Wikidata lists). Redump keeps about 850 demo, kiosk, preview and magazine
   discs as sold (Euro Demo 16, Official U.S. PlayStation Magazine Demo Disc 70),
   so the list leaves out names `dumps.PROMO_RE` reads as one; 45ea65c1 moves
-  that into `_kind`. They have no page yet (phase 5): the card offers a look on
-  Wikidata and adding them there. Live on 2026-12-15: NES 387 (327 in a language
+  that into `_kind`. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
   other than English: the Famicom's library), SNES 529, PS2 2,135, PlayStation
   2,514, GameCube 76. Library mode is untouched: rime follows no system beyond
   its shelf.
@@ -524,6 +523,34 @@ kept on disk but the rows: the DAT text is parsed and dropped.
 - Game pages show the dumps' year for that system beside the original's
   (Pac-Man's PSP entry reads 1980 today, the arcade original's year) and
   the regions it came out in.
+- **Phase 5 as built.** `dumps.facts` gives a page what the lists say of a
+  game on its system: the year the rdb gives its dumps there, the regions with
+  the names and disc serials each went by, how many dumps are prototypes, demos
+  and add-ons, the compilations that carry it (`title_parts.qid`) and, on a
+  compilation, the games on it. `/api/item` and `/api/game` carry it as `dumps`
+  (a library game by its Wikidata game, else by its file's sha1). The page
+  shows the dumps' year and, when the catalogue's is earlier, "first out" with
+  it: Battlezone on the PSP reads 2006, first out 1980. Its side has an "Around
+  the world" panel, and its title "Also in" the compilations (Super Mario
+  Bros. on the NES is in three), or "Out on the PS2 only in" for `dumped = 2`.
+  A dump-only game's page is `#/item/<system>/d-<12 of a sha1>`
+  (`/api/dump_item`, `dumps.resolve`): any dump's sha1, 12 to 40 digits, names
+  it; Liner Notes links by the least of its dumps' (`dumps.ref`). It gives way
+  to the Wikidata game's page once the game joins one, and to the library file
+  that is one of its dumps (`dumps.owned`, by sha1 or crc32 as phase 6 matches).
+  The page is quiet: the year, regions, makers and genre, the languages, Request
+  and Not interested, the usual searches, and a look or an add on Wikidata. The
+  dump-only cards open it. Where the doc said `not_interested` gains `system`
+  and `sha1` with NULL in the rest, the code shows `qid` is its primary key and
+  every suggestion query reads `qid NOT IN (SELECT qid FROM not_interested)`,
+  which a NULL would make false for every game: a dump-only game's row keeps
+  `system` and `sha1` and puts `'<system>:<sha1>'` in `qid`. Requests keep the
+  sha1 beside the title, and a wanted one settles when a library file is one of
+  its dumps. The dump-only list leaves out the games you passed on. Timed on
+  rime's data on 2026-12-15: a page's facts take under half a millisecond
+  (Tetris on the NES, 20 dumps in 7 regions), the owned check scans a system's
+  hashed cartridges in 4 ms (955 on the NES), and the dump-only list with its
+  page keys takes 3 ms on the NES and 16 on the PlayStation (2 and 12 before).
 - The README's Roadmap item "A shared history dataset" is superseded: a
   Wikidata snapshot would carry Wikidata's mistakes. Phase 8 rewrites it.
 
@@ -542,7 +569,8 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   and are untouched. **Stamp overrides**, **ranks** and **box art** are keyed
   `(system, qid)` and untouched. **Not interested** is keyed by qid; dump-only
   games need a key, so it gains `system` and `sha1` columns (NULL for the
-  rows there today). **Requests** gain a nullable `sha1` for a dump-only game,
+  rows there today; as built, `qid` holds `'<system>:<sha1>'` for them, see
+  Phase 5 as built). **Requests** gain a nullable `sha1` for a dump-only game,
   beside the `qid` and title they have.
 - **Search:** unchanged until phase 8, which replaces `known_names`' libretro
   rows with rows made from `titles` (bumping `names.READING`, as `settle`
@@ -581,7 +609,7 @@ and leaves the app working.
    skip undumped ones. Depends on 2.
 4. (36bf06c5, done) **Explore mode from dumped games.** `games_sql`, `explore_order` and the
    best-known lists; dump-only games on followed systems' pages. Depends on 2.
-5. (7df45ec8) **Dump facts on game pages.** The system's own year, regions and releases,
+5. (7df45ec8, done) **Dump facts on game pages.** The system's own year, regions and releases,
    and pages for dump-only games (`#/item/<system>/d-<sha1>`). Depends on 2.
 6. (989bd0d6, done) **Identify library files by hash.** Cartridge hashes against `dumps`
    before name matching. Depends on 1. As built (see Phase 6 above), it needs
