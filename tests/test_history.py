@@ -8,7 +8,7 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-from linernotes import boxart, history, systems
+from linernotes import boxart, history, names, systems
 from linernotes.store import SCHEMA, Store
 from linernotes.wiki import client
 
@@ -293,6 +293,8 @@ class DayWiki:
         self.asked = []
 
     def json(self, url, params=None, data=None, retry=None):
+        if "query.wikidata.org" in url and "?places" in params["query"]:
+            return {"results": {"bindings": []}}  # the catalogue's other names: part of its read
         if "query.wikidata.org" in url:
             self.asked.append(("catalogue",))
             return {"results": {"bindings": [
@@ -526,6 +528,8 @@ class CatalogDaysMigrationTest(unittest.TestCase):
 
         class Wiki:
             def json(self, url, params=None, data=None, retry=None):
+                if "query" in params and "?places" in params["query"]:
+                    return {"results": {"bindings": []}}
                 if "query" in params:
                     asked.extend(sid for sid in ("nes", "gb") if all(
                         f"wd:{q} " in params["query"] for q in systems.get(sid).platforms))
@@ -601,6 +605,57 @@ class CatalogDaysMigrationTest(unittest.TestCase):
         store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('nes', ?, 0)", (self.WEEK_AGO,))
         store = Store(path)
         self.assertEqual(self.state(store), {"nes": (self.WEEK_AGO, 0)})
+
+
+class CatalogNamesMigrationTest(unittest.TestCase):
+    """An install from before the catalogue's other names reads each catalogue again, once, and
+    joins libretro-database's names to it again."""
+
+    WEEK_AGO = time.time() - 7 * history.DAY
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "liner-notes.db"
+        old = SCHEMA
+        for column in ("others", "places"):
+            start = old.index("CREATE TABLE IF NOT EXISTS catalog (")
+            line = old.index(f"    {column} ", start)
+            old = old[:line] + old[old.index("\n", line) + 1:]
+        db = sqlite3.connect(self.path)
+        db.executescript(old + f"""
+            INSERT INTO catalog(system, qid, label, year) VALUES('nes', 'Q1', 'Old', 1985);
+            INSERT INTO catalog_state VALUES('nes', {self.WEEK_AGO}, 1, 0);
+            INSERT INTO known_state VALUES('nes', {self.WEEK_AGO}, 0, {self.WEEK_AGO + 60});
+            INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at)
+                VALUES('lib/nes/a', 'lib', 'nes', 'nes', 'a', 'A', 'A', 1, 1);
+        """)
+        self.assertNotIn("others", {r[1] for r in db.execute("PRAGMA table_info(catalog)")})
+        db.close()
+
+    def test_read_again_and_joined_again(self):
+        store = Store(self.path)
+        self.assertEqual(store.one("SELECT reread FROM catalog_state")["reread"], 1)
+        self.assertFalse(names.due(store, "nes"))  # the names wait for the catalogue
+
+        class Wiki:
+            def json(self, url, params=None, data=None, retry=None):
+                if "query" not in params:
+                    return {"entities": {}}
+                if "?places" in params["query"]:
+                    return {"results": {"bindings": [
+                        {"item": {"value": "http://www.wikidata.org/entity/Q1"}, "others": {"value": "Vieux"}},
+                        {"item": {"value": "http://www.wikidata.org/entity/Q1"}, "places": {"value": "Q17"}}]}}
+                return {"results": {"bindings": [
+                    {"item": {"value": "http://www.wikidata.org/entity/Q1"}, "label": {"value": "Old"},
+                     "year": {"value": "1985"}}]}}
+        history.sync(store, Wiki(), ["nes"])
+        row = store.one("SELECT others, places FROM catalog WHERE qid = 'Q1'")
+        self.assertEqual(row, {"others": '["Vieux"]', "places": "Q17"})
+        self.assertEqual(store.one("SELECT fetched_at, reread FROM catalog_state"),
+                         {"fetched_at": self.WEEK_AGO, "reread": 0})  # its age kept
+        self.assertTrue(names.due(store, "nes"))  # joined again, by the new names
+        self.assertEqual(Store(self.path).one("SELECT reread FROM catalog_state")["reread"], 0)  # once
 
 
 class FakeStop:

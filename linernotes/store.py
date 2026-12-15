@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS catalog (
     links INTEGER DEFAULT 0,         -- how many Wikipedias write about it
     kind TEXT DEFAULT '',            -- homebrew, hack, bootleg, unreleased, accessory, or ''
     released TEXT DEFAULT '',        -- YYYY-MM-DD of the first release, when known to the day; or ''
+    others TEXT DEFAULT '[]',        -- its names in other languages, in Latin letters, and romanized
+    places TEXT DEFAULT '',          -- where it was released, Wikidata ids ("Q17 Q49"); '' unknown
     PRIMARY KEY (system, qid)
 );
 -- The best known first, for the spotlight's archive (spotlight.archive_games).
@@ -463,6 +465,12 @@ class Store:
                 # column and the marking are committed together or not at all.
                 db.execute("UPDATE catalog_state SET reread = 1")
                 db.execute("ALTER TABLE catalog ADD COLUMN released TEXT DEFAULT ''")
+            if "others" not in cols:
+                # Read every catalogue again, once, as for the release days: libretro-database's
+                # names are joined by them (names.link), once each system's is read.
+                db.execute("UPDATE catalog_state SET reread = 1")
+                db.execute("ALTER TABLE catalog ADD COLUMN others TEXT DEFAULT '[]'")
+                db.execute("ALTER TABLE catalog ADD COLUMN places TEXT DEFAULT ''")
             if "langs" not in {r[1] for r in db.execute("PRAGMA table_info(known_names)")}:
                 # Their languages come from reading the names again (names.settle).
                 db.execute("ALTER TABLE known_names ADD COLUMN langs TEXT DEFAULT ''")

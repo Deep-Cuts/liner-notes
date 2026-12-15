@@ -913,6 +913,8 @@ class WikidataTest(unittest.TestCase):
 
         class C:
             def json(self, url, params, retry=None):
+                if "?places" in params["query"]:
+                    return {}  # the other names: none
                 self.query = params["query"]
                 return {"results": {"bindings": [
                     game("Qday", 1980, "1980-05-22/11 1980-01-01/9"),
@@ -931,6 +933,48 @@ class WikidataTest(unittest.TestCase):
             self.assertEqual(cat[qid]["released"], "", qid)
         self.assertEqual(cat["Qmonth"]["year"], 1982)
         self.assertIn("?dates", c.query)
+
+    def test_catalog_reads_other_names_and_places_apart(self):
+        def item(qid, **values):
+            return {"item": {"value": f"http://www.wikidata.org/entity/{qid}"},
+                    **{k: {"value": v} for k, v in values.items()}}
+
+        class C:
+            queries = []
+
+            def json(self, url, params, retry=None):
+                C.queries.append(params["query"])
+                if "?places" in params["query"]:
+                    return {"results": {"bindings": [
+                        item("Q1", others=wikidata.SEP.join(["Pocket Monsters Midori", "Pokémon Green",
+                                                             "Pokémon Vert", "Pokemon Grün"])),
+                        item("Q1", places="Q17 Q17 P31 junk"),
+                        item("Q9", others="Not in the catalogue")]}}
+                return {"results": {"bindings": [
+                    item("Q1", label="Pokémon Green", names="Pokémon Green"), item("Q2", label="Tin Knight")]}}
+        cat = {x["qid"]: x for x in wikidata.catalog(C(), ["Q186437", "Q203992"])}
+        self.assertEqual(len(C.queries), 2)
+        self.assertIn("wd:Q186437, wd:Q203992", C.queries[1])  # releases on this system, or on none named
+        self.assertNotIn("DeprecatedRank", C.queries[1])
+        self.assertEqual(cat["Q1"]["others"], ["Pocket Monsters Midori", "Pokémon Vert", "Pokemon Grün"])
+        self.assertEqual(cat["Q1"]["places"], ["Q17"])
+        self.assertEqual((cat["Q2"]["others"], cat["Q2"]["places"]), ([], []))
+        self.assertNotIn("Q9", cat)
+
+        class Empty:
+            asked = 0
+
+            def json(self, url, params, retry=None):
+                Empty.asked += 1
+                return {"results": {"bindings": []}}
+        self.assertEqual(wikidata.catalog(Empty(), ["Q186437"]), [])
+        self.assertEqual(Empty.asked, 1)  # no games, no names to ask for
+
+    def test_other_names_are_latin_letters_only(self):
+        for name in ("Pokémon Vert", "Ōkami", "3×3 Eyes", "Rock’n Roll Racing", "Hôtel \u2013 Paris"):
+            self.assertTrue(wikidata.LATIN_RE.match(name), name)
+        for name in ("ポケットモンスター 緑", "Тетрис 2", "Τέτρις", "Final Fantasy 第7"):
+            self.assertFalse(wikidata.LATIN_RE.match(name), name)
 
     def test_release_day_needs_day_precision(self):
         day = wikidata.release_day

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import calendar
 import datetime
+import re
 import urllib.parse
 
 SPARQL = "https://query.wikidata.org/sparql"
@@ -111,6 +112,51 @@ GROUP BY ?item
 """
 
 
+def names_query(platforms: list[str]) -> str:
+    # What the catalogue query leaves out, read apart so neither runs long (both in one query
+    # ran past the query service's 60 s on PlayStation 2, 2026-12-14; apart, 27 s and 6 s):
+    # - ?others: the item's names in every other language, written in Latin letters (a
+    #   Japanese game's romanized title is often only its French or Spanish label, "Rockman
+    #   4"), its titles (P1476, native label, official name) and their romanizations (Hepburn,
+    #   transliteration);
+    # - ?places: where it was released (P577's place of publication), on this system or on none
+    #   named, from the statements not deprecated.
+    # libretro-database's names are joined to the games by them (names.link).
+    values = " ".join(f"wd:{q}" for q in platforms if q.startswith("Q") and q[1:].isdigit())
+    langs = ", ".join(f'"{l}"' for l in LANGS)
+    return f"""
+SELECT ?item (SAMPLE(?o) AS ?others) (SAMPLE(?p) AS ?places) WHERE {{
+  {{
+    SELECT ?item (GROUP_CONCAT(DISTINCT ?s; separator="{SEP}") AS ?o) WHERE {{
+      VALUES ?platform {{ {values} }}
+      ?item wdt:P400 ?platform .
+      {{ VALUES ?lp {{ rdfs:label skos:altLabel }} ?item ?lp ?x FILTER(LANG(?x) NOT IN ({langs})) }}
+      UNION {{ VALUES ?tp {{ wdt:P1476 wdt:P1705 wdt:P1448 wdt:P2125 }} ?item ?tp ?x }}
+      UNION {{ VALUES ?sp {{ p:P1476 p:P1705 p:P1448 }} VALUES ?qp {{ pq:P2125 pq:P2440 }} ?item ?sp ?ts . ?ts ?qp ?x }}
+      BIND(STR(?x) AS ?s)
+      FILTER(REGEX(?s, "{LATIN}"))
+    }} GROUP BY ?item
+  }} UNION {{
+    SELECT ?item (GROUP_CONCAT(DISTINCT STRAFTER(STR(?place), "entity/"); separator=" ") AS ?p) WHERE {{
+      VALUES ?platform {{ {values} }}
+      ?item wdt:P400 ?platform ; p:P577 ?rs .
+      ?rs pq:P291 ?place ; wikibase:rank ?rank .
+      FILTER(?rank IN (wikibase:NormalRank, wikibase:PreferredRank))
+      OPTIONAL {{ ?rs pq:P400 ?on }}
+      FILTER(!BOUND(?on) || ?on IN ({", ".join(values.split())}))
+    }} GROUP BY ?item
+  }}
+}}
+GROUP BY ?item
+"""
+
+
+# A name written in Latin letters (with accents, dashes, quotes and the multiplication sign of
+# "3×3 Eyes"), as the query service's regular expressions read it.
+LATIN = "^[ -~\\u00a0-\\u024f\\u1e00-\\u1eff\\u2010-\\u2027\\u00d7]+$"
+LATIN_RE = re.compile("^[ -~\u00a0-\u024f\u1e00-\u1eff\u2010-\u2027\u00d7]+$")
+
+
 def article_title(url: str | None) -> str | None:
     if not url:
         return None
@@ -176,8 +222,19 @@ def catalog(client, platforms: list[str]) -> list[dict]:
     # once only adds load, so only 429 and 503 are retried.
     doc = client.json(SPARQL, {"format": "json", "query": catalog_query(platforms)},
                       retry=frozenset({429, 503}))
+    bindings = doc.get("results", {}).get("bindings", [])
+    more = client.json(SPARQL, {"format": "json", "query": names_query(platforms)},
+                       retry=frozenset({429, 503})) if bindings else {}
+    others: dict[str, list[str]] = {}
+    places: dict[str, list[str]] = {}
+    for b in more.get("results", {}).get("bindings", []):
+        qid = b["item"]["value"].rsplit("/", 1)[-1]
+        if b.get("others", {}).get("value"):
+            others[qid] = [n for n in b["others"]["value"].split(SEP) if n.strip() and LATIN_RE.match(n)]
+        if b.get("places", {}).get("value"):
+            places[qid] = [p for p in b["places"]["value"].split() if p.startswith("Q") and p[1:].isdigit()]
     out = []
-    for b in doc.get("results", {}).get("bindings", []):
+    for b in bindings:
         qid = b["item"]["value"].rsplit("/", 1)[-1]
         # The item's own label first: the aliases come back in no order ("SMB1").
         label = b.get("label", {}).get("value", "")
@@ -196,6 +253,8 @@ def catalog(client, platforms: list[str]) -> list[dict]:
             "enwiki": article_title(b.get("article", {}).get("value")),
             "links": int(links) if links.isdigit() else 0,
             "kind": NOT_A_RELEASE.get(kind, ""),
+            "others": [n for n in dict.fromkeys(others.get(qid, ())) if n not in names],
+            "places": sorted(set(places.get(qid, ()))),
         })
     return out
 
