@@ -123,7 +123,7 @@ CREATE TABLE IF NOT EXISTS dumps (
     serial TEXT DEFAULT '',          -- Redump and PSP: 'SLUS-20062'
     region TEXT DEFAULT '',          -- 'USA, Europe'
     langs TEXT DEFAULT '',           -- as names.languages reads the name ('en,ja')
-    flags TEXT DEFAULT '',           -- unl, aftermarket, pirate, proto, demo, beta (space-separated)
+    flags TEXT DEFAULT '',           -- unl, aftermarket, pirate, proto, beta, demo, addon (space-separated)
     source TEXT NOT NULL,            -- no-intro, redump, mame, tosec
     title INTEGER NOT NULL,          -- titles.id
     PRIMARY KEY (system, sha1)
@@ -141,7 +141,7 @@ CREATE TABLE IF NOT EXISTS titles (
     sort_name TEXT NOT NULL,
     year INTEGER, month INTEGER,     -- the earliest the rdb gives for any of its dumps
     developer TEXT DEFAULT '', publisher TEXT DEFAULT '', genre TEXT DEFAULT '',
-    kind TEXT DEFAULT '',            -- '' sold; unlicensed, aftermarket, compilation, not_game
+    kind TEXT DEFAULT '',            -- '' sold; proto, demo, not_game, compilation, pirate, aftermarket, unlicensed
     qid TEXT,                        -- the Wikidata game it is, once joined
     work_qid TEXT,                   -- a broader item for the same game on this system (below)
     how TEXT DEFAULT '',             -- how it joined: label, alias, other, main, parts, correction
@@ -170,6 +170,13 @@ CREATE TABLE IF NOT EXISTS dump_state (
 ALTER TABLE catalog ADD COLUMN dumped INTEGER;  -- 1 dumped, 2 only inside a compilation,
                                                 -- 0 no known dump, NULL system not trusted or not read
 ```
+
+Built in phase 1 as above, with these differences (`linernotes/dumps.py`):
+`dumps`, `titles` and `dump_state` exist now; `title_parts` and `catalog.dumped`
+come with phase 2, which fills them. `addon` flags a download's DLC, theme or
+update (the PSP's PSN list carries 215 themes). `kind` also says `proto` and
+`demo` (every dump of the game is one), and `pirate`. `seen_at` is when a title
+was first read, kept across rebuilds.
 
 How it fits the store:
 
@@ -295,15 +302,29 @@ from one.
   (as `names.refresh` waits for it today), then monthly (`REREAD_DAYS = 30`),
   or on a refresh. Failures back off as names do: ten minutes doubling for
   trouble that passes, a day, a week, a month for a refusal (`names._failure`).
+  As built, `names.refresh` reads them in the same pass, right after the
+  `rdb`, since years and makers come from its records by sha1 (then crc32).
+  So the first pass after phase 1 ships reads each trusted system's `rdb`
+  once more than it would have, and after that both keep the same month. A
+  dump list's trouble is logged and waits on its own; it never stops the names.
 - **Only what changed.** A monthly pass first lists `metadat/no-intro/` and
   `metadat/redump/` through GitHub's contents API (two requests; each entry
   carries its blob sha) and fetches only the files whose sha moved since
   `dump_state.files`. The API allows 60 unauthenticated requests an hour;
   this uses two a month. The same check could spare today's monthly `rdb`
-  downloads too.
+  downloads too. As built: the listing is kept a day, so one pass over every
+  system lists once; the sha kept is the one computed from the bytes read (git's
+  blob id), so a file that changed between listing and download is fetched
+  again next month; and a system's files are fetched together when any of them
+  moved (only the PSP, PC Engine and Jaguar have more than one). With nothing
+  moved, the games are grouped again from the dumps already kept.
 - **Clone lists** are fetched by `clones.load` as today (kept a month in the
   data folder), now for every followed trusted system rather than only for a
-  set merge.
+  set merge, through the gate. Redump's DATs have Retool lists of their own
+  (`Sony - PlayStation 2 (Redump).json`; the Mega-CD's and PC Engine CD's are
+  named otherwise, `dumps.REDUMP_LIST`). A list Retool doesn't have (the PSP's
+  No-Intro sets, the Jaguar CD) is kept as empty for the month, not asked for
+  each pass; the PSP's No-Intro dumps group by its Redump list.
 - **MAME** comes from the machine list `needs.py` already downloads monthly
   (about 20 MB zipped); phase 7 reads it once for both.
 - **Wikidata and Wikipedia:** no new requests. Explore mode sends fewer:
@@ -319,8 +340,9 @@ from one.
 | The `rdb` files of the same systems, for comparison | about 77 MB in all | same |
 | Monthly refresh | two listing requests, plus whichever files changed | |
 | Parse time | 0.08 s NES (13,296 entries), 0.11 s PS2 (13,718), 0.02 s GBC, on this desktop | measured; rime is slower but this is seconds in all |
-| `dumps` rows | about 90,000 for every console and handheld (estimate: 24.7 MB at 240 to 310 bytes an entry, as NES and PS2 measured) | NES's No-Intro lists most carts twice, headered and headerless |
-| Database growth | about 20 to 30 MB with indexes (estimate) | today's `catalog` and `known_names` for 32 systems take about 35 MB with the trigram index |
+| `dumps` rows | about 90,000 for every console and handheld (estimate: 24.7 MB at 240 to 310 bytes an entry, as NES and PS2 measured) | NES's No-Intro lists most carts twice, headered and headerless; Redump lists a disc once per serial, kept once (PS2: 13,718 entries, 11,116 dumps) |
+| Database growth | about 30 MB with indexes | measured after phase 1 on NES, PS2, PSP, GBC and PC Engine: 34,201 dumps and 14,600 titles took 10.9 MB, 334 bytes a dump |
+| Read time | 0.15 s (PC Engine) to 1.1 s (PS2) a system, `rdb` and grouping included | measured after phase 1 on this desktop, files already downloaded |
 | Joining | the same `names.link` pass that runs today, over fewer, cleaner names | |
 
 A server following a handful of systems pays a fraction of this. Nothing is
@@ -392,13 +414,19 @@ kept on disk but the rows: the DAT text is parsed and dropped.
 Each phase is one Waybill task in liner-notes, small enough for a session,
 and leaves the app working.
 
-1. (b7cb8966) **Read verified dump lists into `dumps` and `titles`.** No-Intro and
+1. (b7cb8966, done) **Read verified dump lists into `dumps` and `titles`.** No-Intro and
    Redump DATs per followed system, grouped by Retool's clone lists, makers
    and years from the `rdb` by crc; `dump_state` with blob shas. No change on
-   screen. Depends on nothing.
+   screen. Depends on nothing. Trial on 2026-12-15 data: NES 13,296 dumps make
+   3,309 titles (1,429 sold; 809 aftermarket, 377 pirate, 324 unlicensed, 195
+   proto, 153 demo, 18 compilations); PS2 11,116 dumps make 5,432 (5,097
+   sold); PSP 6,354 make 3,457 (814 not games, 810 of them PSN themes and
+   DLC). The 2,575 NES games above counted only names `names.parse_name` keeps.
 2. (2687f3dd) **Join titles to Wikidata and mark `catalog.dumped`.** `names.link` over
    titles, compilations, work and version items, unreleased items, the
-   Game Boy on GBC, a trust flag per system in `systems.py`. Depends on 1.
+   Game Boy on GBC, a trust flag per system in `systems.py`. Adds `title_parts`
+   and `catalog.dumped`. Phase 1 already reads only consoles and handhelds
+   (`dumps.trusted`). Depends on 1.
 3. (f13f31d9) **Library mode from dumped games.** Missing from your shelf with the "No
    known dump" group, requests only for dumped games, suggestions and bands
    skip undumped ones. Depends on 2.
