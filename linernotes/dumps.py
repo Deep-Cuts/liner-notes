@@ -73,31 +73,54 @@ READING = 1
 # (search_names), with no download. 3: a main title with another English subtitle joins no game
 # (names.join). 4: promotional and cheat discs are demos and no game (``named``), their games kept
 # before made so first (``_rekind``). 5: a pirate cart joins the item that is its own game (BOOTLEG).
-LINKING = 5
+# 6: promotional and utility discs are known by their serials too, and by more names (``named``).
+LINKING = 6
 
 
 # Discs the lists keep as sold that are no game: a magazine's or a shop's demo disc, a kiosk's, a
 # preview or trial disc. Their dumps carry no (Demo) tag; on 2026-12-15 they were about 850 of the
 # 12,000 sold games no Wikidata game joined, most on the PlayStations and GameCube. ``_kind`` makes
 # them demos. A magazine's furoku (its free disc), a shop's otameshi (trial) disc and a tentou (in-store)
-# one are too. Case matters: "Doko Demo Issho" and "Ohitorisama demo Utemasu!" are games.
-PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk|Furoku|Otameshi)\b|\bPreviews?\b"
-                      r"|\bTrial (Disc|Edition)\b|\b(Demonstration|Sample) Disc\b|\bTentou (Shiyuu|Houei)"
-                      r"|\bOfficial\b.*\bMagazine\b|\bMagazine Ufficiale\b")
+# one are too, and so are Sony America's PlayStation Underground and Jampack discs, a promotion disc
+# and the 32X's Mars Sample Programs. Case matters: "Doko Demo Issho" and "Ohitorisama demo Utemasu!"
+# are games, and "Tony Hawk's Underground" is one.
+PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk|Furoku|Otameshi|Jampack)\b"
+                      r"|\bPreviews?\b|\bTrial (Disc|Edition)\b|\b(Demonstration|Sample) (Disc|Program)\b"
+                      r"|\bTentou (Shiyuu|Houei)|\bOfficial\b.*\bMagazine\b|\bMagazine Ufficiale\b"
+                      r"|\bPlayStation Underground\b|\bPromotion Dis[ck]\b")
 # Cheat discs and cartridges, which the lists keep as sold or unlicensed: "Action Replay Ultimate
 # Codes for Use with The Legend of Zelda - Twilight Princess". ``_kind`` makes them no game.
 CHEATS_RE = re.compile(r"\b(Action Replay|Game ?Shark|Code ?Breaker|Xploder|Ultimate (Cheats|Codes))\b")
+# Discs that set up or test the machine, kept as sold too: the PlayStation 2's Online Start-Up Disc,
+# the Analog Controller Service Disc, factory inspection (kensa) discs. No game either.
+UTILITY_RE = re.compile(r"\bStart-Up Disc\b|\bService Disc\b|\bKensa\b")
+# What a Redump serial says when the name doesn't ("Compilation 01 (Australia)", SLED-02310). Sony
+# numbered the discs it never sold apart from its games: SCED and SLED are Europe's demo discs (its
+# own and its licensees'), PAPX, PCPX, PCPD and SCPM Japan's trial, promotional and in-store ones.
+# Its pack-ins (PBPX) are left out: some are the game itself (Gran Turismo 3, Final Fantasy XII).
+PROMO_SERIAL_RE = re.compile(r"(SCED|SLED|PAPX|PCPX|PCPD|SCPM)\b")
+# And its service and factory test discs (PUPX, PEPX, PTPX), no game.
+UTILITY_SERIAL_RE = re.compile(r"(PUPX|PEPX|PTPX)\b")
 
 
-def named(dump_names: list[str]) -> str:
-    """What every one of a game's dumps' names says it is, their tags cut: not_game for a cheat
-    disc (CHEATS_RE), demo for a promotional disc (PROMO_RE; a group of both too), else ''."""
-    cut = [names.CUT_RE.split(n, maxsplit=1)[0] for n in dump_names]
-    if not cut:
+def _serial(dump: dict, pattern: re.Pattern) -> bool:
+    """Whether every serial the dump's DAT gives it ("SLUS-00067, SLUS-00068") is of `pattern`."""
+    serials = [x.strip() for x in (dump.get("serial") or "").split(",") if x.strip()]
+    return bool(serials) and all(pattern.match(x) for x in serials)
+
+
+def named(ds: list[dict]) -> str:
+    """What every one of a game's dumps says it is, by its name (its tags cut) or else its Redump
+    serial: not_game for a cheat disc (CHEATS_RE) or one that sets up or tests the machine
+    (UTILITY_RE, UTILITY_SERIAL_RE), demo for a promotional disc (PROMO_RE, PROMO_SERIAL_RE; a group
+    of these and the others too), else ''. Each dump is ``{name, serial}``."""
+    if not ds:
         return ""
-    if all(CHEATS_RE.search(t) for t in cut):
+    cut = [names.CUT_RE.split(d["name"], maxsplit=1)[0] for d in ds]
+    unsold = [CHEATS_RE.search(t) or UTILITY_RE.search(t) or _serial(d, UTILITY_SERIAL_RE) for t, d in zip(cut, ds)]
+    if all(unsold):
         return "not_game"
-    if all(PROMO_RE.search(t) or CHEATS_RE.search(t) for t in cut):
+    if all(u or PROMO_RE.search(t) or _serial(d, PROMO_SERIAL_RE) for u, t, d in zip(unsold, cut, ds)):
         return "demo"
     return ""
 
@@ -170,19 +193,20 @@ def settle(store) -> None:
         store.set_setting("dumps_reading", READING)
     linking = int(store.setting("dumps_linking", 1) or 1)
     if linking < LINKING:
-        if linking < 4:
+        if linking < 6:
             _rekind(store)
         store.run("UPDATE dump_state SET linked_at = 0")
         store.set_setting("dumps_linking", LINKING)
 
 
 def _rekind(store) -> None:
-    """Make the games kept before ``_kind`` read their dumps' names (``named``) what a reading would
-    make them now, without reading the lists again: of the kinds it gives after the name, only.
+    """Make the games kept before ``_kind`` read their dumps' names and serials (``named``) what a
+    reading would make them now, without reading the lists again: of the kinds it gives after the
+    name, only.
     A game whose kind a correction set keeps it, as the next reading leaves it."""
-    held: dict[int, list[str]] = collections.defaultdict(list)
-    for d in store.all("SELECT title, name FROM dumps"):
-        held[d["title"]].append(d["name"])
+    held: dict[int, list[dict]] = collections.defaultdict(list)
+    for d in store.all("SELECT title, name, serial FROM dumps"):
+        held[d["title"]].append(d)
     rows = store.all("SELECT id, kind FROM titles WHERE gone_at IS NULL AND fixed NOT LIKE '%\"kind\"%' "
                      "AND kind IN ('', 'compilation', 'pirate', 'aftermarket', 'unlicensed')")
     store.many("UPDATE titles SET kind = ? WHERE id = ?",
@@ -304,7 +328,7 @@ def _kind(ds: list[dict], best: dict, lists: list[clones.Groups]) -> str:
         return "demo" if any("demo" in f for f in each) else "proto"
     if all("addon" in f for f in each) or any(g.not_a_game(best["name"]) for g in lists):
         return "not_game"
-    if by_name := named([d["name"] for d in ds]):
+    if by_name := named(ds):
         return by_name
     if any(g.parts(d["name"]) for g in lists for d in ds):
         return "compilation"

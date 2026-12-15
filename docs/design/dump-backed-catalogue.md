@@ -537,7 +537,24 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   888 promotional discs and 182 cheat discs; the dump-only lists lost 30
   games the old filter let through (Derby Stallion Magazine's furoku discs,
   shops' otameshi and tentou discs, two cheat discs Redump calls sold) and
-  Missing moved one game, Bio Evil on the Mega Drive, into the dumped. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
+  Missing moved one game, Bio Evil on the Mega Drive, into the dumped. Names
+  that don't give a disc away (Compilation 01, Analog Controller Service Disc)
+  are read by Redump's serial too (7f1c68d1): Sony numbered what it never sold
+  apart, SCED and SLED for Europe's demo discs, PAPX, PCPX, PCPD and SCPM for
+  Japan's trial and promotional ones (`PROMO_SERIAL_RE`), PUPX, PEPX and PTPX
+  for its service and test discs (`UTILITY_SERIAL_RE`, no game). Its pack-ins
+  (PBPX) are left to their names, since some are the game itself (Gran Turismo
+  3, Final Fantasy XII). More names count as well: PlayStation Underground,
+  Jampack, a promotion disc, the 32X's Mars Sample Programs (`PROMO_RE`), and
+  start-up, service and kensa discs (`UTILITY_RE`, no game). Promotional discs
+  Sony numbered as games (Pizza Hut Disc 1, SCUS-94480; Netz Magazine) are
+  `kind not_game` lines on the shared list, and Gran Turismo Concept: 2001
+  Tokyo, sold with a PCPX serial, a `kind sold` one. `dumps.LINKING` 6 makes
+  the games kept before so once. On rime's data that takes 312 games out of
+  the dump-only lists (221 PlayStation, 80 PlayStation 2, the rest Dreamcast,
+  32X, GameCube and PSP). Ten more had joined an item: Gran Turismo Concept
+  stays sold, Gran Turismo 4 Online Test Version keeps its own item by an `is`
+  line, and the other eight items each keep a sold game. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
   other than English: the Famicom's library), SNES 529, PS2 2,135, PlayStation
   2,514, GameCube 76. Library mode is untouched: rime follows no system beyond
   its shelf.
@@ -736,7 +753,7 @@ again, MAME's list read), the rows are made again and those facts carry over
 from the rows they replace. Left out, besides prototypes, demos and Retool's
 non-games: promotional discs and cheat discs (Action Replay, GameShark, Code
 Breaker, Xploder), which `_kind` makes demos and no game by their names
-(45ea65c1). Where the doc said to bump
+(45ea65c1) and Sony's serials (7f1c68d1). Where the doc said to bump
 `names.READING`, which would download every system's `rdb` again, the code
 bumps `dumps.LINKING` to 2: each system's games are joined again once at the
 next names pass and its names made from them, with no request, the `rdb`'s

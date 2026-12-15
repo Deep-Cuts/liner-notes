@@ -142,6 +142,34 @@ class ParseTest(unittest.TestCase):
                               "Tennis Demo (World)", flags="aftermarket"), "aftermarket")
         self.assertEqual(kind("Moth Odyssey (USA) (Proto)", flags="proto"), "proto")
 
+    def test_promotional_and_utility_discs_by_serial_and_name(self):
+        # A name that doesn't give it away: Sony's serials for discs it never sold do.
+        def kind(*dumps_, flags=""):
+            rows = [{"sha1": sha(i), "name": n, "crc32": None, "size": None, "serial": s, "region": dumps.region(n),
+                     "langs": "en", "flags": flags, "source": "redump"} for i, (n, s) in enumerate(dumps_)]
+            return dumps._kind(rows, rows[0], [clones.Groups()])
+        self.assertEqual(kind(("Compilation 01 (Australia)", "SLED-02310")), "demo")
+        self.assertEqual(kind(("Australian Summer Special (Australia)", "SCED-01570")), "demo")
+        self.assertEqual(kind(("Play-Pre Vol. 1 (Japan)", "PCPX-96017")), "demo")
+        self.assertEqual(kind(("Official Disc 2003 (Japan)", "PAPX-90507")), "demo")
+        self.assertEqual(kind(("Analog Controller Service Disc (USA)", "PUPX-93008"),
+                              ("Analog Controller Service Disc (Revised) (Europe)", "PEPX-94009")), "not_game")
+        self.assertEqual(kind(("Aging Disk (Japan)", "PTPX-97002")), "not_game")
+        # And names: Sony America's magazine discs, promotion discs, the 32X's samples, set-up discs.
+        self.assertEqual(kind(("The Best of PlayStation Underground Year One (USA)", "SCUS-94261")), "demo")
+        self.assertEqual(kind(("Jampack Vol. 1 (USA)", "SCUS-94176")), "demo")
+        self.assertEqual(kind(("Memories Off 2nd - Promotion Disc (Japan)", "")), "demo")
+        self.assertEqual(kind(("Mars Sample Program - Pharaoh (Japan, USA)", "")), "demo")
+        self.assertEqual(kind(("Online Start-Up Disc v1.0 (Latin America)", "PBPX-95250")), "not_game")
+        self.assertEqual(kind(("PSP Seizou Kensa Disc (Japan)", "")), "not_game")
+        # Games: a sold dump in the group, a pack-in that is the game, a serial sold beside a demo's.
+        self.assertEqual(kind(("Crash Bandicoot (Japan) (Otameshi Disc)", "PAPX-90010"),
+                              ("Crash Bandicoot (USA)", "SCUS-94900")), "")
+        self.assertEqual(kind(("Gran Turismo 3 - A-Spec (Japan, Asia)", "PBPX-95502")), "")
+        self.assertEqual(kind(("Ape Escape (Europe)", "SCED-01234, SCES-01564")), "")
+        self.assertEqual(kind(("Tony Hawk's Underground (USA)", "SLUS-20731")), "")
+        self.assertEqual(kind(("Idol Promotion - Suzuki Yumie (Japan)", "SLPS-02077")), "")
+
     def test_blob_sha_is_gits(self):
         self.assertEqual(dumps.blob_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a")
 
@@ -335,13 +363,15 @@ class LinkTest(unittest.TestCase):
                     (system, qid, label, json.dumps([label, *aliases]), year, places, kind, links))
 
     def lists(self, system, games):
-        """The system's dump lists, read: each game {name: [dump names], year, parts, kind}."""
+        """The system's dump lists, read: each game {name: [dump names, or (name, serial)], year, parts,
+        kind}."""
         titles = []
         for name, g in games.items():
             ds = []
             for d in g["dumps"]:
+                d, serial = d if isinstance(d, tuple) else (d, "")
                 self.n += 1
-                ds.append({"sha1": sha(self.n), "name": d, "crc32": None, "size": None, "serial": "",
+                ds.append({"sha1": sha(self.n), "name": d, "crc32": None, "size": None, "serial": serial,
                            "region": dumps.region(d), "langs": ",".join(sorted(names.languages(d)[0])),
                            "flags": " ".join(sorted(dumps.flags(d))), "source": "no-intro"})
             titles.append({"grp": "group:" + name.lower(), "name": name, "sort_name": name.lower(),
@@ -523,6 +553,19 @@ class LinkTest(unittest.TestCase):
         self.st.run("UPDATE titles SET kind = '' WHERE name = 'Euro Demo 16'")
         dumps.settle(self.st)  # once
         self.assertEqual(self.st.one("SELECT kind FROM titles WHERE name = 'Euro Demo 16'")["kind"], "")
+
+    def test_promotional_discs_known_by_their_serials_are_made_demos_once(self):
+        self.lists("psx", {"Compilation 01": {"dumps": [("Compilation 01 (Australia)", "SLED-02310")]},
+                           "Analog Controller Service Disc": {"dumps": [("Analog Controller Service Disc (USA)",
+                                                                         "PUPX-93008")]},
+                           "Crash Bandicoot": {"dumps": [("Crash Bandicoot (Japan) (Otameshi Disc)", "PAPX-90010"),
+                                                         ("Crash Bandicoot (USA)", "SCUS-94900")]}})
+        self.st.run("UPDATE titles SET kind = ''")  # as an older reading kept them
+        self.st.set_setting("dumps_linking", 5)
+        dumps.settle(self.st)
+        kinds = {r["name"]: r["kind"] for r in self.st.all("SELECT name, kind FROM titles")}
+        self.assertEqual(kinds, {"Compilation 01": "demo", "Analog Controller Service Disc": "not_game",
+                                 "Crash Bandicoot": ""})
 
 
 class CatalogueTest(unittest.TestCase):
