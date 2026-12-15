@@ -943,7 +943,8 @@ const STORY = {
     },
   },
   cartridge: {
-    name: "Inside the cartridge", sub: "What the boards of your games carry", again: "Another cartridge",
+    name: "Inside the cartridge", again: "Another cartridge",
+    get sub() { return yours("What the boards of your games carry", "The chips some cartridges carried beside their program"); },
     tell: (it) => {
       const g = it.games[0], b = it.board, low = (t) => t[0].toLowerCase() + t.slice(1);
       const title = b.chip ? `${g.name} carries ${aWord(b.chip)} ${b.chip.split(" (")[0]} chip`
@@ -957,7 +958,8 @@ const STORY = {
         ["Save", b.battery ? `${b.save || "RAM"}, battery` : b.save], ["Also", b.extras.join(", ")]].filter((r) => r[1]);
       return {
         kicker: ["Inside the cartridge", [g.year, g.system_name].filter(Boolean).join(" · ")], href: cardHref(g),
-        title, text: `Its header names ${andList(parts)}.`,
+        // With no library there is no header to read: libretro-database lists the chip (bands._listed_chips).
+        title, text: it.source === "libretro" ? `libretro-database lists ${andList(parts)} on its board.` : `Its header names ${andList(parts)}.`,
         facts: h("dl", { class: "story-spec" }, rows.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
         media: cartBoard(b),
       };

@@ -3944,6 +3944,7 @@ class Service:
                 "SELECT COUNT(*) AS n FROM not_interested",
                 "SELECT COUNT(*) AS n FROM catalog",
                 "SELECT COUNT(*) AS n FROM cartridge",
+                "SELECT MAX(id) AS n FROM known_names",  # their chips, for Inside the cartridge with no library
                 "SELECT COUNT(*) AS n FROM article_tags",
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM studios")))
         cached = getattr(self, "_bands_cache", None)

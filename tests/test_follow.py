@@ -292,6 +292,28 @@ class ExploreStoriesTest(unittest.TestCase):
         self.assertEqual((rows["Star Glider"]["chip"], rows["Star Glider"]["size"]), ("Super FX", 1048576))
         self.assertEqual((rows["Plain Game"]["chip"], rows["Plain Game"]["size"]), ("", 524288))
 
+    def chip(self, system, qid, chip, size=1048576):
+        self.store.run("INSERT INTO known_names(system, key, title, search, source, qid, chip, size) "
+                       "VALUES(?,?,?,?,'libretro',?,?,?)", (system, qid.lower(), qid, qid.lower(), qid, chip, size))
+
+    def test_inside_the_cartridge_tells_the_chips_libretro_lists(self):
+        st = self.store
+        follow.set_picked(st, ["snes", "megadrive"])
+        self.read("snes", 3)
+        self.read("megadrive", 1)
+        self.chip("snes", "Qsnes1", "Super FX")
+        self.chip("snes", "Qsnes2", "")  # no chip: no story
+        self.chip("megadrive", "Qmegadrive1", "Sega SVP", 2097152)
+        self.chip("snes", "Qsnes9", "Cx4")  # not read yet
+        told = {it["games"][0][1]: it for it in bands.cartridge(st, self.DAY)}
+        self.assertEqual(set(told), {"Qsnes1", "Qmegadrive1"})
+        it = told["Qsnes1"]
+        self.assertEqual((it["source"], it["key"], it["board"]["chip"], it["board"]["rom"]),
+                         ("libretro", None, "Super FX (GSU)", "1 MB (8 Mbit)"))
+        self.assertEqual(told["Qmegadrive1"]["board"]["chip"], "SVP (Sega Virtua Processor)")
+        self.shelf("gb")  # a library reads its own headers: the listed chips are not its story
+        self.assertEqual(bands.cartridge(st, self.DAY), [])
+
     def test_an_older_store_takes_the_chips_and_rereads_two_systems_with_no_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "old.db"

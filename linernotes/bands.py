@@ -17,6 +17,7 @@ import json
 import re
 
 from . import follow, ranking, spotlight, systems
+from .cartridge import _mbit as _rom_size  # a size in the header reader's words
 
 CANDIDATES = 5  # subjects sent per band: the day's, and four for "Another"
 CHAIN_REACH = 3  # games walked each way from the featured one along follows / followed by
@@ -359,11 +360,19 @@ def board(facts: list) -> dict:
     return out
 
 
+# libretro-database's names for the enhancement chips, as the headers name them (cartridge.py).
+CHIP_NAMES = {"Super FX": "Super FX (GSU)", "Super FX2": "Super FX 2 (GSU-2)", "OBC-1": "OBC1",
+              "Sega SVP": "SVP (Sega Virtua Processor)"}
+
+
 def cartridge(store, day: datetime.date) -> list[dict]:
     """A game of yours whose cartridge carries more than its program: a coprocessor, a battery for
     its saves, a save chip, a clock or a motor, as its header (the cartridge table) says. Drawn by
     fame, a coprocessor counting four times over. Each subject: ``{key, system, games: [(system,
-    qid)], board, facts}``."""
+    qid)], board, facts}``. With no library there are no headers to read: the games read for the
+    systems you follow whose board libretro-database says carries a chip (``_listed_chips``)."""
+    if not follow.has_library(store):
+        return _listed_chips(store, day)
     rows = store.all("""
         SELECT g.key, g.system, m.qid, c.facts, MAX(COALESCE(k.links, 0)) AS links
         FROM cartridge c JOIN games g ON g.key = c.key JOIN matches m ON m.key = g.key
@@ -388,6 +397,33 @@ def cartridge(store, day: datetime.date) -> list[dict]:
         seen.add(r["game"])
         out.append({"key": r["key"], "system": r["system"], "games": [(r["system"], r["game"])],
                     "board": r["board"], "facts": r["facts"]})
+        if len(out) >= CANDIDATES:
+            break
+    return out
+
+
+def _listed_chips(store, day: datetime.date) -> list[dict]:
+    """Inside the cartridge with no library: the games read for the systems you follow
+    (follow.games_sql) whose dumps libretro-database lists with an enhancement chip (names.py keeps
+    it in ``known_names.chip``), drawn by fame. Each subject as ``cartridge``'s, with no key and no
+    header facts, and ``source`` "libretro" so the page says where the board comes from."""
+    sql, args = follow.games_sql(store)
+    rows = store.all(f"""
+        SELECT o.system, o.qid, MAX(k.chip) AS chip, MAX(k.size) AS size, MAX(COALESCE(c.links, 0)) AS links
+        FROM (SELECT DISTINCT system, qid FROM ({sql})) o
+        JOIN known_names k ON k.system = o.system AND k.qid = o.qid AND k.chip != ''
+        LEFT JOIN catalog c ON c.qid = o.qid AND c.system = o.system
+        GROUP BY o.system, o.qid""", args)
+    pool = [{**r, "qid": f'{r["qid"]}:{r["system"]}', "game": r["qid"]} for r in rows]
+    out, seen = [], set()
+    for r in spotlight.draw(pool, _seed("cartridge", day)):
+        if r["game"] in seen:
+            continue
+        seen.add(r["game"])
+        b = {"title": "", "chip": CHIP_NAMES.get(r["chip"], r["chip"]), "mapper": "",
+             "rom": _rom_size(r["size"]) if r["size"] else "", "save": "", "battery": False, "extras": []}
+        out.append({"key": None, "system": r["system"], "games": [(r["system"], r["game"])], "board": b,
+                    "facts": [], "source": "libretro"})
         if len(out) >= CANDIDATES:
             break
     return out
