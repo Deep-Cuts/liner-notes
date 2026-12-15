@@ -55,7 +55,13 @@ here changes code.
 A correction names a game the way the catalogue design says anything shared
 must: `(system, qid)` for a Wikidata game, `(system, sha1)` for a dump (any
 dump of a title resolves to that title on every install). Written `Q7798922`
-or `sha1:` and 40 hex digits.
+or `sha1:` and 40 hex digits. As built, a game only the dump lists know is
+named by the least of its dumps' sha1 (`dumps.sha1s(...)[0]`), the one its
+page key `#/item/<system>/d-<first 12>` is cut from (`dumps.ref`) and its Not
+interested row keeps; that row's `qid` is `'<system>:<sha1>'`, a key of
+`not_interested`'s own, never a correction's subject. An arcade or Neo Geo
+game's "dump" is a MAME machine, whose sha1 is the sha1 of `mame/<machine>`
+(`dumps.machine_sha`), the same on every install.
 
 | Kind | Subject | Value | What it does here | Where it goes upstream |
 |---|---|---|---|---|
@@ -64,9 +70,9 @@ or `sha1:` and 40 hex digits.
 | `same` | sha1 | a sha1 | Two dumps are one game: their titles merge | The shared list (Retool's clone lists, when it is theirs) |
 | `same` | qid | a qid | A version item and its work item are one game here: the first becomes the second's `work_qid` | The shared list; Wikidata's "edition of" (P629) when the user adds it |
 | `apart` | sha1 | none | Take this dump out of its group, as a title of its own | The shared list |
-| `kind` | qid or sha1 | `sold`, `hack`, `bootleg`, `homebrew`, `unreleased`, `unlicensed`, `aftermarket`, `not_game` | Sets `catalog.kind` or `titles.kind` (`sold` is `''`) | Wikidata's instance of (P31) for the four classes `wikidata.py` reads (hack Q64139617, bootleg Q2910554, homebrew Q123002395, unreleased Q61475894); No-Intro for a dump's flags |
-| `name` | qid or sha1 | English text | The name shown on this system (`catalog.label`, `titles.name`) | Wikidata's English label |
-| `year` | qid or sha1 | a year | The year it came out on this system (`catalog.year`, `titles.year`) | Wikidata's publication date (P577) with the platform (P400) as qualifier |
+| `kind` | qid or sha1 | `sold`, `hack`, `bootleg`, `homebrew`, `unreleased`, `unlicensed`, `aftermarket`, `not_game` | Sets `catalog.kind` or `titles.kind` (`sold` is `''`; `titles.kind` says `pirate` for a bootleg) | Wikidata's instance of (P31) for the four classes `wikidata.py` reads (hack Q64139617, bootleg Q2910554, homebrew Q123002395, unreleased Q61475894); No-Intro for a dump's flags |
+| `name` | qid or sha1 | English text | The name shown on this system (`catalog.label`, put first in `catalog.aliases` so library files match by it; `titles.name`) | Wikidata's English label |
+| `year` | qid or sha1 | a year | The year it came out on this system (`catalog.year`, and `catalog.released` emptied when its day is of another year; `titles.year`) | Wikidata's publication date (P577) with the platform (P400) as qualifier |
 
 Not corrections, and why:
 
@@ -83,6 +89,9 @@ Not corrections, and why:
   rule changes, not thousands of rows.
 
 ### The two bugs filed today, as worked examples
+
+Both bugs were fixed before corrections were built (see the catalogue design's
+phase 8); they stay as examples of where a rule ends and a correction begins.
 
 **6f3225a5, NES hacks in search.** `names.parse_name` skips `(Hack)` and
 `(Pirate)` but not GoodTools' `[h]` and `[p]`, so `Super Link Bros.
@@ -140,6 +149,10 @@ CREATE INDEX IF NOT EXISTS corrections_subject ON corrections(system, subject);
 ALTER TABLE catalog ADD COLUMN fixed TEXT DEFAULT '{}';
 ```
 
+Built as above in phase 1. `fixed` also keeps `aliases` (a `name` puts
+itself first there) and `released` (a `year` empties a release day of another
+year, so On this day doesn't tell another system's launch).
+
 How it fits the store:
 
 - **One row per kind and subject per source.** Saving a second `name` for
@@ -153,7 +166,12 @@ How it fits the store:
 - **`titles` gets no new column.** The catalogue design already has
   `titles.how = 'correction'`. Undoing an `is`, `same` or `apart` joins that
   one system again, as **Let Liner Notes decide** re-matches a system today
-  (`Service.pin` with `auto` runs `history.match_system`).
+  (`Service.pin` with `auto` runs `history.match_system`). As built, joining
+  is `dumps.link`, local and quick (0.16 s for the GBC to 0.56 s for the
+  Arcade), so it can run when the correction is saved, followed by
+  `history.match_system(..., only_new=True)`: a library file matched by its
+  hash (`matches.method = 'dump'`) takes its game from the title's `qid`
+  (`dumps.chosen`), so it follows an `is` with no rule of its own.
 - **Evidence** is free text locally and required for Share. When the user
   has the game, the dialog fills it from what `cartridge.py` already reads
   for the File panel (size, crc32, sha1, header title, serial), never the
@@ -170,6 +188,26 @@ inside the write it follows:
 | `apply_catalog(db, system)` | `history.refresh_catalog`'s transaction; saving or undoing a correction | `not_on`, `kind`, `name`, `year` on qids: first puts back every value in `fixed`, then writes the corrected ones and records what they replaced |
 | `apply_groups(system, groups)` | catalogue phase 1's grouping (b7cb8966) | `same` and `apart` on sha1s, as extra edges in Retool's clone groups |
 | `apply_titles(db, system)` | catalogue phase 2's join (2687f3dd), after `names.link` and before `dumped` is worked out | `is`, `same` on qids (`work_qid`), `kind`, `name`, `year` on sha1s |
+
+As built in phase 1, one entry point, `corrections.apply(db, system)`, runs
+every pass there is, and every write that reads a source again ends in it,
+inside its own transaction: `history.refresh_catalog` (a catalogue read),
+`dumps._keep` (a dump build: No-Intro and Redump through `dumps.read`, MAME's
+Arcade and Neo Geo through `mame.keep`, and the regrouping of kept dumps when
+no list moved) and `dumps.link` (the join, `names.join` over titles, both
+where it joins and where it marks an untrusted or empty system NULL). Only
+`apply_catalog` exists so far. Where the table puts the passes elsewhere, the
+code shows:
+
+- **Grouping is not a write.** `dumps.group` and `mame.py` build the titles in
+  memory and `dumps._keep` writes them, so `apply_groups` belongs in `_keep`,
+  before it matches old ids, as the one place every grouping passes.
+- **The join is `dumps.link`, not `names.link`.** `names.join` is the joiner
+  both share; `dumps.link` works out `titles.qid`, `work_qid` and the
+  `dumped` marks in memory and writes them in one transaction. `apply_titles`
+  changes its `qid` and `work_qid` before the marks are worked out, so
+  `dumped` follows an `is`. Since catalogue phase 8 search is made from
+  titles after the join (`dumps.search_names`), so it follows too.
 
 Then `Service.rerank()`, as `set_stamp` and `pin` call it, since ranks read
 `catalog.kind`.
@@ -193,7 +231,9 @@ From strongest to weakest, per kind and subject:
 
 1. **Your correction**, including a set-aside of a shared one.
 2. **The shared list.**
-3. **Dumps** on trusted systems (existence, the system's year, regions).
+3. **Dumps** on trusted systems (`systems.trusted`: consoles, handhelds and,
+   since catalogue phase 7, the Arcade and Neo Geo from MAME) for existence,
+   the system's year and regions.
 4. **Wikidata** (labels, history, kinds it reads from P31).
 
 This extends the catalogue design's table, whose last row says "anything a
@@ -217,10 +257,10 @@ Against the local choices that exist today, all kept as they are:
 
 | Today | Keyed by | With corrections |
 |---|---|---|
-| Pins (`matches.method = 'pinned'`, `history.pin`) | library file | A pin is about your file and wins for it. Once catalogue phase 6 (989bd0d6) knows a file's hash, pinning a file whose hash is a known dump also saves `is` for that dump, so Missing, search and the item page agree (recorded decision). Existing pins are left alone. |
+| Pins (`matches.method = 'pinned'`, `history.pin`) | library file | A pin is about your file and wins for it. Catalogue phase 6 (989bd0d6) now knows a file's hash (`dumps.identify`), so pinning a file whose hash is a known dump also saves `is` for that dump, so Missing, search and the item page agree (recorded decision). Existing pins are left alone. |
 | `stamp_overrides` | `(system, qid)` | Unchanged: a stamp is a judgment of fame, not a fact about the game. |
 | `need_overrides` | library file | Unchanged; `needs.py` already calls them "your own corrections" of what a game needs to play. |
-| `not_interested` | qid | Unchanged: a taste, not a fact. |
+| `not_interested` | qid, or `'<system>:<sha1>'` for a dump-only game | Unchanged: a taste, not a fact. |
 
 ## 4. On screen
 
@@ -253,7 +293,10 @@ turns into **Suggest it again**.
   list (#12). Set aside". Several are joined by " · ".
 - **A corrected value** (the name in the header, the year) carries a faint
   dotted underline whose title says what it was: "Corrected by you on 14
-  December. Wikidata says 1990."
+  December. Wikidata says 1990." `catalog.fixed` holds what Wikidata says.
+  The item page takes its name from the item (`items.label`) before the
+  catalogue (`Service.item`), so a corrected `catalog.label` has to win
+  there; a library game's page shows its file's name, as today.
 
 ### The system page
 
@@ -276,7 +319,8 @@ reads right, or is gone from what is offered.
 
 - **Undo** on a correction of yours deletes its row. `apply_catalog` puts
   back the values in `fixed` at once; an `is`, `same` or `apart` joins that
-  system again as a background job, as **Let Liner Notes decide** does today.
+  system again, as **Let Liner Notes decide** does today (`dumps.link`, under
+  a second, section 2).
 - **Set aside** on a shared one saves a row of yours with `aside = 1`.
   Undoing that brings the shared correction back.
 - Nothing a correction does is lost to undo: the sources are never
@@ -407,7 +451,14 @@ GitHub under their own account, and the server stores nothing of theirs.
   whatever Nate has committed by then.
 - **`kind = 'elsewhere'`** is a new value. Every query that offers games
   tests `COALESCE(kind, '') = ''` and so leaves it out; the item page shows
-  it with its footer line. A set merge (`romsets.merge`) leaves out a dump
+  it with its footer line. As built, eleven of those queries also test
+  `dumped IS NOT 0`, and Missing's "No known dump" group
+  (`_missing_where(nodump=True)`) tests the kind too, so a game said not to be
+  on a system leaves both groups. Search (`Service.known`) tests no kind: it
+  leaves out the games a `not_on` holds for, and a request for one is refused
+  (`_need_dump`). `names.join` still joins dumps to an `elsewhere` game (it is
+  not in `names.CATALOG_SKIP`), so `dumped = 1` beside `kind = 'elsewhere'` is
+  the "a dump joins it, check" of section 3. A set merge (`romsets.merge`) leaves out a dump
   whose item has any kind and lists it among the calls to check, so a dump
   matched to an `elsewhere` game shows there with that reason.
 - **Rollback:** delete the rows; `apply_catalog` restores `fixed` and the
@@ -418,11 +469,11 @@ GitHub under their own account, and the server stores nothing of theirs.
 Each phase is one Waybill task in liner-notes, small enough for a session,
 and leaves the app working. Ids are the tasks filed with this note.
 
-1. (d4f52a6d) **Store corrections and apply them to the catalogue.** The table, `catalog.fixed`,
+1. (d4f52a6d, done) **Store corrections and apply them to the catalogue.** The table, `catalog.fixed`,
    `corrections.py` with `apply_catalog` called at the end of
    `history.refresh_catalog`'s transaction; `not_on`, `kind`, `name`, `year`
    on qids; `POST /api/corrections` and its undo; events; rerank; tests.
-   Depends on nothing.
+   Depends on nothing. As built, below.
 2. (dd0c5926) **Correct a game from its page.** Something wrong? on the game and item
    pages, the dialog, the corrected-value underline, the footer's Undo; the
    README's matching section. Depends on 1.
@@ -436,7 +487,8 @@ and leaves the app working. Ids are the tasks filed with this note.
    trip, `BIG_BODIES`, filling an empty table from the mirror. Depends on 1.
 6. (83de2457) **Correct dumps: is, same, apart.** `apply_groups` in the dump build,
    `apply_titles` in the join, "Same game as…" on dump-only pages, their
-   Report. Depends on 3, b7cb8966, 2687f3dd and 7df45ec8.
+   Report. Depends on 3; the catalogue tasks it named (b7cb8966, 2687f3dd and
+   7df45ec8) are done. Brings `kind`, `name` and `year` on sha1s too.
 7. (6063d9fc) **Corrections on the system page.** The one-line list and its dialog,
    **Not on the …** on the "No known dump" group. Depends on 2 and
    f13f31d9.
@@ -450,7 +502,34 @@ and leaves the app working. Ids are the tasks filed with this note.
 Phases 2, 4 and 5 can go in any order once 1 is in. Catalogue phases 4
 (explore, 36bf06c5), 7 (arcade, e8a86eb4) and 8 (search, aa3ca526) need
 nothing from these, nor these from them: the passes run over whatever
-titles exist.
+titles exist. All eight catalogue phases were live by 2026-12-15.
+
+### Phase 1 as built
+
+`linernotes/corrections.py`. The table and `catalog.fixed` are in
+`Store.__init__` as section 2 has them, with the index on `(system,
+subject)`. `apply(db, system)` runs at the end of the catalogue read, the
+dump build and the join, inside each one's transaction (section 2), and
+after each save and undo. `apply_catalog` puts back every row whose `fixed`
+is not `'{}'`, then for each game and column takes yours (unless it only sets
+a shared one aside), else the shared list's, the newer first; `not_on` and
+`kind` both write `catalog.kind`. Each correction's `state` is written as it
+goes: `waiting` when its game isn't in the catalogue (or the catalogue was
+never read), `agrees` when the source already says so (for `not_on`, when a
+catalogue read no longer files the game there). A system with no corrections
+costs two small queries a pass.
+
+`POST /api/corrections` takes `{system, kind, subject, value, evidence}` and
+saves one of yours (`Service.correct`), or `{undo: id}` and deletes it; the
+shared list's rows can't be undone, only set aside (phase 4). Saving a second
+of the same kind on the same game replaces the first, as does `not_on` a
+`kind` and the other way round, and the answer lists what it replaced, for
+the dialog to say. Values are checked: a known catalogue system, a qid, a
+kind from the list, a name of 1 to 200 characters, a year from 1947 to two
+years ahead. A `sha1:` subject is refused until phase 6. Each save and undo
+is in the events log (kind `corrections`) and ranks are worked out again.
+Tests: `tests/test_corrections.py`, Plants vs. Zombies on the PSP surviving a
+catalogue read, a dump build and a join, and the HTTP round trip.
 
 ## Left open
 
