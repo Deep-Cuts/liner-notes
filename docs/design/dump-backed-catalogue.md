@@ -78,9 +78,10 @@ Why the DATs and not the `rdb` (recorded as a decision on 8cadcb0e):
   game today. A random 30 were all hacks (`Super Link Bros. [h][Super Mario
   Bros.]`, 13 Tecmo Super Bowl season hacks), pirate carts (`Aladdin 4
   (Asia)[p]`), revisions under another key (`Faxanadu Rev PRG1`) or fan
-  translations. `names.parse_name` skips `(Hack)` and `(Pirate)` but not
-  GoodTools' `[h]` and `[p]`, so these are in today's search too (a bug, filed
-  separately).
+  translations. `names.parse_name` skipped `(Hack)` and `(Pirate)` but not
+  GoodTools' `[h]` and `[p]`, so these were in search too (fixed under
+  6f3225a5: a hacked dump that carries a fan translation stays, for its fan
+  language). With the fix, 1,660 of the `rdb`'s 5,127 NES titles drop out.
 - **PS2** (`rdb` against `metadat/redump`): close. The `rdb` lacks 294 Redump
   titles and adds 129.
 - **Same host, same gate.** Both are on `raw.githubusercontent.com` in the
@@ -408,8 +409,9 @@ and leaves the app working.
    `dumps`, the README's sources and Roadmap. Depends on 3 and 4.
 
 Two bugs found on the way, filed on their own since they matter today:
-GoodTools' `[h]` and `[p]` tags are not skipped by `names.parse_name`, and an
-"unreleased" Wikidata item can take a retail game's dumps (6f3225a5 and ad3bbb59).
+GoodTools' `[h]` and `[p]` tags were not skipped by `names.parse_name` (fixed),
+and an "unreleased" Wikidata item can take a retail game's dumps (6f3225a5 and
+ad3bbb59).
 
 ## Left open
 
