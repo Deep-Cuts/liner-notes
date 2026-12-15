@@ -1518,6 +1518,8 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .further-group li > span { color: var(--dim); font-size: 13px; line-height: 1.45; }
 .further-search { margin: 14px 0 0; color: var(--faint); font-size: 13.5px; }
 .further-search a { color: var(--dim); }
+.panel .source a, .credits .source a { color: var(--dim); }
+.credits .source { font-size: 12.5px; margin: 8px 0 0; }
 
 /* Behind the game: the making of, its art and its music, quoted from the article. */
 .behind { max-width: 1400px; margin: 0 auto 34px; }

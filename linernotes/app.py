@@ -1503,6 +1503,7 @@ class Service:
             "also": self._also(g, m["qid"] if m else None),
             "facts": facts, "releases": releases, "article": art, "links": links,
             "further": self._go_further(item, g["system"], (item or {}).get("label") or g["name"]),
+            "pictures_from": self._pictures_from(g),
             "local_links": self._local_links(art, key), "on_devices": on, "transfers": transfers,
             "devices": devices_, "has_header": bool(sysdef and sysdef.header),
             "needs": needs.shown(need), "needs_cleared": needs.cleared(self.store, key),
@@ -1799,6 +1800,20 @@ class Service:
         return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"]),
                             era=self._era if lacks else 0),
                 **art.view(self.store, {**g, "qid": m["qid"] if m else None})}
+
+    def _pictures_from(self, g: dict) -> list[str]:
+        """Where a library game's own pictures came from, for the line under the page: the library
+        (its scraper's), and IGDB when Liner Notes wrote IGDB's into the gamelist for it. What
+        libretro-thumbnails fills in is credited apart (art.view)."""
+        if not g["cover"] and not json.loads(g["screenshots"] or "[]"):
+            return []
+        out = ["library"]
+        ig = self.store.one("SELECT i.data FROM igdb i JOIN written w ON w.key = i.key "
+                            "WHERE i.key = ? AND i.game IS NOT NULL", (g["key"],))
+        data = json.loads(ig["data"] or "{}") if ig else {}
+        if data.get("cover") or data.get("screenshots"):
+            out.append("igdb")
+        return out
 
     def _enwiki(self, system: str, m: dict | None, item: dict | None, cands: list[dict]) -> str | None:
         """The English Wikipedia title of the matched item, from whatever has been read so far."""

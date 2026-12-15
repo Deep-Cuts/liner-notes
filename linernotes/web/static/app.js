@@ -2095,23 +2095,23 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   if (kind === "article") {
     notes.append(...article(g).filter(Boolean));
     if (g.description) notes.append(h("h2", { class: "sec", style: "margin-top:34px" }, "About the game"), h("div", { class: "box-copy" }, g.description));
-    if (credits.length) side.append(panel("Credits", factList(credits, creditLink)));
+    if (credits.length) side.append(panel("Credits", factList(credits, creditLink), fromWikidata(g.match.qid)));
   } else if (kind === "facts") {
     const why = historyNote(g, historyJob(jobs));
     notes.append(factsSummary(g), reading || (why ? h("p", { class: "note history" }, why) : ""), ...about);
-    if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink)));
+    if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink), fromWikidata(g.match.qid)));
   } else {
     notes.append(...[reading, ...about].filter(Boolean));
     const details = [["Released", g.released ? fmtDate(g.released) : g.year], ["Developer", g.developer],
       ["Publisher", g.publisher], ["Genre", g.genre], ["Players", g.players]].filter(([, v]) => v);
     if (details.length) side.append(panel("Details", h("dl", { class: "facts" },
-      details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))));
+      details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])), sourceLine("From your library's gamelist.")));
   }
-  if (g.releases.length) side.append(releasesPanel(g.releases));
+  if (g.releases.length) side.append(releasesPanel(g.releases, fromWikidata(g.match.qid)));
   side.append(...dumpPanels(g));
   side.append(panel("What it needs", needsPanel(g)));
   if (g.rank) side.append(panel("Stamp", stampChooser(g)));
-  if (work.length) side.append(panel("The work", factList(work, workLink)));
+  if (work.length) side.append(panel("The work", factList(work, workLink), fromWikidata(g.match.qid)));
   if (g.links.length) side.append(furtherReading(g.links));
   if (g.transfers.length) side.append(panel("Sent to devices",
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
@@ -2340,14 +2340,14 @@ const workLink = (v) => v.key ? h("a", { class: "local", href: gameHref(v.key), 
 const factList = (fs, link) => h("dl", { class: "facts" }, fs.map((f) => [h("dt", {}, f.label),
   h("dd", {}, f.values.map((v, i) => [i ? ", " : "", link(v)]))]));
 
-function releasesPanel(rs) {
+function releasesPanel(rs, source = null) {
   const row = (r) => h("div", { class: "release" + (r.here ? " here" : "") }, h("span", {}, fmtDate(r.date)),
     h("span", {}, [r.places.join(", "), r.platform].filter(Boolean).join(" · "), r.here ? h("span", { class: "this" }, " (this system)") : null));
   const head = h("h3", {}, "Releases");
-  if (rs.length <= 8) return h("div", { class: "panel" }, head, rs.map(row));
+  if (rs.length <= 8) return h("div", { class: "panel" }, head, rs.map(row), source);
   const first = rs.filter((r, i) => i === 0 || r.here);
   return h("div", { class: "panel" }, head, first.map(row),
-    h("details", { class: "more-releases" }, h("summary", {}, `All ${rs.length} releases`), rs.map(row)));
+    h("details", { class: "more-releases" }, h("summary", {}, `All ${rs.length} releases`), rs.map(row)), source);
 }
 
 // The year on a game's page: the one its dumps give for this system, and the first on any system when that is
@@ -2540,7 +2540,7 @@ function gameFoot(g, why) {
         h("button", { class: "linkish", onclick: () => newItem(`key=${encodeURIComponent(g.key)}`, g.name) }, "Not there? Add it"));
   return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line, correctedLine(g),
     readLine(g, { scope: "game", key: g.key }),
-    g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
+    picturesLine(g), g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
 }
 
 // When the game's history was last read, and Refresh: its credits again, its article if it changed, and
@@ -2558,6 +2558,19 @@ function readLine(g, body) {
   const when = !st.matched ? "" : st.read_at ? `History last read ${fmtDay(st.read_at)}. ` : "History not read yet. ";
   return h("p", { class: "provenance" }, when, refresh);
 }
+
+// Where a library game's own pictures came from: its scraper's, and IGDB's where Liner Notes filled a gap.
+function picturesLine(g) {
+  const from = g.pictures_from || [];
+  if (!from.length) return null;
+  return h("p", { class: "provenance" }, "Pictures from your library",
+    from.includes("igdb") ? [", with ", h("a", { href: "https://www.igdb.com", target: "_blank", rel: "noopener noreferrer" }, "IGDB"), "'s where it had none"] : null,
+    ". Game art belongs to its publishers.");
+}
+
+// The line under a panel saying where its facts came from.
+const sourceLine = (...kids) => h("p", { class: "hint muted source" }, ...kids);
+const fromWikidata = (qid) => qid ? sourceLine("From ", h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(qid)}`, target: "_blank", rel: "noopener noreferrer" }, "Wikidata"), ".") : null;
 
 // Wikipedia and Wikidata, where the page's notes and credits come from.
 const furtherReading = (links) => h("div", { class: "panel" }, h("h3", {}, "Further reading"),
@@ -3382,14 +3395,14 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   const reading = readingCard(g);
   if (kind === "article") {
     notes.append(...article(g).filter(Boolean));
-    if (credits.length) side.append(panel("Credits", factList(credits, creditLink)));
+    if (credits.length) side.append(panel("Credits", factList(credits, creditLink), fromWikidata(g.qid)));
   } else if (kind === "facts") {
     notes.append(factsSummary(g), reading || (why ? h("p", { class: "note history" }, why) : ""));
-    if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink)));
+    if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink), fromWikidata(g.qid)));
   } else if (reading) notes.append(reading);
-  if (g.releases.length) side.append(releasesPanel(g.releases));
+  if (g.releases.length) side.append(releasesPanel(g.releases, fromWikidata(g.qid)));
   side.append(...dumpPanels(g));
-  if (work.length) side.append(panel("The work", factList(work, workLink)));
+  if (work.length) side.append(panel("The work", factList(work, workLink), fromWikidata(g.qid)));
   if (g.links.length) side.append(furtherReading(g.links));
 
   return h("div", { class: "game" }, top,
