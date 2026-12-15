@@ -1503,6 +1503,7 @@ class Service:
             "need_kinds": [{"id": n.id, "label": n.label, "group": n.group} for n in needs.NEEDS.values()],
             "contact": bool(self.contact()), **rank,
             "dumps": self._game_dumps(g, m["qid"] if m else None, (item or {}).get("label") or g["name"]),
+            "corrected": corrections.of_game(self.store, g["system"], m["qid"] if m else None),
         }
 
     def _game_dumps(self, g: dict, qid: str | None, name: str) -> dict | None:
@@ -1651,7 +1652,9 @@ class Service:
         article = None
         if item and item["enwiki"]:
             article = self.store.one("SELECT * FROM articles WHERE title=?", (item["enwiki"],))
-        name = (item or {}).get("label") or cat["label"]
+        fixed = corrections.of_game(self.store, system, qid)
+        # A name you corrected wins over the item's own (catalog.label holds the corrected one).
+        name = cat["label"] if "label" in fixed["fixed"] else (item or {}).get("label") or cat["label"]
         m = {"qid": qid}
         enwiki = self._enwiki(system, m, item, [])
         self._further_reading(links, article, name, system)
@@ -1674,7 +1677,7 @@ class Service:
             "facts": facts, "releases": releases, "article": notes, "links": links,
             "local_links": self._local_links(notes), "contact": bool(self.contact()),
             "not_interested": bool(self.store.one("SELECT 1 AS x FROM not_interested WHERE qid=?", (qid,))),
-            "dumped": cat["dumped"], "dumps": dumps.facts(self.store, system, name, qid=qid),
+            "dumped": cat["dumped"], "dumps": dumps.facts(self.store, system, name, qid=qid), "corrected": fixed,
             **self._rank_fields({**(self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?",
                                                   (system, qid)) or {}), "qid": qid}),
         }
@@ -1946,7 +1949,7 @@ class Service:
             d = dumps.find(self.store, g["system"], out)  # the verified lists the names pass read
             if d:
                 out["dump"] = {"name": d["name"], "source": d["source"]}
-        return out
+        return {**out, "evidence": corrections.evidence(out)}  # for Something wrong?'s How do you know?
 
     def _cartridge_facts(self, g: dict) -> dict | None:
         """A game's cartridge.describe, kept in the cartridge table while the file is unchanged; None

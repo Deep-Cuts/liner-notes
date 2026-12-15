@@ -256,9 +256,24 @@ press **Send to device** and the game is on your Knulli handheld.
   screenshots from [IGDB](https://www.igdb.com) for the games your scraper and
   libretro-thumbnails have none for.
 
-Matching uses names, years and the system. When it guesses wrong, **Wrong
-game?** shows the candidates from Wikidata and you pin the right one; pins
-are never overwritten.
+Matching uses names, years and the system. When something is wrong,
+**Something wrong?** at the foot of a game's page, or of the page for a game
+you don't have, asks what:
+
+- **It's a different game** shows the candidates from Wikidata and you pin
+  the right one; pins are never overwritten.
+- **It never came out on this system**, **it's a hack, a bootleg, a
+  prototype or homebrew**, **its name is wrong** or **it came out here in
+  another year** correct the game on your install at once, and every
+  catalogue read applies them again. A game that never came out on a system
+  leaves Missing, Discover and search there; a corrected name or year has a
+  faint dotted underline that says what Wikidata has. **How do you know?**
+  is optional, filled from your copy's header and hashes when you have the
+  game (never its file name). The foot of the page lists your corrections,
+  each with **Undo**, and the Settings page's events log keeps each one.
+- **A credit is wrong** links to the game on Wikidata, where credits live.
+
+Nothing is shared or sent anywhere.
 
 A game Wikidata has no item for can get one from you. **Not there? Add it**
 on its page (or the + on a search card) drafts the item from what Liner
@@ -1046,9 +1061,9 @@ Lantern Moth and Orbit Relay are made up.
 ## Roadmap
 
 - **SteamOS devices.**
-- **Corrections.** When Liner Notes has a game wrong (a game on a system it
-  never came out on, a dump joined to the wrong item, a hack shown as a
-  game), fix it on your own install at once, and send the fix where the
+- **Corrections.** A Wikidata game can be corrected on your own install
+  now (**Something wrong?**). Still to come: dumps joined to the wrong item,
+  corrections on a system's page, export, and sending each fix where the
   mistake was made: Wikidata, No-Intro, Redump, or a small shared list for
   what no source takes ([the design](docs/design/corrections.md)). This
   replaces the old plan of a shared history dataset, which would have handed

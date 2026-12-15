@@ -79,6 +79,46 @@ def says(c: dict) -> str:
     return f"came out on the {where} in {c['value']}"
 
 
+# What a correction's "How do you know?" may say of your copy: the facts its header and hashes give,
+# never the file's name or where it is (cartridge.describe).
+EVIDENCE_FACTS = ("Title", "Internal title", "Overseas title", "Japanese title", "Cartridge name", "Game code",
+                  "Serial", "Product code", "Region", "Regions", "Destination", "Version", "Maker", "Licensee",
+                  "Manufacturer", "Copyright")
+
+
+def evidence(facts: dict) -> str:
+    """What your copy says, as a correction's evidence: the verified dump it is, its header's title,
+    serial and region, its size and hashes. '' when nothing was read."""
+    parts = []
+    if facts.get("dat"):
+        parts.append(f"No-Intro: {facts['dat']}")
+    elif facts.get("dump"):
+        d = facts["dump"]
+        parts.append(f"{'Redump' if d.get('source') == 'redump' else 'No-Intro'}: {d.get('name')}")
+    parts += [f"{k}: {v}" for k, v in facts.get("facts") or [] if k in EVIDENCE_FACTS and str(v).strip()]
+    if facts.get("size"):
+        parts.append(f"{int(facts['size']):,} bytes")
+    parts += [f"{label} {facts[k]}" for k, label in (("crc32", "CRC32"), ("sha1", "SHA-1")) if facts.get(k)]
+    return f"My copy: {'; '.join(parts)}." if parts else ""
+
+
+def of_game(store, system: str, qid: str) -> dict | None:
+    """What a Wikidata game's page needs for Something wrong?: the catalogue's name, year and kind as
+    shown, what the sources said where a correction replaced them (catalog.fixed), and the
+    corrections of it, oldest first, each with what it says. None when the system's catalogue
+    doesn't list the game: nothing of it is here to correct."""
+    if not qid:
+        return None
+    cat = store.one("SELECT label, year, kind, fixed FROM catalog WHERE system = ? AND qid = ?", (system, qid))
+    if not cat:
+        return None
+    rows = store.all("SELECT id, source, kind, value, aside, ref, at, state FROM corrections "
+                     "WHERE system = ? AND subject = ? ORDER BY at, id", (system, qid))
+    return {"label": cat["label"], "year": cat["year"], "kind": cat["kind"] or "", "fixed": _json(cat["fixed"]),
+            "list": [{**r, "aside": bool(r["aside"]), "says": says({**r, "system": system})}
+                     for r in rows if r["kind"] in KINDS]}
+
+
 # -- applying ---------------------------------------------------------------------------------------
 
 def apply(db, system: str) -> None:

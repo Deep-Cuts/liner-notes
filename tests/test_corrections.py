@@ -272,6 +272,49 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.svc.missing("gb")["total"], 1)
         self.assertEqual([e["kind"] for e in st.events()[:2]], ["corrections", "corrections"])
 
+    def test_the_pages_say_what_was_corrected(self):
+        """Something wrong? reads what the game's pages carry: the item page takes a corrected name
+        over the item's own and says what the source had; a library game matched to it carries the
+        same corrections; a game the catalogue doesn't list has nothing to correct."""
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year) "
+               "VALUES('gb', 'Q301', 'Lantern Moth', '[\"Lantern Moth\"]', 1991)")
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 1)", (time.time(),))
+        st.run("INSERT INTO items(qid, label, fetched_at) VALUES('Q301', 'Lantern Moth', 0)")
+        page = self.svc.item("gb", "Q301")
+        self.assertEqual((page["name"], page["corrected"]["fixed"], page["corrected"]["list"]), ("Lantern Moth", {}, []))
+        self.post("/api/corrections", {"system": "gb", "kind": "name", "subject": "Q301", "value": "Lantern Moth DX"})
+        self.post("/api/corrections", {"system": "gb", "kind": "year", "subject": "Q301", "value": "1993"})
+        page = self.svc.item("gb", "Q301")
+        self.assertEqual((page["name"], page["year"]), ("Lantern Moth DX", 1993))
+        c = page["corrected"]
+        self.assertEqual((c["label"], c["year"], c["kind"]), ("Lantern Moth DX", 1993, ""))
+        self.assertEqual((c["fixed"]["label"], c["fixed"]["year"]), ("Lantern Moth", 1991))
+        self.assertEqual([(x["source"], x["kind"], x["says"], x["state"]) for x in c["list"]],
+                         [("yours", "name", 'is called "Lantern Moth DX"', ""),
+                          ("yours", "year", "came out on the Game Boy in 1993", "")])
+        key = "lib/gb/Comet Garden (World).gb"
+        st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?, 'Q301', 'title', 0)", (key,))
+        self.assertEqual([x["kind"] for x in self.svc.game(key)["corrected"]["list"]], ["name", "year"])
+        st.run("UPDATE matches SET qid = 'Q999' WHERE key = ?", (key,))
+        self.assertIsNone(self.svc.game(key)["corrected"])
+        self.post("/api/corrections", {"undo": c["list"][0]["id"]})
+        self.assertEqual(self.svc.item("gb", "Q301")["name"], "Lantern Moth")
+
+    def test_how_do_you_know_is_filled_from_your_copy(self):
+        """Your copy's header and hashes, never its file's name or folder."""
+        out = self.svc.cartridge("lib/gb/Comet Garden (World).gb")
+        self.assertIn("evidence", out)
+        self.assertNotIn("Comet Garden (World)", out["evidence"])
+        self.assertIn("SHA-1 " + out["sha1"], out["evidence"])
+        said = corrections.evidence({
+            "file": "Lantern Moth (Japan).gb", "size": 32768, "crc32": "1a2b3c4d", "sha1": "f" * 40,
+            "dump": {"name": "Lantern Moth (Japan)", "source": "no-intro"},
+            "facts": [["Internal title", "LANTERNMOTH"], ["Mirroring", "Vertical"], ["Game code", "DMG-LM-JPN"]]})
+        self.assertEqual(said, "My copy: No-Intro: Lantern Moth (Japan); Internal title: LANTERNMOTH; "
+                               "Game code: DMG-LM-JPN; 32,768 bytes; CRC32 1a2b3c4d; SHA-1 " + "f" * 40 + ".")
+        self.assertEqual(corrections.evidence({}), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2533,13 +2533,13 @@ function gameFoot(g, why) {
   file.addEventListener("toggle", () => {
     if (file.open && !file.dataset.read) { file.dataset.read = "1"; loadCartridge(g, fileBody); }
   });
-  const find = h("button", { class: "linkish", onclick: () => picker(g) }, g.match.qid ? "Wrong game?" : "Find it");
+  const find = g.match.qid ? wrongLink(g) : h("button", { class: "linkish", onclick: () => picker(g) }, "Find it");
   const line = g.match.qid
     ? h("p", { class: "provenance" }, `Matched to Wikidata as ${g.match.label || g.match.qid}`,
         g.match.method === "pinned" ? " (chosen by hand)" : g.match.method === "dump" ? " (known by its verified dump)" : "", ". ", find)
     : h("p", { class: "provenance" }, "Not matched to Wikidata. ", find, " · ",
         h("button", { class: "linkish", onclick: () => newItem(`key=${encodeURIComponent(g.key)}`, g.name) }, "Not there? Add it"));
-  return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line,
+  return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line, correctedLine(g),
     readLine(g, { scope: "game", key: g.key }),
     g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
 }
@@ -2811,6 +2811,127 @@ async function picker(g) {
   load("");
 }
 
+// -- corrections (docs/design/corrections.md) -------------------------------------------------------------
+// Something wrong? at the foot of a Wikidata game's page: it never came out on this system, it is a hack or
+// another kind, its name or its year here is wrong, or (a library game) it is a different game, which is the
+// picker. A wrong credit only links to Wikidata, where credits live. Saving corrects this install at once
+// and shares nothing; Undo at the foot of the page takes it back.
+const CORRECT_KINDS = [["hack", "A hack"], ["bootleg", "A bootleg"], ["unreleased", "A prototype, never released"],
+  ["homebrew", "Homebrew"], ["unlicensed", "Unlicensed"], ["aftermarket", "An aftermarket release"],
+  ["not_game", "Not a game"], ["sold", "A game, as it was sold"]];
+// Saving one of these replaces a correction of yours of the kinds beside it (corrections.save).
+const CORRECT_RIVALS = { not_on: ["not_on", "kind"], kind: ["not_on", "kind"], name: ["name"], year: ["year"] };
+
+function wrongLink(g) {
+  return h("button", { class: "linkish", onclick: () => somethingWrong(g) }, "Something wrong?");
+}
+
+function somethingWrong(g) {
+  const c = g.corrected; // null when the system's catalogue doesn't list the game: only its match can be wrong
+  const qid = g.match.qid;
+  const where = g.system_name;
+  const form = h("div", { class: "wrong-form" });
+  const save = busyButton({ class: "btn primary", hidden: true }, "Save", () => send());
+  const pick = (id, label) => {
+    const radio = h("input", { type: "radio", name: "wrong", value: id });
+    radio.addEventListener("change", () => { if (radio.checked) show(id); });
+    return h("li", {}, h("label", { class: "toggle" }, radio, label));
+  };
+  const close = modal(
+    h("h2", {}, `What's wrong with ${g.name}?`),
+    h("p", { class: "muted" }, "Correct it here and Liner Notes shows it your way at once, on this install only. You can undo it at the foot of the page."),
+    h("ul", { class: "wrong-list" },
+      g.key ? pick("different", "It's a different game") : null,
+      c ? [pick("not_on", `It never came out on the ${where}`),
+        pick("kind", "It's a hack, a bootleg, a prototype or homebrew"),
+        pick("name", "Its name is wrong"),
+        pick("year", `It came out on the ${where} in another year`)] : null,
+      pick("credit", "A credit is wrong")),
+    c ? null : h("p", { class: "note" }, `Liner Notes' list of ${where} games doesn't have ${g.match.label || qid}, so only the match itself can be corrected here.`),
+    form,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }),
+      h("button", { class: "btn", onclick: () => close() }, "Close"), save));
+  let field = null;
+  let kind = null;
+  const evidence = h("input", { class: "text", type: "text", maxlength: "2000", style: "width:100%",
+    placeholder: "A link, or what you know: a store listing, a manual, a review", "aria-label": "How do you know?" });
+  let asked = false; // your copy's header and hashes, once, for How do you know? (never its name or path)
+  const fromCopy = async () => {
+    if (asked || !g.key) return;
+    asked = true;
+    try {
+      const f = await api(`/api/cartridge?key=${encodeURIComponent(g.key)}`);
+      if (f.evidence && !evidence.value) evidence.value = f.evidence;
+    } catch (e) { /* the field stays empty: it is optional */ }
+  };
+  function show(id) {
+    kind = id;
+    field = null;
+    if (id === "different") { close(); picker(g); return; }
+    save.hidden = id === "credit";
+    if (id === "credit") {
+      form.replaceChildren(h("p", { class: "muted" }, "Credits are Wikidata's own statements, each a link to a person or company, so the fix belongs there, where everyone gets it. ",
+        h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(qid)}`, target: "_blank", rel: "noopener noreferrer" }, `Open ${g.match.label || g.name} on Wikidata`), "."));
+      return;
+    }
+    if (id === "kind") {
+      // The kind it has now is left out; "as it was sold" only when it has another.
+      field = h("select", { "aria-label": "What it is" },
+        CORRECT_KINDS.filter(([k]) => (k === "sold" ? "" : k) !== c.kind).map(([k, label]) => h("option", { value: k }, label)));
+    } else if (id === "name") {
+      field = h("input", { class: "text", type: "text", value: c.label || g.name, maxlength: "200", style: "width:100%", "aria-label": "Its name" });
+    } else if (id === "year") {
+      field = h("input", { class: "text", type: "number", min: "1947", max: String(new Date().getFullYear() + 2), value: c.year || "",
+        style: "width:110px", "aria-label": `The year it came out on the ${where}` });
+    }
+    const mine = c.list.filter((x) => x.source === "yours" && !x.aside && CORRECT_RIVALS[id].includes(x.kind));
+    form.replaceChildren(...[
+      field ? h("label", { class: "wrong-field" }, h("span", { class: "faint" },
+        { kind: "It is", name: "Its name", year: `Out on the ${where} in` }[id]), field) : null,
+      h("label", { class: "wrong-field" }, h("span", { class: "faint" }, "How do you know? (optional)"), evidence),
+      mine.length ? h("p", { class: "note" }, `This replaces your correction of ${fmtDay(mine[0].at)}: ${mine[0].says}.`) : null,
+    ].filter(Boolean));
+    fromCopy();
+    (field || evidence).focus();
+  }
+  async function send() {
+    const value = field ? field.value : "";
+    const out = await api("/api/corrections", { system: g.system, kind, subject: qid, value, evidence: evidence.value });
+    close();
+    toast(out.replaced && out.replaced.length ? "Corrected, in place of your earlier correction." : "Corrected. Undo is at the foot of the page.");
+    refreshInPlace();
+  }
+}
+
+// The corrections of a Wikidata game on its page's foot: "Corrected by you: never came out on the PSP. Undo".
+function correctedLine(g) {
+  const list = ((g.corrected || {}).list || []).filter((x) => !x.aside);
+  if (!list.length) return null;
+  const state = (x) => (x.state === "agrees" ? " (the sources agree now)" : x.state === "waiting" ? " (waiting for its catalogue)" : "");
+  const one = (x) => h("span", { title: `Corrected on ${fmtDay(x.at)}` }, `${x.says}${state(x)}. `);
+  const undo = (x) => busyButton({ class: "linkish" }, "Undo", async () => {
+    await api("/api/corrections", { undo: x.id });
+    toast("Taken back.");
+    refreshInPlace();
+  });
+  const yours = list.filter((x) => x.source === "yours");
+  const shared = list.filter((x) => x.source === "shared");
+  return h("p", { class: "provenance" },
+    yours.length ? ["Corrected by you: ", ...yours.flatMap((x, i) => [i ? " · " : "", one(x), undo(x)])] : null,
+    shared.map((x, i) => [i || yours.length ? " · " : "", `Corrected by Liner Notes' shared list${x.ref ? ` (${x.ref})` : ""}: `, one(x)]));
+}
+
+// A value a correction replaced, with a faint dotted underline whose title says what the source has.
+function fixedMark(g, field, shown) {
+  const c = g.corrected;
+  const col = { name: "label", year: "year" }[field];
+  if (!c || !(col in c.fixed)) return shown;
+  const by = c.list.find((x) => x.kind === field && !x.aside && !x.state);
+  const was = c.fixed[col];
+  const who = by && by.source === "shared" ? "Liner Notes' shared list" : "you";
+  return h("span", { class: "fixed", title: `Corrected by ${who}${by ? ` on ${fmtDay(by.at)}` : ""}. ${was ? `Wikidata says ${was}.` : "Wikidata gives none."}` }, shown);
+}
+
 // A game Wikidata has no item for: the item drafted from what Liner Notes knows (newitem.py), opened in
 // QuickStatements for the owner to check and run under their own Wikidata account. Liner Notes edits nothing.
 async function newItem(query, name) {
@@ -2874,14 +2995,14 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   const devs = [first("P178"), first("P123") && first("P123") !== first("P178") ? first("P123") : null].filter(Boolean).join(" / ");
   const meta = h("div", { class: "game-meta" }, h("div", {},
     h("span", {}, h("a", { href: `#/system/${encodeURIComponent(g.system)}/missing`, title: `${g.system_name} games you don't have` }, g.system_name)),
-    yearHere(g, g.year),
+    g.corrected && "year" in g.corrected.fixed ? h("span", {}, fixedMark(g, "year", g.year)) : yearHere(g, g.year),
     devs ? h("span", {}, devs) : null,
     first("P136") ? h("span", {}, first("P136")) : null));
   const elsewhere = g.elsewhere.length ? h("div", { class: "also" }, "In your library on ",
     g.elsewhere.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, a.system_name)]), ".") : null;
   const mini = g.box ? h("img", { class: "mini", src: boxSrc(g), alt: "" }) : null;
   const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-    h("div", { class: "copy" }, h("h1", {}, g.name), meta, elsewhere, compilationLine(g), standing(g)),
+    h("div", { class: "copy" }, h("h1", {}, fixedMark(g, "name", g.name)), meta, elsewhere, compilationLine(g), standing(g)),
     itemActions(g));
   if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
@@ -2916,7 +3037,9 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
     h("div", { class: "game-foot" },
       kind === "plain" && why ? h("p", { class: "provenance" }, why) : null,
       h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}Wikidata lists it among ${g.system_name} games, as `,
-        h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(g.qid)}`, target: "_blank", rel: "noopener noreferrer" }, g.qid), "."),
+        h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(g.qid)}`, target: "_blank", rel: "noopener noreferrer" }, g.qid), ". ",
+        wrongLink(g)),
+      correctedLine(g),
       readLine(g, { scope: "item", system: g.system, qid: g.qid }),
       g.box || frames.length ? h("p", { class: "provenance" }, credit()) : null));
 });
