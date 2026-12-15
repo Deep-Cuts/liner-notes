@@ -275,18 +275,37 @@ you don't have, asks what:
 - **A dump of it is wrong or missing** links to No-Intro or Redump, whichever
   lists the system's dumps, with your copy's header and hashes to copy.
 
+A game only the dump lists know has the same link at the foot of its page,
+with what a dump can have wrong:
+
+- **It's the same game as another** searches the system's games by name.
+  Pick a Wikidata game and the dumps join it (the PlayStation 2's
+  Operation Resurrection is Return to Castle Wolfenstein); pick another game
+  of the lists and the two become one.
+- **One of its dumps is another game** takes that dump out of its clone group
+  as a game of its own, which joins Wikidata by its own name.
+- **Its kind, name or year** as for a Wikidata game.
+
+These join the system's games to Wikidata again in the background, so the
+page turns into the item's page once its dumps join one, and a cartridge in
+your library that is one of those dumps follows. Every dump build and join
+applies them again.
+
 Saving shares nothing. **Share** beside a correction of yours shows exactly
 what would be sent, then opens a draft in your own browser, under your own
 account, for you to check and send: a QuickStatements batch when Wikidata
 has it wrong (taking away the platform, adding the hack or homebrew class,
-setting the English label, adding the year on this system, with a link
+setting the English label, adding the year on this system, adding the
+platform to an item a dump is but Wikidata doesn't file here, with a link
 from How do you know? as its reference), or a prefilled GitHub issue for
-Liner Notes' shared list when no source can say it. Liner Notes posts
-nothing itself.
+Liner Notes' shared list when no source can say it, as for how dumps join
+items. Liner Notes posts nothing itself.
 
 The shared list is `corrections/<system>.tsv` in this repository: what no
 source will take, such as the Game Boy games Wikidata rightly files under the
-Game Boy that the Game Boy Color's catalogue reads in. It comes with the app,
+Game Boy that the Game Boy Color's catalogue reads in, and dumps that joined
+the wrong item or none (the Game Gear's Spider-Man is Spider-Man vs. The
+Kingpin, not Return of the Sinister Six). It comes with the app,
 and each install reads GitHub's copy once a month for lines added since. Your
 own corrections win over it, and **Set aside** at the foot of a game's page
 turns one of its corrections off on your install (**Bring it back** undoes
@@ -1090,8 +1109,9 @@ Lantern Moth and Orbit Relay are made up.
 - **SteamOS devices.**
 - **Corrections.** A Wikidata game can be corrected on your own install
   now (**Something wrong?**), each fix shared where the mistake was made
-  (**Share**), and the shared list carries what no source takes. Still to
-  come: dumps joined to the wrong item and corrections on a system's page
+  (**Share**), dumps joined to the wrong item or none are set right from
+  their pages, and the shared list carries what no source takes. Still to
+  come: corrections on a system's page and from pins
   ([the design](docs/design/corrections.md)). This
   replaces the old plan of a shared history dataset, which would have handed
   Wikidata's mistakes to every install.

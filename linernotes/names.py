@@ -524,6 +524,21 @@ def _keep(store, system_id: str, rows: list[dict], read: bool = False) -> None:
             db.execute("UPDATE known_state SET count = ?, linked_at = 0 WHERE system = ?", (len(rows), system_id))
 
 
+def rejoin(store, system_id: str) -> bool:
+    """Join the system's dumps' games to its catalogue again now (dumps.link), then its names for
+    search with them, from what is kept: no download. For a correction of its dumps (corrections.py),
+    which marks them for the next names pass too. Whether its catalogue was read to join to."""
+    from . import dumps
+    if not _catalogued(store, system_id):
+        return False
+    dumps.link(store, system_id)
+    if dumps.kept(store, system_id):
+        _keep(store, system_id, dumps.search_names(store, system_id))
+    if store.one("SELECT 1 AS x FROM known_state WHERE system=?", (system_id,)):
+        link(store, system_id)
+    return True
+
+
 def _link_dumps(store, system_id: str) -> bool:
     """Join the system's dumped games to its catalogue when due (dumps.link); whether they were.
     Trouble is logged."""

@@ -1741,7 +1741,9 @@ class Service:
         t = dumps.resolve(self.store, system, ref)
         if not t:
             return None
-        if t["qid"]:
+        # Joined: its item's page, once the system's catalogue lists it (a correction can join an item
+        # it doesn't list yet: this page stays until a catalogue read files it here).
+        if t["qid"] and self.store.one("SELECT 1 AS x FROM catalog WHERE system = ? AND qid = ?", (system, t["qid"])):
             return {"item": t["qid"]}
         have = dumps.owned(self.store, system, t["id"])
         if have:
@@ -1755,6 +1757,7 @@ class Service:
         self._further_reading(links, None, name, system)
         marks = ",".join("?" * len(shas))
         out = {"ref": dumps.ref(shas[0]), "sha1": shas[0], "system": system, "system_name": systems.display(system),
+               "corrected": corrections.of_dump(self.store, system, t["id"]), "joined": t["qid"],
                "short": systems.short(system), "name": name, "year": t["year"], "month": t["month"],
                "developer": t["developer"] or "", "publisher": t["publisher"] or "", "genre": t["genre"] or "",
                "kind": t["kind"] or "", "kind_note": self.DUMP_KINDS.get(t["kind"] or "", ""),
@@ -4231,7 +4234,63 @@ class Service:
                                    str(body.get("evidence") or ""))
         self.rerank()
         self._write_mirror()
+        if out.get("rejoin"):
+            c = out.get("correction") or out.get("undone") or {}
+            out["job"] = self.rejoin(c["system"]).name
         return out
+
+    def rejoin(self, system: str):
+        """Join a system's dumps to its catalogue again in the background, from what is kept, after a
+        correction of its dumps (names.rejoin); then the library's files their dumps name, and the
+        ranks. Keyed ``rejoin:<system>``, so a page of that system's games shows the result."""
+        def work(job):
+            job.progress = f"Joining the {systems.display(system)}'s dumps again"
+            names.rejoin(self.store, system)
+            if dumps.trusted(system):
+                history.match_system(self.store, system, only_new=True)
+            self.rerank()
+        return self.jobs.submit("corrections", f"rejoin:{system}",
+                                f"Joining the {systems.display(system)}'s games again", work, key=f"rejoin:{system}")
+
+    def same_game(self, system: str, ref: str, q: str = "") -> list[dict]:
+        """The games a dump-only game (`ref`) may be the same as, for its Something wrong?: the
+        system's Wikidata games (an is) and its other games only the dump lists know (a same),
+        whose names hold every word of `q`, the name itself first, then the best known. At most 20,
+        each {qid, sha1, name, year, dumped}."""
+        if not systems.get(system):
+            raise KeyError(system)
+        t = dumps.resolve(self.store, system, ref) if ref else None
+        words = list(dict.fromkeys(w for w in re.split(r"\W+", (q or "").lower()) if w))[:8]
+        if not words:
+            return []
+
+        def find(ws):
+            like = " AND ".join("(lower(c.label) LIKE ? OR lower(c.aliases) LIKE ?)" for _ in ws)
+            cat = self.store.all(f"""SELECT c.qid, c.label AS name, c.year, c.dumped, c.links FROM catalog c
+                                     WHERE c.system = ? AND COALESCE(c.kind, '') NOT IN ('elsewhere', 'not_game')
+                                     AND {like} ORDER BY c.links DESC LIMIT 40""",
+                                 (system, *[x for w in ws for x in (f"%{w}%", f"%{w}%")]))
+            tlike = " AND ".join("lower(t.name) LIKE ?" for _ in ws)
+            own = self.store.all(f"""SELECT t.name, t.year, (SELECT MIN(d.sha1) FROM dumps d WHERE d.title = t.id) AS sha1
+                                     FROM titles t WHERE t.system = ? AND t.gone_at IS NULL AND t.qid IS NULL
+                                     AND t.id != ? AND {tlike} ORDER BY t.sort_name LIMIT 20""",
+                                 (system, t["id"] if t else -1, *[f"%{w}%" for w in ws]))
+            return cat, own
+        cat, own = find(words)
+        if not cat and not own and len(words) > 1:
+            # A word the other has not ("DreamWorks Kung Fu Panda" for Kung Fu Panda): each word left out in turn.
+            seen_q, seen_t = set(), set()
+            for i in range(len(words)):
+                c2, o2 = find(words[:i] + words[i + 1:])
+                cat += [r for r in c2 if r["qid"] not in seen_q and not seen_q.add(r["qid"])]
+                own += [r for r in o2 if r["sha1"] not in seen_t and not seen_t.add(r["sha1"])]
+        key = names.name_key(q)
+        out = [{"qid": r["qid"], "sha1": None, "name": r["name"], "year": r["year"], "dumped": r["dumped"],
+                "rank": (names.name_key(r["name"]) != key, -(r["links"] or 0))} for r in cat]
+        out += [{"qid": None, "sha1": r["sha1"], "name": names.display(r["name"]), "year": r["year"], "dumped": 1,
+                 "rank": (names.name_key(r["name"]) != key, 1)} for r in own if r["sha1"]]
+        out.sort(key=lambda r: r["rank"])
+        return [{k: v for k, v in r.items() if k != "rank"} for r in out[:20]]
 
     def export_corrections(self) -> str:
         """Every correction of yours as a file in the shared list's format (corrections.export)."""
@@ -4250,6 +4309,8 @@ class Service:
             if out["systems"]:
                 self.rerank()
                 self._write_mirror()
+            for system in out["rejoin"]:
+                self.rejoin(system)
         return out
 
     def _settle_mirror(self) -> bool:
@@ -4592,21 +4653,30 @@ class Service:
             games = gamelists.todo(self.store, client is not None, set(roots))
             if client is not None:
                 want = gamelists.to_match(self.store, games)
-                if want:
-                    try:
+                try:
+                    if self.store.setting("igdb_fields") != igdb.FIELDS:
+                        progress("Reading the IGDB games matched so far again")
+                        igdb.refresh(self.store, client, job.stop)
+                        dropped = gamelists.drop_rough_days(self.store, roots)
+                        if dropped:
+                            self.store.log("library", f"Took {dropped} release dates out of the library that IGDB "
+                                                      "knows only to the month or year")
+                        self.store.set_setting("igdb_fields", igdb.FIELDS)
+                    if want:
                         found = igdb.match(self.store, client, self.config.data, want, job.stop, progress)
                         report["matched"] = found["wikidata"] + found["name"]
-                    except igdb.Stopped:
-                        report["stopped"] = "stopped"
-                        return report
-                    except igdb.Refused as e:
-                        self._igdb_refused(e)
-                        client = None
-                    except Exception as e:
-                        if not igdb.transient(e):
-                            raise
-                        report.update(stopped="IGDB unreachable", error=str(e))
-                        client = None  # what can be written without it is; IGDB's part comes next time
+                except igdb.Stopped:
+                    report["stopped"] = "stopped"
+                    return report
+                except igdb.Refused as e:
+                    self._igdb_refused(e)
+                    client = None
+                except Exception as e:
+                    if not igdb.transient(e):
+                        raise
+                    report.update(stopped="IGDB unreachable", error=str(e))
+                    client = None  # what can be written without it is; IGDB's part comes next time
+                if want:
                     games = gamelists.todo(self.store, client is not None, set(roots))
             report["games"] = len(games)
             pictures = gamelists.Pictures(self.igdb_get, stop=job.stop) if client is not None else None

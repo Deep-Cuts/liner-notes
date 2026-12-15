@@ -11,10 +11,15 @@ each save or undo, inside the same transaction, so no page sees an uncorrected r
 back every value a correction replaced (``catalog.fixed``), then writes the corrected ones again and
 records what they replaced, so it can run any number of times.
 
-This version applies corrections to Wikidata games (``apply_catalog``): ``not_on`` (the game never
-came out on the system: ``catalog.kind = 'elsewhere'``, which every query that offers games leaves
-out), ``kind``, ``name`` and ``year``. Dump corrections (is, same, apart; kind, name and year on a
-dump) come with the dump layer's pass.
+Corrections to Wikidata games (``apply_catalog``): ``not_on`` (the game never came out on the
+system: ``catalog.kind = 'elsewhere'``, which every query that offers games leaves out), ``kind``,
+``name`` and ``year``. Corrections to dumps, named by sha1: ``same`` and ``apart`` regroup them
+(``apply_groups``: a dump keeps the clone group its lists gave it in ``dumps.grp``, so they can be
+put back), ``kind``, ``name`` and ``year`` set what its game is called (``apply_titles``, with
+``titles.fixed`` as catalog.fixed), and ``is`` (a dump is that Wikidata game) and ``same`` on two
+items (one game here) are applied inside the join itself (``apply_joins``, called by dumps.link
+before it marks what is dumped). Saving, undoing or reading one of those marks the system's dumps
+for joining again (``dump_state.linked_at``), which the service does at once in the background.
 
 Share (``share``) never edits anything either: it drafts what a correction says for the source that
 has it wrong, to open in the user's own browser and account (section 6 of the design).
@@ -23,6 +28,7 @@ has it wrong, to open in the user's own browser and account (section 6 of the de
 from __future__ import annotations
 
 import calendar
+import collections
 import json
 import re
 import time
@@ -30,15 +36,26 @@ import urllib.error
 import urllib.parse
 from pathlib import Path
 
-from . import boxart, names, newitem, systems
+from . import boxart, library, names, newitem, systems
 
-KINDS = ("not_on", "kind", "name", "year")  # the kinds this version applies
+# The kinds of correction, by what they name: a Wikidata game (qid) or a dump (sha1).
+KINDS = ("not_on", "kind", "name", "year", "is", "same", "apart")
+CATALOG_KINDS = ("not_on", "kind", "name", "year")  # on a qid: apply_catalog
+GROUP_KINDS = ("same", "apart")  # on a sha1: apply_groups
+TITLE_KINDS = ("kind", "name", "year")  # on a sha1: apply_titles
+JOIN_KINDS = ("is", "same")  # is on a sha1, same on a qid: apply_joins, inside dumps.link
 # What `kind` may say a game is, and the catalog.kind each writes ('' is a game as sold).
 GAME_KINDS = {"sold": "", "hack": "hack", "bootleg": "bootleg", "homebrew": "homebrew",
               "unreleased": "unreleased", "unlicensed": "unlicensed", "aftermarket": "aftermarket",
               "not_game": "not_game"}
+# And the titles.kind each writes on a dump's game (the lists say pirate for a bootleg, proto for
+# a game never released).
+DUMP_GAME_KINDS = {"sold": "", "hack": "hack", "bootleg": "pirate", "homebrew": "homebrew",
+                   "unreleased": "proto", "unlicensed": "unlicensed", "aftermarket": "aftermarket",
+                   "not_game": "not_game"}
 ELSEWHERE = "elsewhere"  # catalog.kind of a game that never came out on the system
 FIELD = {"not_on": "kind", "kind": "kind", "name": "label", "year": "year"}  # the column each writes
+APART = "apart:"  # titles.grp of a game an apart correction made: 'apart:' and the dump's sha1
 QID_RE = re.compile(r"Q[1-9]\d{0,11}")
 SHA1_RE = re.compile(r"sha1:[0-9a-f]{40}")
 FIRST_YEAR = 1947  # the cathode-ray tube amusement device
@@ -48,15 +65,32 @@ SAID = {"hack": "a hack", "bootleg": "a bootleg", "homebrew": "homebrew", "unrel
 
 
 def check(system: str, kind: str, subject: str, value) -> str:
-    """The correction's value as it is stored, or ValueError saying what is wrong with it."""
+    """The correction's value as it is stored, or ValueError saying what is wrong with it. A
+    Wikidata game may be said not to be on the system, of another kind, name or year, or the
+    same game as another item; a dump may be said to be a Wikidata game (is), the same game as
+    another dump, a game apart from the rest of its clone group, or of another kind, name or year."""
     if not systems.get(system) or not systems.get(system).platforms:
         raise ValueError("Not a system Liner Notes reads a catalogue for.")
     if kind not in KINDS:
         raise ValueError("Not a kind of correction: " + str(kind)[:40])
-    if SHA1_RE.fullmatch(subject or ""):
-        raise ValueError("Corrections to a dump come later: name its Wikidata game.")
-    if not QID_RE.fullmatch(subject or ""):
-        raise ValueError("Not a Wikidata item.")
+    qid, sha = QID_RE.fullmatch(subject or ""), SHA1_RE.fullmatch(subject or "")
+    if not (qid or sha):
+        raise ValueError("Not a Wikidata item or a dump.")
+    if kind == "not_on" and not qid:
+        raise ValueError("Only a Wikidata game can be said not to be on a system.")
+    if kind in ("is", "apart") and not sha:
+        raise ValueError("Name the dump: 'sha1:' and its 40 hex digits.")
+    value = "" if value is None else str(value).strip()
+    if kind == "is":
+        if not QID_RE.fullmatch(value):
+            raise ValueError("Which Wikidata game is it? Not a Wikidata item.")
+        return value
+    if kind == "same":
+        if not (QID_RE if qid else SHA1_RE).fullmatch(value) or value == subject:
+            raise ValueError("The same game as which? Another Wikidata game, or another dump.")
+        return value
+    if kind == "apart":
+        return ""
     return _value(kind, value)
 
 
@@ -79,9 +113,18 @@ def _value(kind: str, value) -> str:
     return str(int(value))
 
 
-def says(c: dict) -> str:
-    """What a correction says, as a line ends: "never came out on the PSP"."""
+def says(c: dict, subject: str = "", other: str = "") -> str:
+    """What a correction says, as a line ends: "never came out on the PSP". For is and same,
+    `other` names the game it says this one is, and `subject` this one when the line isn't on its
+    own page ("Spider-Man is Spider-Man vs. The Kingpin"); for apart, `other` names the dump."""
     where = systems.display(c["system"])
+    lead = f"{subject} " if subject else ""
+    if c["kind"] == "is":
+        return f"{lead}is {other or c['value']}"
+    if c["kind"] == "same":
+        return f"{lead}is the same game as {other or c['value']}"
+    if c["kind"] == "apart":
+        return f"{other or 'one of its dumps'} is a game of its own"
     if c["kind"] == "not_on":
         return f"never came out on the {where}"
     if c["kind"] == "kind":
@@ -117,26 +160,131 @@ def evidence(facts: dict) -> str:
 def of_game(store, system: str, qid: str) -> dict | None:
     """What a Wikidata game's page needs for Something wrong?: the catalogue's name, year and kind as
     shown, what the sources said where a correction replaced them (catalog.fixed), and the
-    corrections of it, oldest first, each with what it says. None when the system's catalogue
-    doesn't list the game: nothing of it is here to correct."""
+    corrections of it, oldest first, each with what it says: its own, and those saying a dump is
+    it (is) or another item is the same game (same). None when the system's catalogue doesn't list
+    the game: nothing of it is here to correct."""
     if not qid:
         return None
     cat = store.one("SELECT label, year, kind, fixed FROM catalog WHERE system = ? AND qid = ?", (system, qid))
     if not cat:
         return None
-    rows = store.all("SELECT id, source, kind, value, aside, ref, at, state FROM corrections "
-                     "WHERE system = ? AND subject = ? ORDER BY at, id", (system, qid))
+    with store.connect() as db:
+        rows = _listed(db, system, "subject = ? OR (kind IN ('is', 'same') AND value = ?)", (qid, qid))
+        listed = [_shown(db, system, r, page=(qid,)) for r in rows]
     return {"label": cat["label"], "year": cat["year"], "kind": cat["kind"] or "", "fixed": _json(cat["fixed"]),
-            "dump_lists": dump_lists(store, system),
-            "list": [{**r, "aside": bool(r["aside"]), "says": says({**r, "system": system})}
-                     for r in rows if r["kind"] in KINDS]}
+            "dump_lists": dump_lists(store, system), "list": listed}
+
+
+def of_dump(store, system: str, title_id: int) -> dict | None:
+    """The same for a game only the dump lists know (titles.id): its name, year and kind as shown
+    (the kind as a correction says it), what the lists said where a correction replaced them
+    (titles.fixed), its dumps ({sha1, name}, for apart) and the corrections of any of them, or
+    saying another dump is the same game as one of them. None when there is no such game."""
+    t = store.one("SELECT name, year, kind, fixed FROM titles WHERE id = ? AND system = ?", (title_id, system))
+    if not t:
+        return None
+    ds = store.all("SELECT sha1, name FROM dumps WHERE title = ? ORDER BY name, sha1", (title_id,))
+    shas = ["sha1:" + d["sha1"] for d in ds]
+    marks = ",".join("?" * len(shas))
+    with store.connect() as db:
+        rows = _listed(db, system, f"subject IN ({marks}) OR (kind = 'same' AND value IN ({marks}))",
+                       (*shas, *shas)) if shas else []
+        listed = [_shown(db, system, r, page=tuple(shas)) for r in rows]
+    was = _json(t["fixed"])
+    fixed = {k: was[f] for k, f in (("label", "name"), ("year", "year"), ("kind", "kind")) if f in was}
+    back = {v: k for k, v in DUMP_GAME_KINDS.items() if k != "sold"}
+    return {"label": t["name"], "year": t["year"], "kind": back.get(t["kind"] or "", t["kind"] or ""),
+            "fixed": fixed, "dump_lists": dump_lists(store, system), "dumps": ds, "list": listed}
+
+
+def _listed(db, system: str, where: str, args: tuple) -> list[dict]:
+    """The corrections on a page, oldest first, with the set-asides of yours on the same kind and
+    subject as any of them."""
+    rows = [dict(r) for r in db.execute(
+        f"SELECT id, source, kind, subject, value, aside, ref, at, state FROM corrections "
+        f"WHERE system = ? AND ({where}) ORDER BY at, id", (system, *args)).fetchall()]
+    keys = {(r["kind"], r["subject"]) for r in rows}
+    seen = {r["id"] for r in rows}
+    for r in db.execute("SELECT id, source, kind, subject, value, aside, ref, at, state FROM corrections "
+                        "WHERE system = ? AND source = 'yours' AND aside = 1", (system,)).fetchall():
+        if (r["kind"], r["subject"]) in keys and r["id"] not in seen:
+            rows.append(dict(r))
+    return sorted(rows, key=lambda r: (r["at"], r["id"]))
+
+
+def _shown(db, system: str, r: dict, page: tuple = ()) -> dict:
+    """A correction as a page lists it: with what it says, naming the games it names other than
+    the page's own (`page`: its qid, or its dumps' sha1s)."""
+    c = {**r, "aside": bool(r["aside"]), "system": system}
+    other = subject = ""
+    if c["kind"] in ("is", "same") and c["value"]:
+        if SHA1_RE.fullmatch(c["value"]):  # two dumps, both of the page's game once it applies
+            subject, other = label(db, system, c["subject"], dump=True), label(db, system, c["value"], dump=True)
+        elif c["value"] in page:  # said of another game: name that one
+            subject, other = label(db, system, c["subject"]), "this game"
+        else:
+            other = label(db, system, c["value"], dump=c["kind"] == "same")
+            if c["subject"] not in page:
+                subject = label(db, system, c["subject"])
+    elif c["kind"] == "apart":
+        other = label(db, system, c["subject"], dump=True)
+    del c["system"]
+    return {**c, "says": says({**c, "system": system}, subject, other)}
+
+
+def label(db, system: str, ref: str, dump: bool = False) -> str:
+    """A game's name for a line that names it: a Wikidata game's as the system's catalogue shows it
+    (else its item's), a dump's game's for a sha1, or with `dump` the dump's own name in its list.
+    The ID itself when nothing here knows it."""
+    if QID_RE.fullmatch(ref or ""):
+        r = db.execute("SELECT label FROM catalog WHERE system = ? AND qid = ?", (system, ref)).fetchone() \
+            or db.execute("SELECT label FROM items WHERE qid = ? AND label IS NOT NULL", (ref,)).fetchone()
+        return r[0] if r else ref
+    if SHA1_RE.fullmatch(ref or ""):
+        r = db.execute("SELECT d.name, t.name FROM dumps d JOIN titles t ON t.id = d.title "
+                       "WHERE d.system = ? AND d.sha1 = ?", (system, ref[5:])).fetchone()
+        if r:
+            return r[0] if dump else names.display(r[1])
+        return "a dump no longer in the lists"
+    return ref
 
 
 # -- applying ---------------------------------------------------------------------------------------
 
 def apply(db, system: str) -> None:
-    """Every pass this version has, over the system's rows, inside the caller's write (`db`)."""
+    """Every pass over the system's rows that runs outside the join, inside the caller's write
+    (`db`): the catalogue's, then the dumps' groups, then their games' names, years and kinds. The
+    join (dumps.link) applies is and same on items itself (apply_joins)."""
     apply_catalog(db, system)
+    rows = _rows(db, system)
+    apply_groups(db, system, rows)
+    apply_titles(db, system, rows)
+
+
+def _rows(db, system: str) -> list[dict]:
+    return [dict(zip(("id", "source", "kind", "subject", "value", "aside", "at", "state"), r)) for r in db.execute(
+        "SELECT id, source, kind, subject, value, aside, at, state FROM corrections WHERE system = ?",
+        (system,)).fetchall()]
+
+
+def _order(rows: list[dict], keep) -> tuple[list[dict], dict[int, str]]:
+    """The corrections `keep` picks, the winner of each kind and subject last (yours after the
+    shared list's, then by when they were made), less the set-asides: with the state of those."""
+    aside = {(r["kind"], r["subject"]) for r in rows if r["source"] == "yours" and r["aside"]}
+    out, states = [], {}
+    for c in sorted(rows, key=lambda r: (r["source"] == "yours", r["at"], r["id"])):
+        if not keep(c):
+            continue
+        if c["aside"] or (c["source"] == "shared" and (c["kind"], c["subject"]) in aside):
+            states[c["id"]] = "" if c["aside"] else "aside"
+            continue
+        out.append(c)
+    return out, states
+
+
+def write_states(db, states: dict[int, str]) -> None:
+    db.executemany("UPDATE corrections SET state = ? WHERE id = ? AND state != ?",
+                   [(s, i, s) for i, s in states.items()])
 
 
 def apply_catalog(db, system: str) -> None:
@@ -158,7 +306,7 @@ def apply_catalog(db, system: str) -> None:
     win: dict[tuple[str, str], dict] = {}
     states = {}
     for c in sorted(rows, key=lambda r: (r["source"] == "yours", r["at"], r["id"])):  # the winner last
-        if c["kind"] not in KINDS:  # a later pass's
+        if c["kind"] not in CATALOG_KINDS or not QID_RE.fullmatch(c["subject"]):  # another pass's
             continue
         if c["aside"] or (c["source"] == "shared" and (c["kind"], c["subject"]) in aside):
             states[c["id"]] = "" if c["aside"] else "aside"
@@ -199,8 +347,217 @@ def apply_catalog(db, system: str) -> None:
                 now["released"] = ""
                 was.setdefault("released", released)
         _put(db, system, qid, now, json.dumps(was, ensure_ascii=False, sort_keys=True))
-    db.executemany("UPDATE corrections SET state = ? WHERE id = ? AND state != ?",
-                   [(s, i, s) for i, s in states.items()])
+    write_states(db, states)
+
+
+# -- dumps: their groups, their games, and the join -------------------------------------------------
+# A dump keeps the clone group its lists put it in (dumps.grp), and a game a correction changed
+# keeps what it replaced in titles.fixed, beside two marks: "merged" on a game whose dumps a same
+# moved into another's (kept, marked gone), "apart" on one an apart made (titles.grp 'apart:<sha1>').
+# Each pass first puts every dump back in its own group and every value back, then applies again.
+
+TITLE_COLUMNS = ("name", "sort_name", "year", "month", "kind")
+
+
+def _dump(db, system: str, subject: str):
+    """(title, name, flags, how many dumps its game has) of a dump named 'sha1:...', or None."""
+    return db.execute("SELECT d.title, d.name, d.flags, (SELECT COUNT(*) FROM dumps e WHERE e.title = d.title) "
+                      "FROM dumps d WHERE d.system = ? AND d.sha1 = ?", (system, subject[5:])).fetchone()
+
+
+def _put_back(db, system: str) -> None:
+    """Every dump in the game its lists group it in, every value a correction replaced back, a game
+    a same emptied shown again (while its lists still hold it), one an apart made marked gone."""
+    marked = db.execute("SELECT id, grp, fixed FROM titles WHERE system = ? AND fixed != '{}'", (system,)).fetchall()
+    if not marked:
+        return
+    for tid, _grp, fixed in marked:
+        was = _json(fixed)
+        cols = [k for k in TITLE_COLUMNS if k in was]
+        if cols:
+            db.execute(f"UPDATE titles SET {', '.join(f'{k} = ?' for k in cols)} WHERE id = ?",
+                       (*[was[k] for k in cols], tid))
+    db.execute("""UPDATE dumps SET title = (SELECT h.id FROM titles h WHERE h.system = dumps.system AND h.grp = dumps.grp)
+                  WHERE system = ? AND grp IS NOT NULL
+                  AND grp != (SELECT t.grp FROM titles t WHERE t.id = dumps.title)
+                  AND EXISTS (SELECT 1 FROM titles h WHERE h.system = dumps.system AND h.grp = dumps.grp)""", (system,))
+    now = time.time()
+    for tid, grp, fixed in marked:
+        if grp.startswith(APART):
+            db.execute("UPDATE titles SET gone_at = COALESCE(gone_at, ?) WHERE id = ?", (now, tid))
+        elif "merged" in _json(fixed) and db.execute("SELECT 1 FROM dumps WHERE title = ? LIMIT 1", (tid,)).fetchone():
+            db.execute("UPDATE titles SET gone_at = NULL WHERE id = ?", (tid,))
+    db.execute("UPDATE titles SET fixed = '{}' WHERE system = ? AND fixed != '{}'", (system,))
+
+
+def _mark(db, tid: int, **values) -> None:
+    was = _json(db.execute("SELECT fixed FROM titles WHERE id = ?", (tid,)).fetchone()[0])
+    db.execute("UPDATE titles SET fixed = ? WHERE id = ?",
+               (json.dumps({**was, **values}, ensure_ascii=False, sort_keys=True), tid))
+
+
+def _dump_kind(flags: str) -> str:
+    """A game of one dump's kind, as dumps._kind gives it from its flags alone."""
+    f = set((flags or "").split())
+    for flag, kind in (("demo", "demo"), ("proto", "proto"), ("beta", "proto"), ("addon", "not_game"),
+                       ("pirate", "pirate"), ("aftermarket", "aftermarket"), ("unl", "unlicensed")):
+        if flag in f:
+            return kind
+    return ""
+
+
+def apply_groups(db, system: str, rows: list[dict] | None = None) -> None:
+    """Put the system's dumps back in their lists' groups, then apply same and apart on dumps: an
+    apart dump becomes a game of its own (titles.grp 'apart:<sha1>', its name its own, no year or
+    makers, which the lists give only for the group), and the game of a same's dump joins the
+    other's (its own kept, marked gone). Aparts go first. A correction whose dump is not in the
+    lists waits; one the lists already agree with (a dump alone in its group; two dumps in one)
+    agrees. Runs in dumps._keep, after the lists' groups are written, and wherever apply runs."""
+    _put_back(db, system)
+    rows = _rows(db, system) if rows is None else rows
+    todo, states = _order(rows, lambda c: c["kind"] in GROUP_KINDS and bool(SHA1_RE.fullmatch(c["subject"])))
+    if not todo and not states:
+        return
+    win: dict[tuple[str, str], dict] = {}
+    for c in todo:
+        a = _dump(db, system, c["subject"])
+        if c["kind"] == "apart":
+            state = "waiting" if a is None else "agrees" if a[3] == 1 else ""
+        else:
+            b = _dump(db, system, c["value"])
+            state = "waiting" if a is None or b is None else "agrees" if a[0] == b[0] else ""
+        states[c["id"]] = state
+        if state:
+            win.pop((c["kind"], c["subject"]), None)
+        else:
+            win[(c["kind"], c["subject"])] = c
+    now = time.time()
+    for c in sorted(win.values(), key=lambda c: (c["kind"] != "apart", c["at"], c["id"])):
+        a = _dump(db, system, c["subject"])
+        if c["kind"] == "apart":
+            if a[3] == 1:
+                continue
+            name = names.display(names.CUT_RE.split(a[1], maxsplit=1)[0].strip()) or a[1]
+            grp = APART + c["subject"][5:]
+            vals = (name, library.sort_key(name), None, None, "", "", "", _dump_kind(a[2]))
+            got = db.execute("SELECT id FROM titles WHERE system = ? AND grp = ?", (system, grp)).fetchone()
+            if got:
+                tid = got[0]
+                db.execute("UPDATE titles SET name=?, sort_name=?, year=?, month=?, developer=?, publisher=?, genre=?, "
+                           "kind=?, gone_at=NULL WHERE id=?", (*vals, tid))
+            else:
+                tid = db.execute("INSERT INTO titles(system, grp, name, sort_name, year, month, developer, publisher, "
+                                 "genre, kind, seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                 (system, grp, *vals, now)).lastrowid
+            _mark(db, tid, apart=1)
+            db.execute("UPDATE dumps SET title = ? WHERE system = ? AND sha1 = ?", (tid, system, c["subject"][5:]))
+        else:
+            b = _dump(db, system, c["value"])
+            if a[0] == b[0]:
+                continue
+            db.execute("UPDATE dumps SET title = ? WHERE title = ?", (b[0], a[0]))
+            db.execute("UPDATE titles SET gone_at = COALESCE(gone_at, ?) WHERE id = ?", (now, a[0]))
+            _mark(db, a[0], merged=b[0])
+    write_states(db, states)
+
+
+def apply_titles(db, system: str, rows: list[dict] | None = None) -> None:
+    """Apply kind, name and year on dumps to their games (titles), keeping what the lists said in
+    titles.fixed: for each game and column, the winner of the corrections on any of its dumps.
+    Runs after apply_groups, so a correction follows its dump into the game it was put in."""
+    rows = _rows(db, system) if rows is None else rows
+    todo, states = _order(rows, lambda c: c["kind"] in TITLE_KINDS and bool(SHA1_RE.fullmatch(c["subject"])))
+    if not todo and not states:
+        return
+    win: dict[tuple[int, str], dict] = {}
+    for c in todo:
+        t = db.execute("SELECT t.id, t.name, t.year, t.kind FROM dumps d JOIN titles t ON t.id = d.title "
+                       "WHERE d.system = ? AND d.sha1 = ?", (system, c["subject"][5:])).fetchone()
+        if t is None:
+            states[c["id"]] = "waiting"
+            continue
+        same = {"kind": (t[3] or "") == DUMP_GAME_KINDS.get(c["value"]), "name": t[1] == c["value"],
+                "year": str(t[2]) == c["value"]}[c["kind"]]
+        states[c["id"]] = "agrees" if same else ""
+        if same:
+            win.pop((t[0], c["kind"]), None)
+        else:
+            win[(t[0], c["kind"])] = c
+    for (tid, kind), c in win.items():
+        name, sort_name, year, month, was_kind, fixed = db.execute(
+            "SELECT name, sort_name, year, month, kind, fixed FROM titles WHERE id = ?", (tid,)).fetchone()
+        was, now = _json(fixed), {}
+        if kind == "kind":
+            now["kind"] = DUMP_GAME_KINDS[c["value"]]
+            was.setdefault("kind", was_kind or "")
+        elif kind == "name":
+            now["name"], now["sort_name"] = c["value"], library.sort_key(c["value"])
+            was.setdefault("name", name)
+            was.setdefault("sort_name", sort_name)
+        else:
+            now["year"], now["month"] = int(c["value"]), None
+            was.setdefault("year", year)
+            was.setdefault("month", month)
+        db.execute(f"UPDATE titles SET {''.join(f'{k} = ?, ' for k in now)}fixed = ? WHERE id = ?",
+                   (*now.values(), json.dumps(was, ensure_ascii=False, sort_keys=True), tid))
+    write_states(db, states)
+
+
+def apply_joins(db, system: str, qid: dict, work_qid: dict) -> dict[int, str]:
+    """Inside the join (dumps.link), before it works out what is dumped: ``is`` (the game of this
+    dump is that Wikidata game: ``qid[title] = (it, 'correction')``) and then ``same`` on two items
+    (one game here: the games joined to either take the other as their broader item, ``work_qid``,
+    so both count as dumped). `qid` is {title id: (qid, how)} for the system's games still in the
+    lists, as the joiner gave them; both are changed in place. An is joins an item whether or not
+    the system's catalogue lists it: the game then joins it at once, and counts as dumped once a
+    catalogue read files it here. Returns {correction id: state}: waiting when the dump isn't in the
+    lists (or no game is joined to either item), agrees when the joiner said so already."""
+    todo, states = _order(_rows(db, system), lambda c: (c["kind"] == "is" and bool(SHA1_RE.fullmatch(c["subject"])))
+                          or (c["kind"] == "same" and bool(QID_RE.fullmatch(c["subject"]))))
+    win: dict[tuple, dict] = {}
+    joined = collections.defaultdict(set)  # qid -> the games the joiner joined to it
+    for t, (q, _) in qid.items():
+        if q:
+            joined[q].add(t)
+    for c in todo:
+        if c["kind"] == "is":
+            r = db.execute("SELECT title FROM dumps WHERE system = ? AND sha1 = ?", (system, c["subject"][5:])).fetchone()
+            key = ("is", r[0] if r else None)
+            state = "waiting" if r is None or r[0] not in qid else "agrees" if qid[r[0]][0] == c["value"] else ""
+        else:
+            key = ("same", c["subject"])
+            a, b = joined.get(c["subject"]), joined.get(c["value"])
+            state = "waiting" if not a and not b else "agrees" if a and b else ""
+        states[c["id"]] = state
+        if state:
+            win.pop(key, None)
+        else:
+            win[key] = c
+    for (kind, t), c in win.items():
+        if kind == "is":
+            qid[t] = (c["value"], "correction")
+            if work_qid.get(t) == c["value"]:
+                del work_qid[t]
+    for (kind, _), c in win.items():
+        if kind == "same":
+            now = {q for t, (q, _) in qid.items()}
+            for this, other in ((c["subject"], c["value"]), (c["value"], c["subject"])):
+                if this in now and other not in now:
+                    for t, (q, _) in qid.items():
+                        if q == this:
+                            work_qid[t] = other
+    return states
+
+
+def joins_moved(kind: str, subject: str) -> bool:
+    """Whether a correction changes how the system's dumps join its catalogue, or their games'
+    names for search: then its dumps are joined again (``relink``)."""
+    return kind in ("is", "same", "apart") or bool(SHA1_RE.fullmatch(subject or ""))
+
+
+def relink(db, system: str) -> None:
+    """Mark the system's dumps for joining again at the next names pass (dumps.link_due)."""
+    db.execute("UPDATE dump_state SET linked_at = 0 WHERE system = ?", (system,))
 
 
 COLUMNS = ("label", "aliases", "year", "kind", "released")
@@ -233,11 +590,19 @@ def _list(raw) -> list[str]:
 def save(store, system: str, kind: str, subject: str, value="", evidence: str = "") -> dict:
     """Save a correction of yours and apply it at once. A second of the same kind on the same game
     replaces the first, and so do `not_on` and `kind` each other, since both say what the game is
-    here. Returns {correction, replaced: [the corrections of yours it replaced]}."""
+    here, as do `is` and `same` on a dump (both say which game it is). Returns {correction,
+    replaced: [the corrections of yours it replaced], rejoin: whether the system's dumps are to be
+    joined again for it (``joins_moved``; dump_state is marked so)}."""
+    subject = str(subject or "").strip()
+    subject = subject.lower() if subject.lower().startswith("sha1:") else subject
     value = check(system, kind, subject, value)
     evidence = str(evidence or "").strip()[:2000]
     with store._write_lock, store.connect() as db:
-        rival = ("not_on", "kind") if kind in ("not_on", "kind") else (kind,)
+        rival = (kind,)
+        if kind in ("not_on", "kind") and QID_RE.fullmatch(subject):
+            rival = ("not_on", "kind")
+        elif kind in ("is", "same") and SHA1_RE.fullmatch(subject):
+            rival = ("is", "same")
         gone = [_row(r) for r in db.execute(
             f"SELECT * FROM corrections WHERE source = 'yours' AND system = ? AND subject = ? AND aside = 0 "
             f"AND kind IN ({','.join('?' * len(rival))})", (system, subject, *rival)).fetchall()]
@@ -249,10 +614,14 @@ def save(store, system: str, kind: str, subject: str, value="", evidence: str = 
                          "VALUES('yours', ?, ?, ?, ?, ?, ?)",
                          (system, kind, subject, value, evidence, time.time())).lastrowid
         apply(db, system)
+        rejoin = joins_moved(kind, subject)
+        if rejoin:
+            relink(db, system)
         c = _row(db.execute("SELECT * FROM corrections WHERE id = ?", (cid,)).fetchone())
-        name = _name(db, system, subject)
-    store.log("corrections", f"Corrected {name} ({systems.display(system)}): {says(c)}.")
-    return {"correction": c, "replaced": [g for g in gone if (g["kind"], g["value"]) != (kind, value)]}
+        name, said = _name(db, system, subject), _said_of(db, system, c)
+    store.log("corrections", f"Corrected {name} ({systems.display(system)}): {said}.")
+    return {"correction": c, "replaced": [g for g in gone if (g["kind"], g["value"]) != (kind, value)],
+            "rejoin": rejoin}
 
 
 def undo(store, cid: int) -> dict:
@@ -264,17 +633,21 @@ def undo(store, cid: int) -> dict:
         c = _row(r)
         db.execute("DELETE FROM corrections WHERE id = ?", (cid,))
         apply(db, c["system"])
+        rejoin = joins_moved(c["kind"], c["subject"])
+        if rejoin:
+            relink(db, c["system"])
         name = _name(db, c["system"], c["subject"])
         if c["aside"]:  # bringing the shared list's back: say what it says
             shared = db.execute("SELECT value FROM corrections WHERE source = 'shared' AND system = ? AND kind = ? "
                                 "AND subject = ?", (c["system"], c["kind"], c["subject"])).fetchone()
             c = {**c, "value": shared[0] if shared else c["value"]}
+        said = _said_of(db, c["system"], c)
     if c["aside"]:
         store.log("corrections", f"Brought back the shared list's correction of {name} "
-                  f"({systems.display(c['system'])}): {says(c)}.")
+                  f"({systems.display(c['system'])}): {said}.")
     else:
-        store.log("corrections", f"Took back the correction of {name} ({systems.display(c['system'])}): {says(c)}.")
-    return {"undone": c}
+        store.log("corrections", f"Took back the correction of {name} ({systems.display(c['system'])}): {said}.")
+    return {"undone": c, "rejoin": rejoin}
 
 
 def set_aside(store, cid: int) -> dict:
@@ -295,12 +668,15 @@ def set_aside(store, cid: int) -> dict:
             db.execute("INSERT INTO corrections(source, system, kind, subject, aside, at) "
                        "VALUES('yours', ?, ?, ?, 1, ?)", (s["system"], s["kind"], s["subject"], time.time()))
         apply(db, s["system"])
+        rejoin = joins_moved(s["kind"], s["subject"])
+        if rejoin:
+            relink(db, s["system"])
         c = _row(db.execute("SELECT * FROM corrections WHERE source = 'yours' AND system = ? AND kind = ? "
                             "AND subject = ?", (s["system"], s["kind"], s["subject"])).fetchone())
-        name = _name(db, s["system"], s["subject"])
+        name, said = _name(db, s["system"], s["subject"]), _said_of(db, s["system"], s)
     store.log("corrections", f"Set aside the shared list's correction of {name} "
-              f"({systems.display(s['system'])}): {says(s)}.")
-    return {"correction": c, "shared": s}
+              f"({systems.display(s['system'])}): {said}.")
+    return {"correction": c, "shared": s, "rejoin": rejoin}
 
 
 def _row(r) -> dict:
@@ -310,11 +686,22 @@ def _row(r) -> dict:
 
 
 def _name(db, system: str, subject: str) -> str:
-    """The game's name as its source gives it, for the events log."""
+    """The game's name as its source gives it, for the events log: a dump's, its game's as the
+    lists name it."""
+    if SHA1_RE.fullmatch(subject or ""):
+        r = db.execute("SELECT t.name, t.fixed FROM dumps d JOIN titles t ON t.id = d.title "
+                       "WHERE d.system = ? AND d.sha1 = ?", (system, subject[5:])).fetchone()
+        return names.display(_json(r[1]).get("name") or r[0]) if r else subject
     r = db.execute("SELECT label, fixed FROM catalog WHERE system = ? AND qid = ?", (system, subject)).fetchone()
     if not r:
         return subject
     return _json(r[1]).get("label") or r[0]
+
+
+def _said_of(db, system: str, c: dict) -> str:
+    """What a correction says, for the events log, after the game's own name."""
+    return _shown(db, system, {k: c.get(k) for k in ("id", "source", "kind", "subject", "value", "aside", "ref",
+                                                       "at", "state")}, page=(c["subject"],))["says"]
 
 
 # -- sharing upstream -------------------------------------------------------------------------------
@@ -432,14 +819,15 @@ def _cell(s: str) -> str:
     return " ".join(str(s or "").split())
 
 
-def report_draft(c: dict, name: str, version: str, now: float | None = None) -> dict:
+def report_draft(c: dict, name: str, version: str, now: float | None = None, sentence: str = "") -> dict:
     """A prefilled GitHub issue for the shared list: a title, the `corrections` label, and a body with
     the list's line in a code block (the ref left for the issue's number, the day today), the item
     on Wikidata and the app's version. Only this game's IDs, the value and the evidence: never a
-    file's name or path, never another game."""
+    file's name or path, never another game but the one it says this one is. `sentence` is what
+    it says, the game named (``sentence``), else the name and says(c)."""
     _, day = _day(now if now is not None else time.time())
     line = "\t".join([c["system"], c["kind"], c["subject"], _cell(c["value"]), _cell(c.get("evidence")), "", day])
-    title = f"Correction: {name} {says(c)}"[:200]
+    title = f"Correction: {sentence or f'{name} {says(c)}'}"[:200]
     item = c["value"] if c["kind"] == "is" else c["subject"]
     body = "\n".join([
         f"A correction for Liner Notes' shared list, `corrections/{c['system']}.tsv`:", "",
@@ -461,6 +849,9 @@ def share(store, cid: int, version: str = "", now: float | None = None) -> dict:
         raise KeyError(cid)
     c = _row(r)
     system = c["system"]
+    with store.connect() as db:
+        said = _said_of(db, system, c)
+        dumped = _name(db, system, c["subject"]) if SHA1_RE.fullmatch(c["subject"]) else ""
     cat = store.one("SELECT label, kind, fixed FROM catalog WHERE system = ? AND qid = ?", (system, c["subject"]))
     fixed = _json(cat["fixed"]) if cat else {}
     was = {"label": fixed.get("label", cat["label"] if cat else ""),
@@ -473,12 +864,20 @@ def share(store, cid: int, version: str = "", now: float | None = None) -> dict:
             has = {p.get("id") for p in json.loads(it["p"]) if isinstance(p, dict)}
         except ValueError:
             has = None
-    name = was["label"] or (it["label"] if it else "") or c["subject"]
+    if c["kind"] == "is" and has is None and store.one("SELECT 1 AS x FROM catalog WHERE system = ? AND qid = ?",
+                                                        (system, item)):
+        has = {systems.get(system).platforms[0]}  # read by the system's platforms: only the join was wrong
+    name = dumped or was["label"] or (it["label"] if it else "") or c["subject"]
+    # A line naming the dumps (same, apart) says it whole; the rest follow the game's name.
+    sentence = said if c["kind"] == "apart" or (c["kind"] == "same" and dumped) else f"{name} {said}"
     wd = wikidata_draft(c, was, has, evidence_link(c["evidence"]), now)
-    out = {"correction": {**c, "says": says(c)}, "name": name, "system_name": systems.display(system),
-           "wikidata": wd, "report": None, "note": "", "dumps": []}
+    out = {"correction": {**c, "says": said}, "name": name, "sentence": sentence,
+           "system_name": systems.display(system), "wikidata": wd, "report": None, "note": "", "dumps": []}
     if not wd or not wd["whole"]:
-        out["report"] = report_draft(c, name, version, now)
+        out["report"] = report_draft(c, name, version, now, sentence)
+    if c["kind"] == "is" and not wd:
+        out["note"] = (f"Wikidata already files {label_or(it, item)} under the {systems.display(system)}: "
+                       f"only how Liner Notes joined the dump was wrong, which is the shared list's to fix.")
     if c["kind"] == "not_on" and not wd:
         other = [systems.display(s.id) for s in systems.SYSTEMS if s.platforms and s.platforms[0] in (has or ())
                  and s.id != system]
@@ -489,9 +888,13 @@ def share(store, cid: int, version: str = "", now: float | None = None) -> dict:
         out["note"] = f"Wikidata can take away what it has wrong, but has no class for {SAID[c['value']]}."
     elif c["kind"] == "kind" and not wd:
         out["note"] = f"Wikidata has no class Liner Notes reads for {SAID.get(c['value'], c['value'])}."
-    if c["kind"] == "kind":
+    if c["kind"] == "kind" or (c["kind"] in ("same", "apart") and dumped):
         out["dumps"] = dump_lists(store, system)
     return out
+
+
+def label_or(it: dict | None, qid: str) -> str:
+    return (it or {}).get("label") or qid
 
 
 # -- the shared list --------------------------------------------------------------------------------
@@ -600,7 +1003,7 @@ def read_list(text: str, system: str) -> tuple[list[dict], list[str], int]:
         except ValueError as e:
             problems.append(f"line {n}: {e}")
             continue
-        rival = {"kind": "not_on", "not_on": "kind"}.get(c["kind"])
+        rival = {"kind": "not_on", "not_on": "kind", "is": "same", "same": "is"}.get(c["kind"])
         clash = seen.get((c["kind"], c["subject"])) or seen.get((rival, c["subject"]))
         if c["kind"] == "is":  # a dump of an item said never to have come out here
             clash = clash or seen.get(("not_on", c["value"]))
@@ -639,6 +1042,8 @@ def load_shared(store, system: str, text: str) -> dict:
     doesn't know}."""
     rows, problems, unknown = read_list(text, system)
     with store._write_lock, store.connect() as db:
+        if _dumpish(db, system) or any(joins_moved(c["kind"], c["subject"]) for c in rows):
+            relink(db, system)
         db.execute("DELETE FROM corrections WHERE source = 'shared' AND system = ?", (system,))
         db.executemany("INSERT INTO corrections(source, system, kind, subject, value, evidence, ref, at) "
                        "VALUES('shared', ?, ?, ?, ?, ?, ?, ?)",
@@ -651,8 +1056,16 @@ def load_shared(store, system: str, text: str) -> dict:
 def drop_shared(store, system: str) -> None:
     """A system's file left the list: its shared rows go, and what they replaced comes back."""
     with store._write_lock, store.connect() as db:
+        if _dumpish(db, system):
+            relink(db, system)
         db.execute("DELETE FROM corrections WHERE source = 'shared' AND system = ?", (system,))
         apply(db, system)
+
+
+def _dumpish(db, system: str) -> bool:
+    """Whether the shared list has a correction of the system's dumps or how they join (joins_moved)."""
+    return bool(db.execute("SELECT 1 FROM corrections WHERE source = 'shared' AND system = ? AND "
+                           "(kind IN ('is', 'same', 'apart') OR subject LIKE 'sha1:%') LIMIT 1", (system,)).fetchone())
 
 
 def _kept(store) -> dict:
@@ -836,14 +1249,16 @@ def import_text(store, text: str, preview: bool = False) -> dict:
     if problems and problems[0].startswith("line 1:"):
         raise ValueError("That isn't a file of corrections: Export writes one.")
     out = {"lines": len(rows), "new": 0, "newer": 0, "same": 0, "older": 0, "waiting": 0, "later": 0,
-           "skipped": len(problems), "unknown": unknown, "problems": problems[:5], "systems": []}
+           "skipped": len(problems), "unknown": unknown, "problems": problems[:5], "systems": [], "rejoin": set()}
     moved: set[str] = set()
     with store._write_lock, store.connect() as db:
         read = {r[0] for r in db.execute("SELECT system FROM catalog_state WHERE fetched_at > 0").fetchall()}
         for c in sorted(rows, key=lambda c: (c["at"], c["line"])):
             kinds = [c["kind"]]
-            if not c["aside"] and c["kind"] in ("not_on", "kind"):
+            if not c["aside"] and c["kind"] in ("not_on", "kind") and QID_RE.fullmatch(c["subject"]):
                 kinds = ["not_on", "kind"]
+            elif not c["aside"] and c["kind"] in ("is", "same") and SHA1_RE.fullmatch(c["subject"]):
+                kinds = ["is", "same"]
             here = [dict(r) for r in db.execute(
                 f"SELECT id, kind, value, aside, at FROM corrections WHERE source = 'yours' AND system = ? "
                 f"AND subject = ? AND kind IN ({','.join('?' * len(kinds))})", (c["system"], c["subject"], *kinds))
@@ -863,12 +1278,16 @@ def import_text(store, text: str, preview: bool = False) -> dict:
                        "VALUES('yours', ?, ?, ?, ?, ?, ?, ?)",
                        (c["system"], c["kind"], c["subject"], c["value"], int(c["aside"]), c["evidence"], c["at"]))
             moved.add(c["system"])
+            if joins_moved(c["kind"], c["subject"]):
+                out["rejoin"].add(c["system"])
+                relink(db, c["system"])
         if preview:
             db.rollback()
         else:
             for system in sorted(moved):
                 apply(db, system)
     out["systems"] = sorted(moved)
+    out["rejoin"] = sorted(out["rejoin"]) if not preview else []
     out["said"] = import_said(out)
     return out
 

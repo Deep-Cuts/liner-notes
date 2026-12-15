@@ -294,6 +294,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/corrections/share":
             # The draft Share opens in the user's own browser (corrections.share): nothing is sent from here.
             return self._json(s.share_correction(q.get("id", "")))
+        if path == "/api/corrections/same":
+            # The games a dump-only game may be the same as, for its Something wrong? (Service.same_game).
+            return self._json(s.same_game(q.get("system", "")[:40], q.get("ref", "")[:44], q.get("q", "")[:120]))
         if path == "/api/new_item":
             # A Wikidata item drafted for QuickStatements: nothing is asked of Wikimedia.
             return self._json(s.new_item(q.get("key", ""), q.get("system", "")[:40], q.get("title", "")[:200]))

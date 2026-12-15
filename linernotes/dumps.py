@@ -369,7 +369,9 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
     """Write the system's games, their dumps and the games on its compilations. A game keeps its
     id while its clone group does, or, under a new group, while it holds most of the dumps it had;
     a game no longer in the lists keeps its row, marked gone, so what names it does not dangle. A
-    game on a compilation keeps the Wikidata game it was joined to until it is joined again."""
+    game on a compilation keeps the Wikidata game it was joined to until it is joined again. Each
+    dump keeps the group its lists give it (``dumps.grp``), and the corrections are applied after
+    (corrections.apply): a game one made apart (corrections.APART) is never another's to take."""
     now = time.time()
     with store._write_lock, store.connect() as db:
         old = {r["grp"]: dict(r) for r in db.execute("SELECT * FROM titles WHERE system=?", (system_id,))}
@@ -378,7 +380,9 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
         had = collections.Counter(was.values())  # title id -> how many dumps it had
         by_id = {r["id"]: r for r in old.values()}
         new_grps = {t["grp"] for t in titles}
-        free = {r["id"] for g, r in old.items() if g not in new_grps}  # ids a regrouped game may take
+        gone = {r["id"] for g, r in old.items() if g not in new_grps}
+        free = {r["id"] for g, r in old.items() if g not in new_grps  # ids a regrouped game may take
+                and not g.startswith(corrections.APART)}
         for t in titles:
             if t["grp"] in old:
                 t["id"], t["seen_at"] = old[t["grp"]]["id"], old[t["grp"]]["seen_at"]
@@ -393,7 +397,7 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
                 t["id"], t["seen_at"] = None, now
         db.execute("DELETE FROM dumps WHERE system=?", (system_id,))
         db.executemany("UPDATE titles SET gone_at = COALESCE(gone_at, ?) WHERE id = ?",
-                       [(now, i) for i in free])
+                       [(now, i) for i in gone - {t["id"] for t in titles}])
         for t in titles:
             vals = (system_id, t["grp"], t["name"], t["sort_name"], t["year"], t["month"], t["developer"],
                     t["publisher"], t["genre"], t["kind"], t["seen_at"])
@@ -403,7 +407,8 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
                                      vals).lastrowid
             else:
                 db.execute("UPDATE titles SET system=?, grp=?, name=?, sort_name=?, year=?, month=?, developer=?, "
-                           "publisher=?, genre=?, kind=?, seen_at=?, gone_at=NULL WHERE id=?", (*vals, t["id"]))
+                           "publisher=?, genre=?, kind=?, seen_at=?, gone_at=NULL, fixed='{}' WHERE id=?",
+                           (*vals, t["id"]))
         joined = {(r["title"], r["name"]): r["qid"] for r in db.execute(
             "SELECT p.title, p.name, p.qid FROM title_parts p JOIN titles t ON t.id = p.title WHERE t.system = ?",
             (system_id,))}
@@ -411,9 +416,9 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
         db.executemany("INSERT INTO title_parts(title, name, qid) VALUES(?,?,?)",
                        [(t["id"], n, joined.get((t["id"], n))) for t in titles for n in t.get("parts", ())])
         db.executemany("INSERT INTO dumps(system, sha1, name, crc32, size, serial, region, langs, flags, source, "
-                       "title) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       "title, grp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                        [(system_id, d["sha1"], d["name"], d["crc32"], d["size"], d["serial"], d["region"],
-                         d["langs"], d["flags"], d["source"], t["id"])
+                         d["langs"], d["flags"], d["source"], t["id"], t["grp"])
                         for t in titles for d in t["dumps"]])
         db.execute("INSERT OR REPLACE INTO dump_state(system, fetched_at, files, count, linked_at) "
                    "VALUES(?,?,?,?,COALESCE((SELECT linked_at FROM dump_state WHERE system=?), 0))",
@@ -469,6 +474,10 @@ def link(store, system_id: str) -> dict | None:
       compilation, or 0 no known dump. A Game Boy game in the Game Boy Color's catalogue (systems.py
       reads both platforms there) counts only when a Game Boy Color dump joins it.
 
+    Corrections come before the marks (corrections.apply_joins): a dump said to be a Wikidata game
+    joins it (``how = 'correction'``), and two items said to be one game here are each other's
+    broader item.
+
     A system not trusted, or whose lists hold no dumps, is marked NULL: as before. Logs how many of
     the system's catalogue games have no known dump, for review. Returns the counts, or None."""
     now = time.time()
@@ -478,6 +487,7 @@ def link(store, system_id: str) -> dict | None:
             db.execute("UPDATE catalog SET dumped = NULL WHERE system = ? AND dumped IS NOT NULL", (system_id,))
             db.execute("UPDATE dump_state SET linked_at = ? WHERE system = ?", (now, system_id))
             corrections.apply(db, system_id)
+            corrections.write_states(db, corrections.apply_joins(db, system_id, {}, {}))
         return None
     cat = store.all("SELECT qid, label, aliases, others, places, year, kind, links, dumped FROM catalog "
                     "WHERE system=?", (system_id,))
@@ -513,15 +523,17 @@ def link(store, system_id: str) -> dict | None:
         found.update({i: (cut[gi]["qid"], how) for i, (gi, how) in early.items()})
 
     qid = {i: found.get(i, (None, "")) for i in titles}
+    work_qid: dict[int, str] = {}  # the best known, when two are
+    with store.connect() as db:
+        said = corrections.apply_joins(db, system_id, qid, work_qid)
     # A catalogue game no dump joined whose label is a joined game's name is its broader item. Its
     # aliases are not: "Super Mario Bros. 2" is one of The Lost Levels', which the NES never had.
     keys: dict[str, set[int]] = collections.defaultdict(set)  # a joined game's name key -> its ids
     for i, t in titles.items():
-        if qid[i][0]:
+        if qid[i][0] and qid[i][1] != "correction":  # a correction says which item it is, and no more
             for k, _ in t["names"]:  # a prototype's: none
                 keys[k].add(i)
     has = {q for q, _ in qid.values() if q}
-    work_qid: dict[int, str] = {}  # the best known, when two are
     for g in sorted(games, key=lambda g: (-(g["links"] or 0), g["qid"])):
         if g["qid"] not in has and g["kind"] != "unreleased":
             for i in keys.get(names.name_key(g["label"]), ()):
@@ -549,6 +561,7 @@ def link(store, system_id: str) -> dict | None:
                        [(marks[c["qid"]], system_id, c["qid"]) for c in cat if c["dumped"] != marks[c["qid"]]])
         db.execute("UPDATE dump_state SET linked_at = ? WHERE system = ?", (now, system_id))
         corrections.apply(db, system_id)
+        corrections.write_states(db, said)
 
     # For review: the games Wikidata files here that no dump backs, and how many of them are dumped
     # on another system (filed under a platform they didn't come out on, or a sibling's: the Game Boy's).
@@ -574,8 +587,9 @@ def kept(store, system_id: str) -> bool:
     return bool(state and state["count"])
 
 
-# Games of these kinds are no game to search for: every dump a prototype, a demo, or no game at all.
-UNSEARCHED = ("proto", "demo", "not_game")
+# Games of these kinds are no game to search for: every dump a prototype, a demo, or no game at all,
+# or a hack (as only a correction says: the lists keep none).
+UNSEARCHED = ("proto", "demo", "not_game", "hack")
 # Cheat discs and cartridges the lists keep as sold, as they do promotional discs (PROMO_RE): "Action
 # Replay Ultimate Codes for Use with The Legend of Zelda - Twilight Princess".
 CHEATS_RE = re.compile(r"\b(Action Replay|Game ?Shark|Code ?Breaker|Xploder|Ultimate (Cheats|Codes))\b")
@@ -600,7 +614,7 @@ def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[
             "SELECT key, year, developer, publisher, genre, fan_langs, chip, size FROM known_names "
             "WHERE system = ? AND source = 'libretro'", (system_id,))}
     marks = ",".join("?" * len(UNSEARCHED))
-    titles = store.all(f"SELECT id, name, year, developer, publisher, genre, kind, qid FROM titles "
+    titles = store.all(f"SELECT id, name, year, developer, publisher, genre, kind, qid, fixed FROM titles "
                        f"WHERE system = ? AND gone_at IS NULL AND kind NOT IN ({marks})", (system_id, *UNSEARCHED))
     held: dict[int, list[dict]] = collections.defaultdict(list)
     for d in store.all("SELECT title, name, langs, size, source FROM dumps WHERE system = ?", (system_id,)):
@@ -611,6 +625,8 @@ def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[
         if not t["qid"] and (PROMO_RE.search(t["name"]) or CHEATS_RE.search(t["name"])):
             continue
         by_key: dict[str, dict] = {}
+        if t["fixed"] != "{}" and "name" in corrections._json(t["fixed"]):  # a name a correction gave it
+            by_key[names.name_key(t["name"])] = {"title": t["name"], "langs": set(), "size": collections.Counter()}
         for d in held[t["id"]]:
             if not names.parse_name(d["name"]):
                 continue
@@ -660,8 +676,9 @@ def unlisted(store, system_id: str, q: str = "") -> list[dict]:
     rows = store.all(f"""SELECT t.id, t.name, t.sort_name, t.year, t.developer, t.publisher, t.genre,
                                 (SELECT GROUP_CONCAT(d.langs) FROM dumps d WHERE d.title = t.id) AS langs,
                                 (SELECT MIN(d.sha1) FROM dumps d WHERE d.title = t.id) AS sha1
-                         FROM titles t WHERE t.system = ? AND t.qid IS NULL AND t.kind = ''
-                         AND t.gone_at IS NULL{where}
+                         FROM titles t WHERE t.system = ? AND t.kind = '' AND t.gone_at IS NULL
+                         AND (t.qid IS NULL OR (t.how = 'correction' AND NOT EXISTS (
+                              SELECT 1 FROM catalog c WHERE c.system = t.system AND c.qid = t.qid))){where}
                          AND t.id NOT IN (SELECT d.title FROM not_interested n
                                           JOIN dumps d ON d.system = n.system AND d.sha1 = n.sha1
                                           WHERE n.system = ?)
@@ -868,9 +885,9 @@ def owned_titles(store, system_id: str) -> set[int]:
 # -- naming library files by their hashes ----------------------------------------------------------
 
 # How a game joined Wikidata (titles.how) firmly enough that its dumps name the item a library file
-# is: by its label or an alias. A join by a name in another language or by its main title alone is
-# looser, and leaves a file to its name when the name finds an item (``chosen``).
-FIRM = ("label", "alias")
+# is: by its label or an alias, or as a correction says. A join by a name in another language or by
+# its main title alone is looser, and leaves a file to its name when the name finds an item (``chosen``).
+FIRM = ("label", "alias", "correction")
 
 
 def _index(store, system_id: str) -> tuple[dict, dict]:

@@ -2827,6 +2827,7 @@ function wrongLink(g) {
 }
 
 function somethingWrong(g) {
+  if (g.ref) return somethingWrongDump(g);
   const c = g.corrected; // null when the system's catalogue doesn't list the game: only its match can be wrong
   const qid = g.match.qid;
   const where = g.system_name;
@@ -2907,8 +2908,120 @@ function somethingWrong(g) {
     const value = field ? field.value : "";
     const out = await api("/api/corrections", { system: g.system, kind, subject: qid, value, evidence: evidence.value });
     close();
-    toast(out.replaced && out.replaced.length ? "Corrected, in place of your earlier correction." : "Corrected. Undo is at the foot of the page.");
-    refreshInPlace();
+    corrected(out, out.replaced && out.replaced.length ? "Corrected, in place of your earlier correction." : "Corrected. Undo is at the foot of the page.");
+  }
+}
+
+// After a correction is saved, undone or set aside: a correction of the dumps joins the system's games
+// again in the background (Service.rejoin), and the page is drawn again when that ends (gameOnScreen).
+function corrected(out, said) {
+  if (out && out.job) {
+    toast(`${said.replace(/\.$/, "")}. Joining the games again…`);
+    pollJobs(true);
+  } else toast(said);
+  refreshInPlace();
+}
+
+// Something wrong? on a game only the dump lists know: it is a Wikidata game or another game of the lists
+// (is, same), one of its dumps is another game (apart), or its kind, name or year here is wrong (on a dump:
+// corrections.py). Nothing is shared on Save.
+function somethingWrongDump(g) {
+  const c = g.corrected || { list: [], dumps: [], dump_lists: [] };
+  const subject = `sha1:${g.sha1}`;
+  const where = g.system_name;
+  const form = h("div", { class: "wrong-form" });
+  const save = busyButton({ class: "btn primary", hidden: true }, "Save", () => send());
+  const pick = (id, label) => {
+    const radio = h("input", { type: "radio", name: "wrong", value: id });
+    radio.addEventListener("change", () => { if (radio.checked) show(id); });
+    return h("li", {}, h("label", { class: "toggle" }, radio, label));
+  };
+  const close = modal(
+    h("h2", {}, `What's wrong with ${g.name}?`),
+    h("p", { class: "muted" }, "Correct it here and Liner Notes shows it your way at once, on this install only. You can undo it at the foot of the page."),
+    h("ul", { class: "wrong-list" },
+      pick("same", "It's the same game as another"),
+      c.dumps.length > 1 ? pick("apart", "One of its dumps is another game") : null,
+      pick("kind", "It's a hack, a bootleg, a prototype or homebrew"),
+      pick("name", "Its name is wrong"),
+      pick("year", `It came out on the ${where} in another year`),
+      c.dump_lists.length ? pick("dump", "A dump of it is wrong or missing") : null),
+    form,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }),
+      h("button", { class: "btn", onclick: () => close() }, "Close"), save));
+  let id = null, field = null, chosen = null;
+  const evidence = h("textarea", { rows: "2", maxlength: "2000", style: "width:100%;resize:vertical",
+    placeholder: "A link, or what you know: a store listing, a manual, a review", "aria-label": "How do you know?" });
+  const know = h("label", { class: "wrong-field" }, h("span", { class: "faint" }, "How do you know? (optional)"), evidence);
+  const replaces = (kinds, subj) => {
+    const mine = c.list.filter((x) => x.source === "yours" && !x.aside && kinds.includes(x.kind) && x.subject === subj);
+    return mine.length ? h("p", { class: "note" }, `This replaces your correction of ${fmtDay(mine[0].at)}: ${mine[0].says}.`) : null;
+  };
+  function show(which) {
+    id = which; field = null; chosen = null;
+    save.hidden = which === "dump" || which === "same";
+    if (which === "dump") {
+      form.replaceChildren(h("p", { class: "muted" }, "Dumps come from the dump lists, which take reports from people who have the game. Tell them what's wrong."),
+        dumpListsNote(c.dump_lists, "Tell "));
+      return;
+    }
+    if (which === "same") {
+      // Its main title first: "Return to Castle Wolfenstein - Operation Resurrection" finds Return to Castle Wolfenstein.
+      const q = h("input", { class: "text", type: "search", value: g.name.split(/ - |: /)[0], style: "flex:1",
+        placeholder: `Search the ${where}'s games`, "aria-label": `Search the ${where}'s games` });
+      const list = h("div", { class: "same-list" });
+      const load = async () => {
+        list.replaceChildren(h("p", { class: "muted" }, "Looking…"));
+        try {
+          const found = await api(`/api/corrections/same?system=${encodeURIComponent(g.system)}&ref=${encodeURIComponent(g.ref)}&q=${encodeURIComponent(q.value)}`);
+          list.replaceChildren(...(found.length ? found.map((x) => {
+            const row = h("label", { class: "cand same-cand" },
+              h("input", { type: "radio", name: "same", onchange: () => { chosen = x; save.hidden = false; } }),
+              h("div", { class: "grow" }, h("b", {}, x.name), " ",
+                h("span", { class: "faint" }, [x.year, x.qid ? `Wikidata, ${x.qid}` : "known from its dumps",
+                  x.qid && x.dumped === 0 ? "no known dump" : null].filter(Boolean).join(" · "))));
+            return row;
+          }) : [h("p", { class: "muted" }, `No ${where} game by that name. Try another spelling, or its name in another region.`)]));
+        } catch (e) { list.replaceChildren(h("p", { class: "muted" }, e.message)); }
+      };
+      form.replaceChildren(
+        h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); chosen = null; save.hidden = true; load(); } }, q, h("button", { class: "btn" }, "Search")),
+        list, know, replaces(["is", "same"], subject));
+      load();
+      q.focus();
+      return;
+    }
+    if (which === "apart") {
+      field = h("select", { "aria-label": "The dump that is another game" },
+        c.dumps.map((d) => h("option", { value: d.sha1 }, d.name)));
+    } else if (which === "kind") {
+      field = h("select", { "aria-label": "What it is" },
+        CORRECT_KINDS.filter(([k]) => (k === "sold" ? "" : k) !== c.kind).map(([k, label]) => h("option", { value: k }, label)));
+    } else if (which === "name") {
+      field = h("input", { class: "text", type: "text", value: c.label || g.name, maxlength: "200", style: "width:100%", "aria-label": "Its name" });
+    } else if (which === "year") {
+      field = h("input", { class: "text", type: "number", min: "1947", max: String(new Date().getFullYear() + 2), value: c.year || "",
+        style: "width:110px", "aria-label": `The year it came out on the ${where}` });
+    }
+    form.replaceChildren(...[
+      h("label", { class: "wrong-field" }, h("span", { class: "faint" },
+        { apart: "This dump is a game of its own", kind: "It is", name: "Its name", year: `Out on the ${where} in` }[which]), field),
+      which === "apart" ? h("p", { class: "note" }, "It leaves this game and becomes one of its own, which Liner Notes then joins to Wikidata by its own name.") : null,
+      know,
+      which === "apart" ? null : replaces([which], subject),
+    ].filter(Boolean));
+    field.focus();
+  }
+  async function send() {
+    let body;
+    if (id === "same") {
+      if (!chosen) return;
+      body = chosen.qid ? { kind: "is", subject, value: chosen.qid } : { kind: "same", subject, value: `sha1:${chosen.sha1}` };
+    } else if (id === "apart") body = { kind: "apart", subject: `sha1:${field.value}`, value: "" };
+    else body = { kind: id, subject, value: field.value };
+    const out = await api("/api/corrections", { system: g.system, ...body, evidence: evidence.value });
+    close();
+    corrected(out, out.replaced && out.replaced.length ? "Corrected, in place of your earlier correction." : "Corrected. Undo is at the foot of the page.");
   }
 }
 
@@ -2919,9 +3032,7 @@ function correctedLine(g) {
   const state = (x) => (x.state === "agrees" ? " (the sources agree now)" : x.state === "waiting" ? " (waiting for its catalogue)" : "");
   const one = (x) => h("span", { title: `Corrected on ${fmtDay(x.at)}` }, `${x.says}${state(x)}. `);
   const undo = (x) => busyButton({ class: "linkish" }, "Undo", async () => {
-    await api("/api/corrections", { undo: x.id });
-    toast("Taken back.");
-    refreshInPlace();
+    corrected(await api("/api/corrections", { undo: x.id }), "Taken back.");
   });
   // Nothing to share once the sources say so too.
   const share = (x) => (x.state === "agrees" ? null : [" · ", h("button", { class: "linkish", onclick: () => shareCorrection(x) }, "Share")]);
@@ -2931,22 +3042,18 @@ function correctedLine(g) {
   // yours on the same thing already wins, so it gets no button.
   const asides = ((g.corrected || {}).list || []).filter((x) => x.source === "yours" && x.aside);
   const setAside = (x) => busyButton({ class: "linkish" }, "Set aside", async () => {
-    await api("/api/corrections", { aside: x.id });
-    toast("Set aside on this install.");
-    refreshInPlace();
+    corrected(await api("/api/corrections", { aside: x.id }), "Set aside on this install.");
   });
   const sharedOne = (x) => {
     const by = `Liner Notes' shared list${x.ref ? ` (${x.ref})` : ""}`;
-    const aside = asides.find((y) => y.kind === x.kind);
+    const aside = asides.find((y) => y.kind === x.kind && y.subject === x.subject);
     if (aside) {
       return [h("span", { title: `Set aside on ${fmtDay(aside.at)}` }, `Set aside: ${by} says it ${x.says}. `),
         busyButton({ class: "linkish" }, "Bring it back", async () => {
-          await api("/api/corrections", { undo: aside.id });
-          toast("Brought back.");
-          refreshInPlace();
+          corrected(await api("/api/corrections", { undo: aside.id }), "Brought back.");
         })];
     }
-    const mine = yours.some((y) => y.kind === x.kind);
+    const mine = yours.some((y) => y.kind === x.kind && y.subject === x.subject);
     return [`Corrected by ${by}: `, one(x), mine ? null : setAside(x)];
   };
   return h("p", { class: "provenance" },
@@ -2967,7 +3074,7 @@ async function shareCorrection(x) {
   catch (e) { body.replaceChildren(h("p", { class: "muted" }, e.message)); return; }
   const ext = (href, label, primary) => h("a", { class: primary ? "btn primary" : "btn", href, target: "_blank", rel: "noopener noreferrer" }, svg(ICON.ext), h("span", {}, label));
   const sent = (what, text) => h("details", { class: "file", style: "margin-top:10px" }, h("summary", {}, what), h("pre", { class: "key share-text" }, text));
-  const parts = [h("p", { class: "muted" }, `${d.name} ${d.correction.says}. Liner Notes sends nothing itself: it opens a draft in your browser, under your own account, for you to read, change and send.`)];
+  const parts = [h("p", { class: "muted" }, `${d.sentence || `${d.name} ${d.correction.says}`}. Liner Notes sends nothing itself: it opens a draft in your browser, under your own account, for you to read, change and send.`)];
   if (d.note) parts.push(h("p", { class: "note" }, d.note));
   const w = d.wikidata;
   if (w) {
@@ -3007,7 +3114,8 @@ function fixedTitle(g, field) {
   const by = c.list.find((x) => x.kind === field && !x.aside && !x.state);
   const was = c.fixed[col];
   const who = by && by.source === "shared" ? "Liner Notes' shared list" : "you";
-  return `Corrected by ${who}${by ? ` on ${fmtDay(by.at)}` : ""}. ${was ? `Wikidata says ${was}.` : "Wikidata gives none."}`;
+  const source = g.ref ? "The dump lists" : "Wikidata";
+  return `Corrected by ${who}${by ? ` on ${fmtDay(by.at)}` : ""}. ${was ? `${source} ${g.ref ? "say" : "says"} ${was}.` : `${source} ${g.ref ? "give" : "gives"} none.`}`;
 }
 
 // A game Wikidata has no item for: the item drafted from what Liner Notes knows (newitem.py), opened in
@@ -3139,13 +3247,13 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
   const maker = g.developer && g.publisher && g.developer !== g.publisher ? `${g.developer} / ${g.publisher}` : g.developer || g.publisher;
   const meta = h("div", { class: "game-meta" }, h("div", {},
     h("span", {}, h("a", { href: `${sysHref(g.system)}/dumps`, title: `${g.system_name} games known from the dump lists` }, g.system_name)),
-    g.year ? h("span", {}, g.year) : null,
+    g.year ? h("span", {}, fixedTitle(g, "year") ? h("span", { class: "fixed", title: fixedTitle(g, "year") }, g.year) : g.year) : null,
     regions.length ? h("span", {}, regions.length > 3 ? `${regions.slice(0, 2).join(", ")} and ${regions.length - 2} more` : regions.join(", ")) : null,
     maker ? h("span", {}, maker) : null,
     g.genre ? h("span", {}, g.genre) : null));
   const top = h("section", { class: "game-top" }, h("div", { class: "game-band" },
     h("div", { class: "game-title no-mini" },
-      h("div", { class: "copy" }, h("h1", {}, g.name), meta,
+      h("div", { class: "copy" }, h("h1", {}, fixedTitle(g, "name") ? h("span", { class: "fixed", title: fixedTitle(g, "name") }, g.name) : g.name), meta,
         g.language ? h("div", { class: "also" }, g.language, ".") : null),
       itemActions(g))));
 
@@ -3157,7 +3265,9 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
     : `${g.name} came out on the ${g.system_name}${g.year ? ` in ${g.year}` : ""}${where}${by}.`);
   const notes = h("div", { class: "notes" }, summary,
     g.kind_note ? h("p", { class: "note history" }, g.kind_note) : null,
-    h("p", { class: "note history" }, "Verified dumps of real copies are all Liner Notes knows of it: Wikidata has no entry for it yet, so there is no article, credits or pictures here."));
+    h("p", { class: "note history" }, g.joined
+      ? `Verified dumps of real copies are all Liner Notes shows of it until Wikidata files its item under the ${g.system_name}: there is no article, credits or pictures here yet.`
+      : "Verified dumps of real copies are all Liner Notes knows of it: Wikidata has no entry for it yet, so there is no article, credits or pictures here."));
   const details = [["Released", g.year], ["Developer", g.developer], ["Publisher", g.publisher], ["Genre", g.genre],
     ["Languages", (g.language_names || []).join(", ")]].filter(([, v]) => v);
   const side = h("aside", { class: "side" }, ...dumpPanels(g),
@@ -3173,9 +3283,14 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
         ...(source === "MAME" ? [`Known from MAME's list of the ${g.system_name}'s machines, year and maker with it. `]
           : [`Known from ${source}'s verified dumps for the ${g.system_name}; year and makers from `,
             h("a", { href: "https://github.com/libretro/libretro-database", target: "_blank", rel: "noopener noreferrer" }, "libretro-database"), ". "]),
-        "Wikidata has no entry for it yet: ",
-        h("a", { href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer" }, "look for it there"), " or ",
-        h("a", { href: "#", onclick: (e) => { e.preventDefault(); newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name); } }, "add it"), ".")));
+        // A correction can join it to an item the system's catalogue doesn't list yet.
+        ...(g.joined ? ["Corrected to Wikidata's ", h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(g.joined)}`, target: "_blank", rel: "noopener noreferrer" }, g.joined),
+          `, which Wikidata doesn't file under the ${g.system_name} yet. `]
+          : ["Wikidata has no entry for it yet: ",
+            h("a", { href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer" }, "look for it there"), " or ",
+            h("a", { href: "#", onclick: (e) => { e.preventDefault(); newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name); } }, "add it"), ". "]),
+        wrongLink(g)),
+      correctedLine(g)));
 });
 
 // Why a game you don't have has no history on its page yet. The history sync reads only the library, so
@@ -5223,8 +5338,10 @@ const gameOnScreen = () => {
       const key = decodeURIComponent(path.slice(7));
       return shownQid.key === key && shownQid.qid ? [key, `qid:${shownQid.qid}`] : [key];
     }
-    const m = /^#\/item\/[^/]+\/(Q\d+)$/.exec(path);
-    return m ? [`qid:${m[1]}`] : [];
+    const m = /^#\/item\/([^/]+)\/(Q\d+|d-[0-9a-fA-F]+)$/.exec(path);
+    if (!m) return [];
+    const sys = decodeURIComponent(m[1]);
+    return m[2].startsWith("Q") ? [`qid:${m[2]}`, `rejoin:${sys}`] : [`rejoin:${sys}`];
   } catch (e) { return []; }
 };
 

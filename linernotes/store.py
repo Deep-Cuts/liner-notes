@@ -414,6 +414,8 @@ CREATE TABLE IF NOT EXISTS dumps (
     flags TEXT DEFAULT '',           -- unl aftermarket pirate proto beta demo addon (dumps.flags)
     source TEXT NOT NULL,            -- no-intro, redump
     title INTEGER NOT NULL,          -- titles.id
+    grp TEXT,                        -- the clone group its lists give it (titles.grp), which a correction
+                                     -- may move it out of (corrections.apply_groups)
     PRIMARY KEY (system, sha1)
 );
 CREATE INDEX IF NOT EXISTS dumps_title ON dumps(title);
@@ -437,6 +439,8 @@ CREATE TABLE IF NOT EXISTS titles (
     how TEXT DEFAULT '',             -- how it joined: label, alias, other, main, parts, correction
     seen_at REAL NOT NULL,           -- when it was first read
     gone_at REAL,                    -- when it left the lists: kept, not offered
+    fixed TEXT DEFAULT '{}',         -- what corrections replaced, as the lists gave it, and the marks
+                                     -- "merged" and "apart" (corrections.apply_groups, apply_titles)
     UNIQUE (system, grp)
 );
 CREATE INDEX IF NOT EXISTS titles_qid ON titles(qid);
@@ -594,6 +598,12 @@ class Store:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")
             if "profile" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN profile TEXT DEFAULT '{}'")
+            if "grp" not in {r[1] for r in db.execute("PRAGMA table_info(dumps)")}:
+                # No correction moved a dump yet, so each is in its own group's game.
+                db.execute("ALTER TABLE dumps ADD COLUMN grp TEXT")
+                db.execute("UPDATE dumps SET grp = (SELECT t.grp FROM titles t WHERE t.id = dumps.title)")
+            if "fixed" not in {r[1] for r in db.execute("PRAGMA table_info(titles)")}:
+                db.execute("ALTER TABLE titles ADD COLUMN fixed TEXT DEFAULT '{}'")
             if "note" not in {r[1] for r in db.execute("PRAGMA table_info(romset_parts)")}:
                 db.execute("ALTER TABLE romset_parts ADD COLUMN note TEXT DEFAULT ''")
             self.trigram = _trigram(db)

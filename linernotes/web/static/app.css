@@ -637,7 +637,10 @@ a.local:hover { text-decoration: underline; }
 .wrong-form { display: flex; flex-direction: column; gap: 12px; }
 .wrong-form:not(:empty) { margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--line2); }
 .wrong-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
-.wrong-field select { align-self: flex-start; }
+.wrong-field select { align-self: flex-start; max-width: 100%; }
+.same-list { max-height: 260px; overflow-y: auto; margin-top: -4px; }
+.same-list .same-cand { cursor: pointer; padding: 8px 2px; }
+.same-list .same-cand:last-child { border-bottom: 0; }
 /* Share: what will be sent, read before it opens elsewhere. */
 .share-to { font-size: 14px; margin: 18px 0 4px; }
 pre.share-text { max-height: 220px; overflow: auto; }

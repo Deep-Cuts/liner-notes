@@ -1390,12 +1390,15 @@ shownQid = { key: "lib/gb/A (USA).gb", qid: "Q7" };
 look("#/game/lib%2Fgb%2FA%20(USA).gb");
 look("#/game/lib%2Fgb%2FA%20(USA).gb?x=1");
 look("#/game/lib%2Fgb%2FB.gb");  // another game: not the item shown before
+look("#/item/gb/d-0123456789ab");  // a dump-only game: only its corrections' rejoin
 look("#/missing");
 console.log(JSON.stringify(seen));
 """)
-        self.assertEqual(seen, [[app.read_key("Q301")], [app.read_key("Q301")], ["lib/gb/A (USA).gb"],
+        # An item page also follows the rejoin its corrections start.
+        self.assertEqual(seen, [[app.read_key("Q301"), "rejoin:gb"], [app.read_key("Q301"), "rejoin:gb"],
+                                ["lib/gb/A (USA).gb"],
                                 ["lib/gb/A (USA).gb", app.read_key("Q7")], ["lib/gb/A (USA).gb", app.read_key("Q7")],
-                                ["lib/gb/B.gb"], []])
+                                ["lib/gb/B.gb"], ["rejoin:gb"], []])
         self.assertIn("keys.includes(j.key)", self.piece("async function pollJobs("))
         # Cards for games you don't have open their page, and keep Request on the hover.
         want = self.piece("function wantCard(")
