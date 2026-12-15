@@ -178,6 +178,23 @@ update (the PSP's PSN list carries 215 themes). `kind` also says `proto` and
 `demo` (every dump of the game is one), and `pirate`. `seen_at` is when a title
 was first read, kept across rebuilds.
 
+Phase 2 as built: `title_parts` is keyed by the game's name as the clone list
+gives it, since that is known when the lists are read and the item only when
+they are joined:
+
+```sql
+CREATE TABLE IF NOT EXISTS title_parts (
+    title INTEGER NOT NULL,          -- the compilation's titles.id
+    name TEXT NOT NULL,              -- a game on it, as the clone list names it
+    qid TEXT,                        -- that game's Wikidata item, once joined
+    PRIMARY KEY (title, name)
+);
+```
+
+`titles.how` says `label`, `alias`, `other` or `main`. A catalogue read again
+keeps each game's `dumped` until the dumps are joined again, so nothing flickers
+back to NULL in between; a game new to the catalogue is NULL until then.
+
 How it fits the store:
 
 - **`catalog` stays the Wikidata layer**, keyed `(system, qid)` as every band,
@@ -218,11 +235,16 @@ Additions, each cheap and local:
 
 1. **Compilations.** Retool's `compilations` (`clones.Groups.parts`) name
    the games on a compilation dump. A Wikidata game whose only presence on a
-   system is inside one (Sonic the Hedgehog on PS2 through the Sega Genesis
-   Collection; Galaxian on GBC through Namco Gallery) gets `dumped = 2` and a
-   `title_parts` row: "on the PS2 in Sega Genesis Collection", not a game of
-   its own. Wikidata's "part of" (P361) is a later fallback, since adding it to
-   `names_query` costs query time (that query already takes 27 s on PS2).
+   system is inside one gets `dumped = 2` and a `title_parts` row: "on the PS2
+   in Samurai Shodown Anthology", not a game of its own. Wikidata's "part of"
+   (P361) is a later fallback, since adding it to `names_query` costs query
+   time (that query already takes 27 s on PS2). As built, Retool lists far fewer
+   than planned: 26 groups on PS2 and 11 on GBC (2026-12-15), mostly two-game
+   cartridges and anthologies whose games have dumps of their own. It does not
+   break down the Sega Genesis Collection or Namco Gallery, so Sonic the Hedgehog
+   on PS2 and Galaxian on GBC stay "No known dump" until P361 or a correction.
+   In the trial below, 4 PS2 games are only on a compilation (Metal Slug X,
+   Samurai Shodown, III and IV) and none on NES, SNES, GB, GBC or Mega Drive.
 2. **Work and version items.** Wikidata sometimes files a famous game's work
    item under every platform and a separate item for one platform's version.
    Tetris (Q71910, 95 sitelinks) and Tetris for NES (Q67387683, 7 sitelinks)
@@ -230,7 +252,14 @@ Additions, each cheap and local:
    version has no "edition of" (P629) link to the work. Rule: a Wikidata-only
    game whose name key equals a dumped title's on the same system becomes that
    title's `work_qid`, not a "No known dump" game. The page reads the
-   version's article when it has one, else the work's.
+   version's article when it has one, else the work's. As built, the work's
+   label is compared, not its aliases: with aliases, The Lost Levels (whose
+   aliases include "Super Mario Bros. 2") became the work of the NES's Super
+   Mario Bros. 2, and Family Trainer of Street Cop. An item marked unreleased is
+   never a work. A title's names are every dump's in its group, so a regional
+   name finds the other region's item: Tetris Attack beside Panel de Pon,
+   Dancing Stage SuperNova beside Dance Dance Revolution SuperNova. Trial: 10
+   to 28 works a system.
 3. **"Unreleased" never takes a retail dump.** In the snapshot, the SNES
    dumps of SimCity joined Q106936768, an item typed "unreleased" (a
    prototype), on the year tie-break, leaving the real SimCity (Q7798922) with
@@ -242,13 +271,25 @@ Additions, each cheap and local:
    Island Caper (Amiga, C64, Spectrum) and The Berlin Wall (Game Gear), both
    sold but typed unreleased in Wikidata; Ultimate Brain Games (Jaguar); and
    Dan-Ku-Ga, a prototype MAME names without a proto tag. The ranking moved
-   SimCity and nothing else. Phase 2 keeps the ranking over titles.
+   SimCity and nothing else. Phase 2 keeps the ranking over titles. It adds
+   the other half of the old plan on the dumps' side: a title only ever dumped
+   as a prototype or demo (`kind` proto or demo) joins only an item marked
+   unreleased, by its names with the tags cut. Without it those titles joined
+   nothing, since `names.parse_name` drops their names, and every famous
+   unreleased game read "No known dump". Trial: NES SimCity, Drac's Night Out,
+   Bio Force Ape, Sunman and The California Raisins; Mega Drive Sonic Crackers
+   and Baby's Day Out; PS2 100 Bullets. A demo the name rules keep (Japan's
+   "Taikenban") takes no sold game either.
 4. **Platforms Liner Notes merges.** `systems.py` reads the Game Boy's
    platform (Q186437) into the Game Boy Color's catalogue, because GBC games
    are often filed under the Game Boy. That is why 569 of GBC's 991 Wikidata
    games join no GBC dump, and 496 of those have a Game Boy dump (snapshot).
    With dumps as the spine a Game Boy item counts on GBC only when a GBC dump
    joins it; otherwise it gets `dumped = 0` on GBC and stays a Game Boy game.
+   As built this needs no rule of its own: GBC reads only GBC dumps. The
+   Famicom Disk System, which reads the NES's platform, works the same way.
+   Trial: 564 of GBC's 993 games have no GBC dump, 469 of them dumped on
+   another system.
 
 ### What wins on conflict
 
@@ -298,6 +339,10 @@ from one.
   through `boxart.GATE`, as names and pictures do today: one request at a
   time, the descriptive User-Agent, and a 429 stopping the host for as long as
   it asks, across restarts.
+- **Joining.** `dumps.link` runs in the same names pass, after a system's
+  lists are read and whenever its catalogue was read since it last ran
+  (`dump_state.linked_at`), and logs the system's count of games with no
+  known dump for review. It is local: no request.
 - **When.** A system's dumps are read once its Wikidata catalogue is read
   (as `names.refresh` waits for it today), then monthly (`REREAD_DAYS = 30`),
   or on a refresh. Failures back off as names do: ten minutes doubling for
@@ -343,7 +388,7 @@ from one.
 | `dumps` rows | about 90,000 for every console and handheld (estimate: 24.7 MB at 240 to 310 bytes an entry, as NES and PS2 measured) | NES's No-Intro lists most carts twice, headered and headerless; Redump lists a disc once per serial, kept once (PS2: 13,718 entries, 11,116 dumps) |
 | Database growth | about 30 MB with indexes | measured after phase 1 on NES, PS2, PSP, GBC and PC Engine: 34,201 dumps and 14,600 titles took 10.9 MB, 334 bytes a dump |
 | Read time | 0.15 s (PC Engine) to 1.1 s (PS2) a system, `rdb` and grouping included | measured after phase 1 on this desktop, files already downloaded |
-| Joining | the same `names.link` pass that runs today, over fewer, cleaner names | |
+| Joining | the same `names.link` pass that runs today, over fewer, cleaner names | 0.16 s (GBC) to 0.5 s (PS2) a system, measured after phase 2 |
 
 A server following a handful of systems pays a fraction of this. Nothing is
 kept on disk but the rows: the DAT text is parsed and dropped.
@@ -396,7 +441,10 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   `places` were added. No `reread` is needed: `dumped` stays NULL, which means
   "as before", until a system's dumps are read and joined.
 - **First read:** the next names pass reads each followed system's DATs
-  after its `rdb`, then joins. Until then every page behaves as today.
+  after its `rdb`, then joins. Until then every page behaves as today. Phase 2
+  joins what phase 1 kept at the next names pass, with no request; the games on
+  compilations come with each system's next monthly reading, since reading
+  every list again for them would fetch every `rdb` again too.
 - **Pins** (`matches.method = 'pinned'`) are keyed by library file and qid
   and are untouched. **Stamp overrides**, **ranks** and **box art** are keyed
   `(system, qid)` and untouched. **Not interested** is keyed by qid; dump-only
@@ -422,11 +470,19 @@ and leaves the app working.
    proto, 153 demo, 18 compilations); PS2 11,116 dumps make 5,432 (5,097
    sold); PSP 6,354 make 3,457 (814 not games, 810 of them PSN themes and
    DLC). The 2,575 NES games above counted only names `names.parse_name` keeps.
-2. (2687f3dd) **Join titles to Wikidata and mark `catalog.dumped`.** `names.link` over
+2. (2687f3dd, done) **Join titles to Wikidata and mark `catalog.dumped`.** `names.link` over
    titles, compilations, work and version items, unreleased items, the
    Game Boy on GBC, a trust flag per system in `systems.py`. Adds `title_parts`
    and `catalog.dumped`. Phase 1 already reads only consoles and handhelds
-   (`dumps.trusted`). Depends on 1.
+   (`dumps.trusted`). Depends on 1. As built, `names.join` is the joiner
+   `names.link` and `dumps.link` share, and `systems.trusted` the flag. Trial on
+   2026-12-15 lists against the catalogue snapshot: no known dump for 99 of
+   NES's 1,225 Wikidata games, 187 of SNES's 1,439, 75 of GB's 556, 564 of
+   GBC's 993, 164 of Mega Drive's 1,042 and 515 of PS2's 3,107. A sample of the
+   best known shows wrong platforms (Pac-Man and Pitfall! on SNES, Doom on Mega
+   Drive), games on compilations Retool doesn't break down (Sonic on PS2, Dragon
+   Quest on SNES) and names the joiner misses (Street Fighter II on Mega Drive
+   is "Special Champion Edition"): the list to review for 840e81ce.
 3. (f13f31d9) **Library mode from dumped games.** Missing from your shelf with the "No
    known dump" group, requests only for dumped games, suggestions and bands
    skip undumped ones. Depends on 2.
