@@ -516,8 +516,17 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   the rest marked on their cards (Settings' other languages switch governs only
   the Wikidata lists). Redump keeps about 850 demo, kiosk, preview and magazine
   discs as sold (Euro Demo 16, Official U.S. PlayStation Magazine Demo Disc 70),
-  so the list leaves out names `dumps.PROMO_RE` reads as one; 45ea65c1 moves
-  that into `_kind`. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
+  and its cheat discs as sold or unlicensed, so `dumps._kind` reads their names
+  (`dumps.named`: `PROMO_RE` and `CHEATS_RE`, over every dump of the game) and
+  makes them demos and no game. The list, search and Missing then agree: none
+  of them is a game sold, and a demo disc joins only an item Wikidata marks
+  unreleased or names as a demo disc (Football Kingdom: Trial Edition), so it
+  backs no sold game. `dumps.LINKING` 4 makes the games kept before so once
+  (`dumps._rekind`), with no download. On rime's data on 2026-12-15 that moved
+  888 promotional discs and 182 cheat discs; the dump-only lists lost 30
+  games the old filter let through (Derby Stallion Magazine's furoku discs,
+  shops' otameshi and tentou discs, two cheat discs Redump calls sold) and
+  Missing moved one game, Bio Evil on the Mega Drive, into the dumped. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
   other than English: the Famicom's library), SNES 529, PS2 2,135, PlayStation
   2,514, GameCube 76. Library mode is untouched: rime follows no system beyond
   its shelf.
@@ -714,9 +723,9 @@ cartridge with no library), and the year and makers when the game has none.
 When a game is joined again without the `rdb` being read (the catalogue read
 again, MAME's list read), the rows are made again and those facts carry over
 from the rows they replace. Left out, besides prototypes, demos and Retool's
-non-games: promotional discs (`PROMO_RE`) and cheat discs (`CHEATS_RE`:
-Action Replay, GameShark, Code Breaker, Xploder), unless Wikidata knows them;
-45ea65c1 should move both into `_kind`. Where the doc said to bump
+non-games: promotional discs and cheat discs (Action Replay, GameShark, Code
+Breaker, Xploder), which `_kind` makes demos and no game by their names
+(45ea65c1). Where the doc said to bump
 `names.READING`, which would download every system's `rdb` again, the code
 bumps `dumps.LINKING` to 2: each system's games are joined again once at the
 next names pass and its names made from them, with no request, the `rdb`'s

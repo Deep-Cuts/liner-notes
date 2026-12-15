@@ -1552,7 +1552,6 @@ route(/^\/system\/([^/]+)\/dumps$/, async ([id]) => {
     lede.replaceChildren(`Games that came out on the ${name}, going by verified dumps of real copies, that Wikidata has no entry for yet. `,
       d.foreign === 1 ? "The one game in a language you don't read comes after the rest. "
         : d.foreign ? `The ${d.foreign.toLocaleString()} games in a language you don't read come after the rest. ` : "",
-      d.promos ? `${plural(d.promos, "demo or magazine disc")} ${d.promos === 1 ? "is" : "are"} left out. ` : "",
       h("a", { href: sysHref(id) }, "Back to the system"));
     if (reset) grid.replaceChildren();
     grid.append(...d.games.map(nameCard));

@@ -71,8 +71,35 @@ READING = 1
 # Raised when how games are joined to the catalogue changes (link), so every system's are joined
 # again once, without reading them again. 2: their names for search are made from them then
 # (search_names), with no download. 3: a main title with another English subtitle joins no game
-# (names.join).
-LINKING = 3
+# (names.join). 4: promotional and cheat discs are demos and no game (``named``), their games kept
+# before made so first (``_rekind``).
+LINKING = 4
+
+
+# Discs the lists keep as sold that are no game: a magazine's or a shop's demo disc, a kiosk's, a
+# preview or trial disc. Their dumps carry no (Demo) tag; on 2026-12-15 they were about 850 of the
+# 12,000 sold games no Wikidata game joined, most on the PlayStations and GameCube. ``_kind`` makes
+# them demos. A magazine's furoku (its free disc), a shop's otameshi (trial) disc and a tentou (in-store)
+# one are too. Case matters: "Doko Demo Issho" and "Ohitorisama demo Utemasu!" are games.
+PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk|Furoku|Otameshi)\b|\bPreviews?\b"
+                      r"|\bTrial (Disc|Edition)\b|\b(Demonstration|Sample) Disc\b|\bTentou (Shiyuu|Houei)"
+                      r"|\bOfficial\b.*\bMagazine\b|\bMagazine Ufficiale\b")
+# Cheat discs and cartridges, which the lists keep as sold or unlicensed: "Action Replay Ultimate
+# Codes for Use with The Legend of Zelda - Twilight Princess". ``_kind`` makes them no game.
+CHEATS_RE = re.compile(r"\b(Action Replay|Game ?Shark|Code ?Breaker|Xploder|Ultimate (Cheats|Codes))\b")
+
+
+def named(dump_names: list[str]) -> str:
+    """What every one of a game's dumps' names says it is, their tags cut: not_game for a cheat
+    disc (CHEATS_RE), demo for a promotional disc (PROMO_RE; a group of both too), else ''."""
+    cut = [names.CUT_RE.split(n, maxsplit=1)[0] for n in dump_names]
+    if not cut:
+        return ""
+    if all(CHEATS_RE.search(t) for t in cut):
+        return "not_game"
+    if all(PROMO_RE.search(t) or CHEATS_RE.search(t) for t in cut):
+        return "demo"
+    return ""
 
 
 def flags(name: str) -> set[str]:
@@ -141,9 +168,25 @@ def settle(store) -> None:
     if int(store.setting("dumps_reading", 1) or 1) < READING:
         store.run("UPDATE dump_state SET fetched_at = 0")
         store.set_setting("dumps_reading", READING)
-    if int(store.setting("dumps_linking", 1) or 1) < LINKING:
+    linking = int(store.setting("dumps_linking", 1) or 1)
+    if linking < LINKING:
+        if linking < 4:
+            _rekind(store)
         store.run("UPDATE dump_state SET linked_at = 0")
         store.set_setting("dumps_linking", LINKING)
+
+
+def _rekind(store) -> None:
+    """Make the games kept before ``_kind`` read their dumps' names (``named``) what a reading would
+    make them now, without reading the lists again: of the kinds it gives after the name, only.
+    A game whose kind a correction set keeps it, as the next reading leaves it."""
+    held: dict[int, list[str]] = collections.defaultdict(list)
+    for d in store.all("SELECT title, name FROM dumps"):
+        held[d["title"]].append(d["name"])
+    rows = store.all("SELECT id, kind FROM titles WHERE gone_at IS NULL AND fixed NOT LIKE '%\"kind\"%' "
+                     "AND kind IN ('', 'compilation', 'pirate', 'aftermarket', 'unlicensed')")
+    store.many("UPDATE titles SET kind = ? WHERE id = ?",
+               [(k, r["id"]) for r in rows if (k := named(held[r["id"]]))])
 
 
 def due(store, system_id: str, since: float | None = None, now: float | None = None) -> bool:
@@ -253,13 +296,16 @@ def _best(d: dict) -> tuple:
 
 
 def _kind(ds: list[dict], best: dict, lists: list[clones.Groups]) -> str:
-    """'' for a game sold; proto, demo, not_game (Retool's utilities, BIOS, demos and add-ons),
-    compilation, pirate, aftermarket or unlicensed."""
+    """'' for a game sold; proto, demo (a promotional disc too, by its name: ``named``), not_game
+    (Retool's utilities, BIOS, demos and add-ons, and cheat discs), compilation, pirate, aftermarket
+    or unlicensed."""
     each = [set(d["flags"].split()) for d in ds]
     if all(f & {"proto", "beta", "demo"} for f in each):
         return "demo" if any("demo" in f for f in each) else "proto"
     if all("addon" in f for f in each) or any(g.not_a_game(best["name"]) for g in lists):
         return "not_game"
+    if by_name := named([d["name"] for d in ds]):
+        return by_name
     if any(g.parts(d["name"]) for g in lists for d in ds):
         return "compilation"
     if all("pirate" in f for f in each):
@@ -465,7 +511,8 @@ def link(store, system_id: str) -> dict | None:
     catalogue game (``catalog.dumped``). A game joins by any of its clone group's names (names.join),
     so the Japanese release's name brings in the American game; an unreleased item comes after one
     sold, so a prototype's item takes no retail game's dumps. A game only ever dumped as a prototype
-    or demo joins only an item Wikidata marks unreleased (NES SimCity). Then:
+    or demo joins only an item Wikidata marks unreleased (NES SimCity) or names as a demo disc
+    (PROMO_RE: "Nintendo GameCube Preview Disc"). Then:
 
     - a game on a compilation joins as its own game does when it has dumps of its own here, else by
       its name;
@@ -519,8 +566,9 @@ def link(store, system_id: str) -> dict | None:
                          "langs": titles[p["title"]]["langs"], "year": None})
     games, joined = names.join(cat, rows)
     found = {i: (games[gi]["qid"], how) for i, (gi, how) in joined.items()}
-    if unsold:
-        cut, early = names.join([c for c in cat if c["kind"] == "unreleased"], unsold)
+    if unsold:  # an item Wikidata names as a demo disc too: "Football Kingdom: Trial Edition"
+        cut, early = names.join([c for c in cat if c["kind"] == "unreleased" or PROMO_RE.search(c["label"] or "")],
+                                unsold)
         found.update({i: (cut[gi]["qid"], how) for i, (gi, how) in early.items()})
 
     qid = {i: found.get(i, (None, "")) for i in titles}
@@ -591,17 +639,14 @@ def kept(store, system_id: str) -> bool:
 # Games of these kinds are no game to search for: every dump a prototype, a demo, or no game at all,
 # or a hack (as only a correction says: the lists keep none).
 UNSEARCHED = ("proto", "demo", "not_game", "hack")
-# Cheat discs and cartridges the lists keep as sold, as they do promotional discs (PROMO_RE): "Action
-# Replay Ultimate Codes for Use with The Legend of Zelda - Twilight Princess".
-CHEATS_RE = re.compile(r"\b(Action Replay|Game ?Shark|Code ?Breaker|Xploder|Ultimate (Cheats|Codes))\b")
 
 
 def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[dict]:
     """The system's names for search (known_names, names.refresh) from its games in the dump lists:
     one row per name a game was sold under, as names.collapse gives the rdb's, with ``qid`` the
     Wikidata game it joined (``link``) and ``title_id`` the game. A game still in the lists, of a
-    kind sold (not ``UNSEARCHED``), and not a promotional or cheat disc unless Wikidata knows it; its names
-    are its dumps' (``_names``), each with the languages and size of the dumps that carry it.
+    kind sold (not ``UNSEARCHED``: no promotional or cheat disc, ``named``); its names are its
+    dumps' (``_names``), each with the languages and size of the dumps that carry it.
 
     The rdb's records `recs`, collapsed by name, give what the lists don't: the languages fans
     translated a name into and its board's enhancement chip, and the year and makers when the game
@@ -623,8 +668,6 @@ def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[
     titles.sort(key=lambda t: (t["qid"] is None, t["kind"] != "", -len(held[t["id"]]), t["id"]))
     out, taken = [], set()
     for t in titles:
-        if not t["qid"] and (PROMO_RE.search(t["name"]) or CHEATS_RE.search(t["name"])):
-            continue
         by_key: dict[str, dict] = {}
         if t["fixed"] != "{}" and "name" in corrections._json(t["fixed"]):  # a name a correction gave it
             by_key[names.name_key(t["name"])] = {"title": t["name"], "langs": set(), "size": collections.Counter()}
@@ -651,23 +694,14 @@ def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[
     return out
 
 
-# Discs the lists keep as sold that are no game: a magazine's or a shop's demo disc, a kiosk's, a
-# preview or trial disc. Their dumps carry no (Demo) tag, so ``_kind`` calls them sold; on 2026-12-15
-# they were about 850 of the 12,000 games no Wikidata game joined, most on the PlayStations and GameCube.
-# Case matters: "Doko Demo Issho" and "Ohitorisama demo Utemasu!" are games.
-PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk)\b|\bPreviews?\b"
-                      r"|\bTrial (Disc|Edition)\b|\bDemonstration Disc\b|\bOfficial\b.*\bMagazine\b|\bMagazine Ufficiale\b")
-
-
 def unlisted(store, system_id: str, q: str = "") -> list[dict]:
     """The games the dump lists say came out on the system that joined no Wikidata game: sold
-    (no ``titles.kind``), still in the lists, by name. Each is ``{name, sort_name, year, developer,
-    publisher, genre, langs, sha1, ref, promo}``, ``langs`` every language its dumps were sold in
-    ("en,ja"), ``sha1`` the least of its dumps' and ``ref`` its page's key (``ref``), ``promo`` whether
-    it is a promotional disc (PROMO_RE). `q` keeps the games whose name holds it; games you passed on
-    (not_interested) and games you have (a library file is one of their dumps: ``owned_titles``) are
-    left out. A system page lists them under the Wikidata games, less the promotional discs
-    (app.dump_only)."""
+    (no ``titles.kind``: no promotional or cheat disc, ``named``), still in the lists, by name. Each
+    is ``{name, sort_name, year, developer, publisher, genre, langs, sha1, ref}``, ``langs`` every
+    language its dumps were sold in ("en,ja"), ``sha1`` the least of its dumps' and ``ref`` its page's
+    key (``ref``). `q` keeps the games whose name holds it; games you passed on (not_interested) and
+    games you have (a library file is one of their dumps: ``owned_titles``) are left out. A system
+    page lists them under the Wikidata games (app.dump_only)."""
     args: list = [system_id]
     where = ""
     if q.strip():
@@ -688,7 +722,6 @@ def unlisted(store, system_id: str, q: str = "") -> list[dict]:
     rows = [r for r in rows if r["id"] not in have]
     for r in rows:
         del r["id"]
-        r["promo"] = bool(PROMO_RE.search(r["name"]))
         r["name"] = names.display(r["name"])
         r["langs"] = ",".join(sorted({x for x in (r["langs"] or "").split(",") if x}))
         r["ref"] = ref(r["sha1"])

@@ -119,6 +119,29 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(dumps.flags("A (USA) (Theme)"), {"addon"})
         self.assertEqual(dumps.flags("A (USA) (Rev 1)"), set())
 
+    def test_promotional_and_cheat_discs_are_no_game_sold(self):
+        # Redump keeps them untagged, as sold or unlicensed; their names say what they are.
+        def kind(*dump_names, flags=""):
+            rows = [{"sha1": sha(i), "name": n, "crc32": None, "size": None, "serial": "", "region": dumps.region(n),
+                     "langs": "en", "flags": flags, "source": "redump"} for i, n in enumerate(dump_names)]
+            return dumps._kind(rows, rows[0], [clones.Groups()])  # one clone group
+        self.assertEqual(kind("Euro Demo 16 (Europe)"), "demo")
+        self.assertEqual(kind("Official U.S. PlayStation Magazine Demo Disc 70 (USA)"), "demo")
+        self.assertEqual(kind("Kiosk Disc 2.2 (USA)"), "demo")
+        self.assertEqual(kind("Square's Preview (Japan)"), "demo")
+        self.assertEqual(kind("Derby Stallion Magazine Furoku CD-ROM Vol. 3 (Japan)"), "demo")
+        self.assertEqual(kind("Gran Turismo 3 - A-Spec - Tentou Shiyuu Disc (Japan)"), "demo")
+        self.assertEqual(kind("Karat PS2-you Pro Action Replay 2 Taikenban (Japan)", flags="unl"), "not_game")
+        self.assertEqual(kind("Action Replay Ultimate Codes for Use with The Legend of Zelda - Twilight Princess "
+                              "(USA)", flags="unl"), "not_game")
+        self.assertEqual(kind("GameShark Sampler (USA)", "Euro Demo 16 (Europe)"), "demo")  # one of each
+        # Games: the pattern spares them, or one of the group's dumps is sold.
+        self.assertEqual(kind("Doko Demo Issho (Japan)"), "")
+        self.assertEqual(kind("Ohitorisama demo Utemasu! (Japan)"), "")
+        self.assertEqual(kind("Bomb on Basic City (World)", "Bomb on Basic City - Special Edition + Papi Commando "
+                              "Tennis Demo (World)", flags="aftermarket"), "aftermarket")
+        self.assertEqual(kind("Moth Odyssey (USA) (Proto)", flags="proto"), "proto")
+
     def test_blob_sha_is_gits(self):
         self.assertEqual(dumps.blob_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a")
 
@@ -374,6 +397,20 @@ class LinkTest(unittest.TestCase):
                                          "Moth Odyssey Taikenban": (None, None, "")})
         self.assertEqual(self.marks(), {"Q106936768": 1, "Q2": 0})
 
+    def test_a_demo_disc_joins_an_item_wikidata_names_as_one(self):
+        # Wikidata has an item for Football Kingdom's trial disc, beside the game; the disc is a demo
+        # (dumps.named), so it joins the trial's item and leaves the game's to the game.
+        self.game("Q29919760", "Football Kingdom: Trial Edition", year=2004, system="ps2")
+        self.game("Q2", "Football Kingdom", year=2004, system="ps2")
+        self.game("Q3", "Euro Demo", year=1999, kind="hack", system="ps2")
+        self.lists("ps2", {"Football Kingdom - Trial Edition": {"dumps": ["Football Kingdom - Trial Edition (Japan)"],
+                                                                "kind": "demo"},
+                           "Euro Demo 16": {"dumps": ["Euro Demo 16 (Europe)"], "kind": "demo"}})
+        dumps.link(self.st, "ps2")
+        self.assertEqual(self.titles("ps2"), {"Football Kingdom - Trial Edition": ("Q29919760", None, "label"),
+                                              "Euro Demo 16": (None, None, "")})
+        self.assertEqual(self.marks("ps2"), {"Q29919760": 1, "Q2": 0, "Q3": 0})
+
     def test_a_work_item_beside_its_version(self):
         # Wikidata files Tetris under the NES and the NES version as an item of its own; the dumps join the version.
         self.game("Q71910", "Tetris", year=1984, links=95)
@@ -434,6 +471,26 @@ class LinkTest(unittest.TestCase):
         with mock.patch.object(dumps, "LINKING", dumps.LINKING + 1):
             names.settle(self.st)
             self.assertTrue(dumps.link_due(self.st, "nes"))
+
+    def test_promotional_discs_kept_before_their_names_were_read_are_made_demos_once(self):
+        self.lists("psx", {"Euro Demo 16": {"dumps": ["Euro Demo 16 (Europe)"]},
+                           "Action Replay": {"dumps": ["Action Replay (Europe) (Unl)"], "kind": "unlicensed"},
+                           "Doko Demo Issho": {"dumps": ["Doko Demo Issho (Japan)"]},
+                           "Kiosk Disc": {"dumps": ["Kiosk Disc (USA)"]},
+                           "Moth Demo Disc": {"dumps": ["Moth Demo Disc (USA)"]}})
+        tid = self.st.one("SELECT id FROM titles WHERE name = 'Moth Demo Disc'")["id"]
+        self.st.run("UPDATE titles SET kind = 'unlicensed', fixed = ? WHERE id = ?",
+                    (json.dumps({"kind": ""}), tid))  # a correction said so
+        self.st.run("UPDATE titles SET gone_at = 1 WHERE name = 'Kiosk Disc'")
+        self.st.set_setting("dumps_linking", 3)
+        dumps.settle(self.st)
+        kinds = {r["name"]: r["kind"] for r in self.st.all("SELECT name, kind FROM titles")}
+        self.assertEqual(kinds, {"Euro Demo 16": "demo", "Action Replay": "not_game", "Doko Demo Issho": "",
+                                 "Kiosk Disc": "", "Moth Demo Disc": "unlicensed"})
+        self.assertTrue(dumps.link_due(self.st, "psx"))
+        self.st.run("UPDATE titles SET kind = '' WHERE name = 'Euro Demo 16'")
+        dumps.settle(self.st)  # once
+        self.assertEqual(self.st.one("SELECT kind FROM titles WHERE name = 'Euro Demo 16'")["kind"], "")
 
 
 class CatalogueTest(unittest.TestCase):
@@ -849,11 +906,10 @@ class PageTest(unittest.TestCase):
         self.assertEqual([(g["name"], g["qid"], g["ref"], g["sha1"]) for g in got["games"]],
                          [("Moth Lantern", None, self.moth, hx(0x10))])
         self.assertEqual([g["qid"] for g in svc.known("secret command")["games"]], ["Q1"])  # Ashura's European name
-        dumps._keep(st, "gamecube", [{"grp": "ar", "name": "Action Replay Ultimate Codes for Moth Lantern",
-                                      "sort_name": "action replay", "year": None, "month": None, "developer": "",
-                                      "publisher": "", "genre": "", "kind": "", "parts": [], "dumps": [
+        dumps._keep(st, "gamecube", dumps.group([
             {"sha1": hx(0x40), "name": "Action Replay Ultimate Codes for Moth Lantern (USA)", "crc32": None,
-             "size": None, "serial": "", "region": "USA", "langs": "en", "flags": "", "source": "redump"}]}], {})
+             "size": None, "serial": "", "region": "USA", "langs": "en", "flags": "unl", "source": "redump"}],
+            [("redump", clones.Groups())], []), {})
         self.assertEqual(dumps.search_names(st, "gamecube"), [])  # a cheat disc is no game
         st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, size, mtime, added_at, seen_at) "
                "VALUES('lib/nes/h.nes', 'lib', 'nes', 'nes', 'h.nes', 'H', 'h', 9, 9, 0, 0)")

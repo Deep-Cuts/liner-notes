@@ -275,13 +275,13 @@ class NoLibraryTest(unittest.TestCase):
         title("Prototype Cart", kind="proto")
         title("Pirate Cart", kind="pirate")
         title("Gone Away", gone=1.0)
-        title("Euro Demo 16")
+        title("Euro Demo 16", kind="demo")  # a magazine's disc: dumps.named
         title("Doko Demo Issho")
         title("Hollow Family, The")
         d = svc.dump_only("nes")
         self.assertEqual([g["name"] for g in d["games"]],
                          ["Bell Tower", "Doko Demo Issho", "The Hollow Family", "Tin Knight", "Moth Lantern"])
-        self.assertEqual((d["total"], d["foreign"], d["promos"], d["system"]["id"]), (5, 1, 1, "nes"))
+        self.assertEqual((d["total"], d["foreign"], d["system"]["id"]), (5, 1, "nes"))
         tin = d["games"][3]
         self.assertEqual((tin["qid"], tin["year"], tin["system"], tin["language"]), (None, 1988, "nes", ""))
         self.assertEqual(d["games"][-1]["language"], "Japanese only")
