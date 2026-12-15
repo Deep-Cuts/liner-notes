@@ -1909,15 +1909,15 @@ class Service:
             rows += self.store.all(
                 """SELECT g.key, g.name, g.system, g.year, g.cover FROM matches m JOIN games g ON g.key=m.key
                    WHERE m.qid=? AND g.key != ? AND g.hidden=0""", (qid, g["key"]))
-        name = match.POSSESSIVE_RE.sub("", g["name"])
-        want = match.key(name)
-        words = sorted(match.tokens(name), key=len, reverse=True)
+        # "Acme's Harbor Lights" is Harbor Lights, but "Bonk's Adventure" is not Kirby's (match.keys).
+        want, wants = match.key(g["name"]), match.keys(g["name"])
+        words = sorted(match.tokens(match.POSSESSIVE_RE.sub("", g["name"])), key=len, reverse=True)
         if want and words and len(words[0]) >= 3:
             for r in self.store.all(
                     """SELECT g.key, g.name, g.system, g.year, g.cover, m.qid FROM games g
                        LEFT JOIN matches m ON m.key = g.key
                        WHERE g.hidden=0 AND g.key != ? AND g.name LIKE ?""", (g["key"], f"%{words[0]}%")):
-                if match.key(match.POSSESSIVE_RE.sub("", r["name"])) != want:
+                if match.key(r["name"]) not in wants and want not in match.keys(r["name"]):
                     continue
                 if qid and r["qid"] and r["qid"] != qid:
                     continue

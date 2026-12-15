@@ -10,7 +10,12 @@ compared:
 - the release year breaks ties, and a year more than two apart costs points,
   but an exact name always ranks above a partial one;
 - a longer title whose extra words mark another edition ("Turbo", "DX",
-  "Deluxe") is a different game, not a containment.
+  "Deluxe") is a different game, not a containment;
+- a name led by its maker ("Acme's Harbor Lights") also matches without it, on
+  either side, when two words or more are left, but only against a name
+  written in full, and below one that matches in full: two names that share
+  only what follows the maker ("Bonk's Adventure", "Kirby's Adventure") are
+  different games.
 
 A game matches only when its best candidate clears the threshold and beats
 the runner-up; otherwise it is left unmatched with its near misses kept, so
@@ -90,7 +95,9 @@ def similarity(a: list[str], b: list[str]) -> float:
     return common / len(sa | sb)
 
 
-def game_names(game: dict) -> list[str]:
+def game_names(game: dict) -> list[tuple[str, bool]]:
+    """The game's names, each with whether it is one with its maker cut ("Acme's Harbor Lights" as
+    "Harbor Lights"), which matches only a name written in full."""
     names = [game.get("name") or ""]
     path = game.get("path") or ""
     stem = path.rsplit("/", 1)[-1]
@@ -103,15 +110,30 @@ def game_names(game: dict) -> list[str]:
     # "Title: Subtitle" and "Title - Subtitle" are often filed as either.
     more = []
     for n in names:
-        # "Acme's Lamplighter" is filed as "Lamplighter".
-        stripped = POSSESSIVE_RE.sub("", n)
-        if stripped != n:
-            more.append(stripped)
         if " - " in n:
             more.append(n.replace(" - ", ": "))
         if ": " in n:
             more.append(n.replace(": ", " - "))
-    return [n for n in dict.fromkeys(names + more) if n]
+    full = [n for n in dict.fromkeys(names + more) if n]
+    return [(n, False) for n in full] + _bare(full)
+
+
+def _bare(names: list[str]) -> list[tuple[str, bool]]:
+    """The names led by a maker ("Acme's Harbor Lights"), without it, that aren't one of `names`:
+    only when two words or more are left. One is too often a word any game may be named
+    ("Konami's Tennis", "Granny's Garden", "It's a Knockout")."""
+    out = []
+    for n in names:
+        b = POSSESSIVE_RE.sub("", n)
+        if b != n and b not in names and b not in out and len([t for t in tokens(b) if t not in STOP]) >= 2:
+            out.append(b)
+    return [(b, True) for b in out]
+
+
+def keys(name: str) -> set[str]:
+    """A name's keys to call it the same as another by: its own, and its key with its maker cut
+    (_bare). Two names are the same when one's own key is among the other's keys."""
+    return {key(n) for n in [name, *(b for b, _ in _bare([name]))]} - {""}
 
 
 class Index:
@@ -119,22 +141,23 @@ class Index:
 
     def __init__(self, catalog: list[dict]):
         self.items = catalog
-        self.exact: dict[str, list[int]] = {}
+        self.exact: dict[str, list[tuple[int, bool]]] = {}  # key -> [(item, cut its maker)]
         self.by_token: dict[str, set[int]] = {}
-        self.toks: list[list[list[str]]] = []
+        self.toks: list[list[tuple[list[str], bool]]] = []
         for i, item in enumerate(catalog):
             per = []
-            names = list(item.get("names", []))
+            names = [n for n in item.get("names", []) if n]
             # "Disney's Tarzan: Return to the Jungle" is also dumped as "Tarzan - Return to the
             # Jungle", as a game named for its maker is filed without it (game_names).
-            names += [s for s in (POSSESSIVE_RE.sub("", n) for n in names) if s not in names]
-            for n in names:
+            for n, bare in [(n, False) for n in names] + _bare(names):
                 t = tokens(n)
                 if not t:
                     continue
-                per.append(t)
-                if i not in self.exact.get("".join(t), ()):
-                    self.exact.setdefault("".join(t), []).append(i)
+                per.append((t, bare))
+                k = "".join(t)
+                at = self.exact.setdefault(k, [])
+                if (i, False) not in at and (i, bare) not in at:
+                    at.append((i, bare))
                 for w in t:
                     if w not in STOP:
                         self.by_token.setdefault(w, set()).add(i)
@@ -142,23 +165,26 @@ class Index:
 
     def candidates(self, game: dict, limit: int = 5) -> list[dict]:
         year = game.get("year")
-        scored: dict[int, float] = {}
-        for name in game_names(game):
+        # item -> (score, matched in full): a name matched only with a maker cut on one side
+        # ranks below one matched in full, and one cut on both sides matches nothing.
+        scored: dict[int, tuple[float, bool]] = {}
+        for name, bare in game_names(game):
             t = tokens(name)
             if not t:
                 continue
-            for i in self.exact.get("".join(t), []):
-                scored[i] = max(scored.get(i, 0), 1.0)
+            for i, cut in self.exact.get("".join(t), []):
+                if not (bare and cut):
+                    scored[i] = max(scored.get(i, (0.0, False)), (1.0, not (bare or cut)))
             pool: set[int] = set()
             for w in t:
                 if w not in STOP and len(self.by_token.get(w, ())) < 400:
                     pool |= self.by_token.get(w, set())
             for i in pool:
-                best = max((similarity(t, ct) for ct in self.toks[i]), default=0.0)
-                if best > scored.get(i, 0):
-                    scored[i] = best
+                best = max((similarity(t, ct) for ct, cut in self.toks[i] if not (bare and cut)), default=0.0)
+                if best > scored.get(i, (0.0, False))[0]:
+                    scored[i] = (best, best >= 1.0 and not bare)
         out = []
-        for i, score in scored.items():
+        for i, (score, full) in scored.items():
             item = self.items[i]
             iy = item.get("year")
             adj = score
@@ -168,11 +194,14 @@ class Index:
                     adj -= min(0.12, 0.02 * gap)
                 else:
                     adj += 0.01 * (2 - gap)
-            out.append({"qid": item["qid"], "label": item["names"][0], "year": iy,
-                        "enwiki": item.get("enwiki"), "score": round(adj, 3),
-                        "exact": score >= 1.0})
-        # An exact name beats a partial one whatever the years say.
-        out.sort(key=lambda c: (not c["exact"], -c["score"], c["year"] or 9999))
+            c = {"qid": item["qid"], "label": item["names"][0], "year": iy,
+                 "enwiki": item.get("enwiki"), "score": round(adj, 3), "exact": score >= 1.0}
+            if c["exact"] and not full:
+                c["cut"] = True  # matched only with a maker cut from one name
+            out.append(c)
+        # An exact name beats a partial one whatever the years say, and one in full beats one with
+        # a maker cut.
+        out.sort(key=lambda c: (not c["exact"], bool(c.get("cut")), -c["score"], c["year"] or 9999))
         return out[:limit]
 
     def match(self, game: dict) -> tuple[dict | None, list[dict]]:
@@ -182,7 +211,7 @@ class Index:
         best = cands[0]
         if best["score"] < THRESHOLD and not best["exact"]:
             return None, cands
-        peers = [c for c in cands if c["exact"] == best["exact"]]
+        peers = [c for c in cands if (c["exact"], c.get("cut")) == (best["exact"], best.get("cut"))]
         if len(peers) > 1 and peers[1]["score"] >= best["score"] - 0.005:
             # Two items look the same (a remake with the same name, or a
             # duplicate item); prefer the one with an article, else give up.

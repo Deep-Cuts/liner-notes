@@ -301,6 +301,10 @@ class MatchTest(unittest.TestCase):
         {"qid": "Q14", "names": ["Rooftop Fighter II Turbo"], "year": 1992, "enwiki": "SF2T"},
         {"qid": "Q15", "names": ["Lamplighter"], "year": 1993, "enwiki": "Acme's Lamplighter (video game)"},
         {"qid": "Q16", "names": ["Acme's Harbor Lights: Return to the Bay"], "year": 2002, "enwiki": "HL"},
+        {"qid": "Q17", "names": ["Acme's Harbor Lights"], "year": 1994, "enwiki": "Acme's Harbor Lights"},
+        {"qid": "Q18", "names": ["Moss's Long Voyage"], "year": 1993, "enwiki": "Moss's Long Voyage"},
+        {"qid": "Q19", "names": ["Long Voyage"], "year": 1993, "enwiki": "Long Voyage"},
+        {"qid": "Q20", "names": ["Pip's Long Voyage"], "year": 1993, "enwiki": "Pip's Long Voyage"},
     ]
 
     def setUp(self):
@@ -322,7 +326,28 @@ class MatchTest(unittest.TestCase):
         self.assertEqual(self.m(name="Rooftop Fighter II", path="x.sfc", year=1992), "Q13")
 
     def test_possessive_publisher_prefix(self):
-        self.assertEqual(self.m(name="Acme's Lamplighter", path="x.md", year=1993), "Q15")
+        self.assertEqual(self.m(name="Harbor Lights", path="x.md", year=1994), "Q17")
+
+    def test_a_maker_is_cut_only_when_two_words_are_left(self):
+        # "Acme's Lamplighter" left as one word would be "Konami's Tennis" for every Tennis.
+        self.assertIsNone(self.m(name="Acme's Lamplighter", path="x.md", year=1993))
+
+    def test_two_names_cut_of_their_makers_are_not_one_game(self):
+        # Bonk's Adventure is not Kirby's Adventure, though both are an Adventure.
+        best, cands = self.ix.match({"name": "Fen's Long Voyage", "path": "x.nes", "year": 1993})
+        self.assertEqual(best["qid"], "Q19")
+        self.assertTrue(best.get("cut"))
+        self.assertFalse([c for c in cands if c["qid"] == "Q18" and c["exact"]])
+
+    def test_a_name_in_full_beats_one_with_its_maker_cut(self):
+        self.assertEqual(self.m(name="Pip's Long Voyage", path="x.nes", year=1993), "Q20")
+        self.assertEqual(self.m(name="Long Voyage", path="x.nes", year=1993), "Q19")
+
+    def test_same_name_keys(self):
+        self.assertIn(match.key("Harbor Lights"), match.keys("Acme's Harbor Lights"))
+        self.assertNotIn(match.key("Kirby's Long Voyage"), match.keys("Bonk's Long Voyage"))
+        self.assertNotIn(match.key("Bonk's Long Voyage"), match.keys("Kirby's Long Voyage"))
+        self.assertNotIn(match.key("Lamplighter"), match.keys("Acme's Lamplighter"))
 
     def test_a_catalogue_name_with_its_maker_matches_a_dump_without_it(self):
         best, _ = self.ix.match({"name": "Harbor Lights - Return to the Bay",
