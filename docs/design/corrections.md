@@ -871,8 +871,10 @@ On screen (`systemFixes`, `systemFixesList` and `noDumpCard` in `app.js`):
   source, and "2 to check." before **See them** when any are. It is hidden
   when there are none.
 - **The list** is a dialog, one row a correction: the game (a link to its
-  page), what it says, whose and when ("Yours, 14 December", "Shared list
-  #12"), and a state only when it isn't simply applied (a dump joins it,
+  page), what it says ("never came out here": the dialog names the system),
+  whose and when ("Yours, 14 December"; "Shared list #12" only when yours
+  are listed too or it came from an issue, so the Game Boy Color's 359 rows
+  are one line each), and a state only when it isn't simply applied (a dump joins it,
   sources agree now, waiting, set aside, yours wins), with **Undo** and
   **Share**, **Set aside** or **Bring it back**. Rows set aside or agreed
   with are dimmed. For a long list (the Game Boy Color's 359 shared lines)
@@ -889,9 +891,9 @@ On screen (`systemFixes`, `systemFixesList` and `noDumpCard` in `app.js`):
 
 Where the code differs from section 4: the line is on the system's own page,
 and the "No known dump" group is on its Missing page, not the same page, so
-the two are linked only through the games themselves. Section 4 named the
-system's full name in the button; a cover is narrow, so the line is cut with
-an ellipsis and its title says the whole of it.
+the two are linked only through the games themselves. A cover is narrow, so
+a system name longer than 14 characters is given by its short name ("Not on
+the SNES", as section 4's summary has it) and the title says the whole of it.
 
 Tests: `tests/test_corrections.py`, counts with none, the order (to check,
 yours newest first, the shared list's), the source's name and page keys, a
