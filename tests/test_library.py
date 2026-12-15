@@ -127,6 +127,32 @@ class DiscAndFolderTest(unittest.TestCase):
         self.assertEqual(games, {"Hacks/Comet Garden AGA": "Comet Garden AGA",
                                  "Hacks/Lantern Moth": "Lantern Moth"})
 
+    def test_a_folder_of_unrelated_games_is_a_category(self):
+        disks = self.root / "apple2" / "Disk Images"
+        (disks / "waste").mkdir(parents=True)
+        for n in ("001.dsk", "002.dsk", "Frogger.dsk", "Lode Runner.dsk", "Choplifter.do",
+                  "Karateka.do", "Taxman.dsk", "Sabotage.dsk", "waste/master1.nib",
+                  "waste/master2.nib"):
+            (disks / n).write_bytes(b"x")
+        paths = sorted(g.path for g in library.scan_system("lib", self.root, "apple2"))
+        self.assertEqual(len(paths), 9)
+        self.assertIn("Disk Images/Frogger.dsk", paths)
+        self.assertIn("Disk Images/waste", paths)
+
+    def test_the_disks_of_one_game_stay_one_game(self):
+        a2 = self.root / "apple2"
+        for folder, names in (
+                ("Wizardry V", [f"wiz5_{c}.dsk" for c in "abcdefghi"]),
+                ("Deathlord", ["boot.nib", "masterA.nib", "masterB.nib", "scenarioA.nib",
+                               "scenarioB.nib", "death.doc"]),
+                ("Wasteland", [f"Wasteland (Disk {n} of 4 Side {s}).nib" for n in "1234" for s in "AB"]),
+                ("Eamon", [f"Eamon {n:03} - Adventure {n}.dsk" for n in range(1, 30)])):
+            (a2 / folder).mkdir(parents=True)
+            for n in names:
+                (a2 / folder / n).write_bytes(b"x")
+        self.assertEqual(sorted(g.path for g in library.scan_system("lib", self.root, "apple2")),
+                         ["Deathlord", "Eamon", "Wasteland", "Wizardry V"])
+
     def test_discs_the_gamelist_reaches_into_belong_to_their_playlist(self):
         psx = self.root / "psx"
         (psx / "Saga").mkdir(parents=True)

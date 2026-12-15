@@ -8,7 +8,8 @@ This is the layout Knulli, Batocera and RetroPie read, and what most
 scrapers write. Games named in a gamelist take their name, description,
 dates and art from it; files the gamelist does not name are still listed,
 named after the file. A folder inside a system folder is one game (a
-multi-disc set, or a computer game kept with its extras).
+multi-disc set, or a computer game kept with its extras), unless it holds
+folders only, or many files of unrelated games: then it is a shelf of games.
 
 Nothing here writes to the library.
 """
@@ -190,6 +191,29 @@ PACKED_SYSTEMS = {"dos"}
 # Any other dot ("Hacks v1.2") is just part of a name.
 GAME_DIR_EXT = {".pc", ".ps3", ".wiiu", ".psvita", ".vita", ".xbox360", ".game", ".dosbox",
                 ".exe", ".scummvm", ".squashfs", ".daphne", ".singe", ".mugen", ".ports"}
+# A disk's place in a set, at the end of its name: "Disk 2", "side B", "_3", "a".
+DISK_MARK = re.compile(r"(?i)[ _\-.]*(disk|disc|side|part|vol|d|s)?[ _\-.]*(\d{1,2}|[a-h])$")
+
+
+def unrelated(names: list[str]) -> bool:
+    """Whether the files in a folder are many different games rather than
+    the disks of one. A set's disks share a name once their tags and disk
+    marks are gone ("Wasteland (Disk 1 of 4)", "srogue1", "masterA"), or
+    at least a first word ("Eamon 012 - ...", "Eamon 013 - ...")."""
+    if len(names) < 8:
+        return False
+    bases, firsts = {}, {}
+    for n in names:
+        s = re.sub(r"\s*[(\[].*$", "", os.path.splitext(n)[0])
+        for _ in range(3):
+            s = DISK_MARK.sub("", s)
+        b = re.sub(r"[^a-z0-9]", "", s.lower())
+        bases[b] = bases.get(b, 0) + 1
+        w = (re.findall(r"[a-z0-9]+", s.lower()) or [""])[0]
+        firsts[w] = firsts.get(w, 0) + 1
+    return len(bases) >= 6 and max(firsts.values()) * 2 < len(names)
+
+
 GDI_TRACK = re.compile(r'^\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"([^"]+)"|(\S+))', re.M)
 
 
@@ -368,13 +392,16 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
             except OSError:
                 return
             inner = [n for n in names if is_rom_name(n) and (p / n).is_file()]
-            if not inner:
-                # A folder of folders is a category ("Amiga/", "Hacks/"):
-                # look one level in for the games. Not where games are
-                # folders of folders, nor for a name like "Game.pc".
-                category = depth == 0 and system not in FOLDER_GAME_SYSTEMS \
-                    and folder.lower() not in FOLDER_GAME_SYSTEMS \
-                    and Path(base).suffix.lower() not in GAME_DIR_EXT
+            # A folder of folders is a category ("Amiga/", "Hacks/"), and so
+            # is a folder of many unrelated games ("Disk Images/"): look one
+            # level in for the games. Not where games are folders of
+            # folders, nor for a name like "Game.pc".
+            category = depth == 0 and system not in FOLDER_GAME_SYSTEMS \
+                and folder.lower() not in FOLDER_GAME_SYSTEMS \
+                and Path(base).suffix.lower() not in GAME_DIR_EXT
+            if category and unrelated(inner):
+                inner = []
+            elif not inner:
                 if not category and any((p / n).is_dir() for n in names):
                     inner = names
             if not inner:
