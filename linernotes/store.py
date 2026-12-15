@@ -431,6 +431,7 @@ CREATE TABLE IF NOT EXISTS titles (
     UNIQUE (system, grp)
 );
 CREATE INDEX IF NOT EXISTS titles_qid ON titles(qid);
+CREATE INDEX IF NOT EXISTS titles_work ON titles(work_qid) WHERE work_qid IS NOT NULL;  -- owning by title (app.OWNED_SQL)
 -- The games on a compilation dump, as Retool's clone lists name them, and the Wikidata game each
 -- is once joined (dumps.link).
 CREATE TABLE IF NOT EXISTS title_parts (

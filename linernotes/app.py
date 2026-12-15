@@ -1183,15 +1183,17 @@ class Service:
     # Wikidata items the library has on some system. A game owned on one system is not missing on
     # another: Lunar on Sega CD is not a gap in the Mega Drive shelf because Wikidata lists both.
     # Owning counts by the dumps' game (titles): a copy matched to Tetris for the NES owns Tetris,
-    # the broader item the same dumps stand for there (work_qid), and the other way round.
+    # the broader item the same dumps stand for there (work_qid), and the other way round. Read from
+    # the few titles with a work_qid (titles_work), each looked up by matches_qid: the joins the
+    # other way scan the library per title (4 s on rime's 33,000 games).
     OWNED_SQL = """SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
                    WHERE g.hidden = 0 AND m.qid IS NOT NULL
-                   UNION SELECT t.work_qid FROM titles t JOIN matches m ON m.qid = t.qid
-                         JOIN games g ON g.key = m.key AND g.system = t.system
-                         WHERE g.hidden = 0 AND t.work_qid IS NOT NULL
-                   UNION SELECT t.qid FROM titles t JOIN matches m ON m.qid = t.work_qid
-                         JOIN games g ON g.key = m.key AND g.system = t.system
-                         WHERE g.hidden = 0 AND t.qid IS NOT NULL"""
+                   UNION SELECT t.work_qid FROM titles t WHERE t.work_qid IS NOT NULL AND EXISTS (
+                         SELECT 1 FROM matches m JOIN games g ON g.key = m.key
+                         WHERE m.qid = t.qid AND +g.system = t.system AND g.hidden = 0)
+                   UNION SELECT t.qid FROM titles t WHERE t.work_qid IS NOT NULL AND t.qid IS NOT NULL AND EXISTS (
+                         SELECT 1 FROM matches m JOIN games g ON g.key = m.key
+                         WHERE m.qid = t.work_qid AND +g.system = t.system AND g.hidden = 0)"""
 
     # Wikidata items that credit someone (a person or company) whose name contains the text.
     CREDITED_SQL = """SELECT i.qid FROM items i, json_each(i.facts, '$.facts') p, json_each(p.value) v
