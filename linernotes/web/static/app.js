@@ -3920,7 +3920,7 @@ function welcomeContact(w) {
   return {
     eyebrow: "Wikipedia and Wikidata", title: "Who to say is asking",
     art: h("div", { class: "wf-postcard" },
-      h("div", { class: "card", "aria-hidden": "true" },
+      h("div", { class: "pc", "aria-hidden": "true" },
         h("div", { class: "msg" }, h("p", {}, "Dear Wikimedia,"), h("p", {}, "I'd like to read about the games on my shelf, one page at a time."),
           h("p", {}, "If I ever ask too much, write to me.")),
         h("div", { class: "to" }, h("div", {}, h("small", {}, "To"), "Wikipedia and Wikidata"), h("div", {}, h("small", {}, "From"), from)),
@@ -4015,10 +4015,10 @@ function welcomeIgdb(w) {
     body: [
       h("p", { class: "lede" }, "Box art and screenshots from IGDB, the game database Twitch runs, for games your scraper left bare."),
       h("ol", { class: "wf-steps" },
-        h("li", {}, "Sign in at ", h("a", { href: TWITCH_CONSOLE, target: "_blank", rel: "noopener noreferrer" }, "dev.twitch.tv/console"),
-          " with a free Twitch account. Twitch asks for two-factor sign-in first."),
-        h("li", {}, "Register an application: any name, OAuth redirect ", h("code", {}, "http://localhost"), ", category Application Integration."),
-        h("li", {}, "Copy its Client ID, make a new Client Secret, and paste both here.")),
+        h("li", {}, h("span", {}, "Sign in at ", h("a", { href: TWITCH_CONSOLE, target: "_blank", rel: "noopener noreferrer" }, "dev.twitch.tv/console"),
+          " with a free Twitch account. Twitch asks for two-factor sign-in first.")),
+        h("li", {}, h("span", {}, "Register an application: any name, OAuth redirect ", h("code", {}, "http://localhost"), ", category Application Integration.")),
+        h("li", {}, h("span", {}, "Copy its Client ID, make a new Client Secret, and paste both here."))),
       h("div", { class: "wf-keys" }, f.body),
       h("p", { class: "note" }, ig.on ? "Keys are saved. Paste new ones to replace them, or go on with the ones you have. " : "Leave both empty to go on without. ",
         "IGDB is free for personal, non-commercial use. Liner Notes asks it at most three times a second and fetches each picture once. The keys stay on the server: the page never shows the secret again."),
@@ -4048,7 +4048,7 @@ function paceRuler(marks, zone) {
   const at = (t) => `left:${(100 * t) / 20}%`;
   return h("div", { class: "ruler", "aria-hidden": "true" }, h("span", { class: "ln" }),
     zone ? [h("span", { class: "zone", style: at(zone.from) }), h("span", { class: "zl", style: at(zone.from) }, zone.label)] : null,
-    marks.map(([t, cls]) => h("span", { class: `dot ${cls}`, style: at(t) })),
+    marks.map(([t, cls]) => h("span", { class: `rq ${cls}`, style: at(t) })),
     [0, 5, 10, 15, 20].map((t) => h("span", { class: `tk${t === 0 ? " a" : t === 20 ? " z" : ""}`, style: at(t) }, `${t} s`)));
 }
 
