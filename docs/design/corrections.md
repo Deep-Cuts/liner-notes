@@ -449,8 +449,8 @@ GitHub under their own account, and the server stores nothing of theirs.
   `places` were added. No `reread`: `fixed` starts `'{}'`, which means
   nothing corrected.
 - **Nothing to convert.** Pins, stamp overrides, need overrides and not
-  interested stay in their tables. Once phase 8 below lands, a new pin on a
-  file with a known hash also saves an `is`.
+  interested stay in their tables. Since phase 8, a new pin on a file with
+  a known hash also saves an `is` (as built, below).
 - **The shared list** started with 359 lines for the Game Boy Color (phase 4
   as built, below); each install reads it at its first start of a version
   that brings it.
@@ -500,8 +500,9 @@ and leaves the app working. Ids are the tasks filed with this note.
 7. (6063d9fc, done) **Corrections on the system page.** The one-line list and its dialog,
    **Not on the …** on the "No known dump" group. Depends on 2 and
    f13f31d9. As built, below.
-8. (58b143d5) **Pins on known dumps save a correction.** Pinning a file whose hash
-   is a known dump saves `is` for that dump. Depends on 6 and 989bd0d6.
+8. (58b143d5, done) **Pins on known dumps save a correction.** Pinning a file whose hash
+   is a known dump saves `is` for that dump. Depends on 6 and 989bd0d6. As
+   built, below.
 9. (b58536f7) **IGDB hint while reviewing (owner's install).** With IGDB set up, the
    "No known dump" review list marks games IGDB knows on that system, as a
    hint only; nothing from IGDB is stored in a correction or the shared list.
@@ -900,6 +901,55 @@ yours newest first, the shared list's), the source's name and page keys, a
 dump's correction, `beaten` and `aside_id`, the filters, a page of them, a
 game nothing knows any more, and the HTTP route's counts, list and refusals.
 
+### Phase 8 as built
+
+`Service.pin` asks `dumps.of_key` for the one verified dump the file is, by
+`dumps.identify`'s rule (its sha1, else the crc32 and size of its whole or
+its body, while the file is as the library last read it; a MAME machine's by
+its file's name), and `Service._pin_dump` makes the pin say the same of that
+dump:
+
+- **A pin on a game** saves `is` (`sha1:` the dump's sha1, the pinned qid)
+  through `corrections.save`, so it replaces an `is` or `same` of yours on
+  that dump, is in the events log and the mirror, and starts the system's
+  rejoin job, as saving one from a page does. Its evidence is your copy's
+  facts from the `cartridge` table with the dump's list and name
+  (`corrections.evidence`, which now names MAME's list too), never the
+  file's name.
+- **Nothing is saved when the join already agrees**: the dump's game is
+  joined to the pinned item, or has it as its broader item (`work_qid`).
+  Such a row would only read "sources agree now" in the system's list.
+- **Moving the pin off a game** (another game, **Not on Wikidata**, or **Let
+  Liner Notes decide**) undoes the `is` of yours on that dump that says it is
+  the game the pin was on, whoever saved it: the pin and the row said the
+  same thing. A pin made before this version saved none, so unpinning it
+  changes no correction (existing pins are left alone).
+- **The file itself** keeps its pin; other copies of the dump follow the
+  `is` when the rejoin job matches the system again. After **Let Liner Notes
+  decide** the file is matched at once, by the join as it stood, and again
+  when the rejoin ends.
+- **On screen.** The game page carries `known_dump` ({name, source}), and the
+  picker says, under its lede, "Your copy is No-Intro's SimCity (USA), so the
+  game you pick is saved as a correction of that dump too: Missing and search
+  follow it, and you can share it.", adding "Let Liner Notes decide takes it
+  back." on a pinned game. The `is` shows in the game page's footer as "...
+  is this game" with **Undo** and **Share**, as phase 6 has it; Undo there
+  leaves the pin. `POST /api/pin` answers the correction and the rejoin
+  job's name when one was saved or undone, and the toast says the dump was
+  corrected.
+
+One case still saves a row that only agrees: moving a pin back to the game
+the joiner chose, after an earlier pin's `is` was applied. The join still
+says the earlier game until the rejoin, so the joiner's own choice isn't
+known when the pin is saved.
+
+Tests: `tests/test_dumps.py`, `of_key` finding what `identify` finds by sha1,
+by a body's crc32, and not for a file changed since it was hashed;
+`tests/test_corrections.py`, the pin through `POST /api/pin` saving nothing
+when the join agrees, an `is` with the copy's evidence, the rejoin moving the
+dump and `dumped`, the same pin twice, Let Liner Notes decide and Not on
+Wikidata taking it back, and a pin from before left alone.
+
 ## Left open
 
 - **The first review.** After catalogue phase 2 each trusted system's "No
@@ -914,7 +964,7 @@ game nothing knows any more, and the HTTP route's counts, list and refusals.
   same export waits for someone to lose them.
 - **`elsewhere` and the library.** A file you have that is matched to a game
   you said is not on its system keeps its match: the dialog says the two
-  disagree and offers **Wrong game?**, but changes neither on its own.
+  disagree and offers **It's a different game**, but changes neither on its own.
 
 ## Sources
 

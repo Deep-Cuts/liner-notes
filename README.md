@@ -261,7 +261,10 @@ Matching uses names, years and the system. When something is wrong,
 you don't have, asks what:
 
 - **It's a different game** shows the candidates from Wikidata and you pin
-  the right one; pins are never overwritten.
+  the right one; pins are never overwritten. When your copy is a verified
+  dump, the pin also says which game that dump is, as a correction of yours,
+  so Missing and search agree and you can share it; **Let Liner Notes
+  decide** takes both back.
 - **It never came out on this system**, **it's a hack, a bootleg, a
   prototype or homebrew**, **its name is wrong** or **it came out here in
   another year** correct the game on your install at once, and every
@@ -1119,7 +1122,7 @@ Lantern Moth and Orbit Relay are made up.
   now (**Something wrong?**), each fix shared where the mistake was made
   (**Share**), dumps joined to the wrong item or none are set right from
   their pages or a system's, and the shared list carries what no source
-  takes. Still to come: corrections from pins
+  takes; a pin on a verified dump corrects that dump too
   ([the design](docs/design/corrections.md)). This
   replaces the old plan of a shared history dataset, which would have handed
   Wikidata's mistakes to every install.
