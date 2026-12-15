@@ -272,8 +272,17 @@ you don't have, asks what:
   game (never its file name). The foot of the page lists your corrections,
   each with **Undo**, and the Settings page's events log keeps each one.
 - **A credit is wrong** links to the game on Wikidata, where credits live.
+- **A dump of it is wrong or missing** links to No-Intro or Redump, whichever
+  lists the system's dumps, with your copy's header and hashes to copy.
 
-Nothing is shared or sent anywhere.
+Saving shares nothing. **Share** beside a correction of yours shows exactly
+what would be sent, then opens a draft in your own browser, under your own
+account, for you to check and send: a QuickStatements batch when Wikidata
+has it wrong (taking away the platform, adding the hack or homebrew class,
+setting the English label, adding the year on this system, with a link
+from How do you know? as its reference), or a prefilled GitHub issue for
+Liner Notes' shared list when no source can say it. Liner Notes posts
+nothing itself.
 
 A game Wikidata has no item for can get one from you. **Not there? Add it**
 on its page (or the + on a search card) drafts the item from what Liner
@@ -1062,9 +1071,9 @@ Lantern Moth and Orbit Relay are made up.
 
 - **SteamOS devices.**
 - **Corrections.** A Wikidata game can be corrected on your own install
-  now (**Something wrong?**). Still to come: dumps joined to the wrong item,
-  corrections on a system's page, export, and sending each fix where the
-  mistake was made: Wikidata, No-Intro, Redump, or a small shared list for
+  now (**Something wrong?**), and each fix shared where the mistake was
+  made (**Share**). Still to come: dumps joined to the wrong item,
+  corrections on a system's page, export, and the shared list itself, for
   what no source takes ([the design](docs/design/corrections.md)). This
   replaces the old plan of a shared history dataset, which would have handed
   Wikidata's mistakes to every install.

@@ -2846,7 +2846,8 @@ function somethingWrong(g) {
         pick("kind", "It's a hack, a bootleg, a prototype or homebrew"),
         pick("name", "Its name is wrong"),
         pick("year", `It came out on the ${where} in another year`)] : null,
-      pick("credit", "A credit is wrong")),
+      pick("credit", "A credit is wrong"),
+      c && c.dump_lists && c.dump_lists.length ? pick("dump", "A dump of it is wrong or missing") : null),
     c ? null : h("p", { class: "note" }, `Liner Notes' list of ${where} games doesn't have ${g.match.label || qid}, so only the match itself can be corrected here.`),
     form,
     h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }),
@@ -2855,20 +2856,28 @@ function somethingWrong(g) {
   let kind = null;
   const evidence = h("textarea", { rows: "2", maxlength: "2000", style: "width:100%;resize:vertical",
     placeholder: "A link, or what you know: a store listing, a manual, a review", "aria-label": "How do you know?" });
-  let asked = false; // your copy's header and hashes, once, for How do you know? (never its name or path)
-  const fromCopy = async () => {
-    if (asked || !g.key) return;
-    asked = true;
+  let asked = null; // your copy's header and hashes, once, for How do you know? (never its name or path)
+  const fromCopy = () => asked || (asked = (async () => {
+    if (!g.key) return;
     try {
       const f = await api(`/api/cartridge?key=${encodeURIComponent(g.key)}`);
       if (f.evidence && !evidence.value) evidence.value = f.evidence;
     } catch (e) { /* the field stays empty: it is optional */ }
-  };
+  })());
   function show(id) {
     kind = id;
     field = null;
     if (id === "different") { close(); picker(g); return; }
-    save.hidden = id === "credit";
+    save.hidden = id === "credit" || id === "dump";
+    if (id === "dump") {
+      // Dumps are the lists' own: a report to them, with your copy's header and hashes to copy. Nothing is saved.
+      const facts = h("pre", { class: "key share-text", hidden: true });
+      form.replaceChildren(h("p", { class: "muted" }, "Dumps come from the dump lists, which take reports from people who have the game. Tell them, with your copy's facts below if you have it."),
+        dumpListsNote(c.dump_lists, "Tell "), facts);
+      const fill = () => { if (kind === "dump" && evidence.value) { facts.textContent = evidence.value; facts.hidden = false; } };
+      fromCopy().then(fill);
+      return;
+    }
     if (id === "credit") {
       form.replaceChildren(h("p", { class: "muted" }, "Credits are Wikidata's own statements, each a link to a person or company, so the fix belongs there, where everyone gets it. ",
         h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(qid)}`, target: "_blank", rel: "noopener noreferrer" }, `Open ${g.match.label || g.name} on Wikidata`), "."));
@@ -2914,11 +2923,57 @@ function correctedLine(g) {
     toast("Taken back.");
     refreshInPlace();
   });
+  // Nothing to share once the sources say so too.
+  const share = (x) => (x.state === "agrees" ? null : [" · ", h("button", { class: "linkish", onclick: () => shareCorrection(x) }, "Share")]);
   const yours = list.filter((x) => x.source === "yours");
   const shared = list.filter((x) => x.source === "shared");
   return h("p", { class: "provenance" },
-    yours.length ? ["Corrected by you: ", ...yours.flatMap((x, i) => [i ? " · " : "", one(x), undo(x)])] : null,
+    yours.length ? ["Corrected by you: ", ...yours.flatMap((x, i) => [i ? " · " : "", one(x), undo(x), share(x)])] : null,
     shared.map((x, i) => [i || yours.length ? " · " : "", `Corrected by Liner Notes' shared list${x.ref ? ` (${x.ref})` : ""}: `, one(x)]));
+}
+
+// Share: the correction drafted for the source that has it wrong, shown exactly as it will be sent, then opened
+// in the user's own browser under their own account (corrections.share). Wikidata's go to QuickStatements, what
+// no source can say to a GitHub issue for the shared list, and a kind may point at the dump lists too. Liner
+// Notes posts nothing; the button only opens the draft.
+async function shareCorrection(x) {
+  const body = h("div", {}, h("p", { class: "muted" }, "Drafting it…"));
+  const close = modal(h("h2", {}, "Share your correction"), body,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }), h("button", { class: "btn", onclick: () => close() }, "Close")));
+  let d;
+  try { d = await api(`/api/corrections/share?id=${encodeURIComponent(x.id)}`); }
+  catch (e) { body.replaceChildren(h("p", { class: "muted" }, e.message)); return; }
+  const ext = (href, label, primary) => h("a", { class: primary ? "btn primary" : "btn", href, target: "_blank", rel: "noopener noreferrer" }, svg(ICON.ext), h("span", {}, label));
+  const sent = (what, text) => h("details", { class: "file", style: "margin-top:10px" }, h("summary", {}, what), h("pre", { class: "key share-text" }, text));
+  const parts = [h("p", { class: "muted" }, `${d.name} ${d.correction.says}. Liner Notes sends nothing itself: it opens a draft in your browser, under your own account, for you to read, change and send.`)];
+  if (d.note) parts.push(h("p", { class: "note" }, d.note));
+  const w = d.wikidata;
+  if (w) {
+    parts.push(h("h3", { class: "share-to" }, "On Wikidata"),
+      h("p", { class: "muted" }, "Liner Notes reads this from Wikidata, so fixing it there fixes it for everyone. QuickStatements opens with it filled in; check it there and run it. Once Wikidata has it, the next catalogue read agrees with you."),
+      h("dl", { class: "facts", style: "margin:12px 0" },
+        h("dt", {}, "Item"), h("dd", {}, h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(w.item)}`, target: "_blank", rel: "noopener noreferrer" }, w.item)),
+        ...w.statements.flatMap((s) => [h("dt", {}, { remove: "Take away", add: "Add", set: "Set" }[s.change] + " " + s.what.toLowerCase()), h("dd", {}, s.shown)]),
+        w.reference ? [h("dt", {}, "Reference"), h("dd", {}, w.reference, h("span", { class: "faint" }, ", read today"))] : null),
+      sent("The commands it runs", w.commands),
+      h("div", { class: "row", style: "margin-top:12px" }, ext(w.url, "Open in QuickStatements", true)));
+  }
+  const r = d.report;
+  if (r) {
+    parts.push(h("h3", { class: "share-to" }, w ? "And to Liner Notes' shared list" : "To Liner Notes' shared list"),
+      h("p", { class: "muted" }, "No source can say this, so it goes to the list every Liner Notes reads. GitHub opens a new issue with it filled in, under your GitHub account; whoever keeps the list checks it and adds the line."),
+      h("dl", { class: "facts", style: "margin:12px 0" }, h("dt", {}, "Title"), h("dd", {}, r.title), h("dt", {}, "Label"), h("dd", {}, "corrections")),
+      sent("What the issue says", r.body),
+      h("div", { class: "row", style: "margin-top:12px" }, ext(r.url, "Open a GitHub issue", !w)));
+  }
+  if (d.dumps.length) parts.push(dumpListsNote(d.dumps, "If a dump list flags it wrongly too, tell "));
+  body.replaceChildren(...parts);
+}
+
+// "Tell No-Intro: DAT-o-MATIC, how to submit." for the dump lists a system's dumps come from.
+function dumpListsNote(lists, lead) {
+  return h("p", { class: "note", style: "margin-top:14px" }, lead, ...lists.flatMap((l, i) => [i ? "; or " : "", `${l.name}: `,
+    ...l.links.flatMap((k, j) => [j ? ", " : "", h("a", { href: k.url, target: "_blank", rel: "noopener noreferrer" }, k.label)])]), ".");
 }
 
 // What a value a correction replaced says on hover, under its faint dotted underline (.fixed): who

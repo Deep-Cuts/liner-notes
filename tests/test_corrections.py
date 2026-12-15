@@ -5,12 +5,13 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import corrections, dumps, history, library, names
+from linernotes import corrections, dumps, history, library, names, newitem
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import SCHEMA, Store
@@ -201,6 +202,108 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(corrections.check("psp", "not_on", PVZ, "anything"), "")
 
 
+DAY = time.mktime((2026, 12, 15, 12, 0, 0, 0, 0, 0)) - time.timezone  # noon UTC, 15 December 2026
+PSP = "Q170325"
+
+
+def unlink(url):
+    """The v1 commands a QuickStatements link opens with."""
+    assert url.startswith(newitem.TOOL)
+    return urllib.parse.unquote(url[len(newitem.TOOL):]).replace("||", "\n").replace("|", "\t")
+
+
+class ShareTest(unittest.TestCase):
+    """Share drafts a correction for the source that has it wrong, for the user's own browser and
+    account: QuickStatements for Wikidata, a GitHub issue for the shared list. It sends nothing."""
+
+    def setUp(self):
+        self.st = Store(":memory:")
+        self.addCleanup(self.st._memory.close)
+        history.refresh_catalog(self.st, PspWiki(dict(GAMES)), "psp")
+
+    def share(self, kind, subject, value="", evidence=""):
+        cid = corrections.save(self.st, "psp", kind, subject, value, evidence)["correction"]["id"]
+        return corrections.share(self.st, cid, "0.1.0", now=DAY)
+
+    def test_not_on_takes_the_platform_away_with_no_reference(self):
+        out = self.share("not_on", PVZ, evidence="Only on PSN as a Minis port: https://example.org/pvz.")
+        w = out["wikidata"]
+        self.assertEqual(w["commands"], f"-{PVZ}\tP400\t{PSP}")
+        self.assertEqual(unlink(w["url"]), w["commands"])
+        self.assertEqual((w["item"], w["reference"], w["whole"]), (PVZ, "", True))
+        self.assertEqual(w["statements"], [{"change": "remove", "what": "Platform", "shown": f"PlayStation Portable ({PSP})"}])
+        self.assertIsNone(out["report"])
+        self.assertEqual((out["name"], out["correction"]["says"]), ("Plants vs. Zombies", "never came out on the PlayStation Portable"))
+
+    def test_kinds_add_or_take_away_the_class_wikidata_reads(self):
+        out = self.share("kind", PVZ, "hack", "Its title screen says so. https://example.org/hack).")
+        self.assertEqual(out["wikidata"]["commands"],
+                         f'{PVZ}\tP31\tQ64139617\tS854\t"https://example.org/hack"\tS813\t+2026-12-15T00:00:00Z/11')
+        self.assertEqual(out["wikidata"]["reference"], "https://example.org/hack")
+        self.assertIsNone(out["report"])
+        out = self.share("kind", DAXTER, "sold")  # Wikidata files it as unreleased
+        self.assertEqual(out["wikidata"]["commands"], f"-{DAXTER}\tP31\tQ61475894")
+        self.assertIsNone(out["report"])
+        out = self.share("kind", DAXTER, "unlicensed")  # the class can go; unlicensed is the list's
+        self.assertEqual(out["wikidata"]["commands"], f"-{DAXTER}\tP31\tQ61475894")
+        self.assertFalse(out["wikidata"]["whole"])
+        self.assertIn("psp\tkind\tQ3000\tunlicensed\t\t\t2026-12-15", out["report"]["body"])
+        self.assertIn("no class for unlicensed", out["note"])
+        out = self.share("kind", LUMINES, "aftermarket")
+        self.assertIsNone(out["wikidata"])
+        self.assertIn("psp\tkind\tQ2000\taftermarket", out["report"]["line"])
+
+    def test_name_and_year(self):
+        out = self.share("name", LUMINES, "Lumines: Puzzle Fusion")
+        self.assertEqual(out["wikidata"]["commands"], f'{LUMINES}\tLen\t"Lumines: Puzzle Fusion"\n{LUMINES}\tAen\t"Lumines"')
+        self.assertEqual(out["name"], "Lumines")  # the source's name, not the correction's
+        out = self.share("year", LUMINES, "2005", "https://example.org/lumines")
+        self.assertEqual(out["wikidata"]["commands"], f'{LUMINES}\tP577\t+2005-00-00T00:00:00Z/9\tP400\t{PSP}'
+                                                      f'\tS854\t"https://example.org/lumines"\tS813\t+2026-12-15T00:00:00Z/11')
+        self.assertEqual(out["wikidata"]["statements"][0]["shown"], "2005, on the PlayStation Portable")
+
+    def test_not_on_under_another_systems_platform_goes_to_the_shared_list(self):
+        """A Game Boy game in the Game Boy Color's catalogue: Wikidata is right, the reading isn't."""
+        self.st.run("INSERT INTO catalog(system, qid, label, aliases, year) VALUES('gbc', 'Q301', 'Lantern Moth', '[]', 1991)")
+        self.st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gbc', 1, 1)")
+        self.st.run("INSERT INTO items(qid, label, facts, fetched_at) VALUES('Q301', 'Lantern Moth', ?, 1)",
+                    (json.dumps({"facts": {"P400": [{"id": "Q186437", "label": "Game Boy"}]}}),))
+        cid = corrections.save(self.st, "gbc", "not_on", "Q301", evidence="My copy: SHA-1 " + "a" * 40 + ".")["correction"]["id"]
+        out = corrections.share(self.st, cid, "0.1.0", now=DAY)
+        self.assertIsNone(out["wikidata"])
+        self.assertIn("under the Game Boy, not the Game Boy Color", out["note"])
+        r = out["report"]
+        self.assertEqual(r["line"], "gbc\tnot_on\tQ301\t\tMy copy: SHA-1 " + "a" * 40 + ".\t\t2026-12-15")
+        self.assertEqual(r["title"], "Correction: Lantern Moth never came out on the Game Boy Color")
+        url = urllib.parse.urlsplit(r["url"])
+        self.assertEqual((url.scheme, url.netloc, url.path), ("https", "github.com", "/NathanielInman/liner-notes/issues/new"))
+        q = urllib.parse.parse_qs(url.query)
+        self.assertEqual((q["title"], q["labels"], q["body"]), ([r["title"]], ["corrections"], [r["body"]]))
+        self.assertIn("```\n" + corrections.LIST_HEADER + "\n" + r["line"] + "\n```", r["body"])
+        self.assertIn("https://www.wikidata.org/wiki/Q301", r["body"])
+        self.assertIn("Liner Notes 0.1.0", r["body"])
+        for other in (PVZ, LUMINES, DAXTER, "Q186437"):  # nothing of another game or item
+            self.assertNotIn(other, r["body"])
+
+    def test_dump_lists_and_only_yours(self):
+        self.assertEqual(corrections.dump_lists(self.st, "psp"), [])
+        self.st.run("INSERT INTO dumps(system, sha1, name, source, title) VALUES('psp', ?, 'Lumines (USA)', 'redump', 1)", ("b" * 40,))
+        out = self.share("kind", LUMINES, "unreleased")
+        self.assertEqual([(d["source"], d["name"]) for d in out["dumps"]], [("redump", "Redump")])
+        self.assertEqual(corrections.of_game(self.st, "psp", LUMINES)["dump_lists"][0]["name"], "Redump")
+        self.assertEqual(self.share("name", LUMINES, "Lumines!")["dumps"], [])  # only a kind points at the dumps
+        with self.assertRaises(KeyError):
+            corrections.share(self.st, 999)
+        self.st.run("INSERT INTO corrections(source, system, kind, subject, value, at) VALUES('shared', 'psp', 'not_on', ?, '', 1)", (PVZ,))
+        shared = self.st.one("SELECT id FROM corrections WHERE source = 'shared'")["id"]
+        with self.assertRaises(KeyError):  # already the list's
+            corrections.share(self.st, shared)
+
+    def test_evidence_link(self):
+        self.assertEqual(corrections.evidence_link("See https://example.org/a_(b), and more."), "https://example.org/a_(b")
+        self.assertEqual(corrections.evidence_link("My copy: SHA-1 ffff."), "")
+
+
 class MigrationTest(unittest.TestCase):
     def test_an_install_from_before_gains_the_table_and_the_column(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -300,6 +403,23 @@ class ServerTest(unittest.TestCase):
         self.assertIsNone(self.svc.game(key)["corrected"])
         self.post("/api/corrections", {"undo": c["list"][0]["id"]})
         self.assertEqual(self.svc.item("gb", "Q301")["name"], "Lantern Moth")
+
+    def test_share_is_a_draft_for_your_own_browser(self):
+        st = self.svc.store
+        st.run("INSERT INTO catalog(system, qid, label, aliases, year) "
+               "VALUES('gb', 'Q301', 'Lantern Moth', '[\"Lantern Moth\"]', 1991)")
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 1)", (time.time(),))
+        _, out = self.post("/api/corrections", {"system": "gb", "kind": "not_on", "subject": "Q301"})
+        with urllib.request.urlopen(f"{self.base}/api/corrections/share?id={out['correction']['id']}") as r:
+            d = json.loads(r.read())
+        self.assertEqual(unlink(d["wikidata"]["url"]), "-Q301\tP400\tQ186437")
+        self.assertIsNone(d["report"])
+        for bad, code in (("999", 404), ("x", 400)):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(f"{self.base}/api/corrections/share?id={bad}")
+            e.exception.close()
+            self.assertEqual(e.exception.code, code)
+        self.assertEqual(st.one("SELECT COUNT(*) AS n FROM corrections")["n"], 1)  # drafting saves nothing
 
     def test_how_do_you_know_is_filled_from_your_copy(self):
         """Your copy's header and hashes, never its file's name or folder."""

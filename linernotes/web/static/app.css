@@ -638,6 +638,9 @@ a.local:hover { text-decoration: underline; }
 .wrong-form:not(:empty) { margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--line2); }
 .wrong-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .wrong-field select { align-self: flex-start; }
+/* Share: what will be sent, read before it opens elsewhere. */
+.share-to { font-size: 14px; margin: 18px 0 4px; }
+pre.share-text { max-height: 220px; overflow: auto; }
 .modal .btn[hidden] { display: none; }
 .fixed { text-decoration: underline dotted var(--faint); text-decoration-thickness: 1px; text-underline-offset: .18em; cursor: help; }
 .file summary { cursor: pointer; color: var(--dim); font-size: 13px; }

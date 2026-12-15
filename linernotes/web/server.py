@@ -282,6 +282,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.cartridge(q.get("key", "")))
         if path == "/api/candidates":
             return self._json(s.candidates(q.get("key", ""), q.get("q", "")[:120]))
+        if path == "/api/corrections/share":
+            # The draft Share opens in the user's own browser (corrections.share): nothing is sent from here.
+            return self._json(s.share_correction(q.get("id", "")))
         if path == "/api/new_item":
             # A Wikidata item drafted for QuickStatements: nothing is asked of Wikimedia.
             return self._json(s.new_item(q.get("key", ""), q.get("system", "")[:40], q.get("title", "")[:200]))

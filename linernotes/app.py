@@ -4187,6 +4187,15 @@ class Service:
         self.rerank()
         return out
 
+    def share_correction(self, cid) -> dict:
+        """What Share opens for a correction of yours (corrections.share): a draft for the user's own
+        browser and account. Liner Notes sends nothing."""
+        try:
+            cid = int(cid)
+        except (TypeError, ValueError):
+            raise ValueError("Not a correction.") from None
+        return corrections.share(self.store, cid, __import__("linernotes").__version__)
+
     # -- story bands (bands.py) -----------------------------------------------------------------
 
     def bands(self, now: float | None = None) -> dict:
