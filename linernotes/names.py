@@ -16,7 +16,11 @@ copies are left out.
 ``link`` joins each name to the system's Wikidata catalogue by name, so a
 search result Wikidata knows opens the page for a game you don't have, and
 adds the catalogue games libretro has no name for. Only names, years and
-makers are kept: no pictures, no text.
+makers are kept: no pictures, no text. Two things more about the cartridge
+come along: the size of its dumps and the enhancement chip its board carries
+(``enhancement_hw``, listed for the Super NES and the Mega Drive). Inside the
+cartridge tells them with no library (bands.py), where there is no header
+to read.
 
 ``search`` finds names by their words, and, with a typo, by their trigrams
 (SQLite FTS5's trigram tokenizer, when this SQLite has it).
@@ -319,8 +323,9 @@ def words(title: str) -> str:
 
 def collapse(recs) -> list[dict]:
     """One row per game from a system's dumps: {key, title, year, developer, publisher, genre,
-    langs, fan_langs}. The title most dumps carry, the earliest year, the maker most dumps agree
-    on, the languages it was sold in and those fans translated it into ("en,ja")."""
+    langs, fan_langs, chip, size}. The title most dumps carry, the earliest year, the maker most
+    dumps agree on, the languages it was sold in and those fans translated it into ("en,ja"), the
+    enhancement chip on its board ('' for none) and the size most of its dumps have (None unknown)."""
     groups: dict[str, dict] = {}
     for r in recs:
         name = r.get("name")
@@ -334,7 +339,8 @@ def collapse(recs) -> list[dict]:
         if g is None:
             g = groups[key] = {"titles": collections.Counter(), "years": [],
                                "developer": collections.Counter(), "publisher": collections.Counter(),
-                               "genre": collections.Counter(), "langs": set(), "fan": set()}
+                               "genre": collections.Counter(), "langs": set(), "fan": set(),
+                               "chip": collections.Counter(), "size": collections.Counter()}
         g["titles"][title] += 1
         official, fan = languages(name)
         g["langs"] |= official
@@ -342,16 +348,21 @@ def collapse(recs) -> list[dict]:
         year = r.get("releaseyear")
         if isinstance(year, int) and 1940 <= year <= 2100:
             g["years"].append(year)
-        for field in ("developer", "publisher", "genre"):
+        for field, have in (("developer", "developer"), ("publisher", "publisher"), ("genre", "genre"),
+                            ("enhancement_hw", "chip")):
             v = r.get(field)
             if isinstance(v, str) and v.strip():
-                g[field][v.strip()] += 1
+                g[have][v.strip()] += 1
+        size = r.get("size")
+        if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+            g["size"][size] += 1
     out = []
     for key, g in groups.items():
         out.append({"key": key, "title": g["titles"].most_common(1)[0][0],
                     "year": min(g["years"]) if g["years"] else None,
                     "langs": ",".join(sorted(g["langs"])), "fan_langs": ",".join(sorted(g["fan"] - g["langs"])),
-                    **{f: (g[f].most_common(1)[0][0] if g[f] else "") for f in ("developer", "publisher", "genre")}})
+                    "size": g["size"].most_common(1)[0][0] if g["size"] else None,
+                    **{f: (g[f].most_common(1)[0][0] if g[f] else "") for f in ("developer", "publisher", "genre", "chip")}})
     return out
 
 
@@ -450,9 +461,9 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     with store._write_lock, store.connect() as db:
         db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
         db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
-                       "langs, fan_langs, source) VALUES(?,?,?,?,?,?,?,?,?,?,'libretro')",
+                       "langs, fan_langs, chip, size, source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'libretro')",
                        [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
-                         r["publisher"], r["genre"], r["langs"], r["fan_langs"]) for r in rows])
+                         r["publisher"], r["genre"], r["langs"], r["fan_langs"], r["chip"], r["size"]) for r in rows])
         db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
                    (system_id, time.time(), len(rows)))
     link(store, system_id)

@@ -377,6 +377,8 @@ CREATE TABLE IF NOT EXISTS known_names (
     qid TEXT,                        -- the catalogue game it is, once joined (names.link)
     langs TEXT DEFAULT '',           -- languages it was sold in, from its dumps' tags ("en,ja"); '' unknown
     fan_langs TEXT DEFAULT '',       -- languages only fan translations give it
+    chip TEXT DEFAULT '',            -- the enhancement chip on its board ("Super FX"), '' for none
+    size INTEGER,                    -- the size of most of its dumps, in bytes
     UNIQUE (system, key)
 );
 CREATE INDEX IF NOT EXISTS known_names_qid ON known_names(qid);
@@ -478,6 +480,14 @@ class Store:
                 # Their languages come from reading the names again (names.settle).
                 db.execute("ALTER TABLE known_names ADD COLUMN langs TEXT DEFAULT ''")
                 db.execute("ALTER TABLE known_names ADD COLUMN fan_langs TEXT DEFAULT ''")
+            if "chip" not in {r[1] for r in db.execute("PRAGMA table_info(known_names)")}:
+                # The two systems libretro lists enhancement chips for are read again once when there
+                # is no library, for Inside the cartridge (bands.py); a library reads its headers, and
+                # its names take the chips at their monthly reading.
+                db.execute("UPDATE known_state SET fetched_at = 0 WHERE system IN ('snes', 'megadrive') "
+                           "AND NOT EXISTS (SELECT 1 FROM games WHERE hidden = 0)")
+                db.execute("ALTER TABLE known_names ADD COLUMN chip TEXT DEFAULT ''")
+                db.execute("ALTER TABLE known_names ADD COLUMN size INTEGER")
             cols = {r[1] for r in db.execute("PRAGMA table_info(devices)")}
             if "password" not in cols:
                 db.execute("ALTER TABLE devices ADD COLUMN password TEXT DEFAULT ''")

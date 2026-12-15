@@ -1,10 +1,13 @@
+import datetime
 import os
+import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import config, follow, history, library, machines, sounds, welcome, years
+from linernotes import art, bands, config, follow, history, library, machines, names, ranking, sounds, welcome, years
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
@@ -255,6 +258,55 @@ class NoLibraryTest(unittest.TestCase):
         self.assertEqual(self.svc.follow_system("nes", False)["picked"], [])
         with self.assertRaises(ValueError):
             self.svc.follow_system("nosuch")
+
+
+class ExploreStoriesTest(unittest.TestCase):
+    """With no library, the machine stories, Inside the cartridge, the ranks and the background
+    pictures work from the games read for the systems you follow; a library's stay as they were."""
+
+    DAY = datetime.date(2026, 12, 14)
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+
+    def read(self, system, n, lead="", start=1):
+        """`n` catalogue games on `system`, read (credits and article), best known first."""
+        for i in range(start, start + n):
+            qid, title = f"Q{system}{i}", f"{system} game {i}"
+            self.store.run("INSERT OR IGNORE INTO catalog(system, qid, label, enwiki, year, links) VALUES(?,?,?,?,?,?)",
+                           (system, qid, title, title, 1990, 200 - i))
+            self.store.run("INSERT OR IGNORE INTO items(qid, label, enwiki, fetched_at) VALUES(?,?,?,0)", (qid, title, title))
+            self.store.run("INSERT OR IGNORE INTO articles(title, lead, words, fetched_at, checked_at) VALUES(?,?,?,0,0)",
+                           (title, lead, 800))
+
+    def shelf(self, system):
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                       "VALUES(?, 'lib', ?, ?, 'a.bin', 'a', 'a', 1, 1)", (f"lib/{system}/a.bin", system, system))
+
+    def test_names_keep_the_chip_and_size_of_the_dumps(self):
+        rows = {r["title"]: r for r in names.collapse([
+            {"name": "Star Glider (USA)", "enhancement_hw": "Super FX", "size": 1048576},
+            {"name": "Star Glider (Europe)", "enhancement_hw": "Super FX", "size": 1048576},
+            {"name": "Plain Game (USA)", "size": 524288}])}
+        self.assertEqual((rows["Star Glider"]["chip"], rows["Star Glider"]["size"]), ("Super FX", 1048576))
+        self.assertEqual((rows["Plain Game"]["chip"], rows["Plain Game"]["size"]), ("", 524288))
+
+    def test_an_older_store_takes_the_chips_and_rereads_two_systems_with_no_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            Store(str(path))
+            db = sqlite3.connect(path)
+            db.execute("ALTER TABLE known_names DROP COLUMN chip")
+            db.execute("ALTER TABLE known_names DROP COLUMN size")
+            db.executemany("INSERT INTO known_state(system, fetched_at, count, linked_at) VALUES(?, ?, 1, 0)",
+                           [("snes", time.time()), ("gb", time.time())])
+            db.commit()
+            db.close()
+            st = Store(str(path))
+            self.assertIn("chip", {r["name"] for r in st.all("PRAGMA table_info(known_names)")})
+            self.assertEqual({r["system"]: r["fetched_at"] == 0 for r in st.all("SELECT * FROM known_state")},
+                             {"snes": True, "gb": False})
 
 
 class LibraryUnchangedTest(unittest.TestCase):
