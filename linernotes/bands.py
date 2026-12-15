@@ -60,7 +60,7 @@ class _Names:
             for q in chunk:
                 self.places[q] = []
             for r in self.store.all(f"""SELECT system, qid, label, year, links FROM catalog
-                                        WHERE qid IN ({marks}) AND COALESCE(kind, '') = ''
+                                        WHERE qid IN ({marks}) AND COALESCE(kind, '') = '' AND dumped IS NOT 0
                                         ORDER BY year, system""", chunk):
                 self.places[r["qid"]].append(r)
 
@@ -257,13 +257,15 @@ def launch_day(store, day: datetime.date) -> list[dict]:
     out = []
     for _, sid, launch in sorted(order):
         first = store.all("""SELECT qid, links FROM catalog WHERE system = ? AND released = ?
-                             AND COALESCE(kind, '') = '' ORDER BY links DESC, qid""", (sid, launch.isoformat()))
+                             AND COALESCE(kind, '') = '' AND dumped IS NOT 0 ORDER BY links DESC, qid""",
+                          (sid, launch.isoformat()))
         if not first:
             continue
         end = launch.replace(year=launch.year + 1) if not (launch.month == 2 and launch.day == 29) else launch
         year = [r["qid"] for r in store.all(
             """SELECT qid FROM catalog WHERE system = ? AND released > ? AND released < ?
-               AND COALESCE(kind, '') = '' ORDER BY links DESC, qid""", (sid, launch.isoformat(), end.isoformat()))
+               AND COALESCE(kind, '') = '' AND dumped IS NOT 0 ORDER BY links DESC, qid""",
+            (sid, launch.isoformat(), end.isoformat()))
             if sid in (owned.get(r["qid"]) or [])][:FIRST_YEAR]
         out.append({"system": sid, "date": launch.isoformat(), "place": LAUNCHES[sid][1],
                     "years": day.year - launch.year - (1 if (day.month, day.day) < (launch.month, launch.day) else 0),
@@ -446,7 +448,7 @@ def flops(store, day: datetime.date) -> list[dict]:
         FROM ranks r JOIN catalog c ON c.system = r.system AND c.qid = r.qid
         LEFT JOIN items i ON i.qid = r.qid
         JOIN articles a ON a.title = COALESCE(i.enwiki, c.enwiki)
-        WHERE r.stamp = 'infamous'""")
+        WHERE r.stamp = 'infamous' AND c.dumped IS NOT 0""")
     owned = _owned(store)
     best: dict[str, dict] = {}
     for r in rows:  # one row per game: the system you have it on, else its best-known
@@ -493,8 +495,11 @@ def canon(store, day: datetime.date, missing: tuple[str, str, list] = (CANON_FRO
     by: dict[str, list[str]] = {}
     for r in rows:
         by.setdefault(r["system"], []).append(r["qid"])
-    whole = {r["system"]: r["n"] for r in store.all(
-        f"SELECT system, COUNT(*) AS n FROM ranks WHERE rank = 5 AND system IN ({marks}) GROUP BY system", mine)}
+    whole = {r["system"]: r["n"] for r in store.all(  # a canon game no dump backs there is not its canon
+        f"""SELECT r.system, COUNT(*) AS n FROM ranks r
+            WHERE r.rank = 5 AND r.system IN ({marks}) AND NOT EXISTS (
+                SELECT 1 FROM catalog c WHERE c.system = r.system AND c.qid = r.qid AND c.dumped = 0)
+            GROUP BY r.system""", mine)}
     pool = [{"qid": sid, "links": len(qs)} for sid, qs in by.items()]
     return [{"system": p["qid"], "games": [(p["qid"], q) for q in by[p["qid"]][:CANON_GAMES]],
              "missing": len(by[p["qid"]]), "canon": whole.get(p["qid"], len(by[p["qid"]]))}

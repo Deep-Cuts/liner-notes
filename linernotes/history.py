@@ -214,6 +214,7 @@ def catalog_on_day(store, month: int, day: int, limit: int | None = None,
                GROUP_CONCAT(system, ' ') AS systems
         FROM catalog
         WHERE substr(released, 5) IN ({",".join("?" * len(days))}) AND COALESCE(kind, '') = ''
+          AND dumped IS NOT 0
         GROUP BY qid
         ORDER BY links DESC, released, label, qid
         LIMIT ?""", (*days, -1 if limit is None else max(0, limit)))

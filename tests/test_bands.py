@@ -225,6 +225,17 @@ class BandsTest(unittest.TestCase):
         self.assertEqual((it[0]["missing"], it[0]["canon"]), (2, 4))
         self.assertTrue(all(not g.get("key") for g in it[0]["games"]))
 
+    def test_canon_leaves_out_games_no_dump_backs(self):
+        for q, label, links in (("Q1", "Comet Garden", 90), ("Q2", "Big One", 80), ("Q3", "Wrong Platform", 99)):
+            self.item(q, label, links=links)
+        self.own(COMET, "Q1")
+        self.st.many("INSERT INTO ranks(system, qid, score, rank) VALUES(?, ?, ?, 5)",
+                     [("gb", "Q1", 0.9), ("gb", "Q2", 0.8), ("gb", "Q3", 0.99)])
+        self.st.run("UPDATE catalog SET dumped = CASE qid WHEN 'Q3' THEN 0 ELSE 1 END")
+        it = self.band("canon")["items"]
+        self.assertEqual([g["qid"] for g in it[0]["games"]], ["Q2"])
+        self.assertEqual((it[0]["missing"], it[0]["canon"]), (1, 2))  # nor is it counted as canon you have
+
     def test_a_band_that_fails_is_left_out_and_logged(self):
         def broken(store, day):
             raise RuntimeError("boom")

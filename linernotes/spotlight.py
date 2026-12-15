@@ -52,7 +52,7 @@ def archive_games(store, limit: int = ARCHIVE_LOOK) -> list[dict]:
     for r in store.all("""
             SELECT c.qid, c.label, c.released, c.year, c.enwiki, c.links, c.system
             FROM catalog c JOIN items i ON i.qid = c.qid JOIN articles a ON a.title = i.enwiki
-            WHERE COALESCE(c.kind, '') = '' AND COALESCE(a.lead, '') != ''
+            WHERE COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0 AND COALESCE(a.lead, '') != ''
             ORDER BY c.links DESC, c.qid DESC LIMIT ?""", (limit * 8,)):
         g = found.get(r["qid"])
         if g is None:

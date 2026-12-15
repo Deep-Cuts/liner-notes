@@ -163,6 +163,12 @@ def _here(store) -> dict[tuple[str, str], bool]:
                                   WHERE g.hidden = 0 AND m.qid IS NOT NULL GROUP BY g.system, m.qid""")}
 
 
+def _backed(r: dict, here: dict[tuple[str, str], bool]) -> bool:
+    """Whether a catalogue row may be told of: a dump backs the game on that system (catalog.dumped
+    not 0), or it is your copy there."""
+    return r["dumped"] != 0 or (r["system"], r["qid"]) in here
+
+
 def best(store, year: int, n: int = BEST, owned: set[str] | None = None,
          here: dict[tuple[str, str], bool] | None = None) -> list[tuple[str, str]]:
     """The year's best-known games on your systems, by how many Wikipedias write about them, each
@@ -173,9 +179,10 @@ def best(store, year: int, n: int = BEST, owned: set[str] | None = None,
     if not shelf:
         return []
     marks = ",".join("?" * len(shelf))
-    rows = store.all(f"""SELECT c.system, c.qid, c.links FROM catalog c
+    rows = store.all(f"""SELECT c.system, c.qid, c.links, c.dumped FROM catalog c
                          WHERE c.year = ? AND COALESCE(c.kind, '') = '' AND c.system IN ({marks})
                          ORDER BY c.links DESC LIMIT ?""", (year, *shelf, n * 6))
+    rows = [r for r in rows if _backed(r, here)]
     rows.sort(key=lambda r: (-(r["links"] or 0), (r["system"], r["qid"]) not in here))
     arcade = {s for s in shelf if systems.get(s) and systems.get(s).kind == "arcade"}
     out: dict[str, tuple] = {}  # qid -> (system, qid, yours there); best known first
@@ -213,9 +220,10 @@ def _games_by_title(store, titles: list[str], here: dict[tuple[str, str], bool])
     out: dict[str, dict] = {}
     for i in range(0, len(titles), 300):
         chunk = titles[i:i + 300]
-        rows = store.all(f"""SELECT c.enwiki, c.system, c.qid, c.links, c.year FROM catalog c
+        rows = store.all(f"""SELECT c.enwiki, c.system, c.qid, c.links, c.year, c.dumped FROM catalog c
                              WHERE c.enwiki IN ({",".join("?" * len(chunk))}) AND +c.system IN ({",".join("?" * len(shelf))})
                              AND COALESCE(c.kind, '') = '' ORDER BY c.links DESC""", (*chunk, *shelf))
+        rows = [r for r in rows if _backed(r, here)]
         rows.sort(key=lambda r: (-(r["links"] or 0), not here.get((r["system"], r["qid"])),
                                  (r["system"], r["qid"]) not in here, r["year"] or 9999, r["system"]))
         for r in rows:

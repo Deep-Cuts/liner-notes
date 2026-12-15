@@ -338,6 +338,7 @@ def _catalogue_end(store, sid: str) -> int | None:
     """The year by which LIFE_SHARE of the catalogue's games had come out: the end of a machine's
     life when no source says when it was made last, without the stray homebrew of later years."""
     rows = store.all("""SELECT year, COUNT(*) AS n FROM catalog WHERE system = ? AND COALESCE(kind, '') = ''
+                        AND dumped IS NOT 0
                         AND year IS NOT NULL GROUP BY year ORDER BY year""", (sid,))
     total, seen = sum(r["n"] for r in rows), 0
     for r in rows:
@@ -478,7 +479,8 @@ def life(store, sid: str, until: int | None = None) -> list[dict]:
     rows = store.all("""SELECT c.year, COUNT(*) AS games,
                                SUM(CASE WHEN c.qid IN (SELECT m.qid FROM matches m JOIN games g ON g.key = m.key
                                                        WHERE g.hidden = 0 AND g.system = ?) THEN 1 ELSE 0 END) AS mine
-                        FROM catalog c WHERE c.system = ? AND COALESCE(c.kind, '') = '' AND c.year IS NOT NULL
+                        FROM catalog c WHERE c.system = ? AND COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0
+                        AND c.year IS NOT NULL
                         GROUP BY c.year ORDER BY c.year""", (sid, sid))
     if not rows:
         return []

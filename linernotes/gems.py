@@ -291,7 +291,7 @@ def candidates(store) -> list[dict]:
                gm.shown, b.name AS box
         FROM gems gm JOIN catalog c ON c.enwiki = gm.title
         LEFT JOIN boxart b ON b.system = c.system AND b.qid = c.qid
-        WHERE COALESCE(c.kind, '') = ''
+        WHERE COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0
           AND EXISTS (SELECT 1 FROM ranks r WHERE r.system = c.system AND r.qid = c.qid)
           AND c.qid NOT IN (SELECT qid FROM ranks WHERE rank = 5)
           AND c.qid NOT IN (SELECT qid FROM not_interested)
