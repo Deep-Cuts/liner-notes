@@ -2252,14 +2252,45 @@ function tint(img) {
 }
 
 // Old captures (a Game Boy's 160x144, a Spectrum's 256x192) are enlarged by whole steps with crisp pixels;
-// anything else, the scraper's 940x529 JPEGs included, is fitted smoothly at its own shape.
+// anything else, the scraper's 940x529 JPEGs included, is fitted smoothly at its own shape. Between
+// 1x and 2x (a C64's 384x272 on the game page) smooth scaling blurs and crisp scaling makes pixels of
+// uneven widths, so there the capture is doubled with crisp pixels first and then fitted smoothly, as
+// an emulator's sharp bilinear filter does.
+const doubled = new Map();  // a picture's address -> that picture enlarged 2x with crisp pixels
 function fitPixels(img, bw, bh) {
-  const nw = img.naturalWidth, nh = img.naturalHeight;
-  const k = nw && nw <= 640 ? Math.floor(Math.min(bw / nw, bh / nh)) : 0;
+  const src = img.getAttribute("src") || "";
+  const two = !!img.dataset.base && doubled.get(img.dataset.base) === src;
+  const nw = img.naturalWidth / (two ? 2 : 1), nh = img.naturalHeight / (two ? 2 : 1);
+  const small = nw && nw <= 640;
+  const s = Math.min(bw / nw, bh / nh);
+  const k = small ? Math.floor(s) : 0;
+  if (small && !two && k < 2 && s > 1) { double(img, src); return; }
+  if (two && k >= 2) { img.src = img.dataset.base; return; }  // room for whole steps again
   img.classList.toggle("px", k >= 2);
   img.style.width = k >= 2 ? `${nw * k}px` : "";
   img.style.height = k >= 2 ? `${nh * k}px` : "";
 }
+
+function double(img, src) {
+  img.dataset.base = src;
+  const have = doubled.get(src);
+  if (have) { img.src = have; return; }
+  try {
+    const c = h("canvas", { width: img.naturalWidth * 2, height: img.naturalHeight * 2 });
+    const ctx = c.getContext("2d");
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    const url = c.toDataURL("image/png");  // data:, which the CSP's img-src allows (blob: it doesn't)
+    doubled.set(src, url);
+    img.src = url;
+  } catch (e) { /* a picture the page may not read back stays smooth */ }
+}
+
+// The address a picture element shows, before any doubling.
+const shownSrc = (img) => {
+  const src = img.getAttribute("src");
+  return img.dataset.base && doubled.get(img.dataset.base) === src ? img.dataset.base : src;
+};
 
 // poster: "library" for the library's cover, "fetched" for a box from libretro-thumbnails, which comes
 // over its sleeve and tints the header (onBox) when it lands. Fetched frames that libretro turns out not
@@ -2293,7 +2324,7 @@ function spread(g, poster, frames, start, onBox, src = media(g)) {
   function show(i) {
     if (i < 0) return;
     at = i;
-    if (img.getAttribute("src") !== frames[i].src) img.src = frames[i].src;
+    if (shownSrc(img) !== frames[i].src) img.src = frames[i].src;
     img.alt = frames[i].label;
     if (thumbs) [...thumbs.children].forEach((b, j) => { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", String(j === i)); });
   }
@@ -2765,7 +2796,10 @@ function lightbox(title, frames, i) {
   const label = h("span", { class: "muted" });
   const fit = () => fitPixels(img, innerWidth * 0.92, innerHeight * 0.84);
   img.addEventListener("load", fit);
-  const show = () => { img.src = frames[at].src; img.alt = frames[at].label; label.textContent = `${at + 1} of ${n}`; };
+  const show = () => {
+    if (shownSrc(img) !== frames[at].src) img.src = frames[at].src;
+    img.alt = frames[at].label; label.textContent = `${at + 1} of ${n}`;
+  };
   const back = document.activeElement;
   const close = () => {
     lb.hidden = true; lb.replaceChildren(); document.removeEventListener("keydown", key);
