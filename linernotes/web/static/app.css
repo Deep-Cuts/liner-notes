@@ -251,6 +251,33 @@ body.setup main { padding: 0; }
 .wf-queue .q { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px 4px 4px; border-radius: 999px; background: #2a241d; font-weight: 500; color: var(--text); }
 .wf-queue .q b { width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-ink); font-size: 12px; }
 
+/* The welcome's choice: from my library, or just explore. */
+.wf-path { display: flex; flex-direction: column; gap: 12px; margin: 0; padding: 0; border: 0; }
+.wf-path legend { padding: 0; margin-bottom: 12px; font-size: 15px; color: var(--label); }
+.wf-opt { display: flex; gap: 16px; align-items: flex-start; padding: 18px 20px; border: 1px solid #756d5f; border-radius: 12px; background: rgba(26,23,19,.85); cursor: pointer; }
+.wf-opt input { flex: none; width: 20px; height: 20px; margin: 3px 0 0; accent-color: var(--accent); }
+.wf-opt.on { border: 2px solid var(--accent); background: rgba(242,166,90,.09); padding: 17px 19px; }
+.wf-opt.off { border-style: dashed; cursor: default; }
+.wf-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+.wf-opt b { display: block; margin-bottom: 5px; font-size: 18px; font-weight: 600; color: var(--text); }
+.wf-opt span { font-size: 15px; line-height: 1.5; color: var(--label); }
+.wf-opt.on span { color: #d8d0c2; }
+.wf-opt .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.wf-opt .meta em { font: 500 12.5px/1 var(--mono); font-style: normal; color: var(--text); background: #2a241d; border: 1px solid #4a4237; border-radius: 999px; padding: 6px 10px; }
+.wf-opt .meta .btn { min-height: 44px; font-size: 14px; padding: 0 16px; }
+
+/* What to explore: the title with the quick picks beside it. */
+.wf-hrow { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; margin-bottom: 16px; }
+.wf-hrow h1 { margin: 0; }
+.wf-picks { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wf-picks > span { margin-right: 4px; font-size: 14px; color: var(--label); }
+.wf-pick { min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #756d5f; background: var(--panel); color: #d8d0c2; font: 500 14px var(--sans); cursor: pointer; }
+.wf-pick:hover { border-color: var(--label); }
+.wf-pick[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.wf-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wf-eras .sys.mine { cursor: default; }
+.wf-eras .tick svg { width: 12px; height: 12px; stroke-width: 2.6; }
+
 /* Who to say is asking: a postcard, and the line every request carries. */
 .wf-postcard { display: flex; flex-direction: column; align-items: center; gap: 22px; margin-top: 20px; transform: rotate(2.5deg); }
 .wf-postcard .pc { position: relative; width: 470px; height: 300px; padding: 26px 28px; border-radius: 6px; display: flex; gap: 24px;
@@ -705,6 +732,22 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 .settings .panel h3.sub { font: 600 15px var(--serif); margin: 22px 0 6px; }
 .settings .ledger { margin: 14px 0 4px; }
 .settings .ledger dd { font-size: 15px; }
+.settings .follow-panel { grid-column: 1 / -1; }
+.follow-panel .row { flex-wrap: wrap; gap: 8px 16px; }
+.follow-panel .follow-picks { margin: 14px 0 18px; }
+.follow-panel .wf-eras { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+.follow-panel .wf-eras::before { display: none; }
+.follow-panel .note { margin-top: 12px; }
+.rail nav a[hidden] { display: none; }
+
+/* Discover while exploring: the systems you follow, Follow more, and Add a library. */
+.explore-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin: 4px 0 24px; }
+.explore-head .page-title { margin: 0; }
+.explore-pill { display: inline-flex; align-items: center; min-height: 36px; padding: 0 14px; border: 1px solid var(--line2); border-radius: 999px;
+                background: var(--panel); color: var(--text); font-size: 14px; text-decoration: none; }
+.explore-pill:hover { border-color: var(--label); }
+.explore-more { color: var(--accent); font-size: 14px; }
+.explore-head .spacer { flex: 1; }
 .stopped-note { color: var(--accent); font-size: 13.5px; margin: 12px 0 0; }
 .choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px 14px; margin-top: 6px; }
 .log { max-height: 380px; overflow: auto; font: 12.5px/1.55 var(--mono); color: var(--dim); }

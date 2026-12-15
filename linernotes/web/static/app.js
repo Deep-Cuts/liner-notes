@@ -120,6 +120,18 @@ function toast(msg) {
 }
 
 // The devices a card's hover can send to; read once at start and again on the Devices page.
+// How the page presents itself (Service.mode, in /api/badges): whether the server has a library, so the
+// page says "your shelf" and offers Send; whether Request is offered (a library or downloads); whether
+// the setup chose to explore; and the systems followed. Kept current by pollBadges.
+const MODE = { library: true, send: true, request: true, exploring: false, followed: [], picked: [] };
+function applyMode(b) {
+  for (const k of Object.keys(MODE)) if (k in b) MODE[k] = b[k];
+  for (const a of $$(".rail nav a")) {
+    const nav = a.dataset.nav;
+    a.hidden = (nav === "requests" && !MODE.request) || ((nav === "devices" || nav === "storage") && !MODE.send);
+  }
+}
+const modeReady = api("/api/badges", undefined, { poll: true }).then(applyMode, () => {});
 const DEV = { list: [] };
 const loadDevices = () => api("/api/devices").then((l) => { DEV.list = l.map((d) => ({ id: d.id, name: d.name })); }, () => {});
 const devicesReady = loadDevices();
@@ -243,7 +255,7 @@ function wantCard(g) {
         rankLine(g),
         g.links > 1 ? h("p", {}, `Written about in ${g.links} Wikipedias.`) : null,
         h("div", { class: "acts" },
-          !asked ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
+          !asked && MODE.request ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
             onclick: async () => {
               try { g.request = await wantGame(g); el.replaceWith(wantCard(g)); } catch (e) { toast(e.message); }
             } }, svg(ICON.bell), h("span", {}, "Request")) : null,
@@ -278,7 +290,7 @@ function nameCard(g) {
         h("span", { class: "ht" }, g.name),
         maker ? h("p", {}, maker) : null,
         h("div", { class: "acts" },
-          !rs ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
+          !rs && MODE.request ? h("button", { class: "btn primary", type: "button", "aria-label": `Request ${g.name}`,
             onclick: async () => {
               try { g.request = await wantGame(g); el.replaceWith(nameCard(g)); } catch (e) { toast(e.message); }
             } }, svg(ICON.bell), h("span", {}, "Request")) : null,
@@ -398,6 +410,7 @@ async function draw(quiet) {
   if (location.hash && !location.hash.startsWith("#/")) return; // an in-page anchor, not a route
   closeOverlays();
   await devicesReady;
+  await modeReady;
   const asked = location.hash;
   const hash = location.hash.slice(1) || "/";
   const [path, query] = hash.split("?");
@@ -439,23 +452,32 @@ async function draw(quiet) {
 // way, what is on a device, what you don't have, today in history, a tile per system, and the long reads.
 route(/^\/$/, async () => {
   const d = await api("/api/home");
+  if (d.mode) applyMode(d.mode);
   const wrap = h("div", { class: "discover" });
-  if (d.counts) $("#counts").textContent = `${plural(d.counts.games || 0, "game")} · ${plural(d.counts.systems || 0, "system")}`;
+  const followed = (d.mode && d.mode.followed) || [];
+  const library = !!(d.counts && d.counts.games);
+  if (d.counts) $("#counts").textContent = library || !followed.length
+    ? `${plural(d.counts.games || 0, "game")} · ${plural(d.counts.systems || 0, "system")}` : `Exploring ${plural(followed.length, "system")}`;
   // A new install has one line here until its owner has been through the welcome (#/welcome), in place of
   // the empty-library panel and the contact banner.
   if (!d.setup_done) {
     wrap.append(h("div", { class: "panel row finish-setup" },
       h("div", { class: "spacer" },
         h("b", {}, "A few questions before Liner Notes reads from the web. "),
-        h("span", { class: "muted" }, "Who to name as the contact, where to start, and which pictures to fetch.")),
+        h("span", { class: "muted" }, library ? "Who to name as the contact, where to start, and which pictures to fetch."
+          : "Which systems to explore, and who to name as the contact.")),
       h("a", { class: "btn primary", href: "#/welcome" }, "Finish setting up")));
-    if (!d.counts || !d.counts.games) return wrap;
-  } else if (!d.counts || !d.counts.games) {
+    if (!library) return wrap;
+  } else if (!library && followed.length) {
+    // Exploring: no shelf of your own, so Discover starts from the systems you follow.
+    wrap.append(exploreHead(followed));
+  } else if (!library) {
     wrap.append(h("div", { class: "panel welcome" },
       h("div", {},
         h("h1", { class: "page-title" }, "Welcome to Liner Notes"),
-        h("p", { class: "lede" }, "Nothing is in the library yet. Point Liner Notes at a folder laid out the way EmulationStation front ends expect (one folder per system, with optional gamelist.xml and images), then read it."),
-        h("button", { class: "btn primary", onclick: async () => { await api("/api/scan", {}); pollJobs(true); toast("Reading the library"); } }, svg(ICON.scan), "Read the library")),
+        h("p", { class: "lede" }, "Nothing is in the library yet, and no systems are followed. Follow the systems you'd like to read about, or point Liner Notes at a folder laid out the way EmulationStation front ends expect (one folder per system, with optional gamelist.xml and images), then read it."),
+        h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/settings/follow" }, "Pick systems to explore"),
+          h("button", { class: "btn", onclick: async () => { await api("/api/scan", {}); pollJobs(true); toast("Reading the library"); } }, svg(ICON.scan), "Read the library"))),
       h("div", { class: "muted" }, h("p", {}, "Library folders are set with LINER_NOTES_LIBRARY. See the README."))));
     return wrap;
   }
@@ -485,8 +507,9 @@ route(/^\/$/, async () => {
   // The story bands, each in its place between the shelves once /api/bands answers.
   const slot = (id) => { const box = h("div", { "data-band": id }); wrap.append(box); return box; };
   slot("lineage");
-  if (d.missing && d.missing.games.length) wrap.append(shelf("Missing from your shelf", d.missing.games,
-    { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: "Each system's best-known games that you don't have yet, in turn", make: wantCard }));
+  if (d.missing && d.missing.games.length) wrap.append(shelf(library ? "Missing from your shelf" : "The best-known games", d.missing.games,
+    { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: library ? "Each system's best-known games that you don't have yet, in turn"
+      : "Each system you follow, by how many Wikipedias write about each game, in turn", make: wantCard }));
   slot("canon");
   if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
   slot("launch");
@@ -513,6 +536,29 @@ route(/^\/$/, async () => {
   show().catch(() => {});
   return wrap;
 });
+
+// Discover's head while exploring: the systems you follow, a way to follow more, and how to add a library.
+function exploreHead(followed) {
+  const names = followed.map((f) => f.short || f.name);
+  const shown = names.length > 6 ? [...names.slice(0, 5), `${names.length - 5} more`] : names;
+  return h("div", { class: "explore-head" },
+    h("h1", { class: "page-title" }, "Discover"),
+    h("a", { class: "explore-pill", href: "#/systems", title: followed.map((f) => f.name).join(", ") }, `Exploring ${andList(shown)}`),
+    h("a", { class: "explore-more", href: "#/settings/follow" }, "Follow more"),
+    h("span", { class: "spacer" }),
+    h("button", { class: "btn", type: "button", onclick: () => addLibrary() }, "Add a library"));
+}
+
+// How a library is added: it is set on the server, not from the page.
+function addLibrary() {
+  const ok = h("button", { class: "btn primary", type: "button" }, "Close");
+  const close = modal(h("h2", {}, "Add a library"),
+    h("p", {}, "Liner Notes reads games from a folder on the server, laid out the way EmulationStation front ends expect: one folder per system, with optional gamelist.xml and images."),
+    h("p", {}, "Point LINER_NOTES_LIBRARY at it (in Docker, mount the folder at ", h("code", {}, "/library"), "), restart, and read it from Settings. What has been read so far stays, and your games join the systems you follow; Request and Send appear once there is a library."),
+    h("p", { class: "muted" }, "The README has the details."),
+    h("div", { class: "row" }, h("span", { class: "spacer" }), ok));
+  ok.addEventListener("click", () => close());
+}
 
 // Hidden gems: one cult classic the canon passed over, from the games you have and those you don't. The
 // server hands over a few ready ones (article and pictures already stored), drawn a system first;
@@ -591,8 +637,9 @@ function tile(sy) {
   return h("a", { class: "tile", href: `#/system/${encodeURIComponent(sy.id)}`, style: `--h:${hueOf(sy.id)}` },
     h("b", {}, sy.name),
     h("div", {},
-      h("div", { class: "m" }, known ? `${sy.games.toLocaleString()} on your server · ${sy.missing.toLocaleString()} to find` : plural(sy.games, "game")),
-      known ? h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })) : null));
+      h("div", { class: "m" }, !MODE.library ? (known ? `${plural(sy.missing, "game")} listed` : "Not read yet")
+        : known ? `${sy.games.toLocaleString()} on your server · ${sy.missing.toLocaleString()} to find` : plural(sy.games, "game")),
+      known && MODE.library ? h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })) : null));
 }
 
 // A card on the shelf of the games released on this day: yours, or one you don't have.
@@ -636,7 +683,7 @@ function spotBody(el, sp, g, another) {
   el.style.removeProperty("--glow");
   const glow = (src) => el.style.setProperty("--glow", `url("${src}")`);
   const rs = !g.key ? requestState(g.request) : null;
-  const request = !g.key && !rs
+  const request = !g.key && !rs && MODE.request
     ? h("button", { class: "btn feature-req", type: "button", title: `Request ${g.name}`, "aria-label": `Request ${g.name}`,
         onclick: async (e) => {
           const b = e.currentTarget;
@@ -827,44 +874,59 @@ function cartBoard(b) {
 // "an SA-1", "a DSP": a name in capitals is read out letter by letter.
 const aWord = (t) => (/^(?:8|11|18)\b|^8\d/.test(t) ? "an" : /^[A-Z0-9]{2,}|^[A-Z]-/.test(t) ? (/^[AEFHILMNORSX8]/.test(t) ? "an" : "a")
   : /^[aeiou]/i.test(t) && !/^(one|uni)/i.test(t) ? "an" : "a");
+// The bands speak of "your shelf" when the server has a library; with none, of the best-known games of
+// the systems you follow, which are what the reading has gone through (follow.games_sql).
+const yours = (mine, theirs) => (MODE.library ? mine : theirs);
 const STORY = {
   canon: {
-    name: "Canon you're missing", sub: "Each system's best-known games that aren't on your shelf", again: "Another system",
+    get name() { return yours("Canon you're missing", "The canon"); },
+    get sub() { return yours("Each system's best-known games that aren't on your shelf", "Each system's best-known games"); },
+    again: "Another system",
     tell: (it) => {
       const name = it.games[0].system_name, n = it.missing, have = it.canon - it.missing;
-      return {
+      return MODE.library ? {
         kicker: ["Canon you're missing", name], href: `#/system/${encodeURIComponent(it.system)}/missing`, action: "See what's missing",
         title: `${Cap(countWord(n))} of the ${name}'s canon ${n === 1 ? "is" : "are"} not on your shelf`,
         text: `Rank V on the ${name}, by how many Wikipedias write about each game: ${countWord(it.canon)} games, `
-          + `${have ? `${countWord(have)} of them yours` : "none of them yours yet"}. Request one and it goes to your handheld when it arrives.`,
+          + `${have ? `${countWord(have)} of them yours` : "none of them yours yet"}.${MODE.request ? " Request one and it goes to your handheld when it arrives." : ""}`,
+        media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
+      } : {
+        kicker: ["The canon", name], href: `#/system/${encodeURIComponent(it.system)}/missing`, action: "See them all",
+        title: `${Cap(countWord(it.canon))} games make the ${name}'s canon`,
+        text: `Rank V on the ${name}: the games the most Wikipedias write about, and the ones its history is told with.`,
         media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
       };
     },
   },
   techniques: {
-    name: "How they did it", sub: "The techniques behind how games looked and moved, and your games their articles say used them",
+    name: "How they did it",
+    get sub() { return `The techniques behind how games looked and moved, and ${yours("your games", "the best-known games")} their articles say used them`; },
     again: "Another technique",
     tell: (it) => ({
-      kicker: ["How they did it", it.first && it.last && it.last > it.first ? `on your shelf ${it.first} to ${it.last}` : ""],
-      title: `${Cap(countWord(it.count))} of your games used ${it.name}`,
+      kicker: ["How they did it", it.first && it.last && it.last > it.first ? `${yours("on your shelf ", "")}${it.first} to ${it.last}` : ""],
+      title: `${Cap(countWord(it.count))} of ${yours("your", "the best-known")} games used ${it.name}`,
       text: it.text, href: `#/search?q=${encodeURIComponent(it.name)}`, action: "See them all",
       media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
     }),
   },
   engines: {
-    name: "Built with", sub: "The engines games were made on, and your games built with each", again: "Another engine",
+    name: "Built with",
+    get sub() { return `The engines games were made on, and ${yours("your games", "the best-known games")} built with each`; },
+    again: "Another engine",
     tell: (it) => ({
       kicker: ["Built with", `${it.maker}, ${it.year}`],
-      title: `${Cap(countWord(it.count))} of your games were built with ${it.name}`,
+      title: `${Cap(countWord(it.count))} of ${yours("your", "the best-known")} games were built with ${it.name}`,
       text: engineText(it), href: `#/search?q=${encodeURIComponent(it.name)}`, action: "See them all",
       media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
     }),
   },
   studios: {
-    name: "Studio lineage", sub: "The studios that made your games, where they came from and where they went", again: "Another studio",
+    name: "Studio lineage",
+    get sub() { return `The studios that made ${yours("your games", "the best-known games")}, where they came from and where they went`; },
+    again: "Another studio",
     tell: (it) => ({
       kicker: ["Studio lineage", studioYears(it)],
-      title: `${it.name} made ${countWord(it.count)} of your games`,
+      title: `${it.name} made ${countWord(it.count)} of ${yours("your", "the best-known")} games`,
       text: it.text, href: `#/search?q=${encodeURIComponent(it.name)}`, action: "See them all",
       media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
     }),
@@ -923,22 +985,24 @@ const STORY = {
         kicker: ["Launch day", `${fmtDate(it.date)} · ${it.place}`], href: `#/system/${encodeURIComponent(it.system)}`,
         action: "See the system",
         title: `The ${name} came out with ${countWord(n)} game${n === 1 ? "" : "s"}`,
-        text: `First sold in ${it.place} ${it.years} years ago${when}. `
-          + (it.owned === n ? `${n === 1 ? "It is" : n === 2 ? "Both are" : "All of them are"} on your shelf.`
-            : it.owned ? `${Cap(countWord(it.owned))} of them ${it.owned === 1 ? "is" : "are"} on your shelf.` : "None of them is on your shelf yet."),
+        text: `First sold in ${it.place} ${it.years} years ago${when}.` + (!MODE.library ? ""
+          : it.owned === n ? ` ${n === 1 ? "It is" : n === 2 ? "Both are" : "All of them are"} on your shelf.`
+            : it.owned ? ` ${Cap(countWord(it.owned))} of them ${it.owned === 1 ? "is" : "are"} on your shelf.` : " None of them is on your shelf yet."),
         media: h("div", { class: "story-row" }, it.games.slice(0, n).map((g) => storyCard(g, true)),
-          rest.length ? [h("div", { class: "story-sep" }, "Its first year on your shelf"), rest.map((g) => storyCard(g))] : null),
+          rest.length ? [h("div", { class: "story-sep" }, yours("Its first year on your shelf", "Its first year's best known")), rest.map((g) => storyCard(g))] : null),
       };
     },
   },
   people: {
-    name: "The people behind", sub: "The composers, directors and designers on your shelf", again: "Another person",
+    name: "The people behind",
+    get sub() { return yours("The composers, directors and designers on your shelf", "The composers, directors and designers behind the systems you follow"); },
+    again: "Another person",
     tell: (it) => ({
       kicker: ["The people behind", it.role], title: it.name, href: `#/search?q=${encodeURIComponent(it.name)}`,
       action: "Search their games",
-      text: `${it.role} on ${countWord(it.total)} games Liner Notes knows${it.first ? `, ${span(it.first, it.last)}` : ""}. `
-        + `${it.owned === it.total ? "Every one" : `${countWord(it.owned)[0].toUpperCase()}${countWord(it.owned).slice(1)} of them`} `
-        + `${it.owned === 1 ? "is" : "are"} on your shelf.`,
+      text: `${it.role} on ${countWord(it.total)} games Liner Notes knows${it.first ? `, ${span(it.first, it.last)}` : ""}.` + (!MODE.library ? ""
+        : ` ${it.owned === it.total ? "Every one" : `${countWord(it.owned)[0].toUpperCase()}${countWord(it.owned).slice(1)} of them`} `
+        + `${it.owned === 1 ? "is" : "are"} on your shelf.`),
       media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
     }),
   },
@@ -946,11 +1010,11 @@ const STORY = {
     name: "Lineage", sub: "Where a game sits in its series", again: "Another series",
     tell: (it) => {
       const f = it.games[it.position - 1];
-      const mine = it.owned === it.count ? "All of them are on your shelf." : `${countWord(it.owned)[0].toUpperCase()}${countWord(it.owned).slice(1)} of them ${it.owned === 1 ? "is" : "are"} on your shelf.`;
+      const mine = !MODE.library ? "" : it.owned === it.count ? "All of them are on your shelf." : `${countWord(it.owned)[0].toUpperCase()}${countWord(it.owned).slice(1)} of them ${it.owned === 1 ? "is" : "are"} on your shelf.`;
       return {
         kicker: ["Where it sits", it.series], href: cardHref(f),
         title: `${f.name} is the ${ORDINAL[it.position] || `no. ${it.position}`} of ${countWord(it.count)}`,
-        text: `Each game here follows the one before it, as Wikidata records the line. ${mine}`,
+        text: `Each game here follows the one before it, as Wikidata records the line.${mine ? ` ${mine}` : ""}`,
         media: h("div", { class: "story-chain" }, it.games.map((g, i) => [
           i ? h("i", { class: "story-link", "aria-hidden": "true" }) : null, storyCard(g, i === it.position - 1)])),
       };
@@ -1194,10 +1258,12 @@ function machineSleeve(sys, m) {
       h("h1", { class: "feature-title" }, m.name),
       m.lead ? h("p", { class: "feature-story" }, m.lead) : null,
       specs.length ? h("dl", { class: "story-spec sleeve-spec" }, specs.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))) : null,
-      typeof sys.missing === "number" && sys.missing ? h("div", { class: "feature-actions" },
-        h("a", { class: "btn", href: `${sysHref(sys.id)}/missing` }, `${sys.missing.toLocaleString()} missing from your shelf`)) : null),
+      (typeof sys.missing === "number" && sys.missing) || !sys.games ? h("div", { class: "feature-actions" },
+        typeof sys.missing === "number" && sys.missing ? h("a", { class: "btn", href: `${sysHref(sys.id)}/missing` },
+          sys.games ? `${sys.missing.toLocaleString()} missing from your shelf` : `All ${plural(sys.missing, "game")}`) : null,
+        followButton(sys)) : null),
     life.length > 1 ? h("div", { class: "story-media life-wrap" },
-      h("p", { class: "life-note" }, h("b", {}, "Your shelf"), " against the catalogue, by year"),
+      h("p", { class: "life-note" }, sys.games ? [h("b", {}, "Your shelf"), " against the catalogue, by year"] : "The catalogue, by year"),
       h("div", { class: "life", role: "img", "aria-label": `The catalogue's ${m.name} games by year, from ${life[0].year} to ${life[life.length - 1].year}, with yours` },
         life.map((y, i) => h("div", { title: `${y.year}: ${y.mine.toLocaleString()} of ${plural(y.games, "game")}`, style: `height:${((86 * y.games) / peak).toFixed(1)}%` },
           h("u", { style: `height:${y.games ? ((100 * y.mine) / y.games).toFixed(1) : 0}%` }),
@@ -1341,39 +1407,90 @@ route(/^\/systems$/, async () => {
     .map((id) => storyBand({ id, items: told[id] }, MACHINE_STORY));
   return h("div", {},
     h("h1", { class: "page-title" }, "Systems"),
-    h("p", { class: "lede" }, "Every machine on your shelf, oldest first, with how much of its catalogue you have."),
+    h("p", { class: "lede" }, MODE.library ? "Every machine on your shelf, oldest first, with how much of its catalogue you have."
+      : ["Every machine you follow, oldest first, with how many games Wikidata lists for it. ", h("a", { href: "#/settings/follow" }, "Follow more")]),
     list.length ? null : h("div", { class: "empty" }, h("h2", {}, "No systems yet"),
-      h("p", {}, "Once the library has been read, each system folder shows up here. ", h("a", { href: "#/settings" }, "Read the library"))),
+      h("p", {}, "Follow the systems you'd like to read about, or read a library, and they show up here. ", h("a", { href: "#/settings/follow" }, "Pick systems to explore"))),
     told.tree ? familyTree(told.tree) : null,
     bands,
     bands.length || told.tree ? h("h2", { class: "systems-head" }, "Every system") : null,
     h("div", { class: "systems" }, list.map((s) => h("a", { class: "sys", href: `#/system/${encodeURIComponent(s.id)}` },
       s.year ? h("span", { class: "y" }, s.year) : null,
       h("h3", {}, s.name),
-      h("div", { class: "m" }, [s.maker, plural(s.games, "game")].filter(Boolean).join(" · ")),
+      h("div", { class: "m" }, [s.maker, s.games || MODE.library ? plural(s.games, "game")
+        : typeof s.missing === "number" ? `${plural(s.missing, "game")} listed` : "Not read yet"].filter(Boolean).join(" · ")),
       // How much of the system's catalogue is on the shelf: the games here against those plus the
       // ones still missing. A system whose catalogue isn't read has nothing to measure against.
-      typeof s.missing === "number" ? h("div", { class: "meter", role: "img",
+      typeof s.missing === "number" && (s.games || MODE.library) ? h("div", { class: "meter", role: "img",
         "aria-label": `${s.games.toLocaleString()} of ${(s.games + s.missing).toLocaleString()} games`,
         title: `${s.games.toLocaleString()} of ${(s.games + s.missing).toLocaleString()} games` },
         h("i", { style: `width:${(100 * s.games / Math.max(1, s.games + s.missing)).toFixed(1)}%` })) : null,
-      h("div", { class: "m" }, `${s.notes.toLocaleString()} with liner notes`),
-      typeof s.missing === "number" && s.missing
+      s.games || MODE.library ? h("div", { class: "m" }, `${s.notes.toLocaleString()} with liner notes`) : null,
+      typeof s.missing === "number" && s.missing && (s.games || MODE.library)
         ? h("div", { class: "m find" }, `${s.missing.toLocaleString()} you don't have`) : null))));
 });
 
 route(/^\/system\/([^/]+)$/, async ([id], params) => {
   const [all, m] = await Promise.all([api("/api/systems"), api(`/api/machine?system=${encodeURIComponent(id)}`).catch(() => null)]);
   const sys = all.find((s) => s.id === id);
-  if (!sys) return h("div", { class: "empty" }, h("h2", {}, "No such system in the library"),
-    h("p", {}, h("a", { href: "#/systems" }, "See every system")));
-  if (!m || !m.name) return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
+  if (!sys) return notFollowed(id);
+  // A system you follow with no games here: its best-known games in place of your shelf's.
+  const games = () => (sys.games ? browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" })
+    : bestKnown(sys));
+  if (!m || !m.name) {
+    if (sys.games) return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
+    return h("div", {}, h("div", { class: "row system-head" }, h("h1", { class: "page-title" }, sys.name), h("span", { class: "spacer" }), followButton(sys)),
+      h("p", { class: "lede" }, [sys.maker, sys.year].filter(Boolean).join(", ")), await games());
+  }
   // The machine's sleeve on top, then its board and its carts side by side, then the games.
   const panels = [machineHood(m), machineCarts(m)].filter(Boolean);
   return h("div", {}, machineSleeve(sys, m), machineSound(m), machineScreen(m),
     panels.length ? h("div", { class: `machine-pair${panels.length === 1 ? " one" : ""}` }, panels) : null,
-    browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" }));
+    await games());
 });
+
+// Follow on a system's page: its games are read in the background, the best known first. A system with
+// games on your shelf is followed already.
+function followButton(sys) {
+  if (sys.games) return null;
+  let on = !!sys.picked;
+  const b = busyButton({ class: "btn", type: "button" }, h("span", {}, on ? "Following" : "Follow"), async () => {
+    const v = await api("/api/follow", { system: sys.id, on: !on });
+    on = !on;
+    applyMode(v);
+    b.querySelector("span").textContent = on ? "Following" : "Follow";
+    b.setAttribute("aria-pressed", String(on));
+    toast(on ? `Following the ${sys.name}: its games are read in the background, the best known first` : `No longer following the ${sys.name}`);
+  });
+  b.setAttribute("aria-pressed", String(on));
+  b.title = on ? "Stop following" : "Read this system's games in the background, the best known first";
+  return b;
+}
+
+// A system you don't follow yet: what it is, and Follow.
+async function notFollowed(id) {
+  const f = await api("/api/follow").catch(() => ({ systems: [] }));
+  const s = (f.systems || []).find((x) => x.id === id);
+  if (!s) return h("div", { class: "empty" }, h("h2", {}, "No such system"), h("p", {}, h("a", { href: "#/systems" }, "See every system")));
+  return h("div", { class: "empty" }, h("h2", {}, `You don't follow the ${s.name} yet`),
+    h("p", {}, `Follow it and Liner Notes reads its games from Wikidata in the background, the best known first, then their articles and credits.`),
+    h("p", {}, busyButton({ class: "btn primary", type: "button" }, "Follow", async () => {
+      await api("/api/follow", { system: id, on: true });
+      toast(`Following the ${s.name}`);
+      render({ quiet: true });
+    })));
+}
+
+// A followed system's best-known games, as Discover's cards: for a system with none on your shelf.
+async function bestKnown(sys) {
+  const d = await api(`/api/missing?system=${encodeURIComponent(sys.id)}&sort=known&limit=60`).catch(() => null);
+  const head = h("div", { class: "shelf-head" }, h("h2", {}, `Best known on the ${sys.name}`),
+    h("span", { class: "sub" }, "By how many Wikipedias write about each game"),
+    d && d.total > (d.games || []).length ? h("a", { class: "all", href: `${sysHref(sys.id)}/missing` }, `All ${d.total.toLocaleString()}`) : null);
+  if (!d || !d.catalog) return h("section", { class: "shelf" }, head,
+    h("p", { class: "muted" }, "Its list of games hasn't been read from Wikidata yet. It comes with the next reading in the background."));
+  return h("section", { class: "shelf" }, head, h("div", { class: "grid one-system" }, d.games.map(wantCard)));
+}
 
 route(/^\/all$/, async (_m, params) => {
   const all = await api("/api/systems");
@@ -1550,7 +1667,7 @@ route(/^\/timeline$/, async () => {
       const y = from === to ? from : `${from}-${to}`;
       const strip = $(".strip", e.target);
       api(`/api/year?year=${from}${to !== from ? `&to=${to}` : ""}`).then((r) => {
-        strip.replaceChildren(...r.games.slice(0, 18).map(card));
+        strip.replaceChildren(...r.games.slice(0, 18).map((g) => (g.key ? card(g) : wantCard(g))));
         if (r.games.length > 18) strip.append(h("a", { class: "btn small more", href: `#/year/${y}` }, `All ${r.games.length}`));
       }).catch((err) => strip.replaceChildren(h("p", { class: "muted" }, `Could not load ${y}: ${err.message}`)));
     }
@@ -1575,7 +1692,8 @@ route(/^\/timeline$/, async () => {
   }
   return h("div", {},
     h("h1", { class: "page-title" }, "Timeline"),
-    h("p", { class: "lede" }, "The library year by year, by first release: what happened, the machines on sale (lit the year they launched) and your games."),
+    h("p", { class: "lede" }, MODE.library ? "The library year by year, by first release: what happened, the machines on sale (lit the year they launched) and your games."
+      : "The systems you follow year by year, by first release: what happened, the machines on sale (lit the year they launched) and the best-known games."),
     h("div", { class: "decades" }, decades.map((dd) => h("button", { class: "chip", onclick: () => {
       const first = rows.find((r) => r.to >= dd);
       if (first) document.getElementById(`y${first.from}`).scrollIntoView({ behavior: smooth(), block: "start" });
@@ -1592,12 +1710,13 @@ route(/^\/year\/(\d{4})(?:-(\d{4}))?$/, async ([y, to]) => {
   if (r && (r.headline || r.calendar.length || r.best.length)) {
     return h("div", { class: "year-page" }, yearReview(r, d.games.length),
       h("section", { class: "shelf" }, h("div", { class: "shelf-head" }, h("h2", {}, `All ${d.games.length.toLocaleString()}`),
-        h("span", { class: "sub" }, `First released in ${y}, by name`)), h("div", { class: "grid" }, d.games.map(card))));
+        h("span", { class: "sub" }, MODE.library ? `First released in ${y}, by name` : `First released in ${y}, best known first`)),
+        h("div", { class: "grid" }, d.games.map((g) => (g.key ? card(g) : wantCard(g))))));
   }
   return h("div", {},
     h("h1", { class: "page-title" }, span),
     h("p", { class: "lede" }, `${plural(d.games.length, "game")} first released ${to && to !== y ? `from ${y} to ${to}` : `in ${y}`}.`),
-    h("div", { class: "grid" }, d.games.map(card)));
+    h("div", { class: "grid" }, d.games.map((g) => (g.key ? card(g) : wantCard(g)))));
 });
 
 // -- history on more pages --------------------------------------------------------------------------
@@ -1642,8 +1761,8 @@ function yearCalendar(r) {
 // The top of a year's page: the year's story beside its calendar, then its best-known games.
 function yearReview(r, games) {
   const names = (ids) => andList(ids.map((s) => r.machines[s].name));
-  const specs = [["Your shelf", plural(games, "game")], r.launched.length ? ["Launched", names(r.launched)] : null,
-    r.retired.length ? ["Made last", names(r.retired)] : null, ["On sale", plural(r.alive.length, "machine") + " of yours"]].filter(Boolean);
+  const specs = [[yours("Your shelf", "Best known"), plural(games, "game")], r.launched.length ? ["Launched", names(r.launched)] : null,
+    r.retired.length ? ["Made last", names(r.retired)] : null, ["On sale", plural(r.alive.length, "machine") + yours(" of yours", " you follow")]].filter(Boolean);
   const glow = [...r.best, ...r.calendar.map((e) => e.card).filter(Boolean)].map(cardCover).find(Boolean);
   return [h("section", { class: "story-band year-band", "aria-label": `${r.year} in review`, style: glow ? `--glow:url("${glow}")` : null },
     h("div", { class: "feature-glow", "aria-hidden": "true" }),
@@ -2653,7 +2772,7 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
     h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
     h("div", { class: "game-foot" },
       kind === "plain" && why ? h("p", { class: "provenance" }, why) : null,
-      h("p", { class: "provenance" }, `Not in your library. Wikidata lists it among ${g.system_name} games, as `,
+      h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}Wikidata lists it among ${g.system_name} games, as `,
         h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(g.qid)}`, target: "_blank", rel: "noopener noreferrer" }, g.qid), "."),
       readLine(g, { scope: "item", system: g.system, qid: g.qid }),
       g.box || frames.length ? h("p", { class: "provenance" }, credit()) : null));
@@ -2684,8 +2803,8 @@ function itemActions(g) {
   const paint = (r) => {
     const rs = requestState(r);
     if (!rs) {
-      box.replaceChildren(
-        busyButton({ class: "btn primary", type: "button" }, h("span", {}, "Request"), async () => paint(await wantGame(g))),
+      // Without a library or downloads there is nowhere for a request to go: reading is the one action.
+      box.replaceChildren(...(MODE.request ? [busyButton({ class: "btn primary", type: "button" }, h("span", {}, "Request"), async () => paint(await wantGame(g)))] : []),
         notInterested(g));
       return;
     }
@@ -2913,7 +3032,7 @@ async function wantPage(system) {
     h("option", { value: "rank" }, "By rank"), h("option", { value: "known" }, "Best known first"),
     h("option", { value: "name" }, "By name"));
   const stampSel = stampSelect("");
-  const title = h("h1", { class: "page-title" }, "Missing from your shelf");
+  const title = h("h1", { class: "page-title" }, MODE.library ? "Missing from your shelf" : "The best-known games");
   const lede = h("p", { class: "lede" });
   let offset = 0, seq = 0;
   async function load(reset) {
@@ -2921,16 +3040,23 @@ async function wantPage(system) {
     if (reset) offset = 0;
     const d = await api(`/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`);
     if (mine !== seq) return;
-    if (d.system) {
+    if (d.system && !MODE.library) {
+      title.textContent = `${d.system.name}: its games`;
+      lede.replaceChildren(`Every ${d.system.name} game Wikidata lists, the best known first. `,
+        h("a", { href: `#/system/${encodeURIComponent(system)}` }, "Back to the system"));
+    } else if (d.system) {
       title.textContent = `${d.system.name}: games you don't have`;
       lede.replaceChildren(`Every ${d.system.name} game Wikidata lists that isn't on your server on any system, the best known first. `,
         h("a", { href: `#/system/${encodeURIComponent(system)}` }, "Back to the library"));
+    } else if (!MODE.library) {
+      lede.replaceChildren("Every game Wikidata lists for the systems you follow. How many Wikipedias write about a game decides its place within its system, and the systems take turns, so the NES isn't buried under the 2000s. Homebrew, hacks, bootlegs and games that never came out are left out.");
     } else {
       lede.replaceChildren("Every game Wikidata lists for your systems that isn't on your server. How many Wikipedias write about a game decides its place within its system, and the systems take turns, so the NES isn't buried under the 2000s. Homebrew, hacks, bootlegs and games that never came out are left out, and Settings chooses which systems to suggest from.");
     }
     if (reset) grid.replaceChildren();
     if (!d.catalog) {
-      grid.replaceChildren(h("p", { class: "muted" }, "Liner Notes hasn't read Wikidata's lists yet. Gather history on the Settings page first."));
+      grid.replaceChildren(h("p", { class: "muted" }, MODE.library ? "Liner Notes hasn't read Wikidata's lists yet. Gather history on the Settings page first."
+        : "Liner Notes hasn't read Wikidata's lists yet. They come with the reading in the background, once setup is finished."));
       count.textContent = "";
       more.style.display = "none";
       return;
@@ -2939,7 +3065,7 @@ async function wantPage(system) {
     offset += d.games.length;
     count.textContent = plural(d.total, "game");
     more.style.display = offset < d.total ? "flex" : "none";
-    if (!d.total) grid.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : "You have every game Wikidata lists."));
+    if (!d.total) grid.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : MODE.library ? "You have every game Wikidata lists." : "Wikidata lists no games here."));
   }
   let t;
   search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
@@ -3749,28 +3875,34 @@ function copyingParts() {
 }
 
 // -- welcome -----------------------------------------------------------------------------------------
-// The first run, one question a screen, over the whole window with the rail hidden: welcome, which
-// systems first, the contact, which pictures, IGDB's keys (optional), and why it is slow. Each screen
-// has its picture beside the words (the sleeve, the postcard, the three kinds of picture, IGDB with and
-// without, the two reading lanes), and a named step track runs along the top. Next saves a screen's
-// answer at once; Skip leaves it as it was; Back and the browser's Back return. The contact screen is
-// left out when the server sets one (LINER_NOTES_CONTACT), the IGDB screen when the server gives its
-// keys. Only the last screen marks setup done; until then Discover offers to finish.
+// The first run, one question a screen, over the whole window with the rail hidden: welcome (from my
+// library, or just explore), which systems, the contact, which pictures, IGDB's keys (optional), and why
+// it is slow. Exploring goes welcome, what to explore, the contact and the pace: no pictures to fill in
+// without a library. Each screen has its picture beside the words (the sleeve, the postcard, the three
+// kinds of picture, IGDB with and without, the two reading lanes), and a named step track runs along the
+// top, redrawn when the welcome's choice changes. Next saves a screen's answer at once; Skip leaves it as
+// it was; Back and the browser's Back return. The contact screen is left out when the server sets one
+// (LINER_NOTES_CONTACT), the IGDB screen when the server gives its keys. Only the last screen marks setup
+// done; until then Discover offers to finish.
 route(/^\/welcome(?:\/(\d+))?$/, async ([n]) => {
   const w = await api("/api/welcome");
   document.title = "Setting up · Liner Notes";
-  const steps = [welcomeHello, welcomeSystems, welcomeContact, welcomePictures, welcomeIgdb, welcomePace]
-    .filter((step) => (step !== welcomeContact || !w.contact_from_server)
-      && (step !== welcomeIgdb || !(w.igdb && w.igdb.from_server)));
   // The router hands over a missing step as "undefined".
-  const at = Math.min(Math.max(/^\d+$/.test(n) ? +n : 1, 1), steps.length) - 1;
-  return welcomeScreen(w, steps, at);
+  const at = Math.min(Math.max(/^\d+$/.test(n) ? +n : 1, 1), welcomeSteps(w).length) - 1;
+  return welcomeScreen(w, at);
 });
 
-const STEP_NAMES = new Map([[welcomeHello, "Welcome"], [welcomeSystems, "Systems"], [welcomeContact, "Your contact"],
-  [welcomePictures, "Pictures"], [welcomeIgdb, "More pictures"], [welcomePace, "Pace"]]);
+// The screens of the path the welcome's choice takes (w.explore).
+const welcomeSteps = (w) => (w.explore ? [welcomeHello, welcomeExplore, welcomeContact, welcomePace]
+  : [welcomeHello, welcomeSystems, welcomeContact, welcomePictures, welcomeIgdb, welcomePace])
+  .filter((step) => (step !== welcomeContact || !w.contact_from_server)
+    && (step !== welcomeIgdb || !(w.igdb && w.igdb.from_server)));
 
-function welcomeScreen(w, steps, at) {
+const STEP_NAMES = new Map([[welcomeHello, "Welcome"], [welcomeSystems, "Systems"], [welcomeExplore, "Systems"],
+  [welcomeContact, "Your contact"], [welcomePictures, "Pictures"], [welcomeIgdb, "More pictures"], [welcomePace, "Pace"]]);
+
+function welcomeScreen(w, at) {
+  let steps = welcomeSteps(w);
   const step = steps[at](w);
   const goTo = (i) => { location.hash = `#/welcome/${i + 1}`; };
   const next = busyButton({ class: "btn primary wf-next", type: "button" },
@@ -3783,13 +3915,19 @@ function welcomeScreen(w, steps, at) {
     if (step.skipped) await step.skipped();
     if (!step.done) goTo(at + 1);
   });
-  const track = h("ol", { class: "wf-track", "aria-label": `Setup, step ${at + 1} of ${steps.length}` },
-    steps.map((s, i) => {
+  const track = h("ol", { class: "wf-track" });
+  const paintTrack = () => {
+    track.setAttribute("aria-label", `Setup, step ${at + 1} of ${steps.length}`);
+    track.replaceChildren(...steps.map((s, i) => {
       const name = STEP_NAMES.get(s);
       const mark = h("b", {}, i < at ? [svg(ICON.check), h("span", { class: "sr" }, "done: ")] : String(i + 1));
       return h("li", { class: i < at ? "done" : i === at ? "now" : null, "aria-current": i === at ? "step" : null },
         i < at ? h("a", { href: `#/welcome/${i + 1}` }, mark, name) : [mark, h("span", {}, name)]);
     }));
+  };
+  paintTrack();
+  // The welcome's choice picks the path: the track shows the screens it takes as soon as it changes.
+  w.repath = () => { steps = welcomeSteps(w); paintTrack(); };
   // Enter in a text field means Next.
   const form = h("form", { class: "copy", onsubmit: (e) => { e.preventDefault(); next.click(); } }, step.body);
   const el = h("section", { class: `welcome-flow${step.wide ? " wide" : ""}` },
@@ -3800,7 +3938,7 @@ function welcomeScreen(w, steps, at) {
     h("div", { class: "wf-body" },
       h("div", { class: "wf-words" },
         step.eyebrow ? h("p", { class: "wf-eyebrow" }, step.eyebrow) : null,
-        h("h1", {}, step.title),
+        step.beside ? h("div", { class: "wf-hrow" }, h("h1", {}, step.title), step.beside) : h("h1", {}, step.title),
         form),
       step.art ? h("div", { class: "wf-art" }, step.art) : null),
     h("footer", { class: "wf-foot" },
@@ -3835,7 +3973,7 @@ const sleeveArt = (sub) => h("div", { class: "wf-sleeve", "aria-hidden": "true" 
 
 function welcomeHello(w) {
   const c = w.counts || { games: 0, systems: 0 };
-  const where = (w.libraries || []).map((l) => h("p", { class: "note" }, "Reading from ", h("code", {}, l.path)));
+  const has = c.games > 0;
   // While the library is being read the counts fill in: the screen draws itself again when the read ends.
   const mounted = (el) => {
     if (!w.reading_library) return;
@@ -3847,39 +3985,50 @@ function welcomeHello(w) {
     };
     window.addEventListener("linernotes:jobs", onJobs);
   };
-  const lede = h("p", { class: "lede" }, "The history behind the games on your shelf: who made them, how they were made, and the machines they ran on.");
-  if (!c.games) {
-    return {
-      eyebrow: "Setting up", title: "Welcome to Liner Notes", art: sleeveArt("Your shelf"), mounted, next: "Begin anyway", skip: null,
-      body: [
-        lede,
-        para(w.reading_library ? "Liner Notes is reading your library now. The count shows here when it is done."
-          : "Nothing is in the library yet. Point Liner Notes at a folder laid out the way EmulationStation front ends expect (one folder per system, with optional gamelist.xml and images), then read it."),
-        where,
-        w.reading_library ? null : h("p", {}, busyButton({ class: "btn", type: "button" }, [svg(ICON.scan), "Read the library"], async () => {
-          await api("/api/scan", {});
-          toast("Reading the library");
-          pollJobs(true);
-          await refreshInPlace();
-        })),
-        h("p", { class: "note" }, "Library folders are set with LINER_NOTES_LIBRARY. See the README."),
-      ],
-    };
-  }
+  // With no games, "From my library" can't be picked: exploring is the way in until a library is read.
+  let explore = !has || !!w.explore;
+  const sleeveSub = () => (explore ? (has ? "Exploring" : "Just exploring, for now") : `${plural(c.games, "game")} on ${plural(c.systems, "system")}`);
+  const art = sleeveArt(sleeveSub());
+  const paths = (w.libraries || []).map((l) => l.path);
+  const choose = (value) => {
+    explore = value;
+    for (const o of opts) o.el.classList.toggle("on", o.value === explore);
+    $(".sub", art).textContent = sleeveSub();
+    w.explore = explore;
+    w.repath();
+  };
+  const option = (value, title, text, meta, off = false) => {
+    const radio = h("input", { type: "radio", name: "wf-path", checked: value === explore, disabled: off });
+    radio.addEventListener("change", () => { if (radio.checked) choose(value); });
+    const el = h(off ? "div" : "label", { class: `wf-opt${value === explore ? " on" : ""}${off ? " off" : ""}` },
+      radio, h("div", {}, h("b", {}, title), h("span", {}, text), meta ? h("div", { class: "meta" }, meta) : null));
+    return { el, value };
+  };
+  const library = has
+    ? option(false, "From my library", "Read the history of the games you have, fill in their missing pictures, and send games to your handhelds. You can still explore systems you don't own.",
+      [...paths.map((p) => h("em", {}, p)), h("em", {}, plural(c.games, "game")), h("em", {}, plural(c.systems, "system"))])
+    : option(false, "From my library",
+      w.reading_library ? "Liner Notes is reading your library now. Its games show here when it is done."
+        : ["No games in ", paths.length ? h("code", {}, paths.join(", ")) : "the library", " yet. Library folders are set on the server with LINER_NOTES_LIBRARY; see the README."],
+      w.reading_library ? null : busyButton({ class: "btn", type: "button" }, [svg(ICON.scan), "Read the library again"], async () => {
+        await api("/api/scan", {});
+        toast("Reading the library");
+        pollJobs(true);
+        await refreshInPlace();
+      }), true);
+  const explorer = option(true, "Just explore", "No games needed. Pick the systems you care about and read their history, the best-known games first.");
+  const opts = [library, explorer];
   return {
-    eyebrow: "Setting up", title: "Welcome to Liner Notes", mounted, next: "Begin", skip: null,
-    art: sleeveArt(`${plural(c.games, "game")} on ${plural(c.systems, "system")}`),
-    say: "You can change your answers later, or run this setup again, from Settings.",
+    eyebrow: "Setting up", title: "Welcome to Liner Notes", art, mounted, skip: null,
+    say: has ? "You can change this later on Settings." : "Add a library on the server later: what has been read stays, and your games join in.",
     body: [
-      lede,
-      para(w.reading_library ? "Liner Notes is still reading your library." : "Liner Notes has read your library.",
-        " Next it can find each game's Wikipedia article and its credits, and pictures of its box and screens where your library has none. That takes a few questions now and a little patience after."),
-      h("div", { class: "wf-chips" }, (w.libraries || []).map((l) => h("span", { class: "mono" }, l.path)),
-        h("span", {}, plural(c.games, "game")), h("span", {}, plural(c.systems, "system"))),
-      h("p", { class: "note" }, w.writable
-        ? "Liner Notes adds to your library only what it lacks: pictures and history in its gamelists, for games that have none. It never replaces what is there."
-        : "Liner Notes can't write to your library, so it keeps what it fetches in its own data folder."),
+      h("p", { class: "lede" }, "The history behind video games: who made them, how they were made, and the machines they ran on."),
+      h("fieldset", { class: "wf-path" }, h("legend", {}, "How would you like to start?"), (has ? opts : [explorer, library]).map((o) => o.el)),
     ],
+    save: async () => {
+      await api("/api/settings", { explore });
+      return true;
+    },
   };
 }
 
@@ -3948,6 +4097,88 @@ function welcomeSystems(w) {
   };
 }
 
+// What to explore: every system Wikidata lists games for, on the same timeline of eras, ticked to follow.
+// Quick picks add a group at once (and take it away again when all of it is ticked). Systems with games on
+// the shelf are followed already. Also on Settings (followGrid), which saves as it goes.
+function followGrid(f, onChange = () => {}) {
+  const list = f.systems || [];
+  const shelf = new Set(list.filter((s) => s.games).map((s) => s.id));
+  let chosen = list.filter((s) => s.picked && !shelf.has(s.id)).map((s) => s.id);
+  const tiles = new Map();
+  const on = (id) => shelf.has(id) || chosen.includes(id);
+  const chips = (f.groups || []).filter((g) => g.systems.length).map((g) => {
+    const b = h("button", { type: "button", class: "wf-pick", "aria-pressed": "false" }, g.name);
+    b.addEventListener("click", () => {
+      const all = g.systems.every(on);
+      chosen = all ? chosen.filter((id) => !g.systems.includes(id)) : [...chosen, ...g.systems.filter((id) => !on(id))];
+      paint();
+      onChange(chosen);
+    });
+    return { b, g };
+  });
+  const paint = () => {
+    for (const [id, t] of tiles) {
+      t.box.checked = on(id);
+      t.el.classList.toggle("on", on(id));
+      t.tick.replaceChildren(...(on(id) ? [svg(ICON.check)] : []));
+    }
+    for (const { b, g } of chips) b.setAttribute("aria-pressed", String(g.systems.every(on)));
+  };
+  const tile = (s) => {
+    const mine = shelf.has(s.id);
+    const box = h("input", { type: "checkbox", class: "sr", disabled: mine });
+    const tick = h("span", { class: "tick", "aria-hidden": "true" });
+    const el = h("label", { class: `sys${mine ? " mine" : ""}`, style: `--h:${hueOf(s.id)}`, title: mine ? `${s.name}: on your shelf, so followed already` : s.name },
+      box,
+      h("span", { class: "r1" }, h("span", { class: "n" }, s.short, h("span", { class: "sr" }, `, ${s.year}${mine ? `, ${plural(s.games, "game")} on your shelf` : ""}`)), tick),
+      h("span", { class: "r2", "aria-hidden": "true" }, h("span", {}, mine ? `${s.year} · ${s.games.toLocaleString()} yours` : String(s.year))));
+    box.addEventListener("change", () => {
+      chosen = box.checked ? [...chosen.filter((x) => x !== s.id), s.id] : chosen.filter((x) => x !== s.id);
+      paint();
+      onChange(chosen);
+    });
+    tiles.set(s.id, { el, box, tick });
+    return el;
+  };
+  const eras = (f.eras || []).map((e) => ({ ...e, systems: list.filter((s) => s.era === e.id)
+    .sort((a, b) => a.year - b.year || a.short.localeCompare(b.short)) })).filter((e) => e.systems.length);
+  const grid = h("div", { class: "wf-eras", style: `--cols:${Math.max(eras.length, 1)}` }, eras.map((e) => {
+    const years = e.systems.map((s) => s.year);
+    const lo = Math.min(...years), hi = Math.max(...years);
+    return h("fieldset", { class: "era" },
+      h("legend", {}, h("span", { class: "yr" }, lo === hi ? String(lo) : `${lo} to ${hi}`), h("span", { class: "nm" }, e.name)),
+      e.systems.map(tile));
+  }));
+  paint();
+  return { grid, picks: h("div", { class: "wf-picks", role: "group", "aria-label": "Add a group of systems" }, h("span", {}, "Add"), chips.map((c) => c.b)),
+    chosen: () => chosen, count: () => shelf.size + chosen.length, shelf: shelf.size };
+}
+
+function welcomeExplore(w) {
+  const say = h("span", {});
+  const words = (g) => {
+    const n = g.count();
+    say.textContent = n ? `${plural(n, "system")} followed. Discover fills in as they are read, and you can follow more from any system's page.`
+      : "Nothing followed yet: tick the systems you'd like to read about.";
+  };
+  const g = followGrid(w.follow || {}, () => words(g));
+  words(g);
+  return {
+    eyebrow: g.shelf ? "Beyond your shelf" : "No library needed", title: "What to explore", wide: true, skip: null,
+    beside: g.picks, say,
+    body: [
+      h("p", { class: "txt" }, "Follow the systems you care about. Liner Notes reads each one's games from Wikidata, the best known first, then their articles, credits and covers.",
+        g.shelf ? " Systems with games on your shelf are followed already." : ""),
+      g.grid,
+    ],
+    save: async () => {
+      if (!g.count()) { toast("Tick at least one system to explore."); return false; }
+      await api("/api/settings", { followed_systems: g.chosen() });
+      return true;
+    },
+  };
+}
+
 function welcomeContact(w) {
   const input = h("input", { class: "text", type: "text", value: w.contact || "", placeholder: "you@example.org or https://example.org/about",
     autocomplete: "email", spellcheck: "false", style: "width:100%" });
@@ -3962,7 +4193,8 @@ function welcomeContact(w) {
     eyebrow: "Wikipedia and Wikidata", title: "Who to say is asking",
     art: h("div", { class: "wf-postcard" },
       h("div", { class: "pc", "aria-hidden": "true" },
-        h("div", { class: "msg" }, h("p", {}, "Dear Wikimedia,"), h("p", {}, "I'd like to read about the games on my shelf, one page at a time."),
+        h("div", { class: "msg" }, h("p", {}, "Dear Wikimedia,"), h("p", {}, w.explore ? "I'd like to read about some old games, one page at a time."
+          : "I'd like to read about the games on my shelf, one page at a time."),
           h("p", {}, "If I ever ask too much, write to me.")),
         h("div", { class: "to" }, h("div", {}, h("small", {}, "To"), "Wikipedia and Wikidata"), h("div", {}, h("small", {}, "From"), from)),
         h("div", { class: "stamp" }, h("i")),
@@ -3972,11 +4204,13 @@ function welcomeContact(w) {
       h("p", { class: "lede" }, "Wikipedia and Wikidata are run by a nonprofit, on donations."),
       h("p", { class: "txt" }, "They ask every program that reads them to say who runs it, so they can write to you rather than block you if something goes wrong. Liner Notes sends your contact with each request to Wikimedia, and nowhere else."),
       h("label", { class: "field" }, "Your contact: an email address, a web page, or your Wikipedia user page (User:Name)", input),
-      h("p", { class: "note" }, "Without one, Liner Notes reads no history. Your library and its pictures work either way, and you can add a contact on Settings later."),
+      // Exploring, there is nothing to show until something is read: no Not now.
+      h("p", { class: "note" }, w.explore ? "Exploring needs one: everything it shows about the systems you follow is read from Wikimedia. You can change it on Settings later."
+        : "Without one, Liner Notes reads no history. Your library and its pictures work either way, and you can add a contact on Settings later."),
     ],
-    skip: "Not now",
+    skip: w.explore ? null : "Not now",
     save: async () => {
-      if (!input.value.trim()) { toast("Type a contact, or choose Not now."); input.focus(); return false; }
+      if (!input.value.trim()) { toast(w.explore ? "Type a contact: exploring reads everything from Wikimedia." : "Type a contact, or choose Not now."); input.focus(); return false; }
       await api("/api/settings", { contact: input.value, during_setup: true }); // the last screen ends setup
       return true;
     },
@@ -4100,7 +4334,8 @@ function welcomePace(w) {
   const pace = every(w.interval) + (slows ? ` while nobody is using the page and 1 every ${w.active_pace} seconds while someone is` : "");
   const games = (w.counts && w.counts.games) || 0;
   const reading = !!w.contact && e.requests > 0;
-  const kinds = w.picture_kinds || [];
+  // Exploring fills in no pictures in the background: covers come when a page shows a game.
+  const kinds = w.explore ? [] : w.picture_kinds || [];
   const kindNames = { title: "title screens", snap: "snaps" };
   const finish = async (start) => {
     await api("/api/settings", { setup_done: true });
@@ -4114,7 +4349,20 @@ function welcomePace(w) {
   const first = e.first || { systems: [], requests: 0 };
   const names = first.systems.map((id) => ((w.systems || []).find((s) => s.id === id) || { short: id }).short);
   const spread = e.days > 1 ? `, spread over ${e.days} days${e.ceiling_days >= e.days ? `, since it sends Wikimedia at most ${e.ceiling.toLocaleString()} background requests a day` : ""}` : "";
-  const history_ = !games
+  const ex = e.explore || { systems: [], requests: 0 };
+  const shortOf = (id) => (((w.follow || {}).systems || []).find((s) => s.id === id) || { short: id }).short;
+  const exploring = w.explore ? (!ex.systems.length && !games
+    ? para("No systems are followed yet, so there is nothing to read. Go back a step and tick the ones you'd like to read about.")
+    : !w.contact
+      ? para("History waits for a contact. Add one on Settings when you're ready, and Liner Notes starts from there.")
+      : !e.requests
+        ? para("Liner Notes has read all it can find for the systems you follow. From now on it asks only about what is new or changed.")
+        : h("div", { class: "wf-stats" },
+          ex.requests > 0 && ex.requests < e.requests
+            ? h("div", { class: "first" }, h("b", {}, ex.says), h("span", {}, `for ${andList(ex.systems.map(shortOf))}, the best-known games first`)) : null,
+          h("div", {}, h("b", {}, e.says), h("span", {}, ex.requests < e.requests ? `for everything you follow${spread}, then only what's new or changed`
+            : `for ${andList(ex.systems.map(shortOf))}${spread}, the best-known games first, then only what's new or changed`)))) : null;
+  const history_ = exploring || (!games
     ? para("Nothing is in the library yet, so there is no history to read. Once the library has been read, Liner Notes reads its history at the pace set on Settings.")
     : !e.readable
       ? para("None of the systems in your library are ones Wikidata lists games for, so there is no history to read here. Pictures still come where libretro-thumbnails has them.")
@@ -4125,10 +4373,11 @@ function welcomePace(w) {
           : h("div", { class: "wf-stats" },
             first.requests > 0 && first.requests < e.requests
               ? h("div", { class: "first" }, h("b", {}, first.says), h("span", {}, `for ${andList(names)}, read first`)) : null,
-            h("div", {}, h("b", {}, e.says), h("span", {}, `for all ${plural((w.systems || []).length, "system")}${spread}, then only what's new or changed`)));
+            h("div", {}, h("b", {}, e.says), h("span", {}, `for all ${plural((w.systems || []).length, "system")}${spread}, then only what's new or changed`))));
   const pictures = [];
   if (e.pictures) pictures.push(`Pictures come from GitHub, 1 every ${w.picture_pace} seconds: about ${e.pictures.toLocaleString()} ${e.picture_kinds.map((k) => kindNames[k]).join(" and ")}, ${e.pictures_say} in the background.`);
-  if (!kinds.length) pictures.push("No pictures are fetched. Your library's own still show.");
+  if (!kinds.length && !w.explore) pictures.push("No pictures are fetched. Your library's own still show.");
+  if (w.explore) pictures.push("Covers come from libretro-thumbnails when a page first shows a game.");
   // The lanes: history at the idle pace, then a game opened (asked for at once) and the slower pace after it.
   const marks = [];
   for (let t = w.interval; t < 9.5; t += w.interval) marks.push([t, ""]);
@@ -4166,6 +4415,41 @@ function welcomePace(w) {
 }
 
 // -- settings ----------------------------------------------------------------------------------------
+// The systems you follow and the welcome's choice, on Settings: the same timeline as setup's "What to
+// explore", saved as it changes. A system just followed starts its reading in the background.
+function followPanel(s) {
+  const f = s.follow || {};
+  const note = h("p", { class: "note" });
+  let timer;
+  const g = followGrid(f, (chosen) => {
+    count();
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      try { await api("/api/settings", { followed_systems: chosen }); toast(`Following ${plural(g.count(), "system")}`); } catch (e) { toast(e.message); }
+    }, 600);
+  });
+  const count = () => {
+    note.textContent = g.count() ? `${plural(g.count(), "system")} followed${g.shelf ? `, ${g.shelf} of them for the games on your shelf` : ""}. Each one's games are read from Wikidata in the background, the best known first.`
+      : "Nothing followed yet. Tick a system and its games are read in the background, the best known first.";
+  };
+  count();
+  const choice = (value, label) => {
+    const radio = h("input", { type: "radio", name: "set-path", checked: !!s.explore === value });
+    radio.addEventListener("change", async () => {
+      if (!radio.checked) return;
+      try { await api("/api/settings", { explore: value }); toast(value ? "Exploring" : "Starting from your library"); } catch (e) { toast(e.message); }
+    });
+    return h("label", { class: "toggle" }, radio, label);
+  };
+  return h("div", { class: "panel follow-panel", id: "follow" },
+    h("h2", {}, "The systems you follow"),
+    h("p", { class: "muted" }, "Liner Notes reads the history of every system with games on your shelf, and of any other system you follow here or from a system's page. You don't need a library to explore."),
+    h("div", { class: "row" }, h("span", { class: "muted" }, "Setup starts"), choice(false, "From my library"), choice(true, "Just exploring"),
+      h("span", { class: "spacer" }), runSetupAgain()),
+    h("div", { class: "row follow-picks" }, g.picks),
+    g.grid, note);
+}
+
 // Reading and pictures: what Wikimedia and libretro-thumbnails have given so far, what goes first,
 // which pictures to fetch, and a way to pause the background or take back the room pictures use.
 function readingPanel(s, r, save) {
@@ -4198,9 +4482,13 @@ function readingPanel(s, r, save) {
   const fetched = r.pictures.count + r.covers.count;
   const room = r.pictures.bytes + r.covers.bytes;
   const of = (n) => `${Number(n).toLocaleString()} of ${plural(r.games, "game")}`;
+  // The systems picked to explore: their own line, or the only one with no library.
+  const ex = r.explored || { games: 0 };
+  const exOf = (n) => `${Number(n).toLocaleString()} of ${plural(ex.games, "game")} on the systems you follow`;
   const ledger = h("dl", { class: "facts ledger" },
-    h("dt", {}, "Credits"), h("dd", {}, of(r.credits)),
-    h("dt", {}, "Articles"), h("dd", {}, of(r.articles)),
+    r.games || !ex.games ? [h("dt", {}, "Credits"), h("dd", {}, of(r.credits)), h("dt", {}, "Articles"), h("dd", {}, of(r.articles))] : null,
+    ex.games ? [h("dt", {}, r.games ? "Exploring" : "Credits"), h("dd", {}, r.games ? `${exOf(ex.credits)} read, ${Number(ex.articles).toLocaleString()} with articles` : exOf(ex.credits)),
+      r.games ? null : [h("dt", {}, "Articles"), h("dd", {}, exOf(ex.articles))]] : null,
     h("dt", {}, "Today"), h("dd", {}, `${Number(r.requests.today).toLocaleString()} of the day's ${Number(r.requests.ceiling).toLocaleString()} background requests to Wikimedia`),
     h("dt", {}, "Pictures"), h("dd", {}, fetched
       ? `${plural(r.pictures.count, "picture")} for game pages and ${plural(r.covers.count, "cover")} for games you don't have, ${fmtBytes(room)} in all`
@@ -4290,8 +4578,11 @@ function readingPanel(s, r, save) {
     h("p", { class: "note" }, "Text from Wikipedia is shown with its article, revision and licence (CC BY-SA 4.0). The Cutting Room Floor is only linked, never fetched: it is a small volunteer wiki that asks not to be scraped."));
 }
 
-route(/^\/settings$/, async () => {
+route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
   const [s, r, events] = await Promise.all([api("/api/settings"), api("/api/reading"), api("/api/events")]);
+  const follows = followPanel(s);
+  // #/settings/follow (Discover's "Follow more") opens on the systems you follow.
+  if (part === "follow") setTimeout(() => { if (follows.isConnected) follows.scrollIntoView({ block: "start" }); }, 0);
   const discord = h("input", { class: "text", type: "url", placeholder: s.discord ? "Saved (paste a new one to replace it)" : "https://discord.com/api/webhooks/…", style: "width:100%" });
   const hours = h("input", { class: "text", type: "number", min: "0", value: s.auto_library_hours, style: "width:100px" });
   const others = h("input", { type: "checkbox", checked: s.other_languages });
@@ -4340,6 +4631,8 @@ route(/^\/settings$/, async () => {
   return h("div", {},
     h("h1", { class: "page-title" }, "Settings"),
     h("div", { class: "settings" },
+      // Exploring, the systems you follow lead; with a library they come last, after everything it had.
+      MODE.library ? null : follows,
       readingPanel(s, r, save),
       h("div", { class: "panel" },
         h("h2", {}, "Library"),
@@ -4391,7 +4684,8 @@ route(/^\/settings$/, async () => {
       h("div", { class: "panel" },
         h("h2", {}, "Activity"),
         h("div", { class: "log" }, events.length ? events.map((e) => h("div", {}, h("b", {}, new Date(e.at * 1000).toLocaleString()), e.message)) : h("p", { class: "muted" }, "Nothing yet.")),
-        h("p", { class: "note", style: "margin-top:10px" }, `Liner Notes ${s.version}`))));
+        h("p", { class: "note", style: "margin-top:10px" }, `Liner Notes ${s.version}`)),
+      MODE.library ? follows : null));
 });
 
 // -- jobs ---------------------------------------------------------------------------------------------
@@ -4478,6 +4772,7 @@ async function pollBadges() {
       el.textContent = n;
     }
     showSetup(!!b.setup);
+    applyMode(b);
   } catch (e) { /* offline for a moment */ }
 }
 

@@ -1459,6 +1459,7 @@ const note = (box) => log.push([label(box), timers.length, asked.length, refresh
     def test_a_wanted_game_offers_find_it_while_fetching_is_on(self):
         out = self.node("""
 let requestsTimer = null, downloadsOn = true;
+const MODE = { request: true };
 const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
 const svg = (x) => x, editing = () => false, refreshInPlace = async () => {}, notInterested = () => "ni";
 const findRelease = () => {}, watchRequests = () => {}, toast = () => {}, api = async () => ({});
@@ -1473,12 +1474,17 @@ const out = { none: labels(null), wanted: labels({ id: 4, state: "wanted", detai
   folder: labels({ id: 4, state: "wanted", fetchable: false }) };
 downloadsOn = false;
 out.off = labels({ id: 4, state: "wanted" });
+MODE.request = false;  // no library and no downloads: nowhere for a request to go
+out.nowhere = labels(null);
 console.log(JSON.stringify(out));
 """)
         self.assertEqual(out, {"none": ["Request", "ni"],
                                "wanted": ["bRequested", "dFind it", "Remove request", "Last fetch failed: gone"],
                                "folder": ["bRequested", "dFind it", "Remove request"],  # to look, not fetch
-                               "off": ["bRequested", "Remove request"]})
+                               "off": ["bRequested", "Remove request"],
+                               "nowhere": ["ni"]})
+
+
 class ServerTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
