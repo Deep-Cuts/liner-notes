@@ -1510,7 +1510,16 @@ class Service:
             "contact": bool(self.contact()), **rank,
             "dumps": self._game_dumps(g, m["qid"] if m else None, (item or {}).get("label") or g["name"]),
             "corrected": corrections.of_game(self.store, g["system"], m["qid"] if m else None),
+            "known_dump": self._known_dump(g),
         }
+
+    def _known_dump(self, g: dict) -> dict | None:
+        """The verified dump a library file is ({name, source}), for the picker to say that a pin
+        says which game that dump is too (_pin_dump); None when it is none, or its system has no
+        catalogue to correct."""
+        sysdef = systems.get(g["system"])
+        d = dumps.of_key(self.store, g["key"]) if sysdef and sysdef.platforms else None
+        return {"name": d["name"], "source": dumps.SOURCE_NAMES.get(d["source"], d["source"])} if d else None
 
     def _game_dumps(self, g: dict, qid: str | None, name: str) -> dict | None:
         """What the dump lists say of a library game on its system (dumps.facts): of its Wikidata
@@ -2256,15 +2265,27 @@ class Service:
         return newitem.draft(self.store, systems.canonical(system) or system, title.strip())
 
     def pin(self, key: str, qid: str | None) -> dict:
-        if not self.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)):
+        """Pin a library file to a Wikidata game (`qid`), to none (None), or with "auto" let Liner
+        Notes match it again. When the file is a known dump, the pin says which game that dump is
+        too: an is of yours, which a new pin replaces and "auto" or none takes back (_pin_dump)."""
+        g = self.store.one("SELECT system FROM games WHERE key=?", (key,))
+        if not g:
             raise KeyError(key)
+        was = self.store.one("SELECT qid, method FROM matches WHERE key=?", (key,))
+        old = was["qid"] if was and was["method"] == "pinned" else None
         if qid == "auto":
             history.unpin(self.store, key)
-            g = self.store.one("SELECT system FROM games WHERE key=?", (key,))
+            fixed = self._pin_dump(key, g["system"], old, None)
             history.match_system(self.store, g["system"])
         else:
             history.pin(self.store, key, qid or None)
+            fixed = self._pin_dump(key, g["system"], old, qid or None)
         self.rerank()
+        out: dict = {"ok": True}
+        if fixed:
+            self._write_mirror()
+            out["correction"] = fixed.get("correction") or fixed.get("undone")
+            out["job"] = self.rejoin(g["system"]).name
         if self.contact():
             now = self.store.one("SELECT qid FROM matches WHERE key=?", (key,))
             if now and now["qid"]:
@@ -2276,7 +2297,34 @@ class Service:
                 self.rerank()  # the article's length and lead move its rank and stamp
                 return out
             self.jobs.submit(NOW_LANE, f"pin:{key}", "Reading the chosen article", read, key=key)
-        return {"ok": True}
+        return out
+
+    def _pin_dump(self, key: str, system: str, old: str | None, new: str | None) -> dict | None:
+        """What a pin says of the dump its file is (corrections.md, section 3): pinned to `new`, the
+        dump is that game, an is of yours, unless its game is joined to it already; moved off `old`,
+        the is of yours saying the dump is `old` goes. None when nothing changed: the file is no
+        known dump, or its system has no catalogue. Else what corrections.save or undo returned."""
+        sysdef = systems.get(system)
+        d = dumps.of_key(self.store, key) if sysdef and sysdef.platforms else None
+        if not d:
+            return None
+        subject, out = "sha1:" + d["sha1"], None
+
+        def mine(qid):
+            return self.store.one("SELECT id FROM corrections WHERE source = 'yours' AND aside = 0 AND system = ? "
+                                  "AND kind = 'is' AND subject = ? AND value = ?", (system, subject, qid))
+        if old and old != new and (c := mine(old)):
+            out = corrections.undo(self.store, c["id"])
+        if new and new not in (d["qid"], d["work_qid"]) and not mine(new):
+            facts = self.store.one("SELECT facts FROM cartridge WHERE key = ?", (key,))
+            try:
+                got = json.loads(facts["facts"] or "{}") if facts else {}
+            except ValueError:
+                got = {}
+            got = got if isinstance(got, dict) else {}
+            said = corrections.evidence({**got, "dump": {"name": d["name"], "source": d["source"]}})
+            out = corrections.save(self.store, system, "is", subject, new, said)
+        return out
 
     # -- devices --------------------------------------------------------------------------------
 

@@ -594,6 +594,26 @@ class IdentifyTest(unittest.TestCase):
         self.assertIsNone(dumps.find(self.st, "snes", {"crc32": "0", "sha1": usa["sha1"]}))  # another system's
         self.assertEqual(japan["title"], usa["title"])
 
+    def test_one_file_is_found_as_identify_finds_it(self):
+        # dumps.of_key, for a pin: the one file's dump, by the same rule as the whole system's.
+        self.game("Q1", "Lantern Moth")
+        self.lists("nes", {"Lantern Moth": {"dumps": ["Lantern Moth (USA)", "Lantern Moth (Japan)"]}})
+        self.st.run("UPDATE dumps SET crc32 = 'aabbccdd', size = 40960 WHERE name = 'Lantern Moth (Japan)'")
+        dumps.link(self.st, "nes")
+        usa = self.own("Lantern Moth (USA).nes", self.dump("Lantern Moth (USA)")["sha1"])
+        body = self.own("Lantern Moth (Japan).nes", sha(99), facts={"crc32": "01020304", "size": 40976,
+                                                                    "headerless_crc32": "aabbccdd",
+                                                                    "headerless_size": 40960})
+        stale = self.own("Lantern Moth (Europe).nes", self.dump("Lantern Moth (USA)")["sha1"], stale=True)
+        none = self.own("Glow Kit (USA).nes", sha(98))
+        found = dumps.identify(self.st, "nes")
+        for key in (usa, body, stale, none):
+            one = dumps.of_key(self.st, key)
+            self.assertEqual(one, found.get(key))
+        self.assertEqual((dumps.of_key(self.st, body)["name"], dumps.of_key(self.st, body)["qid"]),
+                         ("Lantern Moth (Japan)", "Q1"))
+        self.assertIsNone(dumps.of_key(self.st, "lib/nes/nothing.nes"))
+
     def test_a_cartridge_is_matched_by_its_dump_before_its_name(self):
         # Lantern Moth, filed under another game's name: the dump says what the cartridge is.
         self.game("Q1", "Lantern Moth", year=1994)

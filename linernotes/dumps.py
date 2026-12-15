@@ -955,6 +955,40 @@ def identify(store, system_id: str) -> dict[str, dict]:
     return out
 
 
+def of_key(store, key: str) -> dict | None:
+    """The verified dump one library file is, as ``identify`` finds it ({sha1, name, source, title,
+    qid, work_qid, how}), or None: by its sha1, else the crc32 and size of its whole or its body,
+    while the file is as the library last read it; a MAME machine's by its file's name. Reads only
+    the rows that might be it."""
+    g = store.one("SELECT system, path, size, mtime FROM games WHERE key = ?", (key,))
+    if not g:
+        return None
+    base = ("SELECT d.sha1, d.crc32, d.size, d.name, d.source, d.title, t.qid, t.work_qid, t.how "
+            "FROM dumps d JOIN titles t ON t.id = d.title WHERE d.system = ? AND t.gone_at IS NULL")
+    if g["system"] in FROM_MAME:
+        return store.one(base + " AND d.sha1 = ?", (g["system"], machine_sha(machine(g["path"]))))
+    c = store.one("SELECT sha1, facts FROM cartridge WHERE key = ? AND sha1 IS NOT NULL AND size = ? AND mtime = ?",
+                  (key, g["size"], g["mtime"]))
+    if not c:
+        return None
+    hit = store.one(base + " AND d.sha1 = ?", (g["system"], c["sha1"]))
+    if hit:
+        return hit
+    try:
+        facts = json.loads(c["facts"] or "{}")
+    except ValueError:
+        return None
+    if not isinstance(facts, dict):
+        return None
+    crcs = [facts[k] for k in ("crc32", "headerless_crc32") if isinstance(facts.get(k), str)]
+    if not crcs:
+        return None
+    by_crc: dict[tuple, list[dict]] = collections.defaultdict(list)
+    for d in store.all(base + f" AND d.crc32 IN ({','.join('?' * len(crcs))})", (g["system"], *crcs)):
+        by_crc[(d["crc32"], d["size"])].append(d)
+    return _match(({}, by_crc), None, facts)
+
+
 def chosen(dump: dict | None, best: str | None) -> str | None:
     """The Wikidata game a library file is, by its dump, given the item its name found (`best`, or
     None): the dump's game's item when it joined firmly (FIRM), or when the name found nothing; the

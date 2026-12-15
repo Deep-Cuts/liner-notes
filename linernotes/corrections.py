@@ -141,6 +141,9 @@ EVIDENCE_FACTS = ("Title", "Internal title", "Overseas title", "Japanese title",
                   "Manufacturer", "Copyright")
 
 
+SOURCES = {"redump": "Redump", "mame": "MAME"}  # whose list a dump is in; else No-Intro's (dumps.SOURCE_NAMES)
+
+
 def evidence(facts: dict) -> str:
     """What your copy says, as a correction's evidence: the verified dump it is, its header's title,
     serial and region, its size and hashes. '' when nothing was read."""
@@ -149,7 +152,7 @@ def evidence(facts: dict) -> str:
         parts.append(f"No-Intro: {facts['dat']}")
     elif facts.get("dump"):
         d = facts["dump"]
-        parts.append(f"{'Redump' if d.get('source') == 'redump' else 'No-Intro'}: {d.get('name')}")
+        parts.append(f"{SOURCES.get(d.get('source'), 'No-Intro')}: {d.get('name')}")
     parts += [f"{k}: {v}" for k, v in facts.get("facts") or [] if k in EVIDENCE_FACTS and str(v).strip()]
     if facts.get("size"):
         parts.append(f"{int(facts['size']):,} bytes")

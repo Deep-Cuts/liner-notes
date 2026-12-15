@@ -1107,6 +1107,78 @@ class ServerTest(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"{name} never ended")
 
+    def test_a_pin_on_a_known_dump_says_which_game_the_dump_is(self):
+        """Phase 8: pinning a file whose hash is a known dump saves an is of yours for that dump, so
+        the join (Missing, search, the item page) agrees with the pin; a new pin replaces it, and
+        Let Liner Notes decide or Not on Wikidata takes it back. A pin agreeing with the join saves
+        nothing, and a pin made before, with no is, is left alone."""
+        st, svc = self.svc.store, self.svc
+        comet = "lib/gb/Comet Garden (World).gb"
+        copy = svc.cartridge(comet)
+        for qid, label in (("Q301", "Comet Garden"), ("Q302", "Comet Garden Deluxe")):
+            st.run("INSERT INTO catalog(system, qid, label, aliases, year) VALUES('gb', ?, ?, ?, 1991)",
+                   (qid, label, json.dumps([label])))
+        st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 2)", (time.time(),))
+        dumps._keep(st, "gb", [{"grp": "group:comet", "name": "Comet Garden", "sort_name": "comet garden",
+                                "year": 1991, "month": None, "developer": "", "publisher": "", "genre": "",
+                                "kind": "", "parts": [],
+                                "dumps": [{"sha1": copy["sha1"], "name": "Comet Garden (USA, Europe)",
+                                           "crc32": copy["crc32"], "size": copy["size"], "serial": "",
+                                           "region": "USA", "langs": "en", "flags": "", "source": "no-intro"}]}], {})
+        names.rejoin(st, "gb")
+        history.match_system(st, "gb")
+        self.assertEqual(st.one("SELECT qid FROM titles WHERE system = 'gb'")["qid"], "Q301")
+        self.assertEqual(svc.game(comet)["known_dump"], {"name": "Comet Garden (USA, Europe)", "source": "No-Intro"})
+        self.assertIsNone(svc.game("lib/gb/Orbit, The (USA).gb")["known_dump"])  # never hashed
+
+        def mine():
+            return [(c["kind"], c["subject"], c["value"]) for c in st.all(
+                "SELECT * FROM corrections WHERE source = 'yours' ORDER BY id")]
+
+        def marks():
+            return {r["qid"]: r["dumped"] for r in st.all("SELECT qid, dumped FROM catalog WHERE system = 'gb'")}
+
+        # The join says so already: the pin saves nothing.
+        status, out = self.post("/api/pin", {"key": comet, "qid": "Q301"})
+        self.assertEqual((status, out.get("job"), mine()), (200, None, []))
+        # Another game: the dump is that game, with your copy as the evidence and never its file's name.
+        _, out = self.post("/api/pin", {"key": comet, "qid": "Q302"})
+        self.assertEqual(out["job"], "rejoin:gb")
+        self.assertEqual(mine(), [("is", "sha1:" + copy["sha1"], "Q302")])
+        evidence = st.one("SELECT evidence FROM corrections")["evidence"]
+        self.assertIn("No-Intro: Comet Garden (USA, Europe)", evidence)
+        self.assertIn("SHA-1 " + copy["sha1"], evidence)
+        self.assertNotIn("Comet Garden (World)", evidence)
+        self.wait("rejoin:gb")
+        self.assertEqual(st.one("SELECT qid, how FROM titles WHERE system = 'gb'"), {"qid": "Q302", "how": "correction"})
+        self.assertEqual(marks(), {"Q301": 0, "Q302": 1})
+        self.assertEqual([x["says"] for x in svc.game(comet)["corrected"]["list"]],
+                         ["Comet Garden is this game"])  # the game's page: Undo and Share there
+        self.assertTrue(corrections.of_system(st, "gb", limit=0)["yours"])
+        self.assertIn("gb\tis\tsha1:" + copy["sha1"] + "\tQ302", (Path(self.tmp.name) / "data" / "corrections.tsv").read_text())
+        # The same pin again: nothing new.
+        _, out = self.post("/api/pin", {"key": comet, "qid": "Q302"})
+        self.assertEqual((out.get("job"), len(mine())), (None, 1))
+        # Let Liner Notes decide takes it back, and the joiner's choice returns.
+        _, out = self.post("/api/pin", {"key": comet, "qid": "auto"})
+        self.assertEqual((out["job"], mine()), ("rejoin:gb", []))
+        self.wait("rejoin:gb")
+        self.assertEqual(st.one("SELECT qid, how FROM titles WHERE system = 'gb'"), {"qid": "Q301", "how": "label"})
+        self.assertEqual(marks(), {"Q301": 1, "Q302": 0})
+        self.assertEqual(st.one("SELECT qid, method FROM matches WHERE key = ?", (comet,)),
+                         {"qid": "Q301", "method": "dump"})
+        # Not on Wikidata takes it back too.
+        self.post("/api/pin", {"key": comet, "qid": "Q302"})
+        self.wait("rejoin:gb")
+        _, out = self.post("/api/pin", {"key": comet, "qid": None})
+        self.assertEqual((out["job"], mine()), ("rejoin:gb", []))
+        self.wait("rejoin:gb")
+        # A pin from before this is left alone: it saves no is, and Let Liner Notes decide only unpins it.
+        history.pin(st, comet, "Q302")
+        self.assertEqual(mine(), [])
+        _, out = self.post("/api/pin", {"key": comet, "qid": "auto"})
+        self.assertEqual((out.get("job"), mine()), (None, []))
+
     def test_how_do_you_know_is_filled_from_your_copy(self):
         """Your copy's header and hashes, never its file's name or folder."""
         out = self.svc.cartridge("lib/gb/Comet Garden (World).gb")

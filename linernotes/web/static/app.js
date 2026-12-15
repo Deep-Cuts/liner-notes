@@ -2775,6 +2775,9 @@ async function picker(g) {
     h("p", { class: "muted" }, g.match.qid
       ? "Liner Notes matched names against Wikidata's games for this system. Pick the right one, search for it, or say this game is not on Wikidata."
       : "Liner Notes found no confident match among Wikidata's games for this system. Pick one, or search for it."),
+    // A known dump: the pin says which game that dump is too, an is of yours (Service._pin_dump).
+    g.known_dump ? h("p", { class: "faint" }, `Your copy is ${g.known_dump.source}'s ${g.known_dump.name}, so the game you pick is saved as a correction of that dump too: Missing and search follow it, and you can share it.`,
+      g.match.method === "pinned" ? " Let Liner Notes decide takes it back." : "") : null,
     h("form", { class: "row", style: "margin:14px 0", onsubmit: (e) => { e.preventDefault(); load(q.value); } }, q, h("button", { class: "btn" }, "Search")),
     list,
     h("div", { class: "row", style: "margin-top:16px" },
@@ -2787,9 +2790,9 @@ async function picker(g) {
       h("button", { class: "btn", onclick: () => close() }, "Close")));
   async function choose(qid) {
     try {
-      await api("/api/pin", { key: g.key, qid });
+      const out = await api("/api/pin", { key: g.key, qid });
       close();
-      toast(qid ? "Saved. Reading its history…" : "Saved.");
+      toast(qid ? `Saved${out.job && qid !== "auto" ? ", and its dump corrected" : ""}. Reading its history…` : "Saved.");
       pollJobs(true);
       // Show the new match now; the read it queued (keyed by this game) refreshes the page again when it ends.
       refresh();
