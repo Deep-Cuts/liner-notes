@@ -1,5 +1,17 @@
 # Local title and gameplay capture
 
+> **Moved, 2026-12-15.** Capture now lives in Picture Disc
+> ([Deep-Cuts/picture-disc](https://github.com/Deep-Cuts/picture-disc), design
+> in its `docs/design.md`). Captures are made once from verified dumps and
+> shared, which reverses this note's "never uploaded or shared". Liner Notes
+> runs no cores: it shows Picture Disc frames from the monthly data pack, after
+> the library's own pictures and before libretro-thumbnails. The runner, the
+> pickers, the measures and the costs below carry over there. Phases 1 to 3
+> and 8 to 10 are Picture Disc tasks now, phase 4 (7d28dd5f) was dropped for
+> its batch capture (5d668cb2), and phases 5 to 7 stay here, renamed for
+> Picture Disc frames. The rest of this note is the 2026-12-14 design as it
+> was.
+
 Designed 2026-12-14 for Waybill ae61f65d. Question: when neither the library
 nor libretro-thumbnails has a title screen or a gameplay shot for a game,
 can each server make its own, from its own copy, by running the game
