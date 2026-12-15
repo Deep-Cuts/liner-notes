@@ -521,7 +521,9 @@ What it changes:
   cartridge) get a quiet page of their own at `#/item/<system>/d-<sha1>`:
   year, regions, makers and genre, Request and Not interested. The page of
   a system you follow but have no games for shows a dozen under **Known from
-  the dump lists**, which opens all of them. Search finds them too.
+  the dump lists**, which opens all of them. Search finds them too. Demo,
+  kiosk, magazine and cheat discs, which the lists keep beside the games
+  sold, are left out of both and back no game in Missing.
 - **Game pages** tell what the lists say: the year it came out on that
   system (Battlezone on the PSP reads 2006, first out 1980), **Around the
   world** with the names and disc serials each region knew it by, and the
