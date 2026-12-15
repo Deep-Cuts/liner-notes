@@ -65,6 +65,19 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(times[2] - times[1], 2.0)
         self.assertTrue(all("ops@example.org" in ua for _, ua in sent))
 
+    def test_the_query_service_is_given_its_60_s(self):
+        fc = FakeClock()
+        waited = []
+
+        def opener(req, timeout):
+            waited.append(timeout)
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock)
+        c.json("https://www.wikidata.org/w/api.php")
+        c.json("https://query.wikidata.org/sparql", {"query": "SELECT ?item WHERE {}"})
+        self.assertEqual(waited, [30.0, client.QUERY_TIMEOUT])
+        self.assertGreater(client.QUERY_TIMEOUT, 60)
+
     def test_interval_has_a_floor(self):
         c = client.Polite("ops@example.org", min_interval=0.01)
         self.assertEqual(c.min_interval, client.MIN_INTERVAL_FLOOR)

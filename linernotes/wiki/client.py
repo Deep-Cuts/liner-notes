@@ -66,6 +66,11 @@ SLOW_FOR = 3600.0  # ... background work runs at half pace this long once the wa
 DAILY_CEILING = 10_000  # background requests a day; after that, the rest wait for tomorrow
 QUERY_SERVICE = "query.wikidata.org"
 QUERY_PAUSE = 5.0  # after a query service request, background work waits this long or as long as it took
+# The query service works on a query up to 60 s, and goes on working when the client hangs up: a
+# query service request waits this long for its answer, whatever the client's timeout. At 30 s, a
+# read of PlayStation 2's catalogue (28 to 39 s, 2026-12-15) was given up and sent again until
+# it came in 187 s.
+QUERY_TIMEOUT = 70.0
 PAUSE_SHOWN = 10.0  # a hold longer than this is a pause worth explaining on the page
 BUDGET_KEY = "wiki_budget"  # the store setting that keeps the day's count and the half pace
 SAVE_EVERY = 20  # the count is written to the store every this many requests ...
@@ -473,7 +478,8 @@ class Polite:
                 req = urllib.request.Request(url, data=data, headers=headers)
                 self.requests += 1
                 try:
-                    with self._open(req, timeout=self.timeout) as resp:
+                    with self._open(req, timeout=max(self.timeout, QUERY_TIMEOUT) if query_service
+                                    else self.timeout) as resp:
                         body = resp.read(MAX_BYTES + 1)
                         hdrs = {k.lower(): v for k, v in resp.headers.items()}
                     if action_api and self._clock() - started > SLOW_REQUEST:

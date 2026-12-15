@@ -403,7 +403,9 @@ donations. Liner Notes follows the
   `maxlag=5` and wait when the servers are behind; reads a person is waiting
   for leave it out, as the
   [maxlag manual](https://www.mediawiki.org/wiki/Manual:Maxlag_parameter)
-  allows. A query service timeout is not retried on the spot.
+  allows. A query service timeout is not retried on the spot, and a query
+  gets the service's full 60 seconds to answer: hanging up sooner would
+  only make it ask again for work the service goes on doing.
 - **At most 10,000 background requests a day.** A first sync of a large
   library fits in one day; a sync that somehow runs away can't do more. When
   the day's requests are used up, the sync says so and goes on at midnight
