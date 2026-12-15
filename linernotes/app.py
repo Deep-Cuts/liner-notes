@@ -3318,6 +3318,7 @@ class Service:
         """Each card's ``language``: a note when the game never came out in a language you read
         ("Japanese only: English fan translation"), else ''."""
         said = names.language_of(self.store, [(g.get("system"), g.get("qid")) for g in games])
+        who = names.readers(self.store)
         for g in games:
             got = said.get((g.get("system"), g.get("qid")))
             if got is None and g.get("langs") is not None:  # a name only libretro knows
@@ -3325,7 +3326,7 @@ class Service:
                        "fan": [x for x in g.pop("fan_langs", "").split(",") if x]}
             g.pop("langs", None)
             g.pop("fan_langs", None)
-            g["language"] = names.language_note(self.store, got["langs"], got["fan"]) if got else ""
+            g["language"] = names.language_note(who, got["langs"], got["fan"]) if got else ""
 
     def _missing_where(self, sid: str = "", q: str = "", nodump: bool = False) -> tuple[str, list]:
         """The catalogue games that count as missing: not owned on any system, a real release,
@@ -3463,12 +3464,13 @@ class Service:
                 and not (r["title_id"] and not r["qid"] and r["title_id"] in have[r["system"]])]
         # Games in a language you don't read stay findable, after the rest, with a note on the card.
         said = names.language_of(self.store, [(r["system"], r["qid"]) for r in keep])
+        who = names.readers(self.store)
 
         def foreign(r: dict) -> bool:
             got = said.get((r["system"], r["qid"])) or {
                 "langs": [x for x in (r.get("langs") or "").split(",") if x],
                 "fan": [x for x in (r.get("fan_langs") or "").split(",") if x]}
-            return not names.readable(self.store, got["langs"], got["fan"])
+            return not names.readable(who, got["langs"], got["fan"])
         keep.sort(key=foreign)
         page = keep[max(0, offset):max(0, offset) + max(1, min(limit, 120))]
         games = [self._known_card(r) for r in page]

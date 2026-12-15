@@ -335,6 +335,18 @@ class SearchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.svc.update_settings({"languages": ["xx"]})
 
+    def test_a_broad_search_reads_the_settings_once(self):
+        # Reading them for each game found made "pac" and "super" take 3 s on a large library.
+        self.data = rdb(GB_DUMPS + [{"name": f"Moth Tale {i} (Japan)"} for i in range(150)])
+        self.svc.refresh_names(["gb"])
+        st, reads = self.svc.store, []
+        setting = st.setting
+        st.setting = lambda *a, **k: reads.append(a[0]) or setting(*a, **k)
+        got = self.svc.known("moth")
+        self.assertGreater(got["total"], 150)
+        self.assertEqual(got["games"][-1]["language"], "Japanese only")
+        self.assertLessEqual(reads.count("languages"), 3)
+
     def test_a_game_with_several_names_shows_once(self):
         self.data = rdb(GB_DUMPS + [{"name": "Lantern Moth Rev 1 (Japan)"}])
         self.svc.refresh_names(["gb"])

@@ -297,17 +297,19 @@ def language_of(store, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], di
     return {k: {"langs": sorted(v["langs"]), "fan": sorted(v["fan"] - v["langs"])} for k, v in out.items()}
 
 
-def readable(store, langs: list[str], fan: list[str]) -> bool:
+def readable(who: tuple[list[str], bool], langs: list[str], fan: list[str]) -> bool:
     """Whether a game whose dumps say these languages is in one you read (a fan translation's
-    counting when Settings say so). With nothing said, it is."""
-    yours, fan_ok = readers(store)
+    counting when Settings say so). With nothing said, it is. ``who`` is ``readers``' answer, read
+    once for a whole list: reading the settings for each of a broad search's games took seconds."""
+    yours, fan_ok = who
     return (not langs and not fan) or bool(set(yours) & (set(langs) | (set(fan) if fan_ok else set())))
 
 
-def language_note(store, langs: list[str], fan: list[str]) -> str:
+def language_note(who: tuple[list[str], bool], langs: list[str], fan: list[str]) -> str:
     """A card's note when the game didn't come out in a language you read: "Japanese only",
-    "Japanese only: English fan translation". '' when it did, or nothing says."""
-    yours, _ = readers(store)
+    "Japanese only: English fan translation". '' when it did, or nothing says. ``who`` as for
+    ``readable``."""
+    yours, _ = who
     if not langs and not fan or set(langs) & set(yours):
         return ""
     said = " and ".join(LANGUAGE_NAMES.get(x, x) for x in langs[:2]) + " only" if langs else "Not released in English"
