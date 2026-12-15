@@ -542,10 +542,10 @@ PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk
 
 def unlisted(store, system_id: str, q: str = "") -> list[dict]:
     """The games the dump lists say came out on the system that joined no Wikidata game: sold
-    (no ``titles.kind``), still in the lists, not a promotional disc (PROMO_RE), by name. Each is
-    ``{name, sort_name, year, developer, publisher, genre, langs}``, ``langs`` every language its
-    dumps were sold in ("en,ja"). `q` keeps the games whose name holds it. A system page lists them
-    under the Wikidata games (app.dump_only)."""
+    (no ``titles.kind``), still in the lists, by name. Each is ``{name, sort_name, year, developer,
+    publisher, genre, langs, promo}``, ``langs`` every language its dumps were sold in ("en,ja"),
+    ``promo`` whether it is a promotional disc (PROMO_RE). `q` keeps the games whose name holds it.
+    A system page lists them under the Wikidata games, less the promotional discs (app.dump_only)."""
     args: list = [system_id]
     where = ""
     if q.strip():
@@ -555,8 +555,8 @@ def unlisted(store, system_id: str, q: str = "") -> list[dict]:
                                 (SELECT GROUP_CONCAT(d.langs) FROM dumps d WHERE d.title = t.id) AS langs
                          FROM titles t WHERE t.system = ? AND t.qid IS NULL AND t.kind = ''
                          AND t.gone_at IS NULL{where} ORDER BY t.sort_name, t.id""", args)
-    rows = [r for r in rows if not PROMO_RE.search(r["name"])]
     for r in rows:
+        r["promo"] = bool(PROMO_RE.search(r["name"]))
         r["name"] = names.display(r["name"])
         r["langs"] = ",".join(sorted({x for x in (r["langs"] or "").split(",") if x}))
     return rows

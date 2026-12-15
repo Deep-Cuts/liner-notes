@@ -496,6 +496,28 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   ones, so exploring the Famicom shows its Japan-only library too.
 - Task b8d8a6e9 (finish explore mode) is independent; whichever lands second
   adds the `dumped` condition to what the other added.
+- **Phase 4 as built.** `follow.games_sql`, `history.explore_order` and
+  `app._explored` (the Timeline's years and a year's games with no library) add
+  `c.dumped IS NOT 0`. b8d8a6e9 landed first and built its ranks, pictures,
+  engineers and chips on `games_sql` and `explore_order`, so they follow. Timed
+  on rime's data with six systems picked (NES, SNES, GBC, PS2, PlayStation, Mega
+  Drive), each query takes as long as before (14, 50 and 32 ms) and the reading
+  has 5,158 games instead of 6,239. The dump-only games are not a group at the
+  end of the system's games page, which lists 120 Wikidata games at a time and
+  would put the NES's behind ten "Show more"s: a followed system with none of
+  your games shows a shelf of a dozen under "Best known", and all of them at
+  `#/system/<id>/dumps` with a filter (`dumps.unlisted`, `/api/dump_only`). A
+  dump-only game is a title joined to no item, sold (`titles.kind` empty) and
+  still in the lists, shown by name with those in a language you read first and
+  the rest marked on their cards (Settings' other languages switch governs only
+  the Wikidata lists). Redump keeps about 850 demo, kiosk, preview and magazine
+  discs as sold (Euro Demo 16, Official U.S. PlayStation Magazine Demo Disc 70),
+  so the list leaves out names `dumps.PROMO_RE` reads as one; 45ea65c1 moves
+  that into `_kind`. They have no page yet (phase 5): the card offers a look on
+  Wikidata and adding them there. Live on 2026-12-15: NES 387 (327 in a language
+  other than English: the Famicom's library), SNES 529, PS2 2,135, PlayStation
+  2,514, GameCube 76. Library mode is untouched: rime follows no system beyond
+  its shelf.
 
 ### Everywhere
 
@@ -557,7 +579,7 @@ and leaves the app working.
 3. (f13f31d9, done) **Library mode from dumped games.** Missing from your shelf with the "No
    known dump" group, requests only for dumped games, suggestions and bands
    skip undumped ones. Depends on 2.
-4. (36bf06c5) **Explore mode from dumped games.** `games_sql`, `explore_order` and the
+4. (36bf06c5, done) **Explore mode from dumped games.** `games_sql`, `explore_order` and the
    best-known lists; dump-only games on followed systems' pages. Depends on 2.
 5. (7df45ec8) **Dump facts on game pages.** The system's own year, regions and releases,
    and pages for dump-only games (`#/item/<system>/d-<sha1>`). Depends on 2.
