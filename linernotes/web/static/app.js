@@ -3291,7 +3291,7 @@ async function markIgdb(games, cards, on) {
   }
 }
 
-const igdbLede = (system) => ` A dot marks the ones IGDB lists ${system ? `on the ${system.name}` : "on their system"} too: a hint to look for another name before you say it never came out.`;
+const igdbLede = (system) => ` A dot marks the ones IGDB lists ${system ? "here" : "on their system"} too: a hint to look for another name before you say it never came out.`;
 
 // What a value a correction replaced says on hover, under its faint dotted underline (.fixed): who
 // corrected it, when, and what the source has. null when no correction holds for it.
