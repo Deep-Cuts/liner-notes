@@ -1,0 +1,767 @@
+# A shared data pack: the monthly pressing
+
+Designed 2026-12-15. Question: every install of Liner Notes fetches its whole
+history itself. A first sync is about 5,700 Wikimedia requests and 2 to 2.5
+hours (`docs/research/fetch-priority-and-pacing.md`), pictures come one every
+2 s from raw.githubusercontent.com, the app is nearly empty until that data
+arrives, and every install repeats the same load on the same sites. On
+2026-12-15 the owner decided to build the data once a month and host it for
+every install, in the public repository
+[Deep-Cuts/pressings](https://github.com/Deep-Cuts/pressings). This note says
+what a monthly pack (a **pressing**) holds, how it is laid out, how an install
+merges it without losing its own pins and corrections, where it is built, what
+the first run looks like, how every source is credited, and how to build it in
+small steps.
+
+Read against `main` at 9be77e8. Numbers marked "measured" come from NES data
+read on 2026-12-15 with the repo's own code (`history.refresh_catalog`,
+`history.refresh_facts`, `history.refresh_articles`, `dumps.read`) into a
+throwaway store, then written out as pack files and compressed: 21 requests in
+all (2 SPARQL queries, 14 Wikidata API calls, 3 Wikipedia articles, 2 GitHub
+files), with a User-Agent naming Liner Notes and this repository. Numbers
+marked "estimate" are extrapolated from those and from the counts in
+`welcome.py` and the research notes; phase 3 replaces them with a real build.
+Nothing here changes code.
+
+## In short
+
+- **A pressing is a GitHub release** of Deep-Cuts/pressings, tagged by month
+  (`2027-01`): a small `index.json`, one `shared` file, and two files per
+  system (its data, its Wikipedia articles; a third for Picture Disc's frames
+  from phase 8), plus `CREDITS.md` and `LICENCE.md`. About 120 files for the
+  59 systems Liner Notes knows, 180 with frames; GitHub allows 1,000 per
+  release and states no limit on total size or bandwidth.
+- **Gzipped JSON lines, not SQLite.** On NES's dumps, JSON lines took 612 KB
+  gzipped against 718 KB for a gzipped SQLite file (measured), it streams
+  with the standard library, and it keeps the pack's schema apart from the
+  store's. A pack file can't be attached as a database anyway until it is
+  unpacked.
+- **About 70 MB for every system, about 25 MB for a 12-system library**
+  (estimate); NES is about 0.9 MB of data and 2.6 MB of articles. Wikipedia
+  text is about 70% of it.
+- **The pressing is a source, never an override.** Its merge writes only the
+  tables a source read writes today, newer wins per source, and every merge
+  ends in `corrections.apply` as a catalogue read does. Pins, corrections,
+  stamps, needs and everything else of the user's are never touched.
+- **Integrity by sha256 in the index, HTTPS and immutable releases.** No
+  signing key in format 1: the standard library can't check Ed25519, and the
+  key would sit with the same account that publishes. Article HTML is reduced
+  again through `wikipedia.reduce` on merge (about 1 ms an article, measured),
+  so a pack can't bring a tag the app wouldn't keep.
+- **Built by GitHub Actions in Deep-Cuts/pressings**, monthly, one job per
+  system with `max-parallel: 1` so Wikimedia sees one stream, starting from
+  the previous pressing so a month reads only what changed (about 3,500 to
+  6,000 requests, 2 to 3 hours, estimate). Published with the workflow's own
+  token; nothing is committed. The same command runs on the desktop under
+  Switchyard for the first full build or a month Actions can't do.
+- **First run takes a minute, not two hours.** The pressing needs no
+  Wikimedia contact; after it, an install asks only for what it lacks, so
+  routine traffic drops to the hundreds of requests a month. Offline or with
+  the host down, today's per-install fetching runs as before.
+- **Credit per source in every release and in the app**, each article still
+  signed with its title, revision and licence, and a takedown page whose
+  entries stay out of every later pressing.
+- **Pictures come later and in order:** Picture Disc's captured frames, then
+  (after the owner's lawyer) small libretro copies, then full size from the
+  source on demand as today. Full-size third-party art is never in a pressing.
+- **Nine phases and one owner task**, filed in Waybill (section 11).
+
+## 1. Recorded decisions
+
+Made by the owner on 2026-12-15; recorded here, not reopened.
+
+- **In the pack, with credit and licence per source:** Wikidata's catalogue,
+  credits and external IDs (CC0); Wikipedia article text, each article signed
+  with title, revision and licence as game pages already are (CC BY-SA 4.0;
+  the pack file is CC BY-SA, the code stays MIT); libretro-database names and
+  years (CC BY-SA 4.0); No-Intro dump lists (free to publish,
+  [their terms](https://datomatic.no-intro.org/terms.html)); Redump dump
+  lists ([redump.info/about](https://redump.info/about): "This information
+  is considered public domain to be used however people see fit"; the admin
+  also gave bundling permission on the forum in 2018); Retool clone lists
+  (BSD 3-Clause, its notice kept); facts extracted from MAME's `-listxml`;
+  and the index of which libretro-thumbnails picture names exist (names
+  only).
+- **Redump moved** from redump.org to redump.info on 2026-06-20, and
+  redump.info's robots.txt disallows `/datfile/`, `/downloads/*` and `/api/`.
+  The build never crawls them: it keeps reading libretro-database's
+  `metadat/redump` copy, as `dumps.py` does now. An account's authenticated
+  export is a later option (Left open).
+- **IGDB is not in the pack.** The Twitch Developer Services Agreement
+  forbids keeping copies past 24 hours without written authorisation and
+  forbids re-syndication; bulk dumps are for IGDB Data Partners only. IGDB
+  stays bring-your-own-key per install, with its visible "Data from
+  IGDB.com" link. Asking partner@igdb.com in writing is the path to change
+  this, and the owner sends it, not an agent.
+- **Pictures, in this order:** (1) frames captured by the public Picture Disc
+  suite (Deep-Cuts/picture-disc, designed in parallel: frames keyed by
+  verified dump hash, native resolution, several takes per game, published
+  by that suite); (2) small copies, about 200 px, of libretro-thumbnails
+  pictures with a credit on each, only for games no capture covers; (3) full
+  size fetched from the source on demand, as today. A takedown page, and
+  anything taken down stays out of every later pack. Full-size third-party
+  art is never in the pack. The owner consults a lawyer before the small
+  copies ship, so they come in a later phase than the data. This reverses
+  local capture's "never shared" (docs/design/local-capture.md) for Picture
+  Disc's frames.
+- **After the pack, an install asks only for what the pack lacks** (games not
+  in it, newer Wikipedia revisions through the existing 50-titles-a-call
+  revision check), so routine traffic drops to the hundreds a month.
+- **The monthly build may pace faster than an install.** Wikimedia publishes
+  200 requests a minute for an unauthenticated client with a compliant
+  User-Agent; the build still sends one request at a time to the Action API.
+
+## 2. What a pressing holds
+
+Each row is a table an install fills today, and the code that fills it.
+
+| Source | Store tables | Filled today by | Licence | In a pressing |
+|---|---|---|---|---|
+| Wikidata catalogue (two SPARQL queries a system) | `catalog`, `catalog_state` | `history.refresh_catalog`, `wikidata.catalog` | CC0 | yes, without `dumped` and `fixed` (local) |
+| Wikidata credits, dates, external IDs | `items`, `labels` | `history.refresh_facts`, `wikidata.describe` | CC0 | yes, for every catalogue game, not only matched ones |
+| Wikidata studios and machines | `studios`, `machines` | `studios.py`, `machines.py` | CC0 | yes, in `shared` |
+| Wikipedia game articles | `articles` | `history.refresh_articles`, `wikipedia.fetch` | CC BY-SA 4.0 | yes, with title and revid per article |
+| Wikipedia machine and year articles ("1991 in video games") | `articles`, `machines.infobox` | `machines.py`, `years.py` | CC BY-SA 4.0 | yes, in `shared` |
+| Wikipedia hidden-gem search, category needs | `gems`, `needs_found` (wikipedia) | `gems.py`, `needs.py` | CC BY-SA 4.0 | yes, in `shared` |
+| No-Intro and Redump DATs (libretro-database `metadat/`) | `dumps`, `dump_state` | `dumps.read` | No-Intro terms; Redump public domain statement | yes, parsed rows, with `grp` |
+| Retool clone lists | `titles`, `title_parts` (grouping) | `clones.load`, `dumps.group` | BSD 3-Clause | yes, as the groups they gave (`grp`, kind, parts) |
+| libretro-database `rdb` (names, years, makers, genres) | `known_names`, `titles` years and makers | `names.refresh` | CC BY-SA 4.0 | yes |
+| MAME `-listxml` facts | `dumps`, `titles` (arcade, Neo Geo), `needs_found` (mame) | `mame.keep`, `needs.py` | MAME is GPL-2.0 or later; only facts are kept | yes |
+| libretro-thumbnails picture names | `boxart`, `boxart_regions` (derived) | `boxart.names` tree listing | names only | yes, the name index; installs derive their own `boxart` |
+| Picture Disc frames (`Deep-Cuts/picture-disc-frames`) | `frames` (new, phase 8) | nothing today | Picture Disc's terms: text CC0, frames credited, no licence claimed | from phase 8, in their own file |
+
+Derived on the install, never shipped: `matches`, `catalog.dumped`,
+`titles.qid` and `work_qid` (the joins, `dumps.link`, 0.16 to 0.56 s a system
+as built), `known_names` joins, `article_tags`, `ranks`, `boxart`. Shipping
+the inputs keeps one joiner, and corrections apply to its output as they do
+now.
+
+### Not in a pressing
+
+- **IGDB**, anything from it (section 1).
+- **Full-size third-party art**, ever. Small copies only from phase 9.
+- **The shared corrections list.** It ships with the app and is read monthly
+  from liner-notes' own `corrections/` (`corrections.fetch_shared`), with its
+  own review on GitHub issues. The pressing carries sources as they are; the
+  list corrects them on each install. That is what answers the README's old
+  worry that a shared dataset "would have handed Wikidata's mistakes to every
+  install": a mistake in a pressing is fixed by the same correction that fixes
+  it in a first-hand read.
+- **Anything of a user's**: library paths, pins, stamps, needs, requests,
+  devices.
+
+## 3. Layout and format
+
+### Files of a release
+
+```
+index.json                 the release's table of contents (uncompressed, about 15 KB)
+shared.jsonl.gz            labels, studios, machines, year articles, gems, Wikipedia needs
+nes.jsonl.gz               the NES's catalogue, credits, dumps, titles, rdb names, picture names
+nes.articles.jsonl.gz      the NES's game articles
+nes.frames.tar             Picture Disc's frames for the NES's titles (from phase 8)
+... two files for each system with any source ...
+CREDITS.md                 every source: what was taken, from where, which version, its licence
+LICENCE.md                 the pack's licence (CC BY-SA 4.0) and the freer terms of its parts
+```
+
+`index.json`:
+
+```json
+{"pressing": 1, "tag": "2027-01", "built": "2027-01-02T09:14:00Z",
+ "app": "liner-notes@<commit>", "min_app": "0.2.0",
+ "sources": {"wikidata": {"licence": "CC0-1.0", "url": "https://www.wikidata.org"},
+             "libretro-database": {"licence": "CC-BY-SA-4.0", "commit": "<sha>"},
+             "mame": {"licence": "GPL-2.0-or-later (facts only)", "release": "mame0284"}, "...": {}},
+ "files": [{"name": "nes.jsonl.gz", "system": "nes", "part": "data", "format": 1,
+            "sha256": "<hex>", "bytes": 951204, "rows": {"catalog": 1225, "dumps": 13296},
+            "read_at": {"wikidata": 1798790400, "no-intro": 1798794000}}],
+ "withdrawn": [{"kind": "article", "key": "Some title", "day": "2027-01-04", "ref": "#3"}]}
+```
+
+A data file is one JSON object a line. The first line is a header (`{"pressing":
+1, "system": "nes", "tag": "2027-01"}`); each row after it names its table in
+`t` and carries the store's column names (`{"t":"catalog","qid":"Q…",…}`). An
+article row carries `title`, `revid`, `lead`, `sections` and `words`, which is
+everything the signature on a game page needs.
+
+### One file per system, and a shared one
+
+- **Per system**, because an install follows a handful of systems and should
+  download only those. The articles get their own file so the catalogue,
+  credits and dumps (about 0.9 MB gzipped for NES, estimate) land and light
+  up the app before the larger text (about 2.6 MB for NES, estimate).
+- **A game on several systems** has its article in each of their files. The
+  merge skips an article whose revid it already has, so the store holds it
+  once; the duplication costs download only (Left open, with deltas).
+- **`shared`** holds what every system points into: the labels of people and
+  companies credits name, studios, the machines and their articles, the year
+  articles, the hidden-gem candidates and the needs read from Wikipedia's
+  categories.
+- About 120 assets a release, 180 once frames come: well under GitHub's
+  1,000, and each far under its 2 GiB a file.
+
+### JSON lines, gzip
+
+Measured on the NES (2026-12-15), the same rows written both ways, in bytes:
+
+| Table | Rows | SQLite | SQLite gzip | SQLite xz | JSON lines | JSON lines gzip | JSON lines xz |
+|---|---|---|---|---|---|---|---|
+| catalog | 1,225 | 200,704 | 68,206 | 58,528 | 325,770 | 58,382 | 48,668 |
+| items (the 50 best known) | 50 | 65,536 | 8,459 | 7,360 | 59,378 | 7,461 | 6,696 |
+| labels | 271 | 20,480 | 6,312 | 5,772 | 18,189 | 4,704 | 4,320 |
+| articles (3) | 3 | 94,208 | 25,108 | 22,488 | 86,567 | 24,641 | 22,276 |
+| dumps | 13,296 | 2,084,864 | 718,103 | 554,376 | 3,428,661 | 611,609 | 510,352 |
+| titles | 3,309 | 311,296 | 104,794 | 86,992 | 676,038 | 89,286 | 79,636 |
+| title_parts | 117 | 8,192 | 1,886 | 1,792 | 4,533 | 1,114 | 1,140 |
+
+The three articles were Tetris (6,707 words), Lagrange Point (281) and
+Higemaru Makaijima (970): about 9 to 11 bytes of reduced HTML a word, gzip to
+about 29%.
+
+Recommendation: **JSON lines, gzip level 9.**
+
+- Smaller than SQLite on every table that matters (15% on dumps, measured).
+- Streams: `gzip.open` and `json.loads` a line at a time. 17,830 NES rows
+  (773 KB gzipped) parsed in 44 ms here (measured). SQLite would have to be
+  unpacked to a file before `ATTACH`.
+- The pack's fields are a public format of their own, versioned apart from
+  the store's columns, which change often (`Store.__init__` has over 20
+  `ALTER TABLE`s). One module maps the one to the other.
+- Text like the shared corrections list: readable, diffable, checkable with
+  `zcat | head`.
+- **gzip over xz:** xz saves 10 to 17% (measured above), but the README
+  supports a bare `python3` 3.11 or later, and some Python builds lack the
+  `_lzma` module, while `zlib` is always there. If size ever matters more,
+  xz is a format change the index can announce (section 4).
+
+### Sizes
+
+| Part | Rows | Gzipped | Basis |
+|---|---|---|---|
+| NES, data file | 1,225 games, 13,296 dumps, 3,309 titles | about 0.9 MB | measured for catalog, dumps and titles; credits estimated at 100 to 150 bytes a game (the 50 best known took 149) |
+| NES, articles file | 1,006 articles | about 2.6 MB | estimate: mean 957 words (a log-normal through the snapshot's median 565 and p90 2,108), 9.5 bytes a word, 29% |
+| Wikidata catalogue, every system | about 40,000 (34,607 with a year on 40 systems, counted on 2026-12-14 in `welcome.CATALOGUE_GAMES`) | about 2 MB | estimate, 48 bytes a row measured |
+| Credits and labels | about 35,000 items, 40,000 to 60,000 labels | 5 to 6 MB | estimate |
+| Game articles | 18,000 to 20,000 (about half the catalogue has one) | about 50 MB | estimate, 2.6 KB an article, duplicates across systems included |
+| Dumps and titles, consoles and handhelds | about 90,000 dumps (catalogue design, estimate), 40,000 titles | about 5 MB | 46 bytes a dump and 27 a title, measured on NES |
+| MAME (arcade, Neo Geo) and rdb names for computers | | 4 to 6 MB | estimate |
+| Picture-name index | about 400,000 names | about 4 MB | estimate (NES alone has about 16,500 distinct names across three folders, from the research note's tree counts) |
+| `shared` | | 2 to 4 MB | estimate; the year articles are long lists |
+| **Every system** | | **about 70 MB** | estimate |
+| **A 12-system library** | | **about 25 MB** | estimate |
+
+For comparison, an install today downloads up to 77 MB of `rdb` files, 24.7 MB
+of DATs and a 20 MB MAME list zip from GitHub for the same systems (catalogue
+design), besides its 5,700 Wikimedia requests.
+
+## 4. Merging into an install
+
+`linernotes/pressing.py` reads a file and merges it, one transaction per file,
+the way `history.refresh_catalog` writes a catalogue:
+
+1. Check the file's sha256 against the index; refuse it whole on a mismatch.
+2. Read the header; refuse a format newer than this version knows.
+3. For each source in the file, compare the index's `read_at` with what the
+   install holds, and keep the newer:
+   - `catalog`: when the pack's read is newer than `catalog_state.fetched_at`,
+     replace the system's rows as `refresh_catalog` does (keeping `dumped`,
+     resetting `linked_at`), and set `fetched_at` to the pack's read time, not
+     now, so the age of the data stays true.
+   - `items`, `labels`, `studios`, `machines`: per row, when the local row is
+     missing or its `fetched_at` is older than the pack's read.
+   - `articles`: per title, when missing or the pack's `revid` is higher;
+     `checked_at` becomes the pack's read time. The HTML goes through
+     `wikipedia.reduce` again before it is stored.
+   - `dumps`, `titles`, `title_parts`: through the same path as
+     `dumps._keep` (update by `(system, grp)`, `gone_at` for titles gone, the
+     local `titles.id` kept, since `known_names.title_id` and requests point
+     at it), then `dumps.link`.
+   - `known_names`: through `names._keep`; `needs_found` by source.
+4. End in `corrections.apply(db, system)` inside the same transaction, as
+   every source read does since corrections phase 1, then
+   `history.match_system(..., only_new=True)` and a rerank.
+5. Record what was merged in a `pressing` setting (`{"tag": ..., "files":
+   {name: sha256}, "merged_at": ...}`) and one line in the events log.
+
+### What wins
+
+The order of corrections section 3 is unchanged: **yours, then the shared
+list, then dumps, then Wikidata.** The pressing is the dumps and Wikidata
+layers, read by someone else. Concretely:
+
+- **Pins** live in `matches` with `method = 'pinned'`; the merge never writes
+  `matches`, and `match_system(only_new=True)` leaves pins alone.
+- **Corrections** are re-applied after every merge; `catalog.fixed` and
+  `titles.fixed` keep working because the merge writes the source values,
+  exactly as a first-hand read would.
+- **A newer first-hand read wins.** A game refreshed yesterday on its page
+  keeps its newer article; next month's pressing replaces it only with a
+  higher revid.
+- **Never written:** `matches`, `corrections`, `stamp_overrides`,
+  `need_overrides`, `not_interested`, `opened`, `requests`, `devices`,
+  `cards`, `art` (the library's and fetched pictures), `igdb`, and settings
+  other than `pressing`.
+
+### What the install still asks for
+
+- A system the last merged pressing covers is not due for its own
+  catalogue, credits or article reads while that pressing is under 45 days
+  old: a month and a two-week grace for a late build. Past that, the
+  install's existing schedule takes over.
+- It still reads, as today: games no pressing has (a pin to an item outside
+  every catalogue, a system no pressing covers), a page opened past its check
+  age (one request, 50 titles a call when a refresh runs in bulk), Refresh
+  when a person presses it, and IGDB with the user's own key.
+- Routine traffic after the first month: the hundreds of requests a month
+  (estimate) the research note gave for steady state, now without the first
+  sync in front of it.
+
+### Versioning and schema
+
+- **Releases** are tagged `YYYY-MM`; a fix or a takedown between months is
+  `YYYY-MM.1`. Installs follow GitHub's `latest`, read through
+  `https://github.com/Deep-Cuts/pressings/releases/latest/download/index.json`,
+  which redirects to the newest release's asset without touching
+  api.github.com's 60-an-hour limit. The index names its tag, and every file
+  after it is fetched from that tag, so a release published mid-download
+  can't mix two months.
+- **Format numbers.** `pressing: 1` in the index and each header. Adding a
+  table or a field is not a new format: a reader skips tables and fields it
+  doesn't know and counts them, as the shared list skips unknown kinds. A
+  change an old reader would misread (a field's meaning, a key) is format 2;
+  for six months a release carries both (`nes.jsonl.gz` and
+  `nes.f2.jsonl.gz`), and an install reads the highest it knows. `min_app`
+  in the index lets an old install say "this pressing needs a newer Liner
+  Notes" in the events log and keep fetching for itself.
+- **The store's own migrations** stay in `Store.__init__`. When a new column
+  arrives, `pressing.py` fills it from a pack field when the pack has one; an
+  older pack leaves it at its default, and `catalog_state.reread` asks for it
+  as today.
+
+### Integrity
+
+- **sha256 per file** in the index, checked before a single row is read.
+- **HTTPS** to github.com and its release host.
+- **Immutable releases** on the repository: once published, a release's
+  assets and tag can't change, and GitHub records a release attestation that
+  anyone can check with `gh attestation verify`. Installs don't check it
+  (no standard-library Sigstore); it is there for people who want to audit.
+- **No signatures in format 1.** The standard library has no Ed25519, so a
+  signature would need a dependency, and the signing key would live with the
+  same GitHub account that publishes. Left open if the threat changes.
+- **Rows are validated, never trusted:** qids match `corrections.QID_RE`,
+  sha1s are 40 hex digits, years fall in range, every value goes into SQL as
+  a parameter, and article HTML is reduced again through the app's own
+  allow-list (`wikipedia.KEEP`), so even a forged pack can't put a script on
+  a page.
+
+## 5. The monthly build
+
+`python3 -m linernotes press build --from PREVIOUS --out DIR [--systems ...]`
+reads every source for every system Liner Notes knows, with the repo's own
+readers, so a pressing's rows are exactly what an install would have read.
+It starts from the previous pressing and reads only what changed.
+
+### What it reads, and at what pace
+
+- **Wikimedia:** through `wiki/client.Polite`, one request at a time, the
+  0.5 s floor, the 5 s pause after a slow Action API request, `maxlag=5`,
+  Retry-After, a stop on 403, and its own daily ceiling (40,000) in place of
+  an install's 10,000. One request at a time stays the rule for the Action
+  API and the REST article fetches alike. The User-Agent names the pressings
+  build, this repository and the owner's contact (Left open).
+- **Catalogues:** two SPARQL queries a system, every month (37 s for the
+  NES's pair, measured, the 5 s query-service pause included).
+- **Credits:** `wbgetentities` with `props=info`, 50 items a call, for each
+  item's `lastrevid`; then the full read only for items that moved and the
+  labels they name that `shared` lacks. Measured: 50 of the NES's best known
+  games took 14 requests and 73 s (one items call, the rest labels; most
+  took over a second and drew the 5 s pause).
+- **Articles:** the 50-titles revision check `history.refresh_articles`
+  already makes, then only moved revisions and new titles.
+- **GitHub:** libretro-database's folder listings and only changed DATs and
+  `rdb` files by blob sha (as `dumps.listing` does), Retool lists, MAME's
+  latest release tag, libretro-thumbnails trees (one recursive tree a
+  repository). In Actions these API calls use the workflow token: 1,000 an
+  hour against 60 unauthenticated.
+- **Never** redump.info's `/datfile/`, `/downloads/` or `/api/`, DAT-o-MATIC
+  or thumbnails.libretro.com.
+- **`withdrawn.tsv`** from the repository: every listed row is left out.
+
+| | First full build | A normal month | Basis |
+|---|---|---|---|
+| Catalogue queries | about 120 | about 120 | 2 a system |
+| Credits | about 1,900 (700 item calls, 1,200 label calls) | about 900 (700 lastrevid checks, about 200 re-reads) | estimate; 15% of items moving a month is a guess |
+| Articles | 18,000 to 20,000 | 400 checks, 2,000 to 4,500 fetches | estimate; 10 to 25% of articles edited a month is a guess |
+| Machines, years, studios, gems | about 500 | about 100 | estimate |
+| **Wikimedia requests** | **about 21,000 to 23,000** | **about 3,500 to 6,000** | estimate |
+| **Time** | **9 to 10 hours** | **2 to 3 hours** | estimate: 5 s a credits call, 1.2 s an article |
+
+A normal month costs Wikimedia about what one install's first sync costs
+today, once, for every install there is.
+
+### Where it runs
+
+| | GitHub Actions in Deep-Cuts/pressings | rime's cron, through `run-logged.py` | This desktop, through Switchyard |
+|---|---|---|---|
+| Runs when due | always | always | only while the desktop is on |
+| Limits | 6 h a job, 35 days a run | none | none |
+| Network | a cloud address per job | the home address rime's own install uses | the home address |
+| Publishes with | the workflow's own `GITHUB_TOKEN`, no stored secret | an owner token kept on the NAS | `gh`, through broker |
+| Reads private liner-notes with | a read-only deploy key (until it is public) | a local checkout | a local checkout |
+| Who can see the run | anyone: public logs of exactly what was read | the owner (Discord) | the owner's board |
+| Tells the owner of a failure | GitHub's email | Discord | the lamp and an `ops` task |
+| Load on the owner's machines | none | rime's CPU is unknown and it serves the app | the workstation |
+
+Recommendation: **GitHub Actions in Deep-Cuts/pressings.** It is the only
+place that runs every month without the owner's machines, the public logs
+show anyone exactly what the build asked of each source and how fast, and it
+publishes to its own repository with no long-lived token.
+
+- `.github/workflows/press.yml` runs on a monthly schedule (the 2nd, 03:00
+  UTC) and on `workflow_dispatch`.
+- One job per system in a matrix with `max-parallel: 1`: Wikimedia sees one
+  stream, and no job comes near the 6-hour limit (the largest, the PS2's,
+  about an hour on a first build, estimate). Each job downloads its system's
+  file from the previous release, updates it and hands it on as an artifact;
+  `shared` is its own job; a last job writes the index, `CREDITS.md` and
+  `LICENCE.md`.
+- Wikimedia's rate-limit page doesn't say how it treats shared cloud
+  addresses. If Actions' addresses draw 429s, the build already backs off;
+  if they become the rule, the desktop is the fallback.
+- **The same command runs anywhere.** The first full build (9 to 10 hours) is
+  run once on the desktop under `lowprio`, queued by Switchyard, in phase 3,
+  and its output is the first release, so Actions starts from a full
+  pressing. A month Actions can't build is run the same way and published
+  with `gh release create` through broker.
+
+### Publishing and authorship
+
+- The last job creates the release as a draft, attaches every file, then
+  publishes it, as GitHub advises for immutable releases. `permissions:
+  contents: write`, the workflow's own token.
+- **Nothing is committed.** The tag points at the commit the workflow ran
+  from, so the build adds no commit and no contributor. If a job ever has to
+  commit (a manifest, a changelog), it authors the commit as the person who
+  triggered it (`git config user.name "$GITHUB_ACTOR"`, `user.email
+  "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"`), never as
+  `github-actions[bot]`, per the owner's rule for every repository of his.
+  For a scheduled run, GitHub's actor is whoever last changed the schedule:
+  the owner.
+- The release page lists `github-actions` as its publisher. If the owner wants
+  his own name there, a fine-grained token limited to this repository's
+  contents does it; it doesn't change contributors either way.
+- The first public release waits for the owner's word, like every public
+  step of this project.
+
+## 6. First run, offline, and the host down
+
+**Which files.** The index (about 15 KB) is read when the welcome opens, so
+the screens can show real sizes; nothing else comes before setup ends, which
+keeps the welcome's promise that nothing is read on its own until then. When
+setup ends (or **Leave for now**), Liner Notes downloads `shared`, then for
+each system of the library, or each system followed when exploring, its data
+file, then its articles file, in the order setup's systems screen gave
+(`history.system_order`). One download at a time through a GitHub gate, with
+the descriptive User-Agent; each file merged as soon as it arrives.
+
+**How big, and how long.** For a 12-system library, about 25 MB (estimate):
+seconds to download on a home connection; the merge is seconds a system on
+this desktop (44 ms to parse the NES's data rows, about 1 ms to reduce an
+article again, measured), longer on rime (unmeasured). Discover's bands,
+On this day, Missing and the game pages fill within a minute or two instead
+of after two hours.
+
+**What the screens show.**
+
+- **Pace** leads with the pressing: "From this month's pressing: about 24 MB
+  for your 12 systems, ready in a minute or two. Then Liner Notes asks
+  Wikimedia only for what the pressing lacks: about 300 requests, 10 minutes
+  at your pace." `welcome.estimate` counts what the pressing lacks instead of
+  `REQUESTS_PER_GAME` for every game.
+- **Your contact** stays, but says what it is now for: "Wikimedia asks for a
+  contact for the reading Liner Notes does itself. The pressing doesn't need
+  one." Skipping it no longer leaves the app empty.
+- **The jobs line** says "Merging this month's pressing: NES, 3 of 12".
+- **Pictures** and **More pictures** are unchanged until phases 8 and 9.
+
+**Offline, or the host down.** Any failure to read the index or a file (no
+network, a 5xx, a 404 while the repository has no release, a hash that
+doesn't match) is one line in the events log and a backoff like
+`names._failure` (ten minutes doubling for trouble that passes; a day, a
+week, a month for a refusal). A 404 is quiet, as the shared list's is. While
+there is no pressing, nothing is held back: the history sync and the picture
+fill run exactly as today, at today's pace, and the screens show today's
+estimate and copy. A pressing that arrives later merges over that work under
+the same newer-wins rule, so no reading is wasted or repeated.
+
+**Switches.** `LINER_NOTES_PRESSINGS=off` (or Settings) reads everything first
+hand, as today. `LINER_NOTES_PRESSINGS=<url>` reads a mirror;
+`LINER_NOTES_PRESSINGS=<folder>` reads a pressing downloaded by hand, for an
+install with no internet. The pressing is not baked into the Docker image:
+at 25 to 70 MB and monthly, it would make every image stale within weeks.
+
+**Every month after.** The index is read once a month, on a day picked per
+install between the 3rd and the 6th so installs don't arrive together; only
+files whose sha256 changed are fetched. Most of a system's articles file
+changes every month, so a 12-system install downloads about 25 MB a month
+from GitHub (estimate) and sends Wikimedia nothing for it.
+
+## 7. Attribution and licence
+
+**In each release.**
+
+- `CREDITS.md`, generated by the build: one section per source with its name
+  and link, what was taken ("game labels, release dates, platforms, credits,
+  external IDs"), the version read (libretro-database commit, Retool commit,
+  MAME release, the day Wikidata and Wikipedia were read), and its licence.
+  Retool's BSD 3-Clause copyright notice and disclaimer are reproduced in
+  full, as that licence requires. No-Intro's terms and Redump's public-domain
+  statement are quoted with their links. MAME is named as the source of
+  machine facts, GPL-2.0 or later, with only facts kept. libretro-thumbnails,
+  while the pressing carries only names, is credited for the name index.
+- `LICENCE.md`: the pressing's files are licensed as a whole under CC BY-SA
+  4.0, because they carry Wikipedia text and libretro-database names under
+  it; Wikidata's parts are CC0 and No-Intro's, Redump's and Retool's keep
+  their own terms, listed in `CREDITS.md`; Liner Notes' code, which builds
+  and reads the pressing, is MIT.
+- **Each article** keeps its own attribution in its row (title, revid), which
+  is what the game page's signature links to: the revision it came from,
+  with its history and authors, and the licence.
+- The release notes link both files and the takedown page.
+
+**In the app.**
+
+- **Game pages:** the article signature stays as it is (title, revision,
+  CC BY-SA 4.0, a link to that revision) and adds "from the January 2027
+  pressing" when the copy came from one.
+- **Settings** gains "Where this comes from": the month of the pressing in
+  use, each source with its licence and link, the release's `CREDITS.md`,
+  and the takedown page.
+- **Existing credit lines stay**: libretro-database under every search that
+  shows its names, the dump list's name on a game page, "Data from IGDB.com"
+  where IGDB is set up.
+- **README:** "Licences and credit" describes the pressing and its licence;
+  "Being a good guest on Wikimedia" says what the install still sends; the
+  Roadmap line that said a shared dataset was replaced by corrections is
+  rewritten, since corrections now make one safe.
+
+## 8. Takedowns
+
+- `TAKEDOWN.md` in Deep-Cuts/pressings says how to ask (a GitHub issue, or
+  an address for anyone who can't post publicly) and what happens: the item
+  leaves every later pressing, and installs delete their copy at their next
+  merge.
+- `withdrawn.tsv`, kept by the owner by hand (never by CI), one line a
+  withdrawal: `kind, system, key, day, ref` with kinds `article` (a title),
+  `item` (a qid), `dump` (a sha1), `picture` (a repository and file name) and
+  `frame` (a Picture Disc frame). An offline check in the repository's CI
+  makes sure every line parses.
+- The build leaves every listed key out, and the index's `withdrawn` carries
+  the list, so an install deletes the merged rows and any picture it took
+  from a pressing. What an install read first hand is its own and stays.
+- An urgent takedown gets a `YYYY-MM.1` release at once, with the item gone.
+
+## 9. Pictures
+
+The order is the owner's (section 1). Each kind comes in its own phase, after
+the data:
+
+1. **Picture Disc's frames** (phase 8), carried in the pressing, as Picture
+   Disc's design (`~/Sites/picture-disc/docs/design.md`, sections 10, 11 and
+   15) leaves for this note to settle. Picture Disc publishes a monthly
+   release of `Deep-Cuts/picture-disc-frames` a few days before the pressing
+   is built: `index.tsv.gz` (system, sha1, list, kind, rank, take, size,
+   recipe), one `<system>.tar` of PNGs (1 to 3.3 KB each, each with its
+   credit in a `tEXt` chunk), `takedowns.tsv` and `SHA256SUMS`, only the
+   latest release kept. The build:
+   - fetches the index, the sums and the tars of the systems it covers, and
+     checks every asset against `SHA256SUMS`;
+   - joins each sha1 through `dumps` to its title's `grp`, and keeps the
+     takes of the title's best-region dump that has any (Picture Disc's
+     suggested order), rank 1 first;
+   - leaves out every subject in that release's `takedowns.tsv` and in
+     `withdrawn.tsv`;
+   - writes `<system>.frames.tar` (the chosen PNGs, unchanged) and `frames`
+     rows in the system's data file (system, grp, sha1, kind, rank, take,
+     width, height, bytes, sha256, the frames release's tag), and names
+     Picture Disc in `CREDITS.md`.
+
+   Frames get their own file so an install can take the text without them.
+   Size: for the NES's 1,429 sold titles at 2 to 6 takes of 1 to 3.3 KB, 3 to
+   28 MB (estimate; Picture Disc's section 14 has better numbers once it
+   captures). An install merges the rows into a `frames` table keyed by
+   `(system, grp, kind, rank)`, unpacks the PNGs into the data folder, and
+   shows them by Picture Disc's section 15: the library's own screenshots,
+   then frames (rank 1 in the title and snap slots, every gameplay take on
+   the Gatefold wall), then libretro's. Because they are keyed by title,
+   games you don't have get them too. A wrong frame is a `picture`
+   correction of yours and a report on the frames repository (b6092782).
+   Frames have no IGDB-style restriction on keeping them, so they may be
+   written into the library when writing is on (ecd5198a).
+2. **Small libretro copies** (phase 9, after the owner's lawyer). Only for
+   games no frame covers. Box art scaled to about 200 px on its long side;
+   titles and snaps are already native size (3 to 12 KB median, research
+   note) and are copied as they are. One bundle per system and kind, each
+   picture with its credit (libretro-thumbnails, its repository and file
+   name). The size of a 200 px cover depends on the format the build can
+   write (Left open).
+3. **Full size from the source on demand**, as `art.py` and `boxart.py` do
+   today, one at a time through the GitHub gate. The pressing's name index
+   means an install no longer lists trees or asks for a name that isn't
+   there.
+
+The library's own pictures always win. Small libretro copies are never
+written into the library; only Picture Disc's frames are, as above.
+
+## 10. Migration
+
+- **Schema:** none needed for the data: the pressing fills existing tables.
+  One new setting (`pressing`); phase 2 adds a table for the picture-name
+  index (`art_names`); phase 8 one for frames.
+- **An install that already read everything** merges its first pressing like
+  any other: rows it read more recently than the pressing stay; the rest are
+  replaced by the same data or newer. Nothing is deleted except withdrawn
+  rows.
+- **Due windows:** `history.catalog_due`, `refresh_facts` and the article
+  checks learn "covered by a pressing under 45 days old". With no pressing
+  setting, every rule is today's.
+- **Rollback:** switch it off. The data merged stays and is read again first
+  hand on today's schedule.
+
+## 11. Build plan
+
+Each phase is one Waybill task in liner-notes, small enough for a session,
+and leaves the app working. Ids are the tasks filed with this note.
+
+1. (9fdc4cfc) **Define the pressing format and merge history.**
+   `linernotes/pressing.py`: format 1 (index, gzip JSON lines, header,
+   validation, HTML reduced again), writer and reader, and the merge of the
+   Wikimedia sources (catalogue, credits, labels, articles, machines,
+   studios, years) with newer-wins, `corrections.apply`, never the user's
+   tables. `press export` writes a pressing from a store for tests. Depends
+   on nothing.
+2. (406ce6bc) **Merge dumps and names from a pressing.** Dumps, titles and
+   parts through the `dumps._keep` path, rdb names, MAME machines and needs,
+   the picture-name index; then the joins, corrections and a rerank. Depends
+   on 1.
+3. (baae5611) **Build a pressing from the sources.** `press build` from the
+   previous pressing, at the build pace, `lastrevid` and revision checks,
+   `withdrawn.tsv`, `CREDITS.md` and `LICENCE.md`. A first full build on the
+   desktop under `lowprio`; its measured time, requests and sizes replace
+   this note's estimates. Depends on 2.
+4. (44ad39aa) **Publish pressings monthly from GitHub Actions.** The
+   pressings repository's README, `TAKEDOWN.md`, `withdrawn.tsv` and its
+   check, `press.yml` (schedule, matrix, draft then publish), the deploy key,
+   immutable releases; the first release from phase 3's build once the owner
+   says go. Depends on 3.
+5. (8e8de084) **Fetch and merge the monthly pressing.** The monthly index
+   read, changed files only, the gate, sha256, the merge in the names job,
+   due windows, withdrawn rows deleted, the fallback, the off switch and the
+   mirror or folder. Depends on 3 (a local pressing is enough to build
+   against; the real host comes with 4).
+6. (42977ffa) **Show the pressing on first run.** The Pace and contact
+   screens, the estimate, the jobs line, the README's setup paragraph.
+   Depends on 5.
+7. (c62f1d93) **Credit the pressing's sources in the app.** Settings' "Where
+   this comes from", the article signature's month, the README's licences
+   and Roadmap. Depends on 5.
+8. (5632e42a) **Pack Picture Disc frames into the pressing.** The build
+   reads the latest frames release, joins its sha1s to titles, packs each
+   title's takes as `<system>.frames.tar` with `frames` rows, honours both
+   takedown lists; the install merges them. Depends on 5 and on Picture
+   Disc's first frames release (2f3e00ab in picture-disc). Showing them is
+   the existing 0a5f7752, **Show Picture Disc frames from the data pack**,
+   which now waits on this; its followers b6092782 (a wrong frame) and
+   ecd5198a (frames into the library) stay as Picture Disc's design filed
+   them.
+9. (b09d1809) **Ship small libretro copies in the pressing.** Depends on 8
+   and on f75caa64, **Ask a lawyer about small picture copies**, the owner's
+   own task.
+
+The owner's open choice of contact and takedown address is 43da9f4a,
+**Pick the pressings contact and takedown address**, on his board; phase 4
+needs it before the first release.
+
+Phases 6 and 7 can go in either order once 5 is in. Phase 4 and phase 5 can
+go in either order once 3 is in.
+
+## Left open
+
+- **The build's contact and the takedown address.** The User-Agent of the
+  build and `TAKEDOWN.md` need a contact the owner chooses (a Deep-Cuts
+  mailbox, his own address, or GitHub issues alone). An install's contact
+  stays the operator's own, as today.
+- **When liner-notes goes public.** Until then the pressings workflow reads
+  it with a deploy key; after, it needs none.
+- **Deltas.** A 12-system install downloads about 25 MB a month, mostly
+  articles that didn't change. A per-month "changed articles" file, or
+  articles shared across systems instead of copied into each, would cut that
+  to a few MB. Worth it only if GitHub's bandwidth or users' complain;
+  GitHub states no limit.
+- **Redump by account.** An authenticated export from redump.info would read
+  Redump first hand instead of through libretro-database's copy, if its
+  terms allow an automated build.
+- **IGDB.** The owner writes to partner@igdb.com if he wants IGDB data in a
+  pressing; nothing changes until a written answer allows it.
+- **Signatures.** Format 1 has none (section 4). If a pressing is ever
+  served from somewhere other than GitHub, a signature becomes worth its
+  dependency.
+- **Shared cloud addresses.** Wikimedia's rate-limit page doesn't say how it
+  counts clients on shared cloud addresses. Phase 4's first runs will show
+  whether Actions draws 429s; requesting a bot flag, or running on Wikimedia
+  Cloud Services (exempt from the published limits for clients with a
+  compliant User-Agent), are the next steps if it does.
+- **The small copies' format.** The app writes PNG with the standard
+  library only; a 200 px photographic cover is large as PNG. Whether the
+  build may use an image library (it is not the app) decides between PNG and
+  JPEG or WebP, and so the size of phase 9's bundles.
+- **The month's edit rate.** How many items and articles change in a month
+  decides a normal month's cost; the guesses above (15% and 10 to 25%) are
+  replaced by phase 3's second run.
+- **An organisation or LLC** to hold Deep-Cuts, which the owner raised with
+  the lawyer question.
+
+## Sources
+
+- Code at 9be77e8: `linernotes/history.py` (`refresh_catalog`,
+  `refresh_facts`, `refresh_articles`, `save_article`, `catalog_due`,
+  `match_system`), `wiki/client.py` (`Polite`, `user_agent`, the pacing
+  constants), `wiki/wikidata.py` (`catalog`, `describe`), `wiki/wikipedia.py`
+  (`reduce`, `fetch`, `revisions`, `KEEP`), `dumps.py` (`listing`, `read`,
+  `parse`, `group`, `_keep`, `link`), `clones.py`, `names.py` (`refresh`,
+  `_keep`, `_failure`, `REREAD_DAYS`), `mame.py`, `needs.py`, `boxart.py`
+  (`GATE`, `names`, `AGENT`), `art.py`, `igdb.py`, `machines.py`,
+  `studios.py`, `years.py`, `gems.py`, `corrections.py` (`apply`,
+  `fetch_shared`, `QID_RE`), `welcome.py` (`CATALOGUE_GAMES`,
+  `REQUESTS_PER_GAME`, `estimate`), `store.py` (the schema), `config.py`,
+  `Dockerfile`, and `web/static/app.js` (the welcome screens).
+- README: "Being a good guest on Wikimedia", "Running it", "Licences and
+  credit", "Roadmap".
+- Design and research notes:
+  [corrections](corrections.md) (the shared list's fetch and bundling, what
+  wins), [dump-backed-catalogue](dump-backed-catalogue.md) (sizes, fetching
+  by blob sha), [local-capture](local-capture.md),
+  `docs/research/fetch-priority-and-pacing.md` (request counts, Wikimedia and
+  GitHub limits, picture sizes), `docs/research/onboarding-and-fetch-ux.md`,
+  `docs/research/image-sources.md` (libretro, IGDB terms).
+- GitHub docs, read 2026-12-15:
+  [About releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)
+  (1,000 assets a release, each under 2 GiB, "no limit on the total size of
+  a release, nor bandwidth usage"),
+  [Actions limits](https://docs.github.com/en/actions/reference/limits)
+  (6 hours a job, 35 days a run, `GITHUB_TOKEN` 1,000 requests an hour a
+  repository),
+  [Immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases).
+- Picture Disc's design, `~/Sites/picture-disc/docs/design.md` as of
+  2026-12-15 (sections 10, 11 and 15: the frames release, takedowns, how
+  Liner Notes uses them), and its tasks 2f3e00ab, 0a5f7752, b6092782,
+  ecd5198a.
+- Wikimedia: [Rate limits](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits),
+  read 2026-12-15 (200 a minute for unauthenticated clients with a
+  compliant User-Agent, enforced per user; Wikimedia Cloud Services exempt).
+- The owner's decisions of 2026-12-15 (section 1), and the source terms they
+  cite: [No-Intro](https://datomatic.no-intro.org/terms.html),
+  [Redump](https://redump.info/about).
+- Measurements: NES on 2026-12-15, 21 requests, throwaway files deleted.
