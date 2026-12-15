@@ -1554,3 +1554,38 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .around-cover b { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
 .around-cover small { font: 15px/1.35 var(--serif); color: var(--dim); }
 @media (max-width: 700px) { .around-cover img { height: 200px; } }
+
+/* -- reading the history: where the notes will land, while they're read ------------------- */
+.reading { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px 20px;
+           max-width: 72ch; margin: 0 0 30px; }
+.notes .summary + .reading { margin-top: 18px; }
+.reading h2 { display: flex; align-items: center; gap: 10px; margin: 0 0 2px; font: 600 19px/1.25 var(--serif); color: var(--text); }
+.reading .sub { margin: 0 0 16px 32px; color: var(--faint); font-size: 13px; }
+.record { width: 22px; height: 22px; flex: none; stroke: none; animation: spin 1.8s linear infinite; }  /* 33 1/3 rpm */
+.record .disc { fill: #1d1a16; stroke: var(--line2); stroke-width: .9; }
+.record .groove { fill: none; stroke: rgba(255, 255, 255, .07); stroke-width: .7; }
+.record .sheen { fill: rgba(255, 255, 255, .1); }
+.record .label { fill: var(--accent); stroke: var(--accent2); stroke-width: .7; }
+.record .hole { fill: var(--bg); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.reading .phases { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 0 0 18px; }
+.reading .phases.one { grid-template-columns: 1fr; }
+.reading .phase { font-size: 12px; color: var(--faint); min-width: 0; }
+.reading .phase .k { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.reading .phase.on .k { color: var(--text); }
+.reading .phase .k i { width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--line2); flex: none; }
+.reading .phase.on .k i { background: var(--accent); border-color: var(--accent); animation: ping 1.6s ease-out infinite; }
+.reading .phase .k svg { width: 11px; height: 11px; stroke-width: 2.6; color: var(--good); flex: none; }
+@keyframes ping { 0% { box-shadow: 0 0 0 0 rgba(242, 166, 90, .45); } 100% { box-shadow: 0 0 0 7px rgba(242, 166, 90, 0); } }
+.reading .phase .bar { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.reading .phase .bar i { display: block; height: 100%; width: 0; border-radius: 2px; }
+.reading .phase.on .bar i { width: 40%; background: linear-gradient(90deg, var(--accent2), var(--accent)); animation: slide 1.4s ease-in-out infinite; }
+.reading .phase.done .bar i { width: 100%; background: var(--line2); }
+.reading .ghost { display: grid; gap: 9px; }
+.reading .ghost i { display: block; height: 9px; border-radius: 3px; background: linear-gradient(90deg, var(--panel2) 0%, #2a251f 50%, var(--panel2) 100%);
+                    background-size: 200% 100%; animation: shimmer 1.8s linear infinite; }
+.reading .ghost i:nth-child(1) { width: 96%; } .reading .ghost i:nth-child(2) { width: 100%; animation-delay: .12s; }
+.reading .ghost i:nth-child(3) { width: 88%; animation-delay: .24s; } .reading .ghost i:nth-child(4) { width: 62%; animation-delay: .36s; margin-bottom: 8px; }
+.reading .ghost i:nth-child(5) { width: 93%; animation-delay: .48s; } .reading .ghost i:nth-child(6) { width: 98%; animation-delay: .6s; }
+.reading .ghost i:nth-child(7) { width: 71%; animation-delay: .72s; }
+@media (max-width: 560px) { .reading .phases { grid-template-columns: 1fr; } .reading .sub { margin-left: 0; } }

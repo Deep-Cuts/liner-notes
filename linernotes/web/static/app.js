@@ -2026,6 +2026,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const side = h("aside", { class: "side" });
   const panel = (title, ...kids) => h("div", { class: "panel" }, h("h3", {}, title), ...kids);
   const kind = g.article ? "article" : g.facts.length ? "facts" : "plain";
+  const reading = readingCard(g);
 
   if (kind === "article") {
     notes.append(...article(g).filter(Boolean));
@@ -2033,10 +2034,10 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     if (credits.length) side.append(panel("Credits", factList(credits, creditLink)));
   } else if (kind === "facts") {
     const why = historyNote(g, historyJob(jobs));
-    notes.append(factsSummary(g), ...(why ? [h("p", { class: "note history" }, why)] : []), ...about);
+    notes.append(factsSummary(g), reading || (why ? h("p", { class: "note history" }, why) : ""), ...about);
     if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink)));
   } else {
-    notes.append(...about);
+    notes.append(...[reading, ...about].filter(Boolean));
     const details = [["Released", g.released ? fmtDate(g.released) : g.year], ["Developer", g.developer],
       ["Publisher", g.publisher], ["Genre", g.genre], ["Players", g.players]].filter(([, v]) => v);
     if (details.length) side.append(panel("Details", h("dl", { class: "facts" },
@@ -2052,7 +2053,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
   return h("div", { class: "game" }, top, whereItFits(g.key), behindGame(g.key), coversAround(g.key),
-    h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
+    h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, side),
     gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
 
@@ -2362,6 +2363,35 @@ function historyJob(jobs) {
   return { phase: m[1] === "Credits and dates" ? "credits" : "articles", at: `${(+m[2]).toLocaleString()} of ${(+m[3]).toLocaleString()}` };
 }
 
+// Where the notes will land while the page reads them: what it reads now, what comes next, and ghost lines
+// for the article. A page that already has its article reads quietly, and says so in the foot instead.
+function readingCard(g) {
+  if (!readsNow(g)) return null;
+  const st = g.history || {};
+  const title = (g.match.enwiki || "").replace(/\s*\([^)]*\)$/, "");
+  const credits = !st.facts_fetched || !title;
+  const phase = (label, state) => h("div", { class: `phase ${state}` },
+    h("div", { class: "k" }, state === "done" ? svg(ICON.check) : h("i", {}), label), h("div", { class: "bar" }, h("i", {})));
+  return h("section", { class: "reading", role: "status" },
+    h("h2", {}, record(), credits ? "Reading its credits" : "Reading Wikipedia's article"),
+    h("p", { class: "sub" }, credits ? (title ? `then Wikipedia's article on ${title}` : "from Wikidata") : `on ${title}`),
+    h("div", { class: "phases" + (title ? "" : " one") },
+      phase("Credits and dates", credits ? "on" : "done"),
+      title ? phase(`Wikipedia: ${title}`, credits ? "next" : "on") : null),
+    h("div", { class: "ghost", "aria-hidden": "true" }, Array.from({ length: 7 }, () => h("i", {}))));
+}
+
+const readsNow = (g) => g.fetching && !g.article;
+
+// A record on the platter, turning at 33 1/3 while something is read.
+function record() {
+  const el = svg('<circle class="disc" cx="12" cy="12" r="11.2"/><circle class="groove" cx="12" cy="12" r="9"/>' +
+    '<circle class="groove" cx="12" cy="12" r="7.2"/><path class="sheen" d="M12 12 12 .8A11.2 11.2 0 0 1 21.7 6.4Z"/>' +
+    '<circle class="label" cx="12" cy="12" r="4.3"/><circle class="hole" cx="12" cy="12" r="1"/>');
+  el.classList.add("record");
+  return el;
+}
+
 // Why there is no history on the page yet, said only as far as the data goes.
 function historyNote(g, job) {
   const st = g.history || {};
@@ -2370,8 +2400,7 @@ function historyNote(g, job) {
   const title = (g.match.enwiki || "").replace(/\s*\([^)]*\)$/, "");
   const has = title ? `Wikipedia has an article on ${title}.` : "";
   if (!g.contact) return `${has} Add a contact on the Settings page and Liner Notes will ${title ? "read it" : "gather its credits"}.`.trim();
-  if (g.fetching && !st.facts_fetched) return `Reading its credits now${title ? `, then Wikipedia's article on ${title}` : ""}.`;
-  if (g.fetching && title) return `Reading Wikipedia's article on ${title} now.`;
+  if (readsNow(g)) return null;
   if (!st.facts_fetched) {
     if (job && job.phase === "credits") return `Credits are on their way (${job.at}).${title ? ` After them, Liner Notes will read Wikipedia's article on ${title}.` : ""}`;
     if (job) return `Credits are on their way.${title ? ` After them, Liner Notes will read Wikipedia's article on ${title}.` : ""}`;
@@ -2409,7 +2438,7 @@ function gameFoot(g, why) {
 // credits are 90 days old or whose article was last checked 30 days ago.
 function readLine(g, body) {
   const st = g.history || {};
-  if (g.fetching) return h("p", { class: "provenance" }, "Reading its history now.");
+  if (g.fetching) return readsNow(g) ? null : h("p", { class: "provenance" }, "Reading its history now.");
   const refresh = busyButton({ class: "linkish" }, st.matched ? "Refresh" : "Look for its pictures again", async () => {
     const out = await api("/api/refresh", body);
     toast(out.reading ? "Reading it again" : out.pictures ? "Its pictures will be asked for again" : "Nothing more to ask for");
@@ -2756,20 +2785,21 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   const panel = (title, ...kids) => h("div", { class: "panel" }, h("h3", {}, title), ...kids);
   const kind = g.article ? "article" : g.facts.length ? "facts" : "plain";
   const why = itemNote(g);
+  const reading = readingCard(g);
   if (kind === "article") {
     notes.append(...article(g).filter(Boolean));
     if (credits.length) side.append(panel("Credits", factList(credits, creditLink)));
   } else if (kind === "facts") {
-    notes.append(factsSummary(g), ...(why ? [h("p", { class: "note history" }, why)] : []));
+    notes.append(factsSummary(g), reading || (why ? h("p", { class: "note history" }, why) : ""));
     if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink)));
-  }
+  } else if (reading) notes.append(reading);
   if (g.releases.length) side.append(releasesPanel(g.releases));
   if (work.length) side.append(panel("The work", factList(work, workLink)));
   side.append(panel("Further reading",
     h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
 
   return h("div", { class: "game" }, top,
-    h("div", { class: "game-body" + (kind === "plain" ? " solo" : "") }, notes.children.length ? notes : null, side),
+    h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, side),
     h("div", { class: "game-foot" },
       kind === "plain" && why ? h("p", { class: "provenance" }, why) : null,
       h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}Wikidata lists it among ${g.system_name} games, as `,
@@ -2786,8 +2816,7 @@ function itemNote(g) {
   const title = (g.match.enwiki || "").replace(/\s*\([^)]*\)$/, "");
   const has = title ? `Wikipedia has an article on ${title}.` : "";
   if (!g.contact) return `${has} Add a contact on the Settings page and Liner Notes will read ${title ? "it and " : ""}the credits when you open this page.`.trim();
-  if (g.fetching && !st.facts_fetched) return `Reading its credits now${title ? `, then Wikipedia's article on ${title}` : ""}.`;
-  if (g.fetching && title) return `Reading Wikipedia's article on ${title} now.`;
+  if (readsNow(g)) return null;
   if (!st.facts_fetched) return `${has} Liner Notes couldn't read ${title ? "it or " : ""}the credits just now, and will try again when you open this page a little later.`.trim();
   if (!title) return `Wikipedia has no English article on ${g.name} yet.`;
   if (st.article_failed) return `${has} Reading it failed, so Liner Notes will try again later.`;
