@@ -52,6 +52,7 @@ class DraftTest(unittest.TestCase):
         self.assertEqual([(t["prop"], t["name"]) for t in d["todo"]], [("P178", "Villa Crespo Software")])
         self.assertIn("search=Villa%20Crespo%20Software", d["todo"][0]["search"])
         self.assertEqual(d["source"]["file"], RDB_DOS)
+        self.assertFalse(any(s["gamelist"] for s in d["statements"]))
 
     def test_a_company_games_credit_is_used_by_its_name(self):
         self.credit("Q99", "Villa Crespo Software", "P123")
@@ -81,6 +82,7 @@ class DraftTest(unittest.TestCase):
         self.assertIn("LAST\tP577\t+1994-05-12T00:00:00Z/11", lines)
         self.assertNotIn("S854", d["commands"])
         self.assertIsNone(d["source"])
+        self.assertEqual([s["prop"] for s in d["statements"] if s["gamelist"]], ["P577"])
         self.assertEqual([(t["prop"], t["source"]) for t in d["todo"]], [("P123", newitem.GAMELIST)])
 
     def test_dates_keep_the_precision_they_have(self):

@@ -131,7 +131,7 @@ def draft(store, system: str, title: str, game: dict | None = None) -> dict:
 
     def add(prop: str, what: str, value: str, shown: str, source: str):
         statements.append({"prop": prop, "what": what, "value": value, "shown": shown, "source": source,
-                           "cited": source == LIBRETRO})
+                           "cited": source == LIBRETRO, "gamelist": source == GAMELIST})
 
     add("P31", "Instance of", VIDEO_GAME, "video game", "")
     add("P400", "Platform", sysdef.platforms[0], sysdef.name, LIBRETRO if lr else LIBRARY)

@@ -2573,7 +2573,7 @@ async function newItem(query, name) {
     ...d.statements.flatMap((s) => [h("dt", {}, s.what), h("dd", {}, s.shown, from(s))]),
   ];
   const cited = d.statements.some((s) => s.cited);
-  const unsourced = d.statements.some((s) => s.source && !s.cited);
+  const unsourced = d.statements.some((s) => s.gamelist);
   body.replaceChildren(h("div", {},
     h("p", { class: "muted" }, "Wikidata has no item for this game yet. You can make one under your own Wikidata account: QuickStatements opens with it filled in from what Liner Notes knows. Check it there, change what you like, then run it. Once the item is there, the next catalogue read finds it and the game matches as usual."),
     h("dl", { class: "facts", style: "margin:16px 0" }, ...rows),
