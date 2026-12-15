@@ -20,8 +20,10 @@ Where the facts come from, later ones winning:
 1. **The system.** A ColecoVision game starts out needing its keypad, a computer game a keyboard,
    a Nintendo 64 game its stick and C buttons, a DS game both screens and the touchscreen.
 2. **MAME** (arcade and Neo Geo). MAME's own list of machines (``-listxml``, in each release as
-   ``mame0NNNlx.zip``) names every machine's controls and how its monitor is turned. Read once a
-   month; a library file's name without its extension is the machine's name.
+   ``mame0NNNlx.zip``) names every machine's controls and how its monitor is turned. Looked for
+   once a month (one request to GitHub's API) and downloaded only when MAME published a new
+   release; a library file's name without its extension is the machine's name. The same reading
+   gives the Arcade's and the Neo Geo's games (mame.py).
 3. **English Wikipedia's categories** (``CATEGORIES``): the Zapper, Super Scope and SNES mouse each
    have a "-required games" and a "-compatible games" category, which say which is which. Light gun
    games in general, twin-stick shooters and microphone games come from broader categories. A game
@@ -38,9 +40,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
 
-from . import boxart, history, systems
+from . import boxart, dumps, history, mame, systems
 from .wiki import wikipedia
 from .wiki.client import Stopped, Unavailable, WikiError
 
@@ -231,7 +232,7 @@ MAME_SYSTEMS = ("arcade", "neogeo")
 
 def machine(path: str) -> str:
     """The MAME machine a library file is: its name without folders or extension."""
-    return PurePosixPath(path).name.rsplit(".", 1)[0].lower()
+    return dumps.machine(path)
 
 
 class Found:
@@ -342,14 +343,20 @@ MAME_CONTROLS = {
 }
 
 
-def mame_list(fetch=None) -> tuple[str, bytes]:
-    """The newest MAME release's name and its zipped machine list."""
+def mame_release(fetch=None) -> tuple[str, str]:
+    """The newest MAME release's name and where its zipped machine list is: one small request."""
     fetch = fetch or _fetch
     rel = json.loads(fetch(MAME_RELEASE))
     for a in rel.get("assets") or []:
         if str(a.get("name", "")).endswith("lx.zip"):
-            return str(rel.get("tag_name") or a["name"]), fetch(a["browser_download_url"])
+            return str(rel.get("tag_name") or a["name"]), a["browser_download_url"]
     raise ValueError("the MAME release has no machine list")
+
+
+def mame_list(fetch=None) -> tuple[str, bytes]:
+    """The newest MAME release's name and its zipped machine list."""
+    tag, url = mame_release(fetch)
+    return tag, (fetch or _fetch)(url)
 
 
 def _fetch(url: str) -> bytes:
@@ -361,9 +368,11 @@ def _fetch(url: str) -> bytes:
     return data
 
 
-def mame_needs(xml_stream) -> dict[str, dict[str, str]]:
-    """{machine: {need: required}} from MAME's -listxml, for machines that need anything."""
+def mame_read(xml_stream) -> tuple[dict[str, dict[str, str]], list[dict]]:
+    """MAME's -listxml in one pass: ({machine: {need: required}} for machines that need anything,
+    every machine as mame.machine keeps it)."""
     out: dict[str, dict[str, str]] = {}
+    machines: list[dict] = []
     for _ev, el in ET.iterparse(xml_stream, events=("end",)):
         if el.tag != "machine":
             continue
@@ -381,23 +390,43 @@ def mame_needs(xml_stream) -> dict[str, dict[str, str]]:
                         got[n] = REQUIRED
             if got:
                 out[name.lower()] = got
+        m = mame.machine(el)
+        if m is not None:
+            machines.append(m)
         el.clear()
-    return out
+    return out, machines
+
+
+def mame_needs(xml_stream) -> dict[str, dict[str, str]]:
+    """{machine: {need: required}} from MAME's -listxml, for machines that need anything."""
+    return mame_read(xml_stream)[0]
+
+
+# Raised when what a reading of MAME's list keeps changes, so the list is downloaded again once
+# though MAME published nothing new. 2: the Arcade's and the Neo Geo's games (mame.py).
+MAME_READING = 2
 
 
 def read_mame(store, fetch=None) -> dict:
-    """Read MAME's newest machine list and keep what it says machines need."""
-    tag, data = mame_list(fetch)
+    """Read MAME's newest machine list, when MAME published a release since the last reading (or
+    the reading kept more since): what it says machines need, and the Arcade's and the Neo Geo's
+    games (mame.keep). Otherwise one request to GitHub's API asks, and the last reading stands."""
+    tag, url = mame_release(fetch)
+    last = store.setting(MAME_STATE)
+    if isinstance(last, dict) and last.get("release") == tag and last.get("reading") == MAME_READING:
+        return {k: last[k] for k in ("release", "machines", "games", "reading") if k in last}
+    data = (fetch or _fetch)(url)
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         names = [n for n in zf.namelist() if n.endswith(".xml")]
         if not names:
             raise ValueError("the MAME machine list has no XML in it")
         with zf.open(names[0]) as f:
-            found = mame_needs(f)
+            found, machines = mame_read(f)
     if not found:
         raise ValueError("the MAME machine list named no controls")
     _replace(store, "mame", found)
-    return {"release": tag, "machines": len(found)}
+    games = mame.keep(store, machines, tag)
+    return {"release": tag, "machines": len(found), "games": games, "reading": MAME_READING}
 
 
 # -- Wikipedia --------------------------------------------------------------------------------
@@ -477,7 +506,8 @@ def _replace(store, source: str, found: dict[str, dict[str, str]]) -> None:
 
 
 def due(store, now: float | None = None) -> list[str]:
-    """The sources due a reading: a month since the last, no failure still waited out."""
+    """The sources due a reading: a month since the last, or MAME's read by an older MAME_READING;
+    no failure still waited out."""
     now = time.time() if now is None else now
     if history.failed_recently(store, *FAILURE, now):
         return []
@@ -485,7 +515,8 @@ def due(store, now: float | None = None) -> list[str]:
     for source, key in (("mame", MAME_STATE), ("wikipedia", WIKI_STATE)):
         st = store.setting(key)
         at = st.get("at", 0) if isinstance(st, dict) else 0
-        if not isinstance(at, (int, float)) or now - at >= DAYS * DAY:
+        if not isinstance(at, (int, float)) or now - at >= DAYS * DAY \
+                or (source == "mame" and isinstance(st, dict) and st.get("reading", 1) < MAME_READING):
             out.append(source)
     return out
 

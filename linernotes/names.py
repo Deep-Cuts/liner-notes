@@ -452,7 +452,7 @@ def refresh(store, system_id: str, fetch=fetch_bytes, gate: boxart.Gate | None =
     state = store.one("SELECT * FROM known_state WHERE system=?", (system_id,))
     names_due = force or (_due(state, since) and (since is not None or not _failed(store, system_id)))
     listed = None
-    if clonelists is not None and dumps.trusted(system_id) and (force or dumps.due(store, system_id, since)):
+    if clonelists is not None and dumps.listed(system_id) and (force or dumps.due(store, system_id, since)):
         try:
             listed = dumps.listing(store, dumps_fetch or fetch, gate, since=since)
         except boxart.NotNow:

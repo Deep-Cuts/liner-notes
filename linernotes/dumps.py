@@ -9,8 +9,9 @@ thing. docs/design/dump-backed-catalogue.md says why, and what is built on them.
 Each followed console and handheld's lists are read after its names (names.refresh, which reads
 its ``rdb`` the same pass) into ``dumps``, one row per dump, and ``titles``, one game per clone
 group (Retool's clone lists, clones.py), with the year and makers the ``rdb`` gives its dumps, and
-the games the lists say a compilation carries into ``title_parts``. Computers and arcade are not
-read: their lists are partial or come from elsewhere (systems.trusted).
+the games the lists say a compilation carries into ``title_parts``. Computers are not read: their
+lists are partial (systems.trusted). The Arcade's and the Neo Geo's games come from MAME's list of
+machines instead (mame.py), read with what games need (needs.py), and are joined the same way.
 
 ``link`` then joins the games to the system's Wikidata catalogue, by the names of every dump in
 their clone group (names.join), and marks each catalogue game ``catalog.dumped``: dumped, only on
@@ -36,7 +37,7 @@ import json
 import re
 import time
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import boxart, clones, dat, library, names, systems
 
@@ -62,6 +63,8 @@ REDUMP_LIST = {
 TRACK_RE = re.compile(r"\s\(Track \d+\)$")
 # The order a game's name is taken from its dumps: one sold worldwide, then America's, then Europe's.
 REGION_ORDER = {"world": 0, "usa": 1, "europe": 2}
+# The systems whose dumps are MAME's machines (mame.py), read with its list (needs.read_mame), not here.
+FROM_MAME = ("arcade", "neogeo")
 # Raised when what is kept from the lists changes, so every system's are read again once.
 READING = 1
 # Raised when how games are joined to the catalogue changes (link), so every system's are joined
@@ -106,8 +109,25 @@ def files(system_id: str, listing: dict[str, str]) -> list[str]:
 
 
 def trusted(system_id: str) -> bool:
-    """Whether the system's lists are read: trusted (systems.trusted) and named in libretro-database."""
-    return systems.trusted(system_id) and bool(names.databases(system_id))
+    """Whether the system's dumps are read: trusted (systems.trusted) and named in libretro-database,
+    or MAME's (FROM_MAME)."""
+    return systems.trusted(system_id) and (system_id in FROM_MAME or bool(names.databases(system_id)))
+
+
+def listed(system_id: str) -> bool:
+    """Whether the system's dumps come from No-Intro's and Redump's lists, which the names pass reads
+    (``read``); the Arcade's come with MAME's list (mame.py)."""
+    return trusted(system_id) and system_id not in FROM_MAME
+
+
+def machine(path: str) -> str:
+    """The MAME machine a library file is: its name without folders or extension ('sf2')."""
+    return PurePosixPath(path).name.rsplit(".", 1)[0].lower()
+
+
+def machine_sha(name: str) -> str:
+    """The sha1 a MAME machine's dump is kept under: of 'mame/<name>', the same on every install."""
+    return hashlib.sha1(f"mame/{name}".encode()).hexdigest()
 
 
 # -- when ------------------------------------------------------------------------------------------
@@ -127,8 +147,8 @@ def due(store, system_id: str, since: float | None = None, now: float | None = N
     """Whether the system's lists are to be read: a trusted system whose Wikidata catalogue is read
     (and not waiting to be read again), never read, read a month ago or before a refresh began
     (`since`), and not waiting after a failure: its own, the listing's, or its rdb's, whose
-    records they need (names.refresh reads it with them)."""
-    if not trusted(system_id):
+    records they need (names.refresh reads it with them). Never MAME's (``listed``)."""
+    if not listed(system_id):
         return False
     cat = store.one("SELECT reread FROM catalog_state WHERE system=?", (system_id,))
     if not cat or cat["reread"]:
@@ -414,13 +434,20 @@ def link_due(store, system_id: str) -> bool:
 
 def _names(dumps: list[dict], unsold: bool = False) -> list[tuple[str, str]]:
     """A game's names to join by, as (key, title): each of its dumps' titles that is the game as
-    sold (names.parse_name), or, `unsold`, every dump's title, its tags cut."""
+    sold (names.parse_name), or, `unsold`, every dump's title, its tags cut. A MAME set's name may
+    name it several ways ("Space Invaders / Space Invaders M", "Gran Trak 10/Trak 10/Formula K"):
+    each is a name too, when it is more than a numeral ("Mushiking IV / V / VI")."""
     out = {}
     for d in dumps:
         title = names.display(names.CUT_RE.split(d["name"], maxsplit=1)[0].strip()) if unsold \
             else names.parse_name(d["name"])
-        if title:
-            out.setdefault((names.name_key(title), title), None)
+        if not title:
+            continue
+        out.setdefault((names.name_key(title), title), None)
+        if d.get("source") == "mame" and "/" in title:
+            for t in (x.strip() for x in title.split("/")):
+                if len(names.name_key(t)) >= 4:
+                    out.setdefault((names.name_key(t), names.display(t)), None)
     return list(out)
 
 
@@ -453,7 +480,7 @@ def link(store, system_id: str) -> dict | None:
     titles = {t["id"]: t for t in store.all("SELECT id, grp, year, kind, qid, work_qid, how FROM titles "
                                             "WHERE system=? AND gone_at IS NULL", (system_id,))}
     held: dict[int, list[dict]] = collections.defaultdict(list)
-    for d in store.all("SELECT title, name, langs FROM dumps WHERE system=?", (system_id,)):
+    for d in store.all("SELECT title, name, langs, source FROM dumps WHERE system=?", (system_id,)):
         if d["title"] in titles:
             held[d["title"]].append(d)
     parts = store.all("SELECT p.title, p.name, p.qid FROM title_parts p JOIN titles t ON t.id = p.title "
@@ -585,7 +612,7 @@ REF_RE = re.compile(r"d-([0-9a-f]{12,40})")
 UNSOLD = {"proto": "proto", "beta": "proto", "demo": "demo", "addon": "addon"}
 # The regions a page lists first, then the rest by name.
 PAGE_REGIONS = {"world": 0, "usa": 1, "europe": 2, "japan": 3}
-SOURCE_NAMES = {"no-intro": "No-Intro", "redump": "Redump"}
+SOURCE_NAMES = {"no-intro": "No-Intro", "redump": "Redump", "mame": "MAME"}
 
 
 def ref(sha1: str) -> str:
@@ -680,7 +707,13 @@ def facts(store, system_id: str, name: str, qid: str | None = None, title_id: in
 
 def of_file(store, key: str) -> int | None:
     """The game (``titles.id``) a library file is by its sha1, while the file is as the library last
-    read it; None when its hashes weren't read or name no dump by sha1."""
+    read it, or a MAME machine's by its file's name; None when its hashes weren't read or name no
+    dump by sha1."""
+    g = store.one("SELECT system, path FROM games WHERE key = ?", (key,))
+    if g and g["system"] in FROM_MAME:
+        r = store.one("SELECT title FROM dumps WHERE system = ? AND sha1 = ?",
+                      (g["system"], machine_sha(machine(g["path"]))))
+        return r["title"] if r else None
     r = store.one("""SELECT d.title FROM cartridge c JOIN games g ON g.key = c.key
                      JOIN dumps d ON d.system = g.system AND d.sha1 = c.sha1
                      WHERE c.key = ? AND c.size = g.size AND c.mtime = g.mtime""", (key,))
@@ -689,8 +722,14 @@ def of_file(store, key: str) -> int | None:
 
 def owned(store, system_id: str, title_id: int) -> str | None:
     """The key of a library file on the system that is one of the game's dumps (``find``'s rule:
-    by sha1, else by the crc32 and size of the file or its body), or None."""
+    by sha1, else by the crc32 and size of the file or its body; a MAME machine's by the file's
+    name), or None."""
     ds = store.all("SELECT sha1, crc32, size, title FROM dumps WHERE title = ?", (title_id,))
+    if system_id in FROM_MAME:
+        shas = {d["sha1"] for d in ds}
+        return next((r["key"] for r in store.all("SELECT key, path FROM games WHERE system = ? AND hidden = 0 "
+                                                 "ORDER BY sort_name, key", (system_id,))
+                     if machine_sha(machine(r["path"])) in shas), None)
     by_crc: dict[tuple, list[dict]] = collections.defaultdict(list)
     for d in ds:
         if d["crc32"]:
@@ -718,6 +757,11 @@ def owned(store, system_id: str, title_id: int) -> str | None:
 def owned_titles(store, system_id: str) -> set[int]:
     """The games (``titles.id``) on the system a library file is one of the dumps of, by ``owned``'s
     rule, for the lists that leave out what you have. Reads the database only."""
+    if system_id in FROM_MAME:
+        shas = {machine_sha(machine(r["path"])) for r in store.all(
+            "SELECT path FROM games WHERE system = ? AND hidden = 0", (system_id,))}
+        return {r["title"] for r in store.all("SELECT sha1, title FROM dumps WHERE system = ?", (system_id,))
+                if r["sha1"] in shas}
     rows = store.all("""SELECT c.facts, d.title FROM cartridge c JOIN games g ON g.key = c.key
                         LEFT JOIN dumps d ON d.system = g.system AND d.sha1 = c.sha1
                         WHERE g.system = ? AND g.hidden = 0 AND c.sha1 IS NOT NULL AND c.size = g.size
@@ -790,8 +834,13 @@ def find(store, system_id: str, facts: dict) -> dict | None:
 
 def identify(store, system_id: str) -> dict[str, dict]:
     """{game key: its dump (as ``find``)} for the system's library files whose hashes were read
-    (the cartridge table) while the file is as the library last read it, and are a verified dump's.
-    Reads the database only: nothing is hashed here."""
+    (the cartridge table) while the file is as the library last read it, and are a verified dump's;
+    on the Arcade and the Neo Geo, the files named for a MAME machine kept (``machine``). Reads the
+    database only: nothing is hashed here."""
+    if system_id in FROM_MAME:
+        by_sha = _index(store, system_id)[0]
+        return {g["key"]: by_sha[s] for g in store.all("SELECT key, path FROM games WHERE system = ?", (system_id,))
+                if (s := machine_sha(machine(g["path"]))) in by_sha}
     rows = store.all("SELECT c.key, c.sha1, c.facts FROM cartridge c JOIN games g ON g.key = c.key "
                      "WHERE g.system = ? AND c.sha1 IS NOT NULL AND c.size = g.size AND c.mtime = g.mtime",
                      (system_id,))

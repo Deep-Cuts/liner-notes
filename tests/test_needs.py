@@ -131,7 +131,8 @@ class SourcesTest(unittest.TestCase):
     def test_a_reading_of_mame_replaces_the_last(self):
         self.store.run("INSERT INTO needs_found VALUES('mame', 'gone', 'lightgun', 'required')")
         report = needs.refresh(self.store, None, mame_fetch(), ["mame"])
-        self.assertEqual(report["mame"], {"release": "mame0289", "machines": 3})
+        self.assertEqual(report["mame"], {"release": "mame0289", "machines": 3, "games": {"arcade": 0, "neogeo": 0},
+                                          "reading": needs.MAME_READING})
         rows = self.store.all("SELECT subject FROM needs_found WHERE source='mame' ORDER BY subject")
         self.assertEqual([r["subject"] for r in rows], ["bang", "marble", "pacman"])
         self.assertNotIn("mame", needs.due(self.store))

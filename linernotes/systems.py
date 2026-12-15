@@ -148,9 +148,10 @@ NOT_YET = frozenset({"switch", "switch2", "ps4", "ps5", "xboxseries", "xboxserie
 
 # The kinds of system whose verified dump lists (No-Intro's, Redump's) are whole enough to say which
 # games came out on it, so that a game none of its dumps backs is taken for one that didn't
-# (dumps.py, docs/design/dump-backed-catalogue.md). Arcade waits for MAME's machine list; computers'
-# lists are partial (TOSEC's by its own say), so a dump missing there says little.
-TRUSTED_KINDS = ("console", "handheld")
+# (dumps.py, docs/design/dump-backed-catalogue.md). The Arcade's and the Neo Geo's list is MAME's list
+# of machines (mame.py); computers' lists are partial (TOSEC's by its own say), so a dump missing there
+# says little.
+TRUSTED_KINDS = ("console", "handheld", "arcade")
 ALIASES: dict[str, str] = {}
 for _s in SYSTEMS:
     ALIASES[_s.id] = _s.id

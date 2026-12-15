@@ -213,7 +213,7 @@ class ReadTest(unittest.TestCase):
         self.assertEqual((after["id"], after["grp"], after["qid"], after["seen_at"]),
                          (before["id"], "group:hotaru ga", "Q301", before["seen_at"]))
 
-    def test_computers_and_arcade_are_not_read(self):
+    def test_computers_and_arcade_are_not_read(self):  # the arcade's come from MAME's list (mame.py)
         for system in ("msx", "arcade"):
             self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES(?, ?, 0)", (system, time.time()))
             self.assertFalse(dumps.due(self.store, system))
@@ -417,8 +417,12 @@ class LinkTest(unittest.TestCase):
         self.assertIsNone(dumps.link(self.st, "msx"))
         self.assertIsNone(dumps.link(self.st, "vectrex"))
         self.assertEqual(self.marks("vectrex"), {"Q2": None})
-        self.assertFalse(systems.trusted("msx") or systems.trusted("arcade"))
-        self.assertTrue(systems.trusted("nes") and systems.trusted("gbc"))
+        self.assertFalse(systems.trusted("msx") or systems.trusted("dos"))
+        self.assertTrue(systems.trusted("nes") and systems.trusted("gbc") and systems.trusted("arcade"))
+        # The arcade's catalogue stays as before until MAME's list is read (mame.py).
+        self.game("Q3", "Lantern Moth", system="arcade")
+        self.assertIsNone(dumps.link(self.st, "arcade"))
+        self.assertEqual(self.marks("arcade"), {"Q3": None})
 
     def test_joined_again_once_for_a_new_joining(self):
         self.game("Q1", "Tetris")
