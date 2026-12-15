@@ -407,6 +407,42 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   spotlight's archive, "Canon you're missing") skip `dumped = 0`.
 - **Owning a game counts by title**, so a Japanese copy counts as owning the
   game, and a game page can list "Around the world" releases from `dumps`.
+- **Phase 3 as built.** `app._missing_where` adds `c.dumped IS NOT 0`; with
+  `nodump` it gives the "No known dump" group instead (`/api/missing?nodump=1`),
+  which Missing from your shelf loads once its own list is done. Across all
+  systems that group holds only games no system in view backs, so a game is in
+  one group or the other. The system tiles, the home shelf and Canon you're
+  missing count the first group. `want`, and a fetch with no request behind it,
+  refuse a game whose row is `dumped = 0`; a request already made is fetched as
+  before, and one by name alone is not checked. Cards and the item page show no
+  Request for those games (the item page says "No known dump for the ...").
+  Of the fourteen queries that skip a `kind` (corrections.md), eleven add the
+  condition: `gems.candidates`, `spotlight.archive_games`,
+  `history.catalog_on_day` (today's spotlight and shelf), the two launch-day
+  queries and `_Names.load` (the system a band shows a game you don't have on)
+  in `bands.py`, `years.best` and `years._games_by_title` (both keeping your own
+  copy), and `machines._catalogue_end` and `machines.life` (a system's life
+  chart counted 565 Game Boy games on the Game Boy Color). `bands.flops` and
+  Canon's count of a system's canon add it too. The other three
+  (`app._explored`, `history.explore_order`, `follow.games_sql`) are explore
+  mode's, phase 4; the explore page of best-known games is `missing` and so has
+  the group already. Owning counts by title through `titles.work_qid`: a copy
+  matched to either of a title's two items owns both (62 such pairs on rime).
+  A Japanese copy needs nothing more: a title's regions join one item, and
+  phase 6 matches a hashed cartridge to it. Live on 2026-12-15, Missing from
+  your shelf before and after: NES 40 to 20 (18 with no known dump), SNES 93 to
+  13 (75), PS2 2,108 to 1,749 (356), GBC 158 to 10 (141), all systems 8,578 to
+  7,408 (1,137); the rest is owning by title. Requests already made were left
+  alone: one, Plants vs. Zombies on the PSP, has no known dump.
+
+  The group reads right for the GBC (Game Boy games filed under it, Oddworld's
+  PlayStation games) and the SNES (Satellaview broadcasts, Rondo of Blood,
+  cancelled EarthBound 64, the fan-made Crimson Echoes). NES's is mostly pirate
+  and unlicensed carts the joiner leaves out (Somari, Kart Fighter, 7 Grand Dad)
+  and misses (Super Mario Bros./Tetris/Nintendo World Cup, Hillsfar). On PS2
+  about half are misses, ports under another name (Return to Castle
+  Wolfenstein: Operation Resurrection, Shuffle! On the Stage, Kung Fu Panda,
+  Virtua Fighter 2 as a Sega Ages disc): the list to review for 840e81ce.
 - **Phase 6: identify library files by hash.** `cartridge.py` already
   hashes cartridge files (crc32, sha1, headerless crc32) when their page
   opens. A hash that is in `dumps` names the title, and through it the
@@ -518,7 +554,7 @@ and leaves the app working.
    Drive), games on compilations Retool doesn't break down (Sonic on PS2, Dragon
    Quest on SNES) and names the joiner misses (Street Fighter II on Mega Drive
    is "Special Champion Edition"): the list to review for 840e81ce.
-3. (f13f31d9) **Library mode from dumped games.** Missing from your shelf with the "No
+3. (f13f31d9, done) **Library mode from dumped games.** Missing from your shelf with the "No
    known dump" group, requests only for dumped games, suggestions and bands
    skip undumped ones. Depends on 2.
 4. (36bf06c5) **Explore mode from dumped games.** `games_sql`, `explore_order` and the
