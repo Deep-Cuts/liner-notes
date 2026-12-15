@@ -655,6 +655,11 @@ a.local:hover { text-decoration: underline; }
 .release > :first-child { white-space: nowrap; }
 .release > :last-child { text-align: right; color: var(--dim); }
 .release:last-child { border-bottom: 0; }
+.release .serial { display: block; color: var(--faint); font: 12px/1.5 var(--mono); }
+.panel .parts { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.panel .parts li { color: var(--dim); }
+.panel .parts a { color: var(--dim); text-decoration: none; }
+.panel .parts a:hover { color: var(--text); text-decoration: underline; }
 
 /* -- timeline ------------------------------------------------------------------------- */
 .decades { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 24px; position: sticky; top: 64px; z-index: 5;

@@ -223,7 +223,7 @@ function requestState(r) {
 // Put a game you don't have on the list of games you want. Needs no downloader: the request waits until the
 // game turns up in the library, or until a release is fetched for it from the Requests page.
 async function wantGame(g) {
-  const r = await api("/api/requests", { system: g.system, title: g.name, qid: g.qid || null });
+  const r = await api("/api/requests", { system: g.system, title: g.name, qid: g.qid || null, ref: g.qid ? null : g.ref || null });
   toast(r.already ? `${g.name} is already requested` : `Requested ${g.name}`);
   return { id: r.id, state: r.state, progress: 0, fetchable: downloadsOn };
 }
@@ -269,8 +269,9 @@ function wantCard(g) {
   return el;
 }
 
-// A game you don't have that only a name list knows (libretro-database): no page of its own, so the
-// card shows what is known (year, maker, genre) and offers a request and a look on Wikidata.
+// A game you don't have that only a name list knows (libretro-database), or only the dump lists (with
+// `ref`, it opens its page: #/item/<system>/d-...): the card shows what is known (year, maker, genre) and
+// offers a request and a look on Wikidata.
 function nameCard(g) {
   const el = h("div", { class: "card want" });
   const art = cover(el, "", g);
@@ -278,7 +279,8 @@ function nameCard(g) {
   const st = rs ? h("span", { class: `st ${rs.cls}`, role: "img", title: rs.label, "aria-label": rs.label }, rs.icon ? svg(rs.icon) : null) : null;
   if (rs && rs.cls === "dl") st.style.setProperty("--p", `${rs.pct}%`);
   const maker = g.developer && g.publisher && g.developer !== g.publisher ? `${g.developer} for ${g.publisher}` : g.developer || g.publisher;
-  el.append(h("div", { class: "plain", tabindex: "0", "aria-label": [g.name, g.year, g.system_name, maker].filter(Boolean).join(", ") }, art,
+  el.append(h(g.ref ? "a" : "div", g.ref ? { href: itemHref(g.system, g.ref) }
+    : { class: "plain", tabindex: "0", "aria-label": [g.name, g.year, g.system_name, maker].filter(Boolean).join(", ") }, art,
     h("div", { class: "t" }, g.name),
     h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · ")),
     g.language ? h("div", { class: "s lang", title: "Going by the names of its known dumps" }, g.language) : null),
@@ -297,7 +299,14 @@ function nameCard(g) {
           h("a", { class: "btn ghost icon", href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer",
             title: "Find it on Wikidata", "aria-label": `Find ${g.name} on Wikidata` }, svg(ICON.ext)),
           h("button", { class: "btn ghost icon", type: "button", title: "Add it to Wikidata", "aria-label": `Add ${g.name} to Wikidata`,
-            onclick: () => newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name) }, svg(ICON.plus)))))));
+            onclick: () => newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name) }, svg(ICON.plus)),
+          g.ref && !rs ? h("button", { class: "btn ghost icon", type: "button", title: "Not interested", "aria-label": `Not interested in ${g.name}`, onclick: async () => {
+            try {
+              await api("/api/not-interested", { system: g.system, ref: g.ref, on: true });
+              el.remove();
+              toast(`${g.name} won't be shown again. Its page can bring it back.`);
+            } catch (e) { toast(e.message); }
+          } }, svg(ICON.hide)) : null)))));
   return el;
 }
 
@@ -2053,7 +2062,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const devs = [g.developer, g.publisher && g.publisher !== g.developer ? g.publisher : null].filter(Boolean).join(" / ");
   const meta = h("div", { class: "game-meta" }, h("div", {},
     h("span", {}, h("a", { href: `#/system/${encodeURIComponent(g.system)}` }, g.system_name)),
-    g.released ? h("span", {}, fmtDate(g.released)) : g.year ? h("span", {}, g.year) : null,
+    g.released ? h("span", {}, fmtDate(g.released)) : g.year ? h("span", {}, g.year) : g.dumps && g.dumps.year ? h("span", {}, g.dumps.year) : null,
     devs ? h("span", {}, devs) : null,
     g.genre ? h("span", {}, g.genre) : null,
     g.players ? h("span", {}, `${g.players} player${g.players === "1" ? "" : "s"}`) : null));
@@ -2063,7 +2072,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const onChips = deviceChips(g);
   const mini = shown && !wide ? h("img", { class: "mini", src: media(g), alt: "" }) : null;
   const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-    h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), standing(g)),
+    h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), compilationLine(g), standing(g)),
     h("div", { class: "actions" }, sendMenu(g), ...onChips));
   if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
@@ -2097,6 +2106,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
       details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))));
   }
   if (g.releases.length) side.append(releasesPanel(g.releases));
+  side.append(...dumpPanels(g));
   side.append(panel("What it needs", needsPanel(g)));
   if (g.rank) side.append(panel("Stamp", stampChooser(g)));
   if (work.length) side.append(panel("The work", factList(work, workLink)));
@@ -2337,6 +2347,52 @@ function releasesPanel(rs) {
   const first = rs.filter((r, i) => i === 0 || r.here);
   return h("div", { class: "panel" }, head, first.map(row),
     h("details", { class: "more-releases" }, h("summary", {}, `All ${rs.length} releases`), rs.map(row)));
+}
+
+// The year on a game's page: the one its dumps give for this system, and the first on any system when that is
+// earlier (the catalogue's year is the first anywhere: Pac-Man on the PSP reads 1980).
+function yearHere(g, first) {
+  const here = g.dumps && g.dumps.year;
+  if (!here) return first ? h("span", {}, first) : null;
+  return [h("span", { title: `On the ${g.system_name}, going by its verified dumps` }, here),
+    first && first < here ? h("span", { title: "Its first release on any system" }, `first out ${first}`) : null];
+}
+
+// A game the dump lists put on a compilation here: "Out on the PS2 only in Samurai Shodown Anthology."
+function compilationLine(g) {
+  const d = g.dumps;
+  if (!d || !d.on.length) return null;
+  return h("div", { class: "also" }, d.count ? "Also in " : `Out on the ${g.system_name} only in `,
+    d.on.map((c, i) => [i ? (i === d.on.length - 1 ? " and " : ", ") : "", dumpLink(g.system, c)]), ".");
+}
+
+// A game the dump lists name: its page, when it has one (a Wikidata game's, or a dump-only game's), else its name.
+function dumpLink(system, c) {
+  const id = c.qid || c.ref;
+  return id ? h("a", { href: itemHref(system, id) }, c.name) : c.name;
+}
+
+// What the dump lists say beside a page: where the game came out and under which names, with its discs'
+// serials; and on a compilation, the games on it.
+function dumpPanels(g) {
+  const d = g.dumps;
+  if (!d) return [];
+  const out = [];
+  if (d.parts.length) out.push(h("div", { class: "panel" }, h("h3", {}, "The games on it"),
+    h("ul", { class: "parts" }, d.parts.map((c) => h("li", {}, dumpLink(g.system, c))))));
+  if (!d.releases.length) return out;
+  const serials = (r) => (r.serials.length > 2 ? `${r.serials.slice(0, 2).join(", ")} and ${r.serials.length - 2} more` : r.serials.join(", "));
+  const row = (r) => h("div", { class: "release" }, h("span", {}, r.region),
+    h("span", {}, r.names.join(", "), r.serials.length ? h("span", { class: "serial" }, serials(r)) : null));
+  const words = { proto: "prototype", demo: "demo", addon: "add-on" };
+  const unsold = Object.entries(d.unsold || {}).map(([k, n]) => plural(n, words[k] || k));
+  const hint = h("p", { class: "hint muted" }, `Going by ${plural(d.count, "verified dump")} in ${d.sources.join(" and ")}'s ${d.sources.length > 1 ? "lists" : "list"}`,
+    unsold.length ? `, ${unsold.join(" and ")} among them.` : ".");
+  const head = h("h3", {}, "Around the world");
+  out.unshift(d.releases.length <= 8 ? h("div", { class: "panel around" }, head, d.releases.map(row), hint)
+    : h("div", { class: "panel around" }, head, d.releases.slice(0, 4).map(row),
+      h("details", { class: "more-releases" }, h("summary", {}, `All ${d.releases.length} regions`), d.releases.slice(4).map(row)), hint));
+  return out;
 }
 
 function article(g) {
@@ -2816,14 +2872,14 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   const devs = [first("P178"), first("P123") && first("P123") !== first("P178") ? first("P123") : null].filter(Boolean).join(" / ");
   const meta = h("div", { class: "game-meta" }, h("div", {},
     h("span", {}, h("a", { href: `#/system/${encodeURIComponent(g.system)}/missing`, title: `${g.system_name} games you don't have` }, g.system_name)),
-    g.year ? h("span", {}, g.year) : null,
+    yearHere(g, g.year),
     devs ? h("span", {}, devs) : null,
     first("P136") ? h("span", {}, first("P136")) : null));
   const elsewhere = g.elsewhere.length ? h("div", { class: "also" }, "In your library on ",
     g.elsewhere.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, a.system_name)]), ".") : null;
   const mini = g.box ? h("img", { class: "mini", src: boxSrc(g), alt: "" }) : null;
   const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-    h("div", { class: "copy" }, h("h1", {}, g.name), meta, elsewhere, standing(g)),
+    h("div", { class: "copy" }, h("h1", {}, g.name), meta, elsewhere, compilationLine(g), standing(g)),
     itemActions(g));
   if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
@@ -2848,6 +2904,7 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
     if (credits.length) notes.append(h("section", { class: "credits" }, h("h2", { class: "sec" }, "Credits"), factList(credits, creditLink)));
   } else if (reading) notes.append(reading);
   if (g.releases.length) side.append(releasesPanel(g.releases));
+  side.append(...dumpPanels(g));
   if (work.length) side.append(panel("The work", factList(work, workLink)));
   side.append(panel("Further reading",
     h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
@@ -2860,6 +2917,58 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
         h("a", { href: `https://www.wikidata.org/wiki/${encodeURIComponent(g.qid)}`, target: "_blank", rel: "noopener noreferrer" }, g.qid), "."),
       readLine(g, { scope: "item", system: g.system, qid: g.qid }),
       g.box || frames.length ? h("p", { class: "provenance" }, credit()) : null));
+});
+
+// -- a game only the dump lists know ---------------------------------------------------------------------
+// Any of its dumps' sha1 names it: #/item/<system>/d-<12 or more of a sha1>. A quiet page of what the dumps
+// and libretro's database say (when, where, by whom, under which names), with Request and Not interested as
+// on a Wikidata game's. Once it joins a Wikidata game the page gives way to that one's; once a library file
+// is one of its dumps, to the file's.
+route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
+  const g = await api(`/api/dump_item?system=${encodeURIComponent(system)}&ref=${encodeURIComponent(ref)}`);
+  if (g.owned || g.item) {
+    location.replace(g.owned ? gameHref(g.owned) : itemHref(system, g.item));
+    return gameSkeleton();
+  }
+  document.title = `${g.name} · Liner Notes`;
+  const d = g.dumps;
+  const regions = d ? d.regions : [];
+  const maker = g.developer && g.publisher && g.developer !== g.publisher ? `${g.developer} / ${g.publisher}` : g.developer || g.publisher;
+  const meta = h("div", { class: "game-meta" }, h("div", {},
+    h("span", {}, h("a", { href: `${sysHref(g.system)}/dumps`, title: `${g.system_name} games known from the dump lists` }, g.system_name)),
+    g.year ? h("span", {}, g.year) : null,
+    regions.length ? h("span", {}, regions.length > 3 ? `${regions.slice(0, 2).join(", ")} and ${regions.length - 2} more` : regions.join(", ")) : null,
+    maker ? h("span", {}, maker) : null,
+    g.genre ? h("span", {}, g.genre) : null));
+  const top = h("section", { class: "game-top" }, h("div", { class: "game-band" },
+    h("div", { class: "game-title no-mini" },
+      h("div", { class: "copy" }, h("h1", {}, g.name), meta,
+        g.language ? h("div", { class: "also" }, g.language, ".") : null),
+      itemActions(g))));
+
+  // One sentence of what is known, then what isn't.
+  const where = regions.length ? ` in ${regions.length > 1 ? `${regions.slice(0, -1).join(", ")} and ${regions[regions.length - 1]}` : regions[0]}` : "";
+  const by = maker ? `, from ${g.developer && g.publisher && g.developer !== g.publisher ? `${g.developer} for ${g.publisher}` : maker}` : "";
+  const summary = h("p", { class: "summary" }, g.kind === "proto" || g.kind === "demo" || g.kind === "not_game"
+    ? `${g.name} was dumped from a ${g.system_name} ${g.kind === "not_game" ? "cartridge or disc" : g.kind === "demo" ? "demo" : "prototype"}${g.year ? ` dated ${g.year}` : ""}${by}.`
+    : `${g.name} came out on the ${g.system_name}${g.year ? ` in ${g.year}` : ""}${where}${by}.`);
+  const notes = h("div", { class: "notes" }, summary,
+    g.kind_note ? h("p", { class: "note history" }, g.kind_note) : null,
+    h("p", { class: "note history" }, "Verified dumps of real copies are all Liner Notes knows of it: Wikidata has no entry for it yet, so there is no article, credits or pictures here."));
+  const details = [["Released", g.year], ["Developer", g.developer], ["Publisher", g.publisher], ["Genre", g.genre],
+    ["Languages", (g.language_names || []).join(", ")]].filter(([, v]) => v);
+  const side = h("aside", { class: "side" }, ...dumpPanels(g),
+    details.length ? h("div", { class: "panel" }, h("h3", {}, "Details"), h("dl", { class: "facts" }, details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))) : null,
+    h("div", { class: "panel" }, h("h3", {}, "Further reading"),
+      h("div", { class: "links" }, g.links.map((l) => h("a", { href: l.url, target: "_blank", rel: "noopener noreferrer" }, l.label, svg(ICON.ext))))));
+  const source = d && d.sources.length ? d.sources.join(" and ") : "the dump lists";
+  return h("div", { class: "game" }, top,
+    h("div", { class: "game-body" }, notes, side),
+    h("div", { class: "game-foot" },
+      h("p", { class: "provenance" }, `${MODE.library ? "Not in your library. " : ""}Known from ${source}'s verified dumps for the ${g.system_name}; year and makers from `,
+        h("a", { href: "https://github.com/libretro/libretro-database", target: "_blank", rel: "noopener noreferrer" }, "libretro-database"), ". Wikidata has no entry for it yet: ",
+        h("a", { href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer" }, "look for it there"), " or ",
+        h("a", { href: "#", onclick: (e) => { e.preventDefault(); newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name); } }, "add it"), ".")));
 });
 
 // Why a game you don't have has no history on its page yet. The history sync reads only the library, so
@@ -2911,7 +3020,7 @@ function itemActions(g) {
   };
   // Asked every few seconds while the page shows it, and no longer once the page has gone.
   const watch = () => watchRequests(async () => {
-    const now = (await api(`/api/requests/item?system=${encodeURIComponent(g.system)}&qid=${encodeURIComponent(g.qid)}`)).request;
+    const now = (await api(`/api/requests/item?system=${encodeURIComponent(g.system)}&${g.ref ? "ref" : "qid"}=${encodeURIComponent(g.ref || g.qid)}`)).request;
     if (now && now.state === "done") {
       // Filed: the page gives way to the game's own, unless the reader is busy in it; then wait.
       if (editing()) return watch();
@@ -2926,7 +3035,7 @@ function itemActions(g) {
 // Not interested, from the page as from the cover's hover; here it can be taken back too.
 function notInterested(g) {
   return busyButton({ class: "btn ghost", type: "button" }, g.not_interested ? "Suggest it again" : "Not interested", async () => {
-    await api("/api/not-interested", { qid: g.qid, on: !g.not_interested });
+    await api("/api/not-interested", g.ref ? { system: g.system, ref: g.ref, on: !g.not_interested } : { qid: g.qid, on: !g.not_interested });
     g.not_interested = !g.not_interested;
     toast(g.not_interested ? `${g.name} won't be suggested again.` : `${g.name} can be suggested again.`);
     refreshInPlace();
