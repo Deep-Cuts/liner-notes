@@ -207,7 +207,8 @@ How it fits the store:
   (`history.py:433`); a title reaches them through its `qid`. Nothing from
   IGDB or MobyGames is stored beyond their IDs.
 - **`known_names` keeps serving search** until phase 8, when its `libretro`
-  rows are made from `titles` and `dumps` instead of the `rdb`'s names.
+  rows are made from `titles` and `dumps` instead of the `rdb`'s names
+  ([Phase 8 as built](#phase-8-as-built)).
 - **Identity.** `titles.id` is local and never leaves the install. Anything
   shared (a link, a correction, a request) names a game by its `(system,
   qid)` when it has one, else by `(system, sha1)` of any of its dumps: every
@@ -578,7 +579,8 @@ phase 7 the ones you have (a library file is one of their dumps). Timed on
   beside the `qid` and title they have.
 - **Search:** unchanged until phase 8, which replaces `known_names`' libretro
   rows with rows made from `titles` (bumping `names.READING`, as `settle`
-  already does for a new reading).
+  already does for a new reading). As built, it bumps `dumps.LINKING` instead (Phase 8 as
+  built).
 - **Rollback:** dropping the condition `dumped IS NOT 0` restores today's
   behaviour; the new tables can stay.
 
@@ -618,11 +620,13 @@ and leaves the app working.
 6. (989bd0d6, done) **Identify library files by hash.** Cartridge hashes against `dumps`
    before name matching. Depends on 1. As built (see Phase 6 above), it needs
    the joins of phase 2 too: a dump names its game, and the game its item.
-7. (e8a86eb4) **Arcade from MAME's machine list.** Parents as titles, clones as their
+7. (e8a86eb4, done) **Arcade from MAME's machine list.** Parents as titles, clones as their
    dumps, BIOS and devices skipped; arcade and Neo Geo become trusted. Depends
    on 2. As built (`linernotes/mame.py`), below.
-8. (aa3ca526) **Search from titles, and the README.** `known_names` from `titles` and
-   `dumps`, the README's sources and Roadmap. Depends on 3 and 4.
+8. (aa3ca526, done) **Search from titles, and the README.** `known_names` from `titles` and
+   `dumps`, the README's sources and Roadmap. Depends on 3 and 4. As built, below.
+
+The build plan is complete: all eight phases were live on 2026-12-15.
 
 ### Phase 7 as built
 
@@ -680,6 +684,61 @@ game (Super Pac-Man from Ms. Pac-Man, Puzz Loop from Ballistics, PlayChoice-10
 Contra from the PlayChoice-10 item); none lose theirs. Writing the games takes
 0.25 s, joining the Arcade 0.56 s, and its dump-only list 51 ms, 26 of them
 leaving out the 2,227 games you have.
+
+### Phase 8 as built
+
+`names.refresh` reads the `rdb` as before, then the dump lists, joins their
+games (`dumps.link`), and only then writes the system's names: from
+`dumps.search_names` where `dumps.kept` (a trusted system whose lists hold
+dumps, MAME's included), else from the `rdb` (`names.collapse`), so computers
+search as before. Where the doc said rows made from `titles`, the code keeps
+one row per name a game was sold under, not one per game: `known_names` is
+keyed `(system, key)` and three other readers look a game up by its name's key
+(the set merge's `qid_of` and `publisher_of`, **Add it to Wikidata**'s
+`newitem.libretro_row`, the owned-name filter in `app.known`), and a row per
+name keeps "Panel de Pon" a first-tier hit. A new column, `known_names.title_id`,
+says which game a row is; its `qid` is that game's (`titles.qid`), not joined
+again by `names.link`, which now only widens such a row's search text with its
+Wikidata game's names and adds the catalogue games no row has. Search shows a
+game once, by its Wikidata game or else by its `title_id`, and a card for a
+game only the lists know carries its page key (`ref`), so it opens
+`#/item/<system>/d-...`; one a library file is a dump of is left out
+(`dumps.owned_titles`, kept until the library, its hashes or the lists
+change). Where two games share a name, the one joined to Wikidata, then the
+one sold as is, then the one with more dumps keeps it.
+
+The rows take their languages and size from the dumps that carry each name.
+The `rdb` stays for what the lists lack, by name key: fan translations
+(`fan_langs`, which `unreadable_sql` reads) and enhancement chips (Inside the
+cartridge with no library), and the year and makers when the game has none.
+When a game is joined again without the `rdb` being read (the catalogue read
+again, MAME's list read), the rows are made again and those facts carry over
+from the rows they replace. Left out, besides prototypes, demos and Retool's
+non-games: promotional discs (`PROMO_RE`) and cheat discs (`CHEATS_RE`:
+Action Replay, GameShark, Code Breaker, Xploder), unless Wikidata knows them;
+45ea65c1 should move both into `_kind`. Where the doc said to bump
+`names.READING`, which would download every system's `rdb` again, the code
+bumps `dumps.LINKING` to 2: each system's games are joined again once at the
+next names pass and its names made from them, with no request, the `rdb`'s
+facts carrying over from the rows already there.
+
+Timed on a copy of rime's database on 2026-12-15, in rime's container, with
+the code before and after (median of five, `app.known` with its cards):
+`mario` 550 ms before, 554 after; `zelda` 273 and 209; `tetris` 574 and 581;
+`super` 3,123 and 3,089; `pac` 3,714 and 3,657; `panel de pon` 119 and 126; a
+typo, `zeldo`, 91 both. `names.search` alone takes 2 to 44 ms either way; the
+rest is building cards. Live after the deploy, over HTTP from the desktop
+(median of five, the network included): `mario` 0.70 s before, 0.55 after;
+`zelda` 0.27 and 0.19; `tetris` 0.55 and 0.56; `super` 2.89 and 2.45; `pac`
+3.45 and 3.28. The names fell from 96,623 to 91,296, and making them
+from the lists takes 0.3 s a system (2.2 s for the Arcade's 5,605). What a
+search finds changes as intended: "zelda" no longer lists the Satellaview
+broadcasts and GoodTools' names the SNES `rdb` carries, nor a Japanese
+release apart from its game ("Zelda no Densetsu: Kaze no Takt" is The Wind
+Waker); "pokemon" lists 31 games, not 59, losing hacks the `rdb` carries
+(Pokemon Jade and Pokemon Scarlet Version on the GBC) and other regions' names
+of games already listed ("Pokemon - Version Rubis"), and its games only the
+lists know (Pokemon Crazy Drummer on the Mega Drive) now open their pages.
 
 Two bugs found on the way, filed on their own since they matter today:
 GoodTools' `[h]` and `[p]` tags were not skipped by `names.parse_name` (fixed),
