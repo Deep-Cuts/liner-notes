@@ -72,8 +72,8 @@ READING = 1
 # again once, without reading them again. 2: their names for search are made from them then
 # (search_names), with no download. 3: a main title with another English subtitle joins no game
 # (names.join). 4: promotional and cheat discs are demos and no game (``named``), their games kept
-# before made so first (``_rekind``).
-LINKING = 4
+# before made so first (``_rekind``). 5: a pirate cart joins the item that is its own game (BOOTLEG).
+LINKING = 5
 
 
 # Discs the lists keep as sold that are no game: a magazine's or a shop's demo disc, a kiosk's, a
@@ -506,13 +506,33 @@ def _names(dumps: list[dict], unsold: bool = False) -> list[tuple[str, str]]:
     return list(out)
 
 
+# Kinds of game whose dumps may all carry a tag names.parse_name drops, "(Pirate)", and that may still
+# be a game of their own: Somari, Kart Fighter (``link``).
+BOOTLEG = ("pirate", "unlicensed")
+
+
+def _own_game(row: dict, game: dict) -> bool:
+    """Whether a bootleg's dumps (a row for names.join) are the catalogue game names.join found
+    for them as its own game, not a bootleg of it: one of their names, or their main title, is
+    one of the game's as written (not loosely: "Legend of Zelda, The (NES Conversion) (Pirate)"
+    is no "BS The Legend of Zelda"), and they were sold where it came out ("Super Mario Bros. 2
+    (Asia) (En) (Pirate)" is a cart of The Lost Levels, Japan's)."""
+    theirs = {k for k, _ in row["names"]} | {m[0] for _, title in row["names"] if (m := names._main(title))}
+    every = (*game["names"], *names._strings(game["others"]))
+    its = {names.name_key(n) for n in every} | {"".join(names.romanized(names.match.tokens(n))) for n in every}
+    return bool(theirs & its) and names._fits(row["langs"], game["langs"])
+
+
 def link(store, system_id: str) -> dict | None:
     """Join the system's games to its Wikidata catalogue and mark what the dumps say of each
     catalogue game (``catalog.dumped``). A game joins by any of its clone group's names (names.join),
     so the Japanese release's name brings in the American game; an unreleased item comes after one
     sold, so a prototype's item takes no retail game's dumps. A game only ever dumped as a prototype
     or demo joins only an item Wikidata marks unreleased (NES SimCity) or names as a demo disc
-    (PROMO_RE: "Nintendo GameCube Preview Disc"). Then:
+    (PROMO_RE: "Nintendo GameCube Preview Disc"). A pirate or unlicensed cart whose every dump is
+    tagged so (BOOTLEG: Somari, Kart Fighter) joins by its names, tags cut, only an item no game
+    here took and no other system's dumps back, when it is that item's own game (``_own_game``),
+    so a pirate cart of another game ("Tekken 2 (Taiwan) (Pirate)") joins nothing. Then:
 
     - a game on a compilation joins as its own game does when it has dumps of its own here, else by
       its name;
@@ -548,7 +568,7 @@ def link(store, system_id: str) -> dict | None:
     parts = store.all("SELECT p.title, p.name, p.qid FROM title_parts p JOIN titles t ON t.id = p.title "
                       "WHERE t.system = ? AND t.gone_at IS NULL", (system_id,))
 
-    rows, unsold, by_grp = [], [], {t["grp"]: i for i, t in titles.items()}
+    rows, unsold, bootleg, by_grp = [], [], [], {t["grp"]: i for i, t in titles.items()}
     for i, t in titles.items():
         if t["kind"] in ("proto", "demo"):  # some demos' tags names.parse_name keeps: "(Taikenban)"
             t["names"] = []
@@ -558,6 +578,10 @@ def link(store, system_id: str) -> dict | None:
         kept = [d for d in held[i] if names.parse_name(d["name"])]
         t["names"] = _names(kept)
         t["langs"] = ",".join(sorted({x for d in kept for x in d["langs"].split(",") if x}))
+        if not kept and t["kind"] in BOOTLEG:  # every dump "(Pirate)", a name names.parse_name drops
+            langs = ",".join(sorted({x for d in held[i] for x in d["langs"].split(",") if x}))
+            bootleg.append({"id": i, "names": _names(held[i], unsold=True), "langs": langs, "year": t["year"]})
+            continue
         rows.append({"id": i, "names": t["names"], "langs": t["langs"], "year": t["year"]})
     for p in parts:
         if p["name"] and clones._group_key(p["name"]) not in by_grp:  # no dumps of its own here
@@ -570,6 +594,13 @@ def link(store, system_id: str) -> dict | None:
         cut, early = names.join([c for c in cat if c["kind"] == "unreleased" or PROMO_RE.search(c["label"] or "")],
                                 unsold)
         found.update({i: (cut[gi]["qid"], how) for i, (gi, how) in early.items()})
+    elsewhere = {r["qid"] for r in store.all("SELECT DISTINCT qid FROM catalog WHERE system != ? AND dumped IN (1, 2)",
+                                             (system_id,))}
+    if bootleg:
+        taken = {q for q, _ in found.values()}
+        own, hits = names.join([c for c in cat if c["qid"] not in taken and c["qid"] not in elsewhere], bootleg)
+        by_id = {r["id"]: r for r in bootleg}
+        found.update({i: (own[gi]["qid"], how) for i, (gi, how) in hits.items() if _own_game(by_id[i], own[gi])})
 
     qid = {i: found.get(i, (None, "")) for i in titles}
     work_qid: dict[int, str] = {}  # the best known, when two are
@@ -615,8 +646,7 @@ def link(store, system_id: str) -> dict | None:
     # For review: the games Wikidata files here that no dump backs, and how many of them are dumped
     # on another system (filed under a platform they didn't come out on, or a sibling's: the Game Boy's).
     none = {c["qid"] for c in cat if marks[c["qid"]] == 0 and (c["kind"] or "") not in names.CATALOG_SKIP}
-    elsewhere = {r["qid"] for r in store.all("SELECT DISTINCT qid FROM catalog WHERE system != ? AND dumped IN (1, 2)",
-                                             (system_id,))} & none
+    elsewhere &= none
     counts = {"titles": len(titles), "joined": sum(1 for q, _ in qid.values() if q), "dumped": len(one),
               "compilation": len(two), "none": len(none), "elsewhere": len(elsewhere), "catalog": len(cat)}
     store.log("history", f"Dump lists for {systems.display(system_id)}: no known dump for {len(none):,} of its "

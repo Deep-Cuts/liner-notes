@@ -280,7 +280,17 @@ Additions, each cheap and local:
    unreleased game read "No known dump". Trial: NES SimCity, Drac's Night Out,
    Bio Force Ape, Sunman and The California Raisins; Mega Drive Sonic Crackers
    and Baby's Day Out; PS2 100 Bullets. A demo the name rules keep (Japan's
-   "Taikenban") takes no sold game either.
+   "Taikenban") takes no sold game either. A pirate or unlicensed cart whose
+   every dump is tagged so, which `names.parse_name` drops as well, joins by
+   its names with the tags cut too (5e27b056), but only an item no game here
+   took and no other system's dumps back, whose names hold one of its own
+   as written (not loosely) and which came out where the cart was sold
+   (`dumps._own_game`). That lets Somari, Kart Fighter, Dian Shi Mali and
+   Tiny Toon Adventures 6 join their items on the NES and keeps bootlegs of
+   other games off theirs: Super Mario Bros. 2's Asian carts would take The
+   Lost Levels (Japan's, by an alias) and an NES conversion of Zelda would
+   take BS The Legend of Zelda (by a loose key). On rime's data on
+   2026-12-15 those four moved and nothing else, on any system.
 4. **Platforms Liner Notes merges.** `systems.py` reads the Game Boy's
    platform (Q186437) into the Game Boy Color's catalogue, because GBC games
    are often filed under the Game Boy. That is why 569 of GBC's 991 Wikidata
@@ -441,8 +451,9 @@ kept on disk but the rows: the DAT text is parsed and dropped.
 
   The group reads right for the GBC (Game Boy games filed under it, Oddworld's
   PlayStation games) and the SNES (Satellaview broadcasts, Rondo of Blood,
-  cancelled EarthBound 64, the fan-made Crimson Echoes). NES's is mostly pirate
-  and unlicensed carts the joiner leaves out (Somari, Kart Fighter, 7 Grand Dad)
+  cancelled EarthBound 64, the fan-made Crimson Echoes). NES's was mostly pirate
+  and unlicensed carts the joiner left out (Somari, Kart Fighter, 7 Grand Dad;
+  since 5e27b056 all but 7 Grand Dad, which no list has a dump of, join)
   and misses (Super Mario Bros./Tetris/Nintendo World Cup, Hillsfar). On PS2
   about half are misses, ports under another name (Return to Castle
   Wolfenstein: Operation Resurrection, Shuffle! On the Stage, Kung Fu Panda,

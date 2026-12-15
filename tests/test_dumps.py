@@ -397,6 +397,38 @@ class LinkTest(unittest.TestCase):
                                          "Moth Odyssey Taikenban": (None, None, "")})
         self.assertEqual(self.marks(), {"Q106936768": 1, "Q2": 0})
 
+    def test_a_pirate_cart_joins_its_own_game_and_no_other(self):
+        # NES "No known dump" was mostly pirate carts whose every dump is tagged (Pirate): Somari is its
+        # own game; the Tekken and Super Mario Bros. 2 carts are bootlegs of games sold elsewhere.
+        self.game("Q887292", "Somari", aliases=["Somari the Adventurer"], year=1994)
+        self.game("Q887289", "Dian Shi Mali", year=1989)
+        self.game("Q631331", "Super Mario Bros.: The Lost Levels", aliases=["Super Mario Bros. 2"], year=1986,
+                  places="Q17")  # Japan's, on the Disk System
+        self.game("Q854479", "Super Mario Bros. 2", year=1988, places="Q30")
+        self.game("Q63225346", "BS The Legend of Zelda", year=1995)
+        self.game("Q4", "Tekken 2", year=1996)  # filed under the NES by mistake, dumped on the PlayStation
+        self.game("Q4", "Tekken 2", year=1996, system="psx")
+        self.st.run("UPDATE catalog SET dumped = 1 WHERE system = 'psx'")
+        self.game("Q5", "Moth Racer", year=1992)
+        self.lists("nes", {
+            "Jiqi Mao - Xiao Dingdang": {"dumps": ["Somari (Taiwan) (En) (Pirate)", "Jiqi Mao - Xiao Dingdang (Asia) (Pirate)"],
+                                         "kind": "pirate"},
+            "Dianshi Mali - Big TV Mary Bar": {"dumps": ["Dianshi Mali - Big TV Mary Bar (Taiwan) (En) (Pirate)"],
+                                               "kind": "pirate"},
+            "Super Mario Bros. 2j": {"dumps": ["Super Mario Bros. 2 (Asia) (En) (Pirate)"], "kind": "pirate"},
+            "Super Mario Bros. 2": {"dumps": ["Super Mario Bros. 2 (USA)"]},
+            "The Legend of Zelda": {"dumps": ["Legend of Zelda, The (World) (NES Conversion) (Pirate)"], "kind": "pirate"},
+            "Tekken 2": {"dumps": ["Tekken 2 (Taiwan) (En) (Pirate)"], "kind": "pirate"},
+            "Moth Racer": {"dumps": ["Moth Racer (USA)"]},
+            "Moth Racer 2": {"dumps": ["Moth Racer (Asia) (Pirate)"], "kind": "pirate"}})  # the item is taken
+        dumps.link(self.st, "nes")
+        joined = {n: q for n, (q, _, _) in self.titles().items()}
+        self.assertEqual(joined, {"Jiqi Mao - Xiao Dingdang": "Q887292", "Dianshi Mali - Big TV Mary Bar": "Q887289",
+                                  "Super Mario Bros. 2j": None, "Super Mario Bros. 2": "Q854479",
+                                  "The Legend of Zelda": None, "Tekken 2": None, "Moth Racer": "Q5", "Moth Racer 2": None})
+        self.assertEqual(self.marks(), {"Q887292": 1, "Q887289": 1, "Q631331": 0, "Q854479": 1, "Q63225346": 0,
+                                        "Q4": 0, "Q5": 1})
+
     def test_a_demo_disc_joins_an_item_wikidata_names_as_one(self):
         # Wikidata has an item for Football Kingdom's trial disc, beside the game; the disc is a demo
         # (dumps.named), so it joins the trial's item and leaves the game's to the game.
