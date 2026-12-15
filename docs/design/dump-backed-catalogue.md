@@ -553,8 +553,10 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   the games kept before so once. On rime's data that takes 312 games out of
   the dump-only lists (221 PlayStation, 80 PlayStation 2, the rest Dreamcast,
   32X, GameCube and PSP). Ten more had joined an item: Gran Turismo Concept
-  stays sold, Gran Turismo 4 Online Test Version keeps its own item by an `is`
-  line, and the other eight items each keep a sold game. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
+  stays sold, Gran Turismo 4 Online Test Version still joins its own item as a
+  demo (its `is` line agrees), and the other eight items each keep a sold game.
+  Live after the deploy: PlayStation 2,503 to 2,282, PlayStation 2 2,119 to
+  2,039. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
   other than English: the Famicom's library), SNES 529, PS2 2,135, PlayStation
   2,514, GameCube 76. Library mode is untouched: rime follows no system beyond
   its shelf.
