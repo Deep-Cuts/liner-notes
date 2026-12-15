@@ -413,6 +413,41 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   Wikidata item, before `match.py` guesses from the file name. Discs are
   better found by serial (not read today); hashing a 4 GB image is not worth it.
 
+  As built: the hashes are the ones `read_cartridges` already keeps in the
+  `cartridge` table for Inside the cartridge, a background job that now also
+  reads every cartridge system whose dumps are read (the Atari 2600 and 5200,
+  ColecoVision, Jaguar, Neo Geo Pocket and PC Engine had no header to read, so
+  were never hashed). It only reads the library. It runs at the lowest CPU
+  priority, rests after each file three times as long as the file took (at
+  least 0.05 s, and a second while someone uses the page), and stops with
+  "Stop for now". A file over 96 MB (a Nintendo DS card) is hashed a megabyte
+  at a time with no header read, up to 1 GB. A hash is trusted only while the
+  file's size and time are what the library last read. A file is the dump
+  whose sha1 it has, else whose crc32 and size its whole or its body has (the
+  NES's No-Intro list is headerless, so an NES cartridge with its iNES header
+  is found by its body). `history.match_system` then matches it to its game's item,
+  `matches.method = 'dump'`, before the name, after a round of the job, after
+  the names pass, and whenever a system is matched; a pin still wins.
+
+  A dump's game joins Wikidata by names too, so the join is only as good as
+  `names.join`. The item it names wins when the game joined by its label or an
+  alias, or when the file's name finds nothing. A game joined only by a name in
+  another language or by its main title (`how` other or main) leaves the file to
+  its name when its name finds an item: those were wrong more often than not.
+  When the name finds the game's broader item (`work_qid`) that stays. Trial on
+  rime's data on 2026-12-15, read-only: of the 5,882 cartridges hashed on 13
+  systems, 5,742 are verified dumps (sha1 for most, the body's crc32 for 949
+  NES, 76 Lynx and 41 Atari 7800 carts) and 4,583 of those joined an item. 4,541
+  were already matched to it; 6 unmatched games gain one (Gex: Enter the
+  Gecko, The Sims Bustin' Out); 36 were matched to another item, and 28 of those
+  move. Most moves fix the name matcher: SNES SimCity leaves the unreleased
+  prototype's item, Bonk's Adventure leaves Kirby's, The Last Ninja leaves Last
+  Ninja 2, Game Gear's Land and Legend of Illusion trade places. Three follow a
+  wrong join (Arcade Classic No. 2 to Centipede, Shifting Gears: Road Trip to
+  Gadget Racers, Double Strike to Twin Eagle); the 8 loose joins left to the
+  name included four wrong ones (Spider-Man to Return of the Sinister Six,
+  Elmo's Number Journey to Elmo's Letter Adventure).
+
 ### Explore mode
 
 - `follow.games_sql` (no library) and `history.explore_order` add `AND
@@ -490,8 +525,9 @@ and leaves the app working.
    best-known lists; dump-only games on followed systems' pages. Depends on 2.
 5. (7df45ec8) **Dump facts on game pages.** The system's own year, regions and releases,
    and pages for dump-only games (`#/item/<system>/d-<sha1>`). Depends on 2.
-6. (989bd0d6) **Identify library files by hash.** Cartridge hashes against `dumps`
-   before name matching. Depends on 1.
+6. (989bd0d6, done) **Identify library files by hash.** Cartridge hashes against `dumps`
+   before name matching. Depends on 1. As built (see Phase 6 above), it needs
+   the joins of phase 2 too: a dump names its game, and the game its item.
 7. (e8a86eb4) **Arcade from MAME's machine list.** Parents as titles, clones as their
    dumps, BIOS and devices skipped; arcade and Neo Geo become trusted. Depends
    on 2.
