@@ -1,0 +1,122 @@
+"""Picture Disc's frames: title screens and gameplay captured from the games themselves.
+
+Picture Disc (https://github.com/Deep-Cuts/picture-disc) runs a game headless
+and keeps the frames it picks, keyed by the sha1 of the file it ran. Liner
+Notes reads them from ``<data>/frames/``, laid out as an extracted frames
+release is::
+
+    frames/index.tsv                    one line per take ("index, format 1")
+    frames/<system>/<sha1>/<take>.png
+
+The monthly data pack (docs/design/shared-data.md) will fill this folder;
+until it exists, whatever is put there by hand is read the same way. The
+index is read again whenever its size or time changes.
+
+A library game has frames when its file's sha1 is in the index. The sha1 is
+the cartridge table's (read_cartridges hashes every file of a system the
+index names, once, at the lowest priority; a game page hashes its own file
+at once). A take is shown only when its PNG is here.
+
+Where they show (Picture Disc's design, section 15): after the library's
+own screenshots and before libretro-thumbnails'. A ``title`` take fills
+the title screen, ``snap`` takes the gameplay; rank 1 first.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+from pathlib import Path
+
+COLUMNS = ("system", "sha1", "list", "kind", "rank", "take", "width", "height", "bytes", "frame", "recipe",
+           "by", "day")
+KINDS = ("title", "snap")
+URL = "https://github.com/Deep-Cuts/picture-disc"
+_SHA1 = re.compile(r"[0-9a-f]{40}")
+_TAKE = re.compile(r"[0-9a-f]{16}")
+_SYSTEM = re.compile(r"[a-z0-9_-]+")
+
+_lock = threading.Lock()
+_read: dict[Path, tuple[tuple, dict]] = {}  # index file -> (its size and time, what it said)
+
+
+def index(folder: Path) -> dict[tuple[str, str], list[dict]]:
+    """(system, sha1) -> its takes, title screens first, then gameplay, each by rank. Empty with no
+    index. Lines that don't read as format 1 are skipped."""
+    p = Path(folder) / "index.tsv"
+    try:
+        st = p.stat()
+    except OSError:
+        return {}
+    sig = (st.st_size, st.st_mtime_ns)
+    with _lock:
+        hit = _read.get(p)
+        if hit and hit[0] == sig:
+            return hit[1]
+    try:
+        text = p.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return {}
+    out: dict[tuple[str, str], list[dict]] = {}
+    for line in text.splitlines():
+        cells = line.split("\t")
+        if line.startswith("#") or len(cells) < len(COLUMNS):
+            continue
+        t = dict(zip(COLUMNS, (c.strip() for c in cells)))
+        t["sha1"], t["take"] = t["sha1"].lower(), t["take"].lower()
+        if t["kind"] not in KINDS or not t["rank"].isdigit() or not _SYSTEM.fullmatch(t["system"]) \
+                or not _SHA1.fullmatch(t["sha1"]) or not _TAKE.fullmatch(t["take"]):
+            continue
+        t["rank"] = int(t["rank"])
+        for k in ("width", "height"):
+            t[k] = int(t[k]) if t[k].isdigit() else 0
+        out.setdefault((t["system"], t["sha1"]), []).append(t)
+    for takes in out.values():
+        takes.sort(key=lambda t: (KINDS.index(t["kind"]), t["rank"], t["take"]))
+    with _lock:
+        _read[p] = (sig, out)
+    return out
+
+
+def systems(folder: Path) -> set[str]:
+    """The systems the index has takes for."""
+    return {s for s, _ in index(folder)}
+
+
+def path(folder: Path, t: dict) -> Path:
+    return Path(folder) / t["system"] / t["sha1"] / f"{t['take']}.png"
+
+
+def takes(folder: Path, system: str, sha1: str | None) -> list[dict]:
+    """A file's takes whose picture is here, in ``index`` order."""
+    if not sha1:
+        return []
+    return [t for t in index(folder).get((system, sha1.lower()), []) if path(folder, t).is_file()]
+
+
+def sha1_of(store, key: str) -> str | None:
+    """The sha1 the cartridge table holds for a library game's file, while the file is as the library
+    last read it."""
+    r = store.one("SELECT c.sha1 FROM games g JOIN cartridge c ON c.key = g.key AND c.size = g.size "
+                  "AND c.mtime = g.mtime WHERE g.key = ?", (key,))
+    return r["sha1"] if r else None
+
+
+def of_game(store, folder: Path, key: str) -> list[dict]:
+    """A library game's takes, from its file's sha1 as already read; none while it is unread."""
+    if not index(folder):
+        return []  # no frames here: not even a query
+    g = store.one("SELECT system FROM games WHERE key = ?", (key,))
+    return takes(folder, g["system"], sha1_of(store, key)) if g else []
+
+
+def shots(found: list[dict]) -> list[str]:
+    """/media's names for a game's takes, gameplay first (by rank), then the title screen: as a
+    spotlight or a gem's wall shows screens."""
+    return [f"pd-{t['take']}" for t in sorted(found, key=lambda t: t["kind"] != "snap")]
+
+
+def view(t: dict) -> dict:
+    """A take as a page gets it."""
+    return {"take": t["take"], "kind": t["kind"], "rank": t["rank"], "list": t["list"],
+            "width": t["width"], "height": t["height"]}

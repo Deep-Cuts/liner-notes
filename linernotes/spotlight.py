@@ -27,7 +27,7 @@ import json
 import math
 from pathlib import Path
 
-from . import art, boxart, history
+from . import art, boxart, frames, history
 
 CANDIDATES = 6  # games sent with the pick, so "Another" needs nothing from the server
 ARCHIVE_LOOK = 400  # the best-known games with an article drawn from for "from the archive"
@@ -104,7 +104,8 @@ def pictures(store, data: Path, config, games: list[dict], place: dict[str, int]
     A game you have: its first copy with the most to show, ``{key, system, cover, shots}``, where
     ``cover`` says /media has a cover for it (the library's, or a box fetched for it) and
     ``shots`` lists what to ask /media for, gameplay first: the library's screenshots from the
-    second on, then the first (usually the title screen), or a fetched snap, then title screen.
+    second on, then the first (usually the title screen), or Picture Disc's takes ("pd-<take>",
+    gameplay first), or a fetched snap, then title screen.
 
     A game you don't have: its first system (`place`, ``history.system_order``'s, read here when
     not given) with a picture here, ``{system, box, shots}``, ``box`` being the cover's libretro
@@ -141,8 +142,9 @@ def pictures(store, data: Path, config, games: list[dict], place: dict[str, int]
             if shots:
                 have = [str(i) for i, rel in enumerate(shots)
                         if rel and lib is not None and (lib.path / rel).is_file()]
-            else:
-                have = [k for k in ("snap", "title") if k in kinds]
+            else:  # Picture Disc's takes for its file come before those fetched
+                have = frames.shots(frames.of_game(store, data / "frames", g["key"])) \
+                    or [k for k in ("snap", "title") if k in kinds]
             if have and have[0] == "0":
                 have = have[1:] + have[:1]  # the first screenshot is usually the title screen
             found = {"key": g["key"], "system": g["system"], "cover": cover, "shots": have}

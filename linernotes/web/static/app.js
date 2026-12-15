@@ -153,8 +153,9 @@ const rankLine = (g) => (g.rank ? h("span", { class: "hrank" }, [g.rank_label, g
 // what can be done with it here.
 function card(g) {
   const el = h("div", { class: "card" });
-  // Without a cover of its own, "cover" is the box fetched from libretro-thumbnails, if it has one.
-  const art = cover(el, g.cover || g.fill ? media(g) : "", g);
+  // Without a cover of its own, "cover" is the box fetched from libretro-thumbnails, if it has one;
+  // with neither, Picture Disc's title screen (g.frame).
+  const art = cover(el, g.cover || g.fill ? media(g) : g.frame ? media(g, `pd-${g.frame}`) : "", g);
   const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
   el.append(h("a", { href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
@@ -776,7 +777,8 @@ const ORDINAL = ["", "first", "second", "third", "fourth", "fifth", "sixth", "se
 const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const countWord = (n) => COUNT[n] || n.toLocaleString();
 const cardHref = (g) => (g.key ? gameHref(g.key) : g.bare ? null : itemHref(g.system, g.qid));
-const cardCover = (g) => (g.key ? (g.cover || g.fill ? media(g) : "") : g.box ? boxSrc(g) : "");
+// A game of yours with no box to show has Picture Disc's title screen (g.frame) instead, when there is one.
+const cardCover = (g) => (g.key ? (g.cover || g.fill ? media(g) : g.frame ? media(g, `pd-${g.frame}`) : "") : g.box ? boxSrc(g) : "");
 function storyCard(g, on = false) {
   const el = g.bare
     ? h("div", { class: "card bare" }, h("div", { class: "art" }, h("div", { class: "bare-cover" }, g.name)),
@@ -2060,12 +2062,18 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   // Shot 0 is usually the title screen, so with two or more the stage opens on the second.
   const lead = g.shots >= 2 ? 1 : 0;
   for (let i = 0; i < g.shots; i++) frames.push({ src: media(g, i), label: `Screenshot ${i + 1}` });
+  // Then Picture Disc's takes for this very file (title screen, then gameplay, each by rank), then
+  // libretro-thumbnails' for a slot neither fills.
+  const takes = g.frames || [];
+  for (const f of takes) frames.push({ src: media(g, `pd-${f.take}`), label: f.kind === "title" ? "Title screen" : "In the game", snap: f.kind === "snap" });
   if (!g.shots) for (const [kind, label] of [["title", "Title screen"], ["snap", "In the game"]]) {
     if (fill.includes(kind)) frames.push({ src: media(g, kind), label, fetched: true });
   }
   // A lone shot is often a menu (Joe Blade IV asks for a joystick); a loading screen says more.
-  // Fetched ones open on the snap.
-  const start = g.shots >= 2 ? lead + (wide ? 1 : 0) : frames.length && frames[0].fetched ? frames.length - 1 : 0;
+  // Picture Disc's and fetched ones open on the gameplay.
+  const firstSnap = frames.findIndex((f) => f.snap);
+  const start = g.shots >= 2 ? lead + (wide ? 1 : 0) : !g.shots && firstSnap >= 0 ? firstSnap
+    : frames.length && frames[0].fetched ? frames.length - 1 : 0;
 
   const top = h("section", { class: "game-top" });
   const setTint = (img) => { const hue = img ? tint(img) : null; if (hue) top.style.setProperty("--tint", hue); };
@@ -2550,7 +2558,8 @@ function gameFoot(g, why) {
         h("button", { class: "linkish", onclick: () => newItem(`key=${encodeURIComponent(g.key)}`, g.name) }, "Not there? Add it"));
   return h("div", { class: "game-foot" }, why ? h("p", { class: "provenance" }, why) : null, line, correctedLine(g),
     readLine(g, { scope: "game", key: g.key }),
-    picturesLine(g), g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
+    picturesLine(g), (g.frames || []).length ? h("p", { class: "provenance" }, discCredit(g.frames)) : null,
+    g.fill && g.fill.length ? h("p", { class: "provenance" }, credit()) : null, file);
 }
 
 // When the game's history was last read, and Refresh: its credits again, its article if it changed, and
@@ -2609,6 +2618,11 @@ function goFurther(g) {
 // Shown wherever pictures from libretro-thumbnails may be on the page, as its own README credits them.
 const credit = () => [h("a", { href: "https://github.com/libretro-thumbnails/libretro-thumbnails", target: "_blank", rel: "noopener noreferrer" }, "Pictures from libretro-thumbnails"),
   " (volunteers, MobyGames, Fandom). Game art belongs to its publishers."];
+
+// Under Picture Disc's takes, as its design asks. A take from a file no dump list names yet is still
+// from this very file (the same sha1), just not a verified one.
+const discCredit = (takes) => [h("a", { href: "https://github.com/Deep-Cuts/picture-disc", target: "_blank", rel: "noopener noreferrer" }, "Captured by Picture Disc"),
+  takes.every((t) => t.list === "unlisted") ? " from this same file" : " from a verified dump", "; the game and its screens belong to their publisher."];
 
 const wikiUrl = (t) => "https://en.wikipedia.org/wiki/" + encodeURIComponent(t.replace(/ /g, "_"));
 

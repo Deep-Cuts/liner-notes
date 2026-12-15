@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
-               engines, fits, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, ranking, spotlight, storage, studios, systems,
+               engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, ranking, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -65,6 +65,7 @@ CARTRIDGE_ROUND = 300  # cartridge headers read per background round
 CARTRIDGE_REST = 0.05
 CARTRIDGE_SHARE = 0.25
 CARTRIDGE_REST_ACTIVE = 1.0  # ... and this long while someone uses the page (wclient.ACTIVE_FOR)
+FRAMES_HASH_NOW = 16 * 1024 * 1024  # a game page hashes a file this size or smaller itself (_frames)
 CARTRIDGE_READING = 2  # raised when what is read of a file changes, to read the files it left out again
 BANDS_CARDS_FOR = 300  # seconds the story bands' cards are kept while nothing they show changes  # regions in the wide spotlight's release dates
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
@@ -756,13 +757,18 @@ class Service:
     def _cards(self, rows: list[dict]) -> list[dict]:
         out = []
         box_on = "box" in art.kinds_on(self.store)
+        shot = self.config.data / "frames"
         for r in rows:
+            fill = art.card_box(r, box_on)
+            # With no box of its own or to fetch, Picture Disc's title screen (else its gameplay) stands in.
+            take = "" if r.get("cover") or fill else next(
+                (t["take"] for t in frames.takes(shot, r["system"], r.get("file_sha1"))), "")
             out.append({
                 "key": r["key"], "name": r["name"], "system": r["system"],
                 "system_name": systems.display(r["system"]), "year": r.get("year"),
-                "cover": bool(r.get("cover")), "fill": art.card_box(r, box_on),
+                "cover": bool(r.get("cover")), "fill": fill, "frame": take,
                 "art": _art(r.get("cover"), *([r["art_file"]] if r.get("art_file") and not r.get("cover") else []),
-                            era=0 if r.get("cover") else self._era),
+                            *([take] if take else []), era=0 if r.get("cover") else self._era),
                 "notes": bool(r.get("article_title")),
                 "words": r.get("words") or 0,
                 "on": r.get("on_count") or 0,
@@ -791,12 +797,12 @@ class Service:
         return cards
 
     # on_count/on_names: the devices a game is on, for the tag on its card.
-    # art_*: a fetched box for games the library has none for (art.card_box).
+    # art_*: a fetched box for games the library has none for (art.card_box); file_sha1: for its frames.
     CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
                   a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
                   rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                   ab.file AS art_file, ab.retry_at AS art_retry, ab.error AS art_error, ab.via AS art_via,
-                  bx.repo || '/' || bx.name AS art_now_via,
+                  bx.repo || '/' || bx.name AS art_now_via, cf.sha1 AS file_sha1,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
                   (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
@@ -808,6 +814,7 @@ class Service:
                   LEFT JOIN ranks rk ON rk.system = g.system AND rk.qid = m.qid
                   LEFT JOIN art ab ON ab.key = g.key AND ab.kind = 'box'
                   LEFT JOIN boxart bx ON bx.system = g.system AND bx.qid = m.qid
+                  LEFT JOIN cartridge cf ON cf.key = g.key AND cf.size = g.size AND cf.mtime = g.mtime
                   WHERE g.hidden = 0"""
 
     def home(self, now: float | None = None) -> dict:
@@ -1786,11 +1793,30 @@ class Service:
         return out
 
     def _pictures(self, g: dict, m: dict | None) -> dict:
-        """The game page's art tag, and which fetched pictures to show where the library has none."""
+        """The game page's art tag, Picture Disc's takes for its file, and which fetched pictures to
+        show where the library has none and no take fills the slot."""
         lacks = any(art.lacks(g, k) for k in art.KINDS)
+        found = self._frames(g)
+        view = art.view(self.store, {**g, "qid": m["qid"] if m else None})
+        view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in found}]
         return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"]),
-                            era=self._era if lacks else 0),
-                **art.view(self.store, {**g, "qid": m["qid"] if m else None})}
+                            *[t["take"] for t in found], era=self._era if lacks else 0),
+                **view, "frames": [frames.view(t) for t in found]}
+
+    def _frames(self, g: dict) -> list[dict]:
+        """A library game's Picture Disc takes (frames.py). A file of a system the frames cover that
+        no one has hashed yet is hashed now, while the page waits, when it is small (FRAMES_HASH_NOW);
+        a larger one waits for read_cartridges."""
+        folder = self.config.data / "frames"
+        if g["system"] not in frames.systems(folder):
+            return []
+        sha = frames.sha1_of(self.store, g["key"])
+        if sha is None and (g.get("size") or 0) <= FRAMES_HASH_NOW and g.get("library"):
+            try:
+                sha = (self._cartridge_facts(g) or {}).get("sha1")
+            except OSError:
+                sha = None
+        return frames.takes(folder, g["system"], sha)
 
     def _pictures_from(self, g: dict) -> list[str]:
         """Where a library game's own pictures came from, for the line under the page: the library
@@ -1994,7 +2020,7 @@ class Service:
         matched by again. One job in its own lane, at the lowest CPU priority and resting between
         files (CARTRIDGE_REST): the library's own use comes first. It only reads the library. A file
         that won't read is remembered as read, with no facts."""
-        heads = _hashed_systems()
+        heads = _hashed_systems(self.config.data)
 
         def work(job):
             _lowest_priority()
@@ -2194,7 +2220,7 @@ class Service:
         """Start ``read_cartridges`` when some cartridge is unread and background work may run."""
         if self.paused or self.jobs.busy("cartridges") or not welcome.done(self.store):
             return
-        heads = _hashed_systems()
+        heads = _hashed_systems(self.config.data)
         marks = ",".join("?" * len(heads))
         if self.store.one(f"""SELECT 1 AS x FROM games g LEFT JOIN cartridge c ON c.key = g.key
                               WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks}) LIMIT 1""", heads):
@@ -2205,9 +2231,14 @@ class Service:
 
     def media(self, key: str, which: str) -> Path | None:
         """A library picture: "cover" or a screenshot's number. Where the library has no cover,
-        "cover" is the fetched box; "box", "title" and "snap" are only ever fetched ones."""
+        "cover" is the fetched box; "box", "title" and "snap" are only ever fetched ones, and
+        "pd-<take>" one of Picture Disc's takes for the game's file (frames.py)."""
         if which in art.KINDS:
             return self.picture(key, which)
+        if which.startswith("pd-"):
+            folder = self.config.data / "frames"
+            return next((frames.path(folder, t) for t in frames.of_game(self.store, folder, key)
+                         if t["take"] == which[3:]), None)
         g = self.store.one("SELECT library, cover, screenshots FROM games WHERE key=?", (key,))
         if not g:
             return None
@@ -3808,6 +3839,9 @@ class Service:
             cover = mine + which if which else ""
             which = {"library": "0", "own-snap": "snap", "own-title": "title"}.get(pics["shot"])
             shot = mine + which if which else ""
+            if pics["shot"] == "disc":  # Picture Disc's takes, gameplay first
+                shots = [mine + i for i in frames.shots(frames.of_game(self.store, self.config.data / "frames", key))]
+                shot = shots[0] if shots else ""
             if pics["shot"] == "library":
                 have = [str(i) for i, rel in enumerate(json.loads(g.get("screenshots") or "[]")) if rel]
                 shots = [mine + i for i in have[1:] + have[:1]]  # the first is usually the title screen
@@ -4133,6 +4167,11 @@ class Service:
         now = time.time()
         # A new install reads nothing from the web on its own until its owner has finished the welcome.
         ready = welcome.done(self.store)
+        shot = frozenset(frames.systems(self.config.data / "frames"))
+        if ready and shot != self._last.get("frames"):  # new frames: hash the files of their systems once
+            self._last["frames"] = shot
+            if shot:
+                self._read_cartridges_soon()
         if hours and now - self._last["scan"] > hours * 3600 and not self.jobs.busy("library"):
             self._last["scan"] = now
             self.scan_library()
@@ -4234,10 +4273,12 @@ class Service:
         return drained
 
 
-def _hashed_systems() -> list[str]:
+def _hashed_systems(data: Path | None = None) -> list[str]:
     """The systems whose library files are read in the background (read_cartridges): those with a
-    header to read (cartridge.py), and the cartridges whose verified dump lists are read (dumps.py)."""
-    return [s.id for s in systems.SYSTEMS if s.header or (s.dat and dumps.trusted(s.id))]
+    header to read (cartridge.py), the cartridges whose verified dump lists are read (dumps.py), and
+    those Picture Disc's frames in `data` cover (frames.py), whose files are known by their sha1."""
+    shot = frames.systems(data / "frames") if data else set()
+    return [s.id for s in systems.SYSTEMS if s.header or (s.dat and dumps.trusted(s.id)) or s.id in shot]
 
 
 def _lowest_priority() -> None:

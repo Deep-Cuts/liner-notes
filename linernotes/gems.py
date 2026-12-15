@@ -40,7 +40,7 @@ import re
 import time
 from pathlib import Path
 
-from . import art, boxart, history, ranking, systems
+from . import art, boxart, frames, history, ranking, systems
 from .wiki import wikipedia
 from .wiki.client import Stopped, Unavailable, WikiError
 
@@ -319,7 +319,8 @@ def pictures(store, data: Path, row: dict) -> dict:
     """The pictures a gem has on disk now: ``{cover, shot}``, each None or where it comes from.
 
     For your own copy, its own first: `cover` "library" (the scraper's) or "own-box" (fetched for
-    it by art.py), `shot` "library" (its first screenshot), "own-snap" or "own-title". Then, for any
+    it by art.py), `shot` "library" (its first screenshot), "disc" (Picture Disc's takes for its file,
+    frames.py), "own-snap" or "own-title". Then, for any
     gem, those fetched as an item page fetches them: `cover` "box" (Discover's), `shot` "snap" or
     "title"."""
     data = Path(data)
@@ -338,6 +339,8 @@ def pictures(store, data: Path, row: dict) -> dict:
             cover = "own-box"
         if g and not art.lacks(g, "snap"):
             shot = "library"
+        elif frames.of_game(store, data / "frames", row["key"]):
+            shot = "disc"
         else:
             shot = next((f"own-{k}" for k in ("snap", "title") if k in mine), None)
     if cover is None:
