@@ -2984,9 +2984,9 @@ function somethingWrongDump(g) {
           }) : [h("p", { class: "muted" }, `No ${where} game by that name. Try another spelling, or its name in another region.`)]));
         } catch (e) { list.replaceChildren(h("p", { class: "muted" }, e.message)); }
       };
-      form.replaceChildren(
+      form.replaceChildren(...[
         h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); chosen = null; save.hidden = true; load(); } }, q, h("button", { class: "btn" }, "Search")),
-        list, know, replaces(["is", "same"], subject));
+        list, know, replaces(["is", "same"], subject)].filter(Boolean));
       load();
       q.focus();
       return;
