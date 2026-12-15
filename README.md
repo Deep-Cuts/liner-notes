@@ -183,8 +183,9 @@ press **Send to device** and the game is on your Knulli handheld.
   the credits and releases from Wikidata, and **Request**, which then says
   how the request is going. Opening it reads its
   history right away, as a library game's page does; the history sync
-  itself reads only your library. A game you have on that system opens its
-  own page instead.
+  itself reads only your library and the systems you follow (see
+  [Exploring without a library](#exploring-without-a-library)). A game you
+  have on that system opens its own page instead.
 - **Search beyond your shelf.** A search lists your games first, then under
   **Not on your shelf** every other game it knows by that name on your
   systems: Wikidata's catalogues and the names, years and makers in
@@ -377,6 +378,41 @@ If Liner Notes goes public in a bigger way, the plan is a shared history
 dataset that installs download, so new users don't each send their own
 thousands of requests. See [Roadmap](#roadmap).
 
+## Exploring without a library
+
+Liner Notes doesn't need any games. Setup's first screen asks how you'd like
+to start: **From my library**, or **Just explore**. A server with no games
+starts on Just explore, and its next screen, **What to explore**, lays every
+system Wikidata lists games for on a timeline of eras, from the arcades to
+the PlayStation 2, with quick picks for the 16-bit years, everything
+Nintendo, the home computers and the arcade. Tick the ones you care about;
+then the contact (exploring can't skip it, since everything it shows is read
+from Wikimedia) and how long the reading will take.
+
+The systems you follow are read the way a library is, at the same polite pace
+and through the same daily limit: each system's catalogue from Wikidata
+first, then the credits of its games, 50 to a request, then their Wikipedia
+articles one at a time, the best-known 15% of every system before the rest,
+and the systems keeping pace with each other. Nothing is read twice. The
+setup's estimate comes from each catalogue's size (about 1,350 games for the
+Super NES, 2,700 for the PlayStation 2, and about one request for every two
+games), so following everything takes days, and a few systems an evening.
+
+Everything that means "your systems" then works from the ones you follow:
+Discover (the spotlight, the games released on this day, the story bands,
+**The best-known games** in place of Missing from your shelf, hidden gems),
+the Systems page and each system's page, the Timeline and the year pages.
+Bands that count your games count the best-known games of the systems you
+follow instead ("nine of the best-known games used Mode 7"). Request, Send,
+Requests, Devices and Storage stay hidden until there's a library to file
+into or send from, or until downloads are set up.
+
+Follow more at any time from Settings (**The systems you follow**, which
+also changes the setup's choice) or with **Follow** on a system's page. A
+library user can follow systems they don't own the same way: the library is
+read first, then the followed systems' games. Adding a library later keeps
+everything read so far, and its games join the systems you follow.
+
 ## Running it
 
 Python 3.11 or later, standard library only. `ssh` and `ssh-keygen` for
@@ -390,7 +426,7 @@ LINER_NOTES_LIBRARY=/path/to/roms LINER_NOTES_CONTACT=you@example.org python3 -m
 
 Open <http://localhost:8460>. The first scan starts on its own, and every
 page offers to **Finish setting up**: six short screens that say what Liner Notes
-reads and from where. They show what the library holds, ask for the contact
+reads and from where (four when you [just explore](#exploring-without-a-library)). They show what the library holds, ask for the contact
 Wikimedia wants (left out when `LINER_NOTES_CONTACT` is set), which systems to
 read first, which pictures to fetch (the box, the title screen, a screen
 from the game) and, optionally, IGDB's keys (left out when the server sets
@@ -435,6 +471,9 @@ python3 -m linernotes key           # print the SSH key to put on devices
 ```
 
 There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml).
+The library mount is optional: without one the container starts all the same,
+says once in the activity log that `/library` isn't a folder, and setup offers
+to explore.
 
 The container's clock is UTC unless you set `TZ` (say `TZ=America/Chicago`,
 as in the compose example), and the day's limit of Wikimedia requests starts

@@ -1,5 +1,6 @@
 # An example. Point the library volume at your own ROM folder. Keep it
 # read-only (:ro) unless you turn on requests, which file games into it.
+# Leave it out to only explore: Liner Notes starts without a library.
 services:
   liner-notes:
     build: ..
