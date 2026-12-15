@@ -565,7 +565,8 @@ Systems page's engineers, chips and rivals. Rank crests and stamps count
 those games' credits and articles as they would a library's. **Inside the
 cartridge** has no headers to read, so it tells the enhancement chips
 libretro-database lists for Super NES and Mega Drive games (Super FX, Cx4,
-S-DD1, Sega's SVP). Title screens and snaps come from libretro-thumbnails in
+S-DD1, Sega's SVP), and a system's page adds them up under **What the carts
+carried**, its life curve lighting the games read so far. Title screens and snaps come from libretro-thumbnails in
 the background as each game is read, best known first, one every two
 seconds, of the kinds switched on under Pictures; covers come when a page
 first shows a game. Request, Send,
