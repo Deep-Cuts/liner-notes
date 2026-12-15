@@ -958,6 +958,19 @@ touches the library's; what libretro doesn't have is still remembered, so
 GitHub isn't asked for those again, and the rest come back as pages show them
 and as the background fills them in.
 
+Frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc) come
+after the library's own pictures and before fetched ones. Picture Disc runs games headless and keeps their title
+screens and gameplay, keyed by the sha1 of the file it ran. Liner Notes reads
+them from `frames/` in the data folder, laid out as an extracted frames
+release: `index.tsv` (Picture Disc's index, format 1) and
+`<system>/<sha1>/<take>.png`. A game whose file has the same sha1 shows its
+title screen and gameplay frames after the library's own screenshots, rank 1
+first, and libretro-thumbnails is not asked for a slot a frame fills; a card
+with no box shows the title screen. The files of the systems the index covers
+are hashed once in the background, at the lowest priority (a game page hashes
+its own small file at once), and the index is read again when it changes.
+For now the folder is filled by hand; the monthly data pack will fill it.
+
 Liner Notes is polite to GitHub too. Every request names Liner Notes, its
 version and this page in its User-Agent. The kinds of picture chosen during
 setup are for games in your library: a kind switched off is never asked for,
@@ -985,7 +998,11 @@ full disk, no permission), the event log says so once, and Liner Notes asks
 again in ten minutes rather than on every view.
 
 Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom) and
-[IGDB](https://www.igdb.com). Game art belongs to its publishers.
+[IGDB](https://www.igdb.com). Game art belongs to its publishers. Frames
+are credited where they show: captured by
+[Picture Disc](https://github.com/Deep-Cuts/picture-disc) from a verified dump
+(or from this same file, for one no dump list names yet); the game and its
+screens belong to their publisher.
 
 Liner Notes reads from a few sources, but many more people keep games'
 history, so a game page also sends you to them. **Go further** links
@@ -1066,9 +1083,8 @@ Lantern Moth and Orbit Relay are made up.
   replaces the old plan of a shared history dataset, which would have handed
   Wikidata's mistakes to every install.
 - More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).
-- **Pictures captured from your own games**: a title screen and a gameplay
-  shot, taken on your server from the copies you have, for games no scraper
-  or libretro picture covers. Never shared.
+- **Picture Disc's frames from the data pack**, so every install gets them
+  (and games you don't have show them too) without filling `frames/` by hand.
 
 ## Development
 
