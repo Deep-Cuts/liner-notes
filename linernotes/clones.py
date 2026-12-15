@@ -5,8 +5,9 @@ Part II (USA) and Ashura (Japan) are one game. Retool's clone lists
 (github.com/unexpectedpanda/retool-clonelists-metadata, BSD 3-Clause) group such titles, which a
 set merge needs so that it adds no second copy of a game the library has under another name.
 
-A list is fetched the first time a merge needs it and kept in the data folder; it is fetched
-again when it is a month old, and the kept copy serves when the fetch fails.
+A list is fetched the first time a merge or a system's dump lists (dumps.py) need it and kept in
+the data folder; it is fetched again when it is a month old, and the kept copy serves when the
+fetch fails. No-Intro's DATs have lists of their own, and so do Redump's.
 """
 
 from __future__ import annotations
@@ -17,10 +18,9 @@ import time
 import urllib.parse
 from pathlib import Path
 
-from . import names
+from . import boxart, names
 
-URL = ("https://raw.githubusercontent.com/unexpectedpanda/retool-clonelists-metadata/main/clonelists/"
-       "{name}%20(No-Intro).json")
+URL = "https://raw.githubusercontent.com/unexpectedpanda/retool-clonelists-metadata/main/clonelists/{name}"
 SOURCE = {"name": "Retool clone lists", "url": "https://github.com/unexpectedpanda/retool-clonelists-metadata",
           "license": "BSD 3-Clause"}
 STALE = 30 * 86400
@@ -33,6 +33,7 @@ LIST_NAME = {
     "Atari - Jaguar": "Atari - Atari Jaguar",
     "Atari - Lynx": "Atari - Atari Lynx",
     "SNK - Neo Geo Pocket Color": "SNK - NeoGeo Pocket Color",
+    "Magnavox - Odyssey2": "Magnavox - Odyssey 2",
 }
 
 
@@ -96,6 +97,10 @@ class Groups:
         most = max((len(e[0]) for e in fit), default=0)
         return [e for e in fit if len(e[0]) == most]
 
+    def knows(self, name: str) -> bool:
+        """Whether the list has the dump's title."""
+        return self._entry(name) is not None
+
     def _entry(self, name: str):
         fit = self._fits(self._titles.get(short(name), []), name)
         return fit[0] if fit else None
@@ -129,27 +134,34 @@ class Groups:
         return [{_group_key(g), names.name_key(g)} for g in groups]
 
 
-def load(dat: str, folder: Path, fetch=None, now: float | None = None) -> Groups:
-    """The clone groups for a system's DAT name. Raises OSError when the list can be neither
-    fetched nor read from the kept copy; a system Retool has no list for has no groups."""
+def load(dat: str, folder: Path, fetch=None, now: float | None = None, source: str = "No-Intro") -> Groups:
+    """The clone groups for a DAT's name, No-Intro's or ("Redump") Redump's. Raises OSError when
+    the list can be neither fetched nor read from the kept copy; a DAT Retool has no list for has
+    no groups. The gate's NotNow (a fetch through it, closed after a 429) passes through when
+    nothing is kept."""
     fetch = fetch or names.fetch_bytes
     now = time.time() if now is None else now
-    name = LIST_NAME.get(dat, dat)
-    kept = Path(folder) / f"{name}.json"
+    name = LIST_NAME.get(dat, dat) if source == "No-Intro" else dat
+    kept = Path(folder) / (f"{name}.json" if source == "No-Intro" else f"{name} ({source}).json")
     if kept.is_file() and now - kept.stat().st_mtime < STALE:
         try:
             return Groups(json.loads(kept.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             pass
     try:
-        raw = fetch(URL.format(name=urllib.parse.quote(name)))
+        raw = fetch(URL.format(name=urllib.parse.quote(f"{name} ({source}).json")))
         data = json.loads(raw)
-    except Exception as e:
-        if getattr(e, "code", None) == 404:
-            return Groups()
+    except boxart.NotNow:
         if kept.is_file():
             return Groups(json.loads(kept.read_text(encoding="utf-8")))
-        raise OSError(f"couldn't read the clone list for {dat}: {e}") from e
+        raise
+    except Exception as e:
+        if getattr(e, "code", None) == 404:
+            data = {}  # no list: kept as one with no groups, and asked for again in a month
+        elif kept.is_file():
+            return Groups(json.loads(kept.read_text(encoding="utf-8")))
+        else:
+            raise OSError(f"couldn't read the clone list for {dat}: {e}") from e
     kept.parent.mkdir(parents=True, exist_ok=True)
     tmp = kept.with_suffix(".part")
     tmp.write_text(json.dumps(data), encoding="utf-8")
