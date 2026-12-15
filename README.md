@@ -312,6 +312,14 @@ turns one of its corrections off on your install (**Bring it back** undoes
 that). `make check` checks the list's form; a CI job checks that every item
 and dump it names exists (`scripts/check_corrections.py --online`).
 
+A system with corrections says so in one line under its games ("360
+corrections on the Game Boy Color: 1 yours, 359 shared"). **See them** lists
+each one with its game, what it says, whose it is and its state, with
+**Undo**, **Share**, **Set aside** or **Bring it back**; those whose game a
+verified dump joins all the same come first, to check. Under each cover in
+**No known dump**, **Not on the Super NES** says the game never came out
+there in one click, and turns into **Undo**.
+
 Your corrections are the part of the database worth keeping when you delete
 it to rebuild. After each change Liner Notes writes them, set-asides
 included, to `corrections.tsv` in the data folder, and a start with an empty
@@ -1110,8 +1118,8 @@ Lantern Moth and Orbit Relay are made up.
 - **Corrections.** A Wikidata game can be corrected on your own install
   now (**Something wrong?**), each fix shared where the mistake was made
   (**Share**), dumps joined to the wrong item or none are set right from
-  their pages, and the shared list carries what no source takes. Still to
-  come: corrections on a system's page and from pins
+  their pages or a system's, and the shared list carries what no source
+  takes. Still to come: corrections from pins
   ([the design](docs/design/corrections.md)). This
   replaces the old plan of a shared history dataset, which would have handed
   Wikidata's mistakes to every install.

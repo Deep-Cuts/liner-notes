@@ -294,6 +294,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/corrections/share":
             # The draft Share opens in the user's own browser (corrections.share): nothing is sent from here.
             return self._json(s.share_correction(q.get("id", "")))
+        if path == "/api/corrections/system":
+            # A system page's corrections: with limit=0 how many, else a page of them (corrections.of_system).
+            offset, limit = q.get("offset", "0"), q.get("limit", "50")
+            return self._json(s.system_corrections(q.get("system", "")[:40], q.get("who", "")[:10], q.get("q", "")[:120],
+                                                   int(offset) if offset.isdigit() else 0,
+                                                   int(limit) if limit.isdigit() else 50))
         if path == "/api/corrections/same":
             # The games a dump-only game may be the same as, for its Something wrong? (Service.same_game).
             return self._json(s.same_game(q.get("system", "")[:40], q.get("ref", "")[:44], q.get("q", "")[:120]))

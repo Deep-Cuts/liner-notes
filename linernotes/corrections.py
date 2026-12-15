@@ -197,6 +197,75 @@ def of_dump(store, system: str, title_id: int) -> dict | None:
             "fixed": fixed, "dump_lists": dump_lists(store, system), "dumps": ds, "list": listed}
 
 
+WHO = ("", "yours", "shared", "check")  # what a system's list of corrections may be filtered to
+
+
+def of_system(store, system: str, who: str = "", q: str = "", offset: int = 0, limit: int = 50) -> dict:
+    """A system page's corrections: how many there are, yours and the shared list's (a set-aside of
+    yours is not one: it shows on the shared row it sets aside), and how many to check (a not_on
+    whose game a dump joins all the same, section 3). With `limit`, a page of them too: those to
+    check first, then yours, the newest first, then the shared list's by name; `who` keeps one of
+    those (WHO) and `q` those whose game's name or what they say holds it. Each carries the game's
+    name as its source gives it, its page key (a qid, or a dump-only game's 'd-...'; None when
+    nothing here knows it), what it says, and for the shared list's, whether one of yours wins over
+    it (``beaten``) or the id of your set-aside of it (``aside_id``). Two small queries when the
+    system has none."""
+    counts = {r["source"]: r["n"] for r in store.all(
+        "SELECT source, COUNT(*) AS n FROM corrections WHERE system = ? AND aside = 0 GROUP BY source", (system,))}
+    out = {"system": {"id": system, "name": systems.display(system), "short": systems.short(system)},
+           "yours": counts.get("yours", 0), "shared": counts.get("shared", 0)}
+    out["total"] = out["yours"] + out["shared"]
+    out["check"] = store.one(
+        "SELECT COUNT(*) AS n FROM corrections c JOIN catalog k ON k.system = c.system AND k.qid = c.subject "
+        "WHERE c.system = ? AND c.kind = 'not_on' AND c.aside = 0 AND c.state = '' AND k.dumped = 1",
+        (system,))["n"] if out["total"] else 0
+    if not limit or not out["total"]:
+        return out
+    with store.connect() as db:
+        rows = [dict(r) for r in db.execute(
+            """SELECT c.id, c.source, c.kind, c.subject, c.value, c.aside, c.ref, c.at, c.state,
+                      k.label AS klabel, k.fixed AS kfixed, k.dumped, i.label AS ilabel,
+                      t.name AS tname, t.fixed AS tfixed
+               FROM corrections c
+               LEFT JOIN catalog k ON k.system = c.system AND k.qid = c.subject
+               LEFT JOIN items i ON i.qid = c.subject
+               LEFT JOIN dumps d ON d.system = c.system AND d.sha1 = substr(c.subject, 6) AND c.subject LIKE 'sha1:%'
+               LEFT JOIN titles t ON t.id = d.title
+               WHERE c.system = ?""", (system,)).fetchall()]
+        asides = {(r["kind"], r["subject"]): r["id"] for r in rows if r["source"] == "yours" and r["aside"]}
+        mine = {(r["kind"], r["subject"]) for r in rows if r["source"] == "yours" and not r["aside"]}
+        listed = []
+        for r in rows:
+            if r["aside"]:
+                continue
+            if SHA1_RE.fullmatch(r["subject"]):
+                name = names.display(_json(r["tfixed"]).get("name") or r["tname"]) if r["tname"] else ""
+                key = "d-" + r["subject"][5:17] if r["tname"] else None  # dumps.ref
+            else:
+                name = _json(r["kfixed"]).get("label") or r["klabel"] or r["ilabel"] or ""
+                key = r["subject"] if r["klabel"] or r["ilabel"] else None
+            c = {k: r[k] for k in ("id", "source", "kind", "subject", "value", "aside", "ref", "at", "state")}
+            shown = _shown(db, system, c, page=(r["subject"],))
+            listed.append({**shown, "name": name or "A game no longer in the lists", "key": key,
+                           "check": r["kind"] == "not_on" and not r["state"] and r["dumped"] == 1,
+                           "beaten": r["source"] == "shared" and (r["kind"], r["subject"]) in mine,
+                           "aside_id": asides.get((r["kind"], r["subject"])) if r["source"] == "shared" else None})
+    listed.sort(key=lambda c: (not c["check"], c["source"] != "yours",
+                               -c["at"] if c["source"] == "yours" else 0, c["name"].casefold(), c["id"]))
+    if who == "yours":
+        listed = [c for c in listed if c["source"] == "yours"]
+    elif who == "shared":
+        listed = [c for c in listed if c["source"] == "shared"]
+    elif who == "check":
+        listed = [c for c in listed if c["check"]]
+    words = (q or "").casefold().split()
+    if words:
+        listed = [c for c in listed if all(w in f"{c['name']} {c['says']}".casefold() for w in words)]
+    out["shown"] = len(listed)
+    out["list"] = listed[max(0, offset):max(0, offset) + max(1, min(limit, 200))]
+    return out
+
+
 def _listed(db, system: str, where: str, args: tuple) -> list[dict]:
     """The corrections on a page, oldest first, with the set-asides of yours on the same kind and
     subject as any of them."""

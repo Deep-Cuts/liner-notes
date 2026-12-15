@@ -1455,15 +1455,15 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   const games = async () => (sys.games ? browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" })
     : [await bestKnown(sys), await dumpOnlyShelf(sys)]);
   if (!m || !m.name) {
-    if (sys.games) return browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params });
+    if (sys.games) return h("div", {}, browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params }), systemFixes(sys));
     return h("div", {}, h("div", { class: "row system-head" }, h("h1", { class: "page-title" }, sys.name), h("span", { class: "spacer" }), followButton(sys)),
-      h("p", { class: "lede" }, [sys.maker, sys.year].filter(Boolean).join(", ")), await games());
+      h("p", { class: "lede" }, [sys.maker, sys.year].filter(Boolean).join(", ")), await games(), systemFixes(sys));
   }
   // The machine's sleeve on top, then its board and its carts side by side, then the games.
   const panels = [machineHood(m), machineCarts(m)].filter(Boolean);
   return h("div", {}, machineSleeve(sys, m), machineSound(m), machineScreen(m),
     panels.length ? h("div", { class: `machine-pair${panels.length === 1 ? " one" : ""}` }, panels) : null,
-    await games());
+    await games(), systemFixes(sys));
 });
 
 // Follow on a system's page: its games are read in the background, the best known first. A system with
@@ -3105,6 +3105,126 @@ function dumpListsNote(lists, lead) {
     ...l.links.flatMap((k, j) => [j ? ", " : "", h("a", { href: k.url, target: "_blank", rel: "noopener noreferrer" }, k.label)])]), ".");
 }
 
+// Under a system's games, and only when it has any, one line in the footer's voice: "4 corrections on the
+// Super NES: 3 yours, 1 shared. See them" (corrections.of_system). It fills in after the page is drawn, so a
+// system with none costs the page nothing it waits for; See them opens the list (systemFixesList).
+function systemFixes(sys) {
+  const line = h("p", { class: "provenance" });
+  const foot = h("div", { class: "game-foot system-foot", hidden: true }, line);
+  async function count() {
+    const d = await api(`/api/corrections/system?system=${encodeURIComponent(sys.id)}&limit=0`).catch(() => null);
+    foot.hidden = !d || !d.total;
+    if (foot.hidden) return;
+    const whose = d.yours && d.shared ? `: ${d.yours.toLocaleString()} yours, ${d.shared.toLocaleString()} shared`
+      : d.yours ? (d.yours === 1 ? ", yours" : ", all yours") : d.shared === 1 ? ", from the shared list" : ", all from the shared list";
+    line.replaceChildren(...[`${plural(d.total, "correction")} on the ${d.system.name}${whose}. `,
+      d.check ? h("span", { class: "fix-check", title: "Said never to have come out here, though a verified dump joins the game all the same." },
+        `${d.check.toLocaleString()} to check. `) : null,
+      h("button", { class: "linkish", type: "button", onclick: () => systemFixesList(d, count) }, "See them")].filter(Boolean));
+  }
+  count();
+  return foot;
+}
+
+// The list behind that line: each correction on one quiet row (the game, what it says, whose and when, and
+// its state when it isn't simply applied) with Undo and Share for yours, Set aside or Bring it back for the
+// shared list's. Those to check come first. Filters by whose and by name keep a long shared list (the Game
+// Boy Color's runs to hundreds) as easy to read as a short one. `after` counts the footer's line again.
+function systemFixesList(first, after) {
+  const sys = first.system;
+  const STEP = 60;
+  let who = "", offset = 0, seq = 0, d = first;
+  const rows = h("div", { class: "fix-rows" });
+  const more = h("button", { class: "btn small", type: "button", style: "margin:14px auto 0;display:none" }, "Show more");
+  const chipsBox = h("div", { class: "fix-chips", role: "group", "aria-label": "Show" });
+  const q = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
+  const search = h("div", { class: "fix-search" }, q);
+  const close = modal(h("h2", {}, `Corrections on the ${sys.name}`),
+    h("p", { class: "muted" }, "What you and Liner Notes' shared list say the sources have wrong here. Yours win over the shared list's, and one of the shared list's you disagree with can be set aside on this install. Each game's own page has them too."),
+    chipsBox, search, rows, more,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }), h("button", { class: "btn", type: "button", onclick: () => close() }, "Close")));
+  function chips() {
+    const one = (id, label, n) => n || id === who ? h("button", { class: `chip${id === who ? " accent" : ""}`, type: "button", "aria-pressed": String(id === who),
+      onclick: () => { if (who !== id) { who = id; load(true); } } }, label, h("span", { class: "faint" }, n.toLocaleString())) : null;
+    chipsBox.replaceChildren(...[one("", "All", d.total),
+      d.yours && d.shared ? one("yours", "Yours", d.yours) : null,
+      d.yours && d.shared ? one("shared", "Shared list", d.shared) : null,
+      one("check", "To check", d.check)].filter(Boolean));
+    chipsBox.hidden = chipsBox.children.length < 2;  // one chip filters nothing
+    search.hidden = d.total <= 12;
+  }
+  const state = (x) => x.check ? h("span", { class: "fix-state check", title: "It says the game never came out here, but a verified dump of it joins it all the same. Check which is right." }, "a dump joins it")
+    : x.state === "agrees" ? h("span", { class: "fix-state", title: "The sources say so too now. It is kept, in case they change back." }, "sources agree now")
+    : x.state === "waiting" ? h("span", { class: "fix-state", title: "Its game isn't in what Liner Notes has read for this system yet. It applies once it is." }, "waiting")
+    : x.state === "aside" ? h("span", { class: "fix-state", title: "You set it aside on this install." }, "set aside")
+    : x.beaten ? h("span", { class: "fix-state", title: "A correction of yours on the same thing wins over it." }, "yours wins") : null;
+  const act = (text, x, body, said) => busyButton({ class: "linkish", type: "button", "aria-label": `${text}: ${x.name}` }, text,
+    async () => { done(await api("/api/corrections", body), said); });
+  function row(x) {
+    const by = x.source === "yours" ? `Yours, ${fmtDay(x.at)}` : `Shared list${x.ref ? ` ${x.ref}` : ""}`;
+    const acts = x.source === "yours"
+      ? [act("Undo", x, { undo: x.id }, "Taken back."),
+        // Nothing to share once the sources say so too.
+        x.state === "agrees" ? null : h("button", { class: "linkish", type: "button", "aria-label": `Share: ${x.name}`, onclick: () => shareCorrection(x) }, "Share")]
+      : x.aside_id ? [act("Bring it back", x, { undo: x.aside_id }, "Brought back.")]
+      : x.beaten ? [] : [act("Set aside", x, { aside: x.id }, "Set aside on this install.")];
+    return h("div", { class: `fix-row${x.state === "aside" || x.state === "agrees" ? " quiet" : ""}` },
+      h("div", { class: "grow" },
+        x.key ? h("a", { href: itemHref(sys.id, x.key), onclick: () => close() }, h("b", {}, x.name)) : h("b", {}, x.name),
+        " ", h("span", { class: "says" }, x.says),
+        h("div", { class: "note" }, by, state(x) ? [" · ", state(x)] : null)),
+      h("div", { class: "fix-acts" }, acts.filter(Boolean).map((b, i) => [i ? " · " : null, b])));
+  }
+  async function load(reset) {
+    const mine = ++seq;
+    const from = reset ? 0 : offset;
+    const got = await api(`/api/corrections/system?system=${encodeURIComponent(sys.id)}&who=${who}&q=${encodeURIComponent(q.value)}&offset=${from}&limit=${reset ? Math.max(STEP, offset) : STEP}`);
+    if (mine !== seq) return;
+    d = got;
+    if (reset) rows.replaceChildren();
+    rows.append(...d.list.map(row));
+    offset = from + d.list.length;
+    if (!d.shown) rows.replaceChildren(h("p", { class: "muted", style: "padding:10px 0" }, q.value ? "None match." : d.total ? "None of these now." : "No corrections left here."));
+    more.style.display = offset < d.shown ? "flex" : "none";
+    chips();
+  }
+  // After Undo, Set aside or Bring it back: the list and the footer's line counted again; a correction of the
+  // dumps joins the system's games again in the background, as on a game's page.
+  function done(out, said) {
+    if (out && out.job) { toast(`${said.replace(/\.$/, "")}. Joining the games again…`); pollJobs(true); } else toast(said);
+    load(true).catch((e) => toast(e.message));
+    after();
+  }
+  let t;
+  q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 200); });
+  more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
+  chips();
+  load(true).catch((e) => rows.replaceChildren(h("p", { class: "muted" }, e.message)));
+}
+
+// In the "No known dump" group: a quiet Not on the <system> under each card, which saves that the game never
+// came out there (a not_on of yours) and turns into Undo, as Not interested does on a game's page. The card
+// stays, dimmed, until the page is drawn again, when the game has left the group.
+function noDumpCard(g) {
+  const el = wantCard(g);
+  let id = null;
+  const b = busyButton({ class: "linkish not-on", type: "button", title: `Say ${g.name} never came out on the ${g.system_name}` },
+    `Not on the ${g.system_name}`, async () => {
+      if (id === null) {
+        const out = await api("/api/corrections", { system: g.system, kind: "not_on", subject: g.qid });
+        id = out.correction.id;
+      } else {
+        await api("/api/corrections", { undo: id });
+        id = null;
+      }
+      el.classList.toggle("set-off", id !== null);
+      b.textContent = id === null ? `Not on the ${g.system_name}` : "Undo";
+      b.title = id === null ? `Say ${g.name} never came out on the ${g.system_name}` : `Take back: ${g.name} never came out on the ${g.system_name}`;
+    });
+  el.append(b);
+  return el;
+}
+
 // What a value a correction replaced says on hover, under its faint dotted underline (.fixed): who
 // corrected it, when, and what the source has. null when no correction holds for it.
 function fixedTitle(g, field) {
@@ -3568,8 +3688,8 @@ async function wantPage(system) {
     if (mine !== noSeq) return;
     if (reset) noGrid.replaceChildren();
     const where = d.system ? `the ${d.system.name}` : "your systems";
-    noLede.textContent = `Wikidata files these under ${where}, but no verified dump of them is known there. Most came out on another system or never came out at all; a few go by another name in the dump lists, or only came out on a compilation. They aren't suggested, and can't be requested.`;
-    noGrid.append(...d.games.map(wantCard));
+    noLede.textContent = `Wikidata files these under ${where}, but no verified dump of them is known there. Most came out on another system or never came out at all; a few go by another name in the dump lists, or only came out on a compilation. They aren't suggested, and can't be requested. When you know one never came out ${d.system ? "here" : "on its system"}, say so under its cover and it leaves this list.`;
+    noGrid.append(...d.games.map(noDumpCard));
     noOffset += d.games.length;
     noCount.textContent = plural(d.total, "game");
     noMore.style.display = noOffset < d.total ? "flex" : "none";

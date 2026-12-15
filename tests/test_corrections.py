@@ -802,6 +802,96 @@ class DumpGroupTest(Dumps, unittest.TestCase):
         self.assertIn(f"ps2\tapart\t{self.sha('Moth Racer (Japan)')}\t\t", out["report"]["body"])
 
 
+class SystemListTest(Dumps, unittest.TestCase):
+    """A system page's corrections (corrections.of_system): counted for the line under its games,
+    and listed for the dialog behind it, those to check first."""
+
+    def setUp(self):
+        super().setUp()
+        self.game("gbc", "Q401", "Lantern Moth", year=1999)
+        self.game("gbc", "Q402", "Comet Garden", year=2000)
+        self.game("gbc", "Q403", "Owl Post", year=2001)
+        self.lists("gbc", {"Moth Racer": ["Moth Racer (USA)"]})
+
+    def shared(self, kind, subject, value="", ref=""):
+        with self.st.connect() as db:
+            db.execute("INSERT INTO corrections(source, system, kind, subject, value, ref, at) "
+                       "VALUES('shared', 'gbc', ?, ?, ?, ?, 1)", (kind, subject, value, ref))
+            corrections.apply(db, "gbc")
+        return self.st.one("SELECT id FROM corrections WHERE source = 'shared' AND subject = ?", (subject,))["id"]
+
+    def test_none(self):
+        self.assertEqual(corrections.of_system(self.st, "gbc"),
+                         {"system": {"id": "gbc", "name": "Game Boy Color", "short": "GBC"},
+                          "yours": 0, "shared": 0, "total": 0, "check": 0})
+
+    def test_counts_order_and_filters(self):
+        owl = self.shared("not_on", "Q403", ref="#12")
+        comet = self.shared("name", "Q402", "Comet Garden DX")
+        mine = corrections.save(self.st, "gbc", "name", "Q402", "Comet Garden Deluxe")["correction"]
+        corrections.save(self.st, "gbc", "kind", self.sha("Moth Racer (USA)"), "hack")
+        moth = corrections.save(self.st, "gbc", "not_on", "Q401")["correction"]
+        corrections.set_aside(self.st, owl)
+        self.st.run("UPDATE catalog SET dumped = 1 WHERE qid = 'Q401'")  # a dump joins it all the same
+        head = corrections.of_system(self.st, "gbc", limit=0)
+        self.assertEqual({k: head[k] for k in ("total", "yours", "shared", "check")},
+                         {"total": 5, "yours": 3, "shared": 2, "check": 1})
+        self.assertNotIn("list", head)
+        d = corrections.of_system(self.st, "gbc")
+        got = [(x["name"], x["source"], x["says"], x["state"], x["check"], x["key"]) for x in d["list"]]
+        self.assertEqual(got, [
+            ("Lantern Moth", "yours", "never came out on the Game Boy Color", "", True, "Q401"),
+            ("Moth Racer", "yours", "is a hack", "", False, "d-" + self.shas["Moth Racer (USA)"][:12]),
+            # The name the source gives, not the corrected one.
+            ("Comet Garden", "yours", 'is called "Comet Garden Deluxe"', "", False, "Q402"),
+            ("Comet Garden", "shared", 'is called "Comet Garden DX"', "", False, "Q402"),
+            ("Owl Post", "shared", "never came out on the Game Boy Color", "aside", False, "Q403")])
+        self.assertEqual(d["shown"], 5)
+        by = {x["id"]: x for x in d["list"]}
+        self.assertTrue(by[comet]["beaten"])  # yours wins: no Set aside
+        aside = self.st.one("SELECT id FROM corrections WHERE source = 'yours' AND aside = 1")["id"]
+        self.assertEqual((by[owl]["aside_id"], by[owl]["beaten"]), (aside, False))
+        self.assertIsNone(by[mine["id"]]["aside_id"])
+        self.assertEqual([x["id"] for x in corrections.of_system(self.st, "gbc", who="check")["list"]], [moth["id"]])
+        self.assertEqual([x["source"] for x in corrections.of_system(self.st, "gbc", who="shared")["list"]],
+                         ["shared", "shared"])
+        self.assertEqual([x["name"] for x in corrections.of_system(self.st, "gbc", q="garden dx")["list"]],
+                         ["Comet Garden"])
+        self.assertEqual([x["name"] for x in corrections.of_system(self.st, "gbc", q="hack")["list"]], ["Moth Racer"])
+        page = corrections.of_system(self.st, "gbc", offset=1, limit=2)
+        self.assertEqual(([x["name"] for x in page["list"]], page["shown"]), (["Moth Racer", "Comet Garden"], 5))
+        # A game nothing here knows any more: named so, with no page to open.
+        corrections.save(self.st, "gbc", "not_on", "Q499")
+        gone = [x for x in corrections.of_system(self.st, "gbc")["list"] if x["subject"] == "Q499"][0]
+        self.assertEqual((gone["name"], gone["key"], gone["state"]), ("A game no longer in the lists", None, "agrees"))
+
+    def test_the_route(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        make_library(root / "lib")
+        svc = Service(Config(data=root / "data", libraries=[Library("lib", root / "lib")], host="127.0.0.1", port=0))
+        server.Handler.service = svc
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}/api/corrections/system"
+        svc.store.run("INSERT INTO catalog(system, qid, label, aliases, year) "
+                      "VALUES('gb', 'Q301', 'Lantern Moth', '[\"Lantern Moth\"]', 1991)")
+        svc.correct({"system": "gb", "kind": "not_on", "subject": "Q301"})
+        with urllib.request.urlopen(f"{base}?system=gb&limit=0") as r:
+            d = json.loads(r.read())
+        self.assertEqual((d["total"], d["yours"], "list" in d), (1, 1, False))
+        with urllib.request.urlopen(f"{base}?system=gb&who=yours") as r:
+            self.assertEqual([x["name"] for x in json.loads(r.read())["list"]], ["Lantern Moth"])
+        for bad, code in (("system=nope", 404), ("system=gb&who=all", 400)):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(f"{base}?{bad}")
+            e.exception.close()
+            self.assertEqual(e.exception.code, code)
+
+
 class MigrationTest(unittest.TestCase):
     def test_an_install_from_before_gains_the_table_and_the_column(self):
         with tempfile.TemporaryDirectory() as tmp:

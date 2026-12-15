@@ -4292,6 +4292,15 @@ class Service:
         out.sort(key=lambda r: r["rank"])
         return [{k: v for k, v in r.items() if k != "rank"} for r in out[:20]]
 
+    def system_corrections(self, system: str, who: str = "", q: str = "", offset: int = 0, limit: int = 50) -> dict:
+        """A system page's corrections (corrections.of_system): with no `limit` only how many, for the
+        line under its games; else a page of them for its list."""
+        if not systems.get(system):
+            raise KeyError(system)
+        if who not in corrections.WHO:
+            raise ValueError("Not a list of corrections.")
+        return corrections.of_system(self.store, system, who, q, offset, limit)
+
     def export_corrections(self) -> str:
         """Every correction of yours as a file in the shared list's format (corrections.export)."""
         return corrections.export(self.store)
