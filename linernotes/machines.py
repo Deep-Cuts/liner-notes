@@ -44,7 +44,8 @@ ENGINEERS = (
     {"qid": "Q529990", "name": "Satoru Okada", "title": "Satoru Okada", "role": "Engineer, Nintendo's handhelds",
      "machines": (("gb", 1989, "", "Created the original Game Boy"),
                   ("gbc", 1998, "", "Led the handheld division that made it"),
-                  ("gba", 2001, "", "Led the handheld division that made it"))},
+                  ("gba", 2001, "", "Led the handheld division that made it"),
+                  ("nds", 2004, "", "Led the handheld division that made it"))},
     {"qid": "Q587416", "name": "Masayuki Uemura", "title": "Masayuki Uemura", "role": "Engineer",
      "machines": (("nes", 1983, "", "Lead architect of the Family Computer"),
                   ("snes", 1990, "", "Lead architect of the Super Famicom"))},
@@ -52,7 +53,8 @@ ENGINEERS = (
      "machines": (("snes", 1990, "S-SMP", "Designed its sound processor"),
                   ("psx", 1994, "Graphics chip", "Oversaw the console and designed its graphics chip"),
                   ("ps2", 2000, "", "Oversaw its development"),
-                  ("psp", 2004, "", "Oversaw its development"))},
+                  ("psp", 2004, "", "Oversaw its development"),
+                  ("ps3", 2006, "", "Oversaw its development"))},
     {"qid": "Q483382", "name": "Steve Wozniak", "title": "Steve Wozniak", "role": "Electrical engineer",
      "machines": (("apple2", 1977, "", "Its primary designer"),)},
     {"qid": "Q7323718", "name": "Richard Altwasser", "title": "Richard Altwasser", "role": "Engineer",
@@ -103,6 +105,16 @@ CHIPS = (
     {"id": "superh", "name": "Hitachi SuperH", "year": 1992, "maker": "Hitachi",
      "line": "Hitachi's RISC family of the early 1990s. Sega used two at once in the Saturn and the 32X.",
      "members": {"sega32x": "Two SH-2", "saturn": "Two SH-2", "dreamcast": "SH-4"}},
+    {"id": "arm", "name": "ARM", "year": 1985, "maker": "Acorn Computers",
+     "line": "Sophie Wilson and Steve Furber designed it at Acorn in Cambridge. Licensed to other chip makers "
+             "rather than sold, it ran Nintendo's handhelds from the Game Boy Advance on, and then the phones.",
+     "members": {"gba": "ARM7TDMI", "nds": "ARM946E-S and ARM7TDMI", "3ds": "ARM11 MPCore",
+                 "vita": "ARM Cortex-A9 MPCore"}},
+    {"id": "powerpc", "name": "PowerPC", "year": 1992, "maker": "Apple, IBM and Motorola",
+     "line": "The three companies' RISC design for the 1990s. IBM went on to make the cores of a whole console "
+             "generation: the Wii, the Xbox 360 and the PlayStation 3 all ran on PowerPC.",
+     "members": {"gamecube": "IBM Gekko", "wii": "IBM Broadway", "wiiu": "IBM Espresso",
+                 "xbox360": "IBM Xenon", "ps3": "Cell's PowerPC core (PPE)"}},
 )
 
 # Machines that fought for the same shelf at the same time.
@@ -116,7 +128,10 @@ RIVALRIES = (
     {"name": "16-bit computers", "years": "1985", "members": ("amiga", "atarist")},
     {"name": "The 3D generation", "years": "1993 to 1996", "members": ("psx", "saturn", "n64", "jaguar")},
     {"name": "Colour handhelds", "years": "1998 to 2000", "members": ("gbc", "ngpc", "wonderswan", "wonderswancolor")},
-    {"name": "The sixth generation", "years": "1998 to 2001", "members": ("dreamcast", "ps2", "gamecube")},
+    {"name": "The sixth generation", "years": "1998 to 2001", "members": ("dreamcast", "ps2", "gamecube", "xbox")},
+    {"name": "Two screens or one", "years": "2004", "members": ("nds", "psp")},
+    {"name": "The seventh generation", "years": "2005 and 2006", "members": ("xbox360", "ps3", "wii")},
+    {"name": "Handhelds against phones", "years": "2011", "members": ("3ds", "vita")},
 )
 
 # Infobox rows Under the hood draws, in the order it draws them, with the names articles use.
