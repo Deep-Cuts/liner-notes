@@ -173,8 +173,11 @@ press **Send to device** and the game is on your Knulli handheld.
   hacks, bootlegs and games that never came out are left out, and so are
   games that never came out in the language you play in (English unless
   Settings say otherwise), going by the region and language tags of their
-  known dumps in libretro-database: a Japanese cartridge tagged "(En)"
-  counts, and so does a fan translation into it unless Settings say not. **Not interested**
+  known dumps: a Japanese cartridge tagged "(En)"
+  counts, and so does a fan translation into it unless Settings say not. On
+  consoles, handhelds and the arcade, a game counts only when a verified dump
+  of it on that system is known; the rest wait under **No known dump** (see
+  [Which games came out where](#which-games-came-out-where)). **Not interested**
   hides a game for good. The cover's **Request** button adds it to your requests, and its
   corner shows how the request is going.
 - **Pages for games you don't have.** A cover on Missing from your shelf
@@ -188,10 +191,13 @@ press **Send to device** and the game is on your Knulli handheld.
   have on that system opens its own page instead.
 - **Search beyond your shelf.** A search lists your games first, then under
   **Not on your shelf** every other game it knows by that name on your
-  systems: Wikidata's catalogues and the names, years and makers in
+  systems: Wikidata's catalogues, every name a game was sold under in the
+  verified dump lists of the consoles, handhelds and arcade (so "Panel de
+  Pon" finds Tetris Attack), and on computers the names in
   [libretro-database](https://github.com/libretro/libretro-database), about
   14,000 games for DOS alone. Words can come in any order, and a typo still
-  finds the game. A name Wikidata knows opens its page; one only libretro
+  finds the game. A game Wikidata knows opens its page, and so does one only
+  the dump lists know; one only libretro
   knows shows its year, maker and genre, a link to look for it on Wikidata,
   **Add it to Wikidata** and **Request**. Games in a language you don't play in come last, marked
   "Japanese only" or "Japanese only: English fan translation". Only names and facts are kept, never
@@ -374,9 +380,72 @@ that fails to load is tried once per window, not once a day.
 [The Cutting Room Floor](https://tcrf.net) gets a link on every game page and
 is never fetched: it asks automated clients to stay away.
 
-If Liner Notes goes public in a bigger way, the plan is a shared history
-dataset that installs download, so new users don't each send their own
-thousands of requests. See [Roadmap](#roadmap).
+## Which games came out where
+
+Wikidata files some games under systems they never came out on (Plants vs.
+Zombies on the PSP), and Missing from your shelf would offer them all the
+same. So on consoles, handhelds and the arcade, Liner Notes decides which
+games came out on a system from the verified dump lists: a game is on them
+because someone dumped the real cartridge or disc. Wikidata still tells the
+history, joined to each game by the names it had in every region
+([the design](docs/design/dump-backed-catalogue.md)).
+
+What it downloads, all from GitHub, through the same gate and User-Agent as
+the pictures:
+
+- **No-Intro's and Redump's lists** of each console and handheld you have or
+  follow, from libretro-database's `metadat/` folder: No-Intro's for
+  cartridges and the PSP's downloads, Redump's for discs. Every system Liner
+  Notes knows comes to about 25 MB (13.3 MB No-Intro, 11.4 MB Redump), less
+  than a third of the same systems' `rdb` files; a server with a handful of
+  systems fetches a few megabytes.
+- **The system's Retool clone list**, which says which dumps across regions
+  are one game (the Master System's Ashura, Secret Command and Rambo), which are demos and
+  utilities, and which games a compilation carries.
+- **MAME's machine list**, for the Arcade and the Neo Geo: the one read for
+  what games need (about 20 MB zipped), so nothing more.
+
+How often: once a system's Wikidata catalogue has been read, then once a
+month, or when you refresh it. The monthly pass first lists the two folders
+(two requests to GitHub's API, kept a day for every system) and downloads a
+system's lists again only when GitHub says they changed; MAME's only when it
+has published a release. A list GitHub refuses is asked for again after a
+day, then a week, then a month, and its trouble never holds up the names.
+Liner Notes never asks DAT-o-MATIC or redump.org.
+
+What it keeps: only rows in the database, about 30 MB with every console and
+handheld (a dump is about 330 bytes); the lists themselves are read and
+dropped, and the clone lists kept in `clonelists/` in the data folder. Reading
+a system's lists takes 0.15 s (PC Engine) to about a second (PS2), and
+joining its games to Wikidata half a second at most.
+
+What it changes:
+
+- **No known dump.** A game Wikidata files under a console, with no verified
+  dump known there, waits in its own group under Missing from your shelf.
+  Most came out on another system or never came out; a few go by another
+  name in the lists, or only came out on a compilation the lists don't break
+  down (Sonic the Hedgehog on the PS2). They are left out of suggestions,
+  Discover, the best-known games and explore's reading (so exploring sends
+  fewer requests to Wikimedia), and can't be requested; a request already
+  made stays.
+- **Games only the dump lists know** (Japan-only releases, homebrew sold on
+  cartridge) get a quiet page of their own at `#/item/<system>/d-<sha1>`:
+  year, regions, makers and genre, Request and Not interested. The page of
+  a system you follow but have no games for shows a dozen under **Known from
+  the dump lists**, which opens all of them. Search finds them too.
+- **Game pages** tell what the lists say: the year it came out on that
+  system (Battlezone on the PSP reads 2006, first out 1980), **Around the
+  world** with the names and disc serials each region knew it by, and the
+  compilations that carry it.
+- **Your cartridges are known by their hashes.** A background job at the
+  lowest CPU priority, resting between files, hashes the cartridges of every
+  system whose lists are read; a file that is a verified dump is matched to
+  its game before its file name is guessed at. A pin still wins. Owning a
+  game counts by game, so a Japanese copy owns the American release.
+
+Computers (the C64, Amiga, DOS and the rest) are left as they were: their
+lists are partial, so a missing dump says little there.
 
 ## Exploring without a library
 
@@ -795,8 +864,9 @@ come from:
   start out needing their keypad, computer games a keyboard, Nintendo 64 games
   a stick and the C buttons, DS games both screens and the touchscreen;
 - **MAME's machine list**, for arcade and Neo Geo games: the controls of every
-  machine and whether its monitor was turned on its side. Read once a month
-  from the newest MAME release on GitHub (about 20 MB);
+  machine and whether its monitor was turned on its side. Checked once a month
+  (one request to GitHub's API) and downloaded (about 20 MB) only when MAME
+  has published a release since;
 - **English Wikipedia's categories**: "NES Zapper-required games" and
   "-compatible games", the same for the Super Scope and the SNES mouse, and
   broader ones for light gun games, twin-stick shooters and microphone games.
@@ -921,7 +991,8 @@ again in ten minutes rather than on every view.
 Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom) and
 [IGDB](https://www.igdb.com). Game art belongs to its publishers.
 
-The names, years, makers and genres for games you don't have come from
+The years, makers and genres for games you don't have, and the names of
+computer games, come from
 [libretro-database](https://github.com/libretro/libretro-database),
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/), credited
 under every search that shows them. Liner Notes reads one file per system in
@@ -940,19 +1011,25 @@ its Japanese release counts toward the languages it came out in. A game no
 dump is joined to goes by where Wikidata says it was released.
 
 The same pass reads each followed console's and handheld's verified dump
-lists, No-Intro's for cartridges and Redump's for discs, from
-libretro-database's `metadat/` folder: every dump's name, size, hashes and
-serial, grouped into games by the system's Retool clone list, with years and
-makers from its `rdb`. A pass first lists the two folders (two requests to
-GitHub's API, kept a day) and downloads a system's lists again only when
-GitHub says they changed. Nothing on screen reads them yet: they are the start
-of a catalogue of games someone has actually dumped
-([the design](docs/design/dump-backed-catalogue.md)).
+lists from libretro-database's `metadat/` folder (see
+[Which games came out where](#which-games-came-out-where)): every dump's
+name, size, hashes and serial, grouped into games by the system's Retool
+clone list, with years and makers from its `rdb`. On those systems, and on
+the arcade, search finds the names of these games instead of the `rdb`'s,
+which also carries hacks, pirate carts and bad dumps. The lists are
+[No-Intro's](https://no-intro.org), free to use and publish for any lawful
+purpose with no attribution required
+([their terms](https://datomatic.no-intro.org/terms.html)), and
+[Redump's](http://redump.org), whose downloads page states no licence. Each
+install reads them itself and shares nothing it read; a game page names the
+list its dumps come from.
 
-What arcade machines need comes from MAME's own machine list (`-listxml`, in
-every [MAME release](https://github.com/mamedev/mame/releases)), and what
-console games need partly from English Wikipedia's categories. Only the
-controls and screens are kept, in the database.
+What arcade machines need, and which arcade and Neo Geo games there are,
+come from MAME's own machine list (`-listxml`, in every
+[MAME release](https://github.com/mamedev/mame/releases), GPL-2.0 or
+later), and what console games need partly from English Wikipedia's
+categories. Only the controls, screens, names, years and makers are kept, in
+the database.
 
 A set merge and the dump lists read the system's clone list from
 [Retool's clone lists](https://github.com/unexpectedpanda/retool-clonelists-metadata)
@@ -969,8 +1046,13 @@ Lantern Moth and Orbit Relay are made up.
 ## Roadmap
 
 - **SteamOS devices.**
-- **A shared history dataset**, built with one well-behaved crawl and
-  published as a download, so a new install reads it instead of Wikimedia.
+- **Corrections.** When Liner Notes has a game wrong (a game on a system it
+  never came out on, a dump joined to the wrong item, a hack shown as a
+  game), fix it on your own install at once, and send the fix where the
+  mistake was made: Wikidata, No-Intro, Redump, or a small shared list for
+  what no source takes ([the design](docs/design/corrections.md)). This
+  replaces the old plan of a shared history dataset, which would have handed
+  Wikidata's mistakes to every install.
 - More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).
 - **Pictures captured from your own games**: a title screen and a gameplay
   shot, taken on your server from the copies you have, for games no scraper
