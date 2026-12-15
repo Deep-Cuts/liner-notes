@@ -2812,8 +2812,11 @@ class Service:
             threading.Thread(target=self._poll_quietly, daemon=True, name="requests-poll").start()
 
     def _poll_quietly(self) -> None:
+        """The page's and the schedule's poll: skipped while another poll is under way."""
+        if not self.downloads_on() or not self._poll_lock.acquire(blocking=False):
+            return
         try:
-            if self.poll_requests():
+            if self._poll_held():
                 self._poll_error = ("", 0.0)
         except Exception as e:  # a down SABnzbd: say so now and then, try again later
             why = str(e) if isinstance(e, downloads.DownloadError) else f"{type(e).__name__}: {e}"
@@ -2822,6 +2825,8 @@ class Service:
             if why != last or time.time() - at > 3600:
                 self._poll_error = (why, time.time())
                 self.store.log("requests", f"Could not ask SABnzbd: {why}")
+        finally:
+            self._poll_lock.release()
 
     def _recover_imports(self) -> None:
         """Requests left "importing" by a restart or a stopped job: file them again. Sets left
@@ -2838,42 +2843,45 @@ class Service:
 
     def poll_requests(self) -> bool:
         """Ask SABnzbd how the downloads are doing; file the finished ones.
-        True when SABnzbd was asked and answered."""
-        if not self.downloads_on() or not self._poll_lock.acquire(blocking=False):
+        True when SABnzbd was asked and answered. A poll already under way may hold an answer
+        from before a download finished, so this waits for it and then asks again."""
+        if not self.downloads_on():
             return False
-        try:
-            self._polled = time.time()
-            live = self.store.all("SELECT * FROM requests WHERE state='downloading' AND nzo_id IS NOT NULL")
-            parts = self.store.all("SELECT * FROM romset_parts WHERE state='downloading' AND nzo_id IS NOT NULL")
-            if not live and not parts:
-                return False
-            jobs = self.sabnzbd.jobs([r["nzo_id"] for r in live] + [p["nzo_id"] for p in parts])
-            now = time.time()
-            self._advance_sets(parts, jobs, now)
-            for r in live:
-                j = jobs.get(r["nzo_id"])
-                if j is None:
-                    if now - r["updated_at"] > 600:
-                        self._fetch_failed(r["id"], "SABnzbd no longer has this download.")
-                    continue
-                if j["where"] == "queue":
-                    left = f", {j['timeleft']} left" if j.get("timeleft") and j["status"] == "Downloading" else ""
-                    self.store.run("UPDATE requests SET progress=?, detail=?, updated_at=? WHERE id=?",
-                                   (j["percentage"], f"{j['status']}{left}", now, r["id"]))
-                elif j["status"] == "Completed":
-                    self._request_state(r["id"], "importing", "Downloaded; filing it", progress=100,
-                                        storage=j.get("storage", ""))
-                    self._queue_import(r["id"])
-                elif j["status"] == "Failed":
-                    why = j.get("fail") or "the download failed"
-                    self._fetch_failed(r["id"], f"SABnzbd: {why}")
-                    self.notify(f"Could not fetch **{_md(r['title'])}**: {_md(why)}")
-                else:  # verifying, repairing, extracting, moving
-                    self.store.run("UPDATE requests SET progress=100, detail=?, updated_at=? WHERE id=?",
-                                   (j["status"], now, r["id"]))
-            return True
-        finally:
-            self._poll_lock.release()
+        with self._poll_lock:
+            return self._poll_held()
+
+    def _poll_held(self) -> bool:
+        """poll_requests, for a caller holding _poll_lock."""
+        self._polled = time.time()
+        live = self.store.all("SELECT * FROM requests WHERE state='downloading' AND nzo_id IS NOT NULL")
+        parts = self.store.all("SELECT * FROM romset_parts WHERE state='downloading' AND nzo_id IS NOT NULL")
+        if not live and not parts:
+            return False
+        jobs = self.sabnzbd.jobs([r["nzo_id"] for r in live] + [p["nzo_id"] for p in parts])
+        now = time.time()
+        self._advance_sets(parts, jobs, now)
+        for r in live:
+            j = jobs.get(r["nzo_id"])
+            if j is None:
+                if now - r["updated_at"] > 600:
+                    self._fetch_failed(r["id"], "SABnzbd no longer has this download.")
+                continue
+            if j["where"] == "queue":
+                left = f", {j['timeleft']} left" if j.get("timeleft") and j["status"] == "Downloading" else ""
+                self.store.run("UPDATE requests SET progress=?, detail=?, updated_at=? WHERE id=?",
+                               (j["percentage"], f"{j['status']}{left}", now, r["id"]))
+            elif j["status"] == "Completed":
+                self._request_state(r["id"], "importing", "Downloaded; filing it", progress=100,
+                                    storage=j.get("storage", ""))
+                self._queue_import(r["id"])
+            elif j["status"] == "Failed":
+                why = j.get("fail") or "the download failed"
+                self._fetch_failed(r["id"], f"SABnzbd: {why}")
+                self.notify(f"Could not fetch **{_md(r['title'])}**: {_md(why)}")
+            else:  # verifying, repairing, extracting, moving
+                self.store.run("UPDATE requests SET progress=100, detail=?, updated_at=? WHERE id=?",
+                               (j["status"], now, r["id"]))
+        return True
 
     def _queue_import(self, rid: int, chosen: str | None = None):
         def work(job):

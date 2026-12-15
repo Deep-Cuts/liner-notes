@@ -1,4 +1,5 @@
 import tempfile
+import threading
 import time
 import unittest
 import zipfile
@@ -396,6 +397,28 @@ class ServiceTest(unittest.TestCase):
         self.svc.poll_requests()
         row = self.svc.store.one("SELECT * FROM romsets WHERE id='gbx'")
         self.assertEqual(row["state"], "failed")
+
+    def test_a_poll_waits_for_the_one_under_way(self):
+        # The page's own poll may be holding SABnzbd's answer from before the set finished;
+        # a poll asked for now must not be skipped for it (a flaky CI failure, 2026-12-15).
+        self.svc.fetch_set("gbx")
+        held, done = threading.Event(), threading.Event()
+
+        def page_poll():
+            with self.svc._poll_lock:
+                held.set()
+                done.wait(0.3)
+        page = threading.Thread(target=page_poll)
+        page.start()
+        held.wait()
+        job = self.dl / "Set GoodGBx"
+        job.mkdir()
+        (job / "Orbit Relay (W).gb").write_bytes(GB["Orbit Relay (World)"])
+        self.sab.state["nzo1"] = {"where": "history", "status": "Completed", "storage": "/sab/complete/Set GoodGBx"}
+        self.assertTrue(self.svc.poll_requests())
+        page.join()
+        row = self.svc.store.one("SELECT state FROM romsets WHERE id='gbx'")
+        self.assertIn(row["state"], ("merging", "merged"))
 
     def test_fetch_merge_and_fill_requests(self):
         rid = self.svc.want({"system": "gb", "title": "Orbit Relay"})["id"]
