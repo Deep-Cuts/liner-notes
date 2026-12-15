@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import config, follow, history, library, machines, welcome, years
+from linernotes import config, follow, history, library, machines, sounds, welcome, years
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
@@ -247,6 +247,7 @@ class NoLibraryTest(unittest.TestCase):
         self.assertEqual([g["qid"] for g in bands["techniques"][0]["games"]], ["Q1", "Q2", "Q3", "Q4"])
         self.assertEqual(bands["people"][0]["name"], "A Composer")
         self.assertFalse(any(g.get("key") for g in bands["techniques"][0]["games"]))  # none of them yours
+        self.assertEqual(sounds.writers(st, "snes"), [{"qid": "Q99", "games": 4}])  # the system page's composers
 
     def test_following_from_a_system_page(self):
         v = self.svc.follow_system("nes")

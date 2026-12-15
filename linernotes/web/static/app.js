@@ -1333,7 +1333,7 @@ function machineSound(m) {
       h("div", { class: "feature-kicker" }, h("span", {}, "How it sounded"), " ", [c.maker, c.year].filter(Boolean).join(", ")),
       h("h2", { class: "feature-title" }, c.name),
       h("p", { class: "feature-story" }, c.text),
-      c.writers.length ? h("div", { class: "sound-writers" }, h("small", {}, `Who wrote for it, on your ${m.short} games`),
+      c.writers.length ? h("div", { class: "sound-writers" }, h("small", {}, `Who wrote for it, ${yours(`on your ${m.short} games`, `on the best-known ${m.short} games`)}`),
         h("ul", { class: "fit-people" }, c.writers.filter((w) => w.name).map((w) => h("li", {}, h("i", { "aria-hidden": "true" }, initials(w.name)),
           h("div", {}, h("a", { href: `#/search?q=${encodeURIComponent(w.name)}` }, w.name), h("span", {}, plural(w.games, "game"))))))) : null),
     h("div", { class: "voices", role: "img", "aria-label": `${c.name}: ${c.voices.map((v) => `${v.count} ${VOICE[v.kind] || v.kind}`).join(", ")}` },

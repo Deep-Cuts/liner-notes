@@ -9,7 +9,7 @@ it does. Who wrote for it reads the composers credited on your games for the sys
 
 from __future__ import annotations
 
-from . import bands
+from . import bands, follow
 
 # kind: pulse, triangle, square, noise, sample, fm, wave (a waveform the composer drew), synth (a
 # voice that picks its waveform and shapes it with an envelope),
@@ -127,10 +127,12 @@ def chip(system: str) -> dict | None:
 
 
 def writers(store, system: str, n: int = WRITERS) -> list[dict]:
-    """The composers credited on your games for `system`, most games first: ``[{qid, games}]``."""
+    """The composers credited on your games for `system` (with no library, on the games read for the
+    systems you follow: follow.games_sql), most games first: ``[{qid, games}]``."""
     counts: dict[str, int] = {}
-    for r in store.all("""SELECT DISTINCT m.qid, i.facts FROM games g JOIN matches m ON m.key = g.key
-                          JOIN items i ON i.qid = m.qid WHERE g.system = ? AND g.hidden = 0""", (system,)):
+    sql, args = follow.games_sql(store)
+    for r in store.all(f"""SELECT DISTINCT o.qid, i.facts FROM ({sql}) o JOIN items i ON i.qid = o.qid
+                           WHERE o.system = ?""", (*args, system)):
         for pid in bands._ids(bands._facts(r["facts"]), "P86"):
             counts[pid] = counts.get(pid, 0) + 1
     return [{"qid": q, "games": c} for q, c in sorted(counts.items(), key=lambda x: (-x[1], x[0]))[:n]]
