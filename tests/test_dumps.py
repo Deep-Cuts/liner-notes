@@ -673,6 +673,26 @@ class SearchTest(unittest.TestCase):
         self.assertTrue(all(r["title_id"] for r in rows.values()))
         self.assertFalse(names.due(self.store, "gb"))
 
+    def test_a_name_two_games_share_goes_to_the_one_it_names_whatever_was_read_first(self):
+        # As on the Game Boy: Japan's dump of Wario Blast is named Bomberman GB, Japan's own game.
+        for order in ((0, 1), (1, 0)):
+            st = Store(":memory:")
+            self.addCleanup(st._memory.close)
+            for qid, label in (("Q1", "Wario Blast featuring Bomberman!"), ("Q2", "Bomberman GB")):
+                st.run("INSERT INTO catalog(system, qid, label) VALUES('gb', ?, ?)", (qid, label))
+            st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', 1, 2)")
+            games = [("group:wario blast", "Wario Blast featuring Bomberman!", "Bomberman GB (Japan)", 1),
+                     ("group:bomberman gb", "Bomberman GB", "Bomberman GB (Japan) (SGB Enhanced)", 2)]
+            dumps._keep(st, "gb", [{"grp": g, "name": name, "sort_name": name.lower(), "year": None, "month": None,
+                                    "developer": "", "publisher": "", "genre": "", "kind": "", "parts": [],
+                                    "dumps": [{"sha1": sha(n), "name": d, "crc32": None, "size": None, "serial": "",
+                                               "region": "Japan", "langs": "ja", "flags": "", "source": "no-intro"}]}
+                                   for g, name, d, n in (games[i] for i in order)], {})
+            dumps.link(st, "gb")
+            got = {r["key"]: r["title_id"] for r in dumps.search_names(st, "gb")}
+            own = st.one("SELECT id FROM titles WHERE grp = 'group:bomberman gb'")["id"]
+            self.assertEqual(got["bombermangb"], own, order)
+
     def test_a_system_whose_lists_are_not_read_keeps_the_rdbs_names(self):
         self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('c64', ?, 0)", (time.time(),))
         names.refresh(self.store, "c64", lambda url, timeout=None: rdb(self.recs), gate=boxart.Gate(),

@@ -706,7 +706,10 @@ def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[
     translated a name into and its board's enhancement chip, and the year and makers when the game
     has none of its own. Without them those come from the names kept now, by name. Where two games
     share a name, the one Wikidata knows, then the one sold as is (not aftermarket or unlicensed),
-    then the one with more dumps, keeps it."""
+    then the one with more dumps, then the one whose own name it is ("Bomberman GB" over "Wario
+    Blast featuring Bomberman!", whose Japanese dump is named so), then by clone group keeps it: never
+    by the order an install first read them in, so an install that merged a pressing gives it to the
+    same game as one that read the lists itself."""
     if recs is not None:
         extra = {r["key"]: r for r in names.collapse(recs)}
     else:
@@ -714,13 +717,13 @@ def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[
             "SELECT key, year, developer, publisher, genre, fan_langs, chip, size FROM known_names "
             "WHERE system = ? AND source = 'libretro'", (system_id,))}
     marks = ",".join("?" * len(UNSEARCHED))
-    titles = store.all(f"SELECT id, name, year, developer, publisher, genre, kind, qid, fixed FROM titles "
+    titles = store.all(f"SELECT id, grp, name, year, developer, publisher, genre, kind, qid, fixed FROM titles "
                        f"WHERE system = ? AND gone_at IS NULL AND kind NOT IN ({marks})", (system_id, *UNSEARCHED))
     held: dict[int, list[dict]] = collections.defaultdict(list)
     for d in store.all("SELECT title, name, langs, size, source FROM dumps WHERE system = ?", (system_id,)):
         held[d["title"]].append(d)
-    titles.sort(key=lambda t: (t["qid"] is None, t["kind"] != "", -len(held[t["id"]]), t["id"]))
-    out, taken = [], set()
+    titles.sort(key=lambda t: (t["qid"] is None, t["kind"] != "", -len(held[t["id"]]), t["grp"]))
+    found = []
     for t in titles:
         by_key: dict[str, dict] = {}
         if t["fixed"] != "{}" and "name" in corrections._json(t["fixed"]):  # a name a correction gave it
@@ -733,10 +736,19 @@ def search_names(store, system_id: str, recs: list[dict] | None = None) -> list[
                 n["langs"] |= {x for x in (d["langs"] or "").split(",") if x}
                 if d["size"]:
                     n["size"][d["size"]] += 1
+        found.append((t, by_key))
+    owner: dict[str, tuple] = {}  # a name -> how the game that keeps it ranks
+    for t, by_key in found:
+        own = names.name_key(t["name"])
+        for key in by_key:
+            r = (t["qid"] is None, t["kind"] != "", -len(held[t["id"]]), own != key, t["grp"])
+            if key not in owner or r < owner[key]:
+                owner[key] = r
+    out = []
+    for t, by_key in found:
         for key, n in by_key.items():
-            if key in taken:
+            if owner[key][-1] != t["grp"]:
                 continue
-            taken.add(key)
             e = extra.get(key) or {}
             langs = ",".join(sorted(n["langs"]))
             fan = sorted({x for x in (e.get("fan_langs") or "").split(",") if x} - n["langs"])
