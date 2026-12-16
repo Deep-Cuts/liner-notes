@@ -4,8 +4,10 @@ docs/design/shared-data.md, sections 2 to 4. A pressing is a folder (a GitHub re
 published) of
 
     index.json                 the table of contents: format, tag, sources, every file's sha256
-    shared.jsonl.gz            labels, studios, machines and their articles, year articles
-    <system>.jsonl.gz          the system's catalogue and credits
+    shared.jsonl.gz            labels, studios, machines and their articles, year articles, what
+                               MAME and Wikipedia say games need, the hidden gems
+    <system>.jsonl.gz          the system's catalogue and credits, dump lists, rdb names and
+                               picture-name index
     <system>.articles.jsonl.gz the system's Wikipedia articles
 
 A data file is gzip JSON lines: the first line a header (``{"pressing": 1, "tag": ..., "system":
@@ -17,8 +19,11 @@ share one definition (``TABLES``).
 The pressing is a source, never an override. Merging a file writes only the tables a first-hand
 read writes, newer wins (a row's own ``fetched_at``, an article's ``revid``, the catalogue's read
 time in the index), and every merge of a system's file ends in ``corrections.apply``, as
-``history.refresh_catalog`` does. It never writes matches, corrections, stamp or need overrides,
-not_interested, opened, requests, devices, cards, art, igdb, or any setting but ``pressing``.
+``history.refresh_catalog`` does. The joins (dumps to the catalogue, names for search) are never
+in a pressing: the merge makes them as a names pass does (``_join``). It never writes matches,
+corrections, stamp or need overrides, not_interested, opened, requests, devices, cards, art, igdb,
+or any setting but ``pressing``, the source states a first-hand read keeps (MAME's, Wikipedia's
+needs', the gems') and the versions ``names.settle`` keeps.
 
 Rows are validated, never trusted: ids and years by form, every value into SQL as a parameter, and
 article HTML reduced again through ``wikipedia.reduce`` so a pack can't bring a tag the app
@@ -40,7 +45,7 @@ import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import __version__, corrections, history, machines, systems
+from . import __version__, art, boxart, clones, corrections, dumps, gems, history, library, machines, names, needs, systems
 from .wiki import wikidata, wikipedia
 
 FORMAT = 1  # the newest file format this version reads and writes
@@ -53,12 +58,26 @@ SOURCES = {
     "wikidata": {"licence": "CC0-1.0", "url": "https://www.wikidata.org",
                  "catalog_reading": wikidata.CATALOG_READING, "identifiers_read": wikidata.IDENTIFIERS_READ},
     "wikipedia": {"licence": "CC-BY-SA-4.0", "url": "https://en.wikipedia.org"},
+    # The dump lists come through libretro-database's metadat copy, the names from its rdb files.
+    "libretro-database": {"licence": "CC-BY-SA-4.0", "url": names.SOURCE["url"],
+                          "names_reading": names.READING, "dumps_reading": dumps.READING},
+    "libretro-thumbnails": {"licence": "names only", "url": "https://github.com/libretro-thumbnails"},
+    "no-intro": {"licence": "No-Intro's terms", "url": "https://datomatic.no-intro.org/terms.html"},
+    "redump": {"licence": "public domain (Redump's statement)", "url": "https://redump.info/about"},
+    "retool": {"licence": "BSD-3-Clause", "url": clones.SOURCE["url"]},
+    "mame": {"licence": "GPL-2.0-or-later (facts only)", "url": "https://www.mamedev.org",
+             "reading": needs.MAME_READING},
 }
+# The sources a file's read_at may name beside wikidata and wikipedia: a system's dump lists and its
+# rdb names; and in shared, MAME's machine list, Wikipedia's input-device categories, the gem search.
+DUMPS, NAMES, PICTURES, MAME, WIKI_NEEDS, GEMS = "dumps", "names", "pictures", "mame", "wikipedia-needs", "gems"
 YEARS = (1900, 2100)  # a year outside these is not one
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TAG = re.compile(r"\d{4}-\d{2}(\.\d+)?")
 _WORD = re.compile(r"[a-z_]{0,24}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_SHA1 = re.compile(r"[0-9a-f]{40}")
+_CRC = re.compile(r"[0-9a-f]{8}")
 
 
 class Refused(Exception):
@@ -141,6 +160,66 @@ def _infobox(v):
     return json.dumps(v, ensure_ascii=False)
 
 
+def _key(v):
+    return v if isinstance(v, str) and 0 < len(v) <= 500 else BAD
+
+
+def _sha1(v):
+    return v if isinstance(v, str) and _SHA1.fullmatch(v) else BAD
+
+
+def _crc(v):
+    return None if v is None else (v if isinstance(v, str) and _CRC.fullmatch(v) else BAD)
+
+
+def _size(v):
+    return None if v is None else _count(v)
+
+
+def _month(v):
+    return None if v is None else (v if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 12 else BAD)
+
+
+def _grp(v):
+    """A clone group as the lists give it: never one a correction made (corrections.APART)."""
+    return v if _key(v) is not BAD and not v.startswith(corrections.APART) else BAD
+
+
+def _dump_source(v):
+    return v if v in dumps.SOURCE_NAMES else BAD
+
+
+def _files(v):
+    if not isinstance(v, dict) or not all(isinstance(k, str) and isinstance(x, str) for k, x in v.items()):
+        return BAD
+    return v
+
+
+def _png(v):
+    """A picture's name in a repository's folder: no folders in it."""
+    return v if _key(v) is not BAD and v.endswith(".png") and "/" not in v and "\\" not in v else BAD
+
+
+def _png_or_empty(v):
+    return "" if v == "" else _png(v)
+
+
+def _art_kind(v):
+    return v if v in art.KINDS else BAD
+
+
+def _need_source(v):
+    return v if v in ("mame", "wikipedia") else BAD
+
+
+def _need(v):
+    return v if isinstance(v, str) and v in needs.NEEDS else BAD
+
+
+def _level(v):
+    return v if v in (needs.REQUIRED, needs.OPTIONAL) else BAD
+
+
 def _sections(v):
     if not isinstance(v, list):
         return BAD
@@ -166,7 +245,37 @@ TABLES = {
                  "facts": (_object, "{}"), "infobox": (_infobox, "[]"), "fetched_at": (_time, None)},
     "articles": {"title": (_text, BAD), "revid": (_revid, None), "lead": (_text, BAD), "sections": (_sections, BAD),
                  "words": (_count, 0), "fetched_at": (_time, None), "checked_at": (_time, None)},
+    # A system's dump lists as read (dumps.read, mame.keep): each dump with the clone group its lists
+    # give it, the games (one a group, as the lists and the rdb gave them, before any correction),
+    # the games each compilation carries, and the files read. Never the joins (titles.qid, work_qid,
+    # how; catalog.dumped): an install makes those itself (dumps.link).
+    "dumps": {"system": (_system, BAD), "sha1": (_sha1, BAD), "name": (_text, BAD), "crc32": (_crc, None),
+              "size": (_size, None), "serial": (_text, ""), "region": (_text, ""), "langs": (_text, ""),
+              "flags": (_text, ""), "source": (_dump_source, BAD), "grp": (_grp, BAD)},
+    "titles": {"system": (_system, BAD), "grp": (_grp, BAD), "name": (_text, BAD), "sort_name": (_text, ""),
+               "year": (_year, None), "month": (_month, None), "developer": (_text, ""), "publisher": (_text, ""),
+               "genre": (_text, ""), "kind": (_word, "")},
+    "title_parts": {"system": (_system, BAD), "grp": (_grp, BAD), "name": (_key, BAD)},
+    "dump_state": {"system": (_system, BAD), "files": (_files, {})},
+    # libretro-database's names for the system (names.collapse of its rdb): what search finds where
+    # no dump lists are read, and the chips, fan translations and years the lists lack where they are.
+    "known_names": {"system": (_system, BAD), "key": (_key, BAD), "title": (_key, BAD), "year": (_year, None),
+                    "developer": (_text, ""), "publisher": (_text, ""), "genre": (_text, ""), "langs": (_text, ""),
+                    "fan_langs": (_text, ""), "chip": (_text, ""), "size": (_size, None)},
+    # Which picture names the system's libretro-thumbnails repositories have (boxart.indexed): each
+    # repository read, then its names, a link given as the file it leads to.
+    "art_repos": {"system": (_system, BAD), "repo": (_key, BAD)},
+    "art_names": {"system": (_system, BAD), "repo": (_key, BAD), "kind": (_art_kind, BAD), "name": (_png, BAD),
+                  "target": (_png_or_empty, "")},
+    # shared: what MAME's machine list and Wikipedia's categories say games need, and the hidden gems.
+    "needs_found": {"source": (_need_source, BAD), "subject": (_key, BAD), "need": (_need, BAD),
+                    "level": (_level, BAD)},
+    "gems": {"title": (_key, BAD), "snippet": (_text, ""), "fetched": (_time, None), "why": (_text_or_none, None),
+             "why_rev": (_revid, None)},
 }
+# The tables only a system's file carries, each of that system, and those only shared carries.
+SYSTEM_TABLES = ("catalog", "dumps", "titles", "title_parts", "dump_state", "known_names", "art_repos", "art_names")
+SHARED_TABLES = ("needs_found", "gems")
 # Which source each table's rows came from: a row with no time of its own takes the file's read_at.
 SOURCE_OF = {"catalog": "wikidata", "items": "wikidata", "labels": "wikidata", "studios": "wikidata",
              "machines": "wikidata", "articles": "wikipedia"}
@@ -290,12 +399,14 @@ class Writer:
 
 
 def write_index(folder: Path, tag: str, files: list[dict], built: float | None = None,
-                withdrawn: list[dict] | None = None) -> dict:
-    """index.json for the files written: the pressing's table of contents."""
+                withdrawn: list[dict] | None = None, sources: dict | None = None) -> dict:
+    """index.json for the files written: the pressing's table of contents. `sources` adds to
+    SOURCES what this build read (MAME's release)."""
     built = time.time() if built is None else built
+    said = {k: {**v, **((sources or {}).get(k) or {})} for k, v in SOURCES.items()}
     index = {"pressing": FORMAT, "tag": tag,
              "built": datetime.datetime.fromtimestamp(built, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-             "app": f"liner-notes@{_commit()}", "min_app": __version__, "sources": SOURCES,
+             "app": f"liner-notes@{_commit()}", "min_app": __version__, "sources": said,
              "files": files, "withdrawn": withdrawn or []}
     (Path(folder) / INDEX).write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return index
@@ -369,6 +480,7 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None) -
             w.row("items", {"qid": r["qid"], "label": r["label"], "description": r["description"],
                             "enwiki": r["enwiki"], "facts": _loads(r["facts"], {}), "fetched_at": r["fetched_at"]})
             named |= _refs(r["facts"])
+        _export_lists(store, w, sid)
         files.append(w.close())
         wanted = sorted({r["enwiki"] for r in cat if r["enwiki"]} | {r["enwiki"] for r in items if r["enwiki"]})
         w = Writer(folder, tag, sid, "articles")
@@ -398,8 +510,83 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None) -
     for r in _in(store, "SELECT * FROM articles WHERE title IN ({}) ORDER BY title", sorted(titles_shared)):
         w.row("articles", _article(r))
         w.read_at["wikipedia"] = max(w.read_at.get("wikipedia", 0), r["checked_at"])
+    mame = _export_shared(store, w)
     files.insert(0, w.close())
-    return write_index(folder, tag, files, built=now)
+    return write_index(folder, tag, files, built=now, sources={"mame": mame} if mame else None)
+
+
+def _read(state) -> float | None:
+    """A source state's read time, when it is one (a reading reset to read again is 0: not one)."""
+    at = state.get("at") if isinstance(state, dict) else state
+    return at if _time(at) is not BAD else None
+
+
+def _export_lists(store, w: Writer, sid: str) -> None:
+    """The system's dump lists and rdb names as the sources gave them: every dump in the group its
+    lists give it (dumps.grp), each group's game with what corrections replaced (titles.fixed) put
+    back, and no game a correction made (corrections.APART) or join."""
+    state = store.one("SELECT fetched_at, files FROM dump_state WHERE system = ?", (sid,))
+    if state and _read(state["fetched_at"]):
+        w.read_at[DUMPS] = state["fetched_at"]
+        w.row("dump_state", {"system": sid, "files": _loads(state["files"], {})})
+        held = store.all("SELECT d.*, t.grp AS title_grp FROM dumps d LEFT JOIN titles t ON t.id = d.title "
+                         "WHERE d.system = ? ORDER BY d.sha1", (sid,))
+        grps = {d["grp"] or d["title_grp"] for d in held}
+        for t in store.all("SELECT * FROM titles WHERE system = ? ORDER BY grp", (sid,)):
+            if t["grp"] not in grps:
+                continue
+            fixed = corrections._json(t["fixed"])
+            t = {**t, **{k: fixed[k] for k in corrections.TITLE_COLUMNS if k in fixed}}
+            w.row("titles", {"system": sid, "grp": t["grp"], "name": t["name"], "sort_name": t["sort_name"],
+                             "year": t["year"], "month": t["month"], "developer": t["developer"] or "",
+                             "publisher": t["publisher"] or "", "genre": t["genre"] or "", "kind": t["kind"] or ""})
+        for p in store.all("SELECT t.grp, p.name FROM title_parts p JOIN titles t ON t.id = p.title "
+                           "WHERE t.system = ? ORDER BY t.grp, p.name", (sid,)):
+            if p["grp"] in grps:
+                w.row("title_parts", {"system": sid, "grp": p["grp"], "name": p["name"]})
+        for d in held:
+            w.row("dumps", {"system": sid, "sha1": d["sha1"], "name": d["name"], "crc32": d["crc32"],
+                            "size": d["size"], "serial": d["serial"] or "", "region": d["region"] or "",
+                            "langs": d["langs"] or "", "flags": d["flags"] or "", "source": d["source"],
+                            "grp": d["grp"] or d["title_grp"]})
+    indexed = [r for r in store.all("SELECT repo, read_at FROM art_names_state ORDER BY repo")
+               if r["repo"] in boxart.REPOS.get(sid, ()) and _read(r["read_at"])]
+    if indexed:
+        w.read_at[PICTURES] = min(r["read_at"] for r in indexed)
+        for r in indexed:
+            w.row("art_repos", {"system": sid, "repo": r["repo"]})
+        for r in _in(store, "SELECT * FROM art_names WHERE repo IN ({}) ORDER BY repo, kind, name",
+                     [r["repo"] for r in indexed]):
+            w.row("art_names", {"system": sid, "repo": r["repo"], "kind": r["kind"], "name": r["name"],
+                                "target": r["target"] or ""})
+    state = store.one("SELECT fetched_at FROM known_state WHERE system = ?", (sid,))
+    if state and _read(state["fetched_at"]):
+        w.read_at[NAMES] = state["fetched_at"]
+        for r in store.all("SELECT * FROM known_names WHERE system = ? AND source = 'libretro' ORDER BY key", (sid,)):
+            w.row("known_names", {"system": sid, "key": r["key"], "title": r["title"], "year": r["year"],
+                                  **{f: r[f] or "" for f in ("developer", "publisher", "genre", "langs", "fan_langs",
+                                                             "chip")}, "size": r["size"]})
+
+
+def _export_shared(store, w: Writer) -> dict:
+    """What MAME's list and Wikipedia's categories say games need, and the hidden gems, each with
+    its read time. Returns what the index says of MAME's list: its release."""
+    mame = {}
+    for source, (key, setting) in _NEEDS.items():
+        state = store.setting(setting)
+        if not _read(state):
+            continue
+        w.read_at[key] = state["at"]
+        if source == "mame" and isinstance(state.get("release"), str):
+            mame = {"release": state["release"], "reading": state.get("reading", 1)}
+        for r in store.all("SELECT * FROM needs_found WHERE source = ? ORDER BY subject, need", (source,)):
+            w.row("needs_found", {"source": source, "subject": r["subject"], "need": r["need"], "level": r["level"]})
+    state = store.setting(gems.STATE)
+    if _read(state):
+        w.read_at[GEMS] = state["at"]
+        for r in store.all("SELECT title, snippet, fetched, why, why_rev FROM gems ORDER BY title"):
+            w.row("gems", dict(r))
+    return mame
 
 
 def _in(store, sql: str, keys: list[str]) -> list[dict]:
@@ -496,16 +683,21 @@ def rows(path: Path, entry: dict, tag: str):
 def merge(store, folder: Path, system_ids: list[str] | None = None, force: bool = False,
           progress=None) -> dict:
     """Merge a pressing in `folder`: shared first, then each system's data and articles (only
-    `system_ids`' when given), each file in its own transaction, then the library's games of every
-    system whose catalogue moved are matched again (pins kept). Ranking again is the caller's
-    (Service.rerank). A file already merged (same sha256) is skipped unless `force`. Returns
-    {tag, files: [each file's report], systems: [catalogues replaced]}."""
+    `system_ids`' when given), each file in its own transaction. Then, as a names pass does after
+    reading the lists (names.refresh), every system whose catalogue, dumps or names moved has its
+    games joined to its catalogue again (names.rejoin: dumps.link with the corrections' joins, its
+    names for search, names.link), and the library's games are matched again: every one where the
+    catalogue moved, the new ones where only the dumps did (pins kept). Ranking again is the
+    caller's (Service.rerank). A file already merged (same sha256) is skipped unless `force`.
+    Returns {tag, files: [each file's report], systems: [catalogues replaced], joined: [systems
+    joined again]}."""
     folder = Path(folder)
     index = read_index(folder)
+    names.settle(store)  # the joins below are this version's: no second pass for an older one later
     want = None if system_ids is None else set(system_ids)
     todo = sorted((f for f in index["files"] if f["part"] == "shared" or want is None or f.get("system") in want),
                   key=lambda f: (f["part"] != "shared", str(f.get("system")), f["part"] == "articles"))
-    reports, moved = [], []
+    reports, moved, joined = [], [], []
     for f in todo:
         if progress:
             progress(f"Merging the {index['tag']} pressing: {f['name']}")
@@ -513,9 +705,63 @@ def merge(store, folder: Path, system_ids: list[str] | None = None, force: bool 
         reports.append(rep)
         if rep.get("catalog"):
             moved.append(f["system"])
-    for sid in moved:
-        history.match_system(store, sid)
-    return {"tag": index["tag"], "files": reports, "systems": moved}
+        if rep.get("catalog") or rep.get("dumps") is not None or rep.get("names") is not None:
+            joined.append(f["system"])
+    for sid in joined:
+        if progress:
+            progress(f"Joining {systems.display(sid)}'s games to its catalogue")
+        _join(store, sid)
+    for sid in joined:
+        if sid in moved:
+            history.match_system(store, sid)
+        elif dumps.trusted(sid):
+            history.match_system(store, sid, only_new=True)
+    _mame_read(store, index)
+    return {"tag": index["tag"], "files": reports, "systems": moved, "joined": joined}
+
+
+def _join(store, sid: str) -> None:
+    """Join the system's games to its catalogue as a names pass does once its lists and names are
+    read (names.refresh, names.rejoin): its dumps' games (dumps.link, with the corrections' joins),
+    then its names for search from them (dumps.search_names, with the rdb's names merged as what
+    the lists lack), then those names (names.link). Nothing before its catalogue is read."""
+    if not names._catalogued(store, sid):
+        return
+    if dumps.trusted(sid) and store.one("SELECT 1 AS x FROM dump_state WHERE system = ?", (sid,)):
+        dumps.link(store, sid)
+    if dumps.kept(store, sid):
+        names._keep(store, sid, dumps.search_names(store, sid))
+    if store.one("SELECT 1 AS x FROM known_state WHERE system = ?", (sid,)):
+        names.link(store, sid)
+
+
+def _mame_read(store, index: dict) -> None:
+    """Mark MAME's list read at the pressing's time, from its release, once what the install holds
+    of it all came from that release: what games need (needs_found) and the Arcade's and the Neo
+    Geo's games. Then the install asks GitHub once a month whether MAME published a newer one, and
+    downloads the list only then (needs.read_mame)."""
+    mame = (index.get("sources") or {}).get("mame") or {}
+    release, reading = mame.get("release"), mame.get("reading")
+    shared = next((f for f in index["files"] if f["part"] == "shared"), None)
+    read = ((shared or {}).get("read_at") or {}).get(MAME)
+    if not (isinstance(release, str) and release and _time(read) is not BAD and isinstance(reading, int)):
+        return
+    last = store.setting(needs.MAME_STATE)
+    at = last.get("at", 0) if isinstance(last, dict) else 0
+    if isinstance(at, (int, float)) and at >= read:
+        return
+    for sid in dumps.FROM_MAME:
+        state = store.one("SELECT files FROM dump_state WHERE system = ?", (sid,))
+        if not state or corrections._json(state["files"]) != {"mame": release}:
+            return
+    found = store.one("SELECT COUNT(DISTINCT subject) AS n FROM needs_found WHERE source = 'mame'")["n"]
+    if not found:
+        return
+    games = {r["system"]: r["n"] for r in store.all(
+        "SELECT system, COUNT(*) AS n FROM titles WHERE system IN (?, ?) AND gone_at IS NULL "
+        "AND grp NOT LIKE 'apart:%' GROUP BY system", dumps.FROM_MAME)}
+    store.set_setting(needs.MAME_STATE, {"at": read, "release": release, "machines": found, "games": games,
+                                         "reading": reading})
 
 
 def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False) -> dict:
@@ -538,6 +784,10 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False)
             continue
         if t in ("catalog", "machines") and entry["part"] != "shared" and row["system"] != system:
             _bump(skipped, "invalid", t)  # a system's file speaks of that system only
+            continue
+        if (t in SYSTEM_TABLES and t != "catalog" and (entry["part"] != "data" or row["system"] != system)) \
+                or (t in SHARED_TABLES and entry["part"] != "shared"):
+            _bump(skipped, "invalid", t)  # dumps and names in their system's data file, needs and gems in shared
             continue
         if "fetched_at" in row and row["fetched_at"] is None:
             row["fetched_at"] = read_at.get(SOURCE_OF[t])
@@ -564,6 +814,21 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False)
             if articles:
                 n = _articles(db, articles, now)
                 rep["written"]["articles"], rep["kept"]["articles"] = n, len(articles) - n
+            sources = index.get("sources") or {}
+            if entry["part"] == "data":
+                _lists(db, system, by_table, read_at, sources, rep)
+                _names(db, system, by_table.pop("known_names", []), read_at, sources, rep)
+                _pictures(db, system, by_table.pop("art_repos", []), by_table.pop("art_names", []), read_at, rep)
+            elif entry["part"] == "shared":
+                for source in ("mame", "wikipedia"):
+                    _needs(db, source, [r for r in by_table.get("needs_found", ()) if r["source"] == source],
+                           read_at, sources, rep)
+                by_table.pop("needs_found", None)
+                _gems(db, by_table.pop("gems", []), read_at, rep)
+            for t, left in by_table.items():
+                if t in SYSTEM_TABLES + SHARED_TABLES and left:
+                    rep["skipped"].setdefault("invalid", {})
+                    rep["skipped"]["invalid"][t] = rep["skipped"]["invalid"].get(t, 0) + len(left)  # no read time
             if system:
                 corrections.apply(db, system)
             done = _json_setting(db)
@@ -591,6 +856,10 @@ def _json_setting(db) -> dict:
 
 def _said(rep: dict) -> str:
     parts = [f"{n:,} {t}" for t, n in rep["written"].items() if n]
+    if rep.get("names") is not None:
+        parts.insert(0, f"{rep['names']:,} names")
+    if rep.get("dumps") is not None:
+        parts.insert(0, f"{rep['dumps']:,} dumps")
     if rep.get("catalog"):
         parts.insert(0, f"a catalogue of {rep['catalog']:,}")
     kept = sum(rep["kept"].values())
@@ -688,3 +957,191 @@ def _articles(db, rows_: list[dict], now: float) -> int:
             written += 1
             db.execute("DELETE FROM wiki_failures WHERE kind = 'article' AND key = ?", (r["title"],))
     return written
+
+
+def _older(sources: dict, source: str, field: str, current: int) -> bool:
+    """Whether the pressing read `source` by an older reading than this version's (or says none):
+    then what it carries is kept, and read again here at the next pass, as a catalogue is."""
+    v = (sources.get(source) or {}).get(field)
+    return not isinstance(v, int) or isinstance(v, bool) or v < current
+
+
+def _lists(db, system: str, by_table: dict, read_at: dict, sources: dict, rep: dict) -> None:
+    """A system's dump lists, as dumps.read keeps them (dumps.keep_into: each game keeps its id
+    while its group does, a game gone from the lists is marked gone, corrections applied), when the
+    pressing read them after this install did. The joins are marked to run again (merge runs
+    them); the read time is the pressing's. rep["dumps"] is how many dumps, else None."""
+    rows = {t: by_table.pop(t, []) for t in ("dumps", "titles", "title_parts", "dump_state")}
+    if DUMPS not in read_at:
+        by_table.update({t: r for t, r in rows.items() if r})  # no time to weigh them by: counted
+        return
+    read = read_at[DUMPS]
+    state = db.execute("SELECT fetched_at FROM dump_state WHERE system = ?", (system,)).fetchone()
+    if state and state[0] and state[0] >= read:
+        rep["kept"]["dumps"] = len(rows["dumps"])
+        return
+    held: dict[str, list[dict]] = {}
+    seen: set[str] = set()
+    for d in rows["dumps"]:
+        if d["sha1"] not in seen:
+            seen.add(d["sha1"])
+            held.setdefault(d["grp"], []).append(d)
+    parts: dict[str, set[str]] = {}
+    for p in rows["title_parts"]:
+        parts.setdefault(p["grp"], set()).add(p["name"])
+    games, lone = [], 0
+    for t in rows["titles"]:
+        ds = held.pop(t["grp"], None)
+        if not ds:
+            lone += 1  # a game with no dumps (or a group given twice): no game the lists hold
+            continue
+        games.append({**t, "sort_name": t["sort_name"] or library.sort_key(t["name"]), "dumps": ds,
+                      "parts": sorted(parts.get(t["grp"], ()))})
+    lone += sum(len(ds) for ds in held.values())  # dumps of no game the file gives
+    if lone:
+        rep["skipped"].setdefault("invalid", {})["dumps"] = lone
+    if rows["dumps"] and not games:
+        return  # nothing whole to put in place of what the install holds
+    files = rows["dump_state"][0]["files"] if rows["dump_state"] else {}
+    dumps.keep_into(db, system, games, files, read)
+    stale = system not in dumps.FROM_MAME and _older(sources, "libretro-database", "dumps_reading", dumps.READING)
+    db.execute("UPDATE dump_state SET linked_at = 0" + (", fetched_at = 0" if stale else "") + " WHERE system = ?",
+               (system,))
+    db.execute("DELETE FROM wiki_failures WHERE kind = ? AND key = ?", (dumps.FAILED, system))
+    rep["dumps"] = sum(len(g["dumps"]) for g in games)
+
+
+def _names(db, system: str, rows_: list[dict], read_at: dict, sources: dict, rep: dict) -> None:
+    """A system's names from libretro-database's rdb (names.collapse's rows), as names.refresh keeps
+    them (names.keep_into), when the pressing read them after this install did. Where the system's
+    dump lists are read, merge makes its names for search from its games after joining them
+    (names.rejoin), and these give what the lists lack (dumps.search_names). rep["names"] is how
+    many, else None."""
+    if NAMES not in read_at:
+        if rows_:
+            rep["skipped"].setdefault("invalid", {})["known_names"] = len(rows_)
+        return
+    read = read_at[NAMES]
+    state = db.execute("SELECT fetched_at FROM known_state WHERE system = ?", (system,)).fetchone()
+    if state and state[0] and state[0] >= read:
+        rep["kept"]["names"] = len(rows_)
+        return
+    by_key: dict[str, dict] = {}
+    for r in rows_:
+        by_key.setdefault(r["key"], r)
+    names.keep_into(db, system, list(by_key.values()), read)
+    if _older(sources, "libretro-database", "names_reading", names.READING):
+        db.execute("UPDATE known_state SET fetched_at = 0 WHERE system = ?", (system,))
+    db.execute("DELETE FROM wiki_failures WHERE kind = ? AND key = ?", (names.FAILED, system))
+    rep["names"] = len(by_key)
+
+
+def _pictures(db, system: str, repos: list[dict], rows_: list[dict], read_at: dict, rep: dict) -> None:
+    """The picture-name index of each of the system's repositories the pressing read after this
+    install's index of it, in place of it (boxart.indexed). The system's covers are then picked
+    again from it at the next pass, with no request (boxart.refresh)."""
+    if PICTURES not in read_at:
+        if repos or rows_:
+            rep["skipped"].setdefault("invalid", {})["art_names"] = len(rows_)
+        return
+    read = read_at[PICTURES]
+    theirs = boxart.REPOS.get(system, ())
+    read_here = {r["repo"] for r in repos if r["repo"] in theirs}
+    by_repo: dict[str, dict[tuple, str]] = {r: {} for r in read_here}
+    bad = 0
+    for r in rows_:
+        if r["repo"] not in read_here:
+            bad += 1
+            continue
+        by_repo[r["repo"]].setdefault((r["kind"], r["name"]), r["target"] if r["target"] != r["name"] else "")
+    if bad:
+        rep["skipped"].setdefault("invalid", {})["art_names"] = bad
+    written = kept = replaced = 0
+    for repo, found in sorted(by_repo.items()):
+        state = db.execute("SELECT read_at FROM art_names_state WHERE repo = ?", (repo,)).fetchone()
+        if state and state[0] >= read:
+            kept += len(found)
+            continue
+        replaced += 1
+        db.execute("DELETE FROM art_names WHERE repo = ?", (repo,))
+        db.executemany("INSERT INTO art_names(repo, kind, name, target) VALUES(?,?,?,?)",
+                       [(repo, k, n, t) for (k, n), t in found.items()])
+        db.execute("INSERT OR REPLACE INTO art_names_state(repo, read_at, count) VALUES(?,?,?)",
+                   (repo, read, len(found)))
+        written += len(found)
+    if replaced:
+        db.execute("UPDATE boxart_state SET fetched_at = 0 WHERE system = ?", (system,))
+        rep["written"]["picture names"] = written
+    if kept:
+        rep["kept"]["picture names"] = kept
+
+
+_NEEDS = {"mame": (MAME, needs.MAME_STATE), "wikipedia": (WIKI_NEEDS, needs.WIKI_STATE)}
+
+
+def _setting(db, key: str) -> dict:
+    r = db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    try:
+        v = json.loads(r[0]) if r else {}
+    except (TypeError, ValueError):
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
+def _put_setting(db, key: str, value: dict) -> None:
+    db.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+               (key, json.dumps(value)))
+
+
+def _needs(db, source: str, rows_: list[dict], read_at: dict, sources: dict, rep: dict) -> None:
+    """What one source says games need (needs_found), in place of the install's when the pressing
+    read it later, as needs.refresh replaces it; the source's reading state takes the pressing's
+    time, so the install doesn't read it again before a month is out. MAME's state names the
+    release too, but only once the Arcade's and the Neo Geo's games from it are merged (merge):
+    until then the install reads the list itself when it is due."""
+    key, setting = _NEEDS[source]
+    if key not in read_at:
+        if rows_:
+            rep["skipped"].setdefault("invalid", {})["needs_found"] = len(rows_)
+        return
+    read = read_at[key]
+    at = _setting(db, setting).get("at", 0)
+    if isinstance(at, (int, float)) and at >= read:
+        rep["kept"][f"needs ({source})"] = len(rows_)
+        return
+    db.execute("DELETE FROM needs_found WHERE source = ?", (source,))
+    db.executemany("INSERT OR REPLACE INTO needs_found(source, subject, need, level) VALUES(?,?,?,?)",
+                   [(source, r["subject"], r["need"], r["level"]) for r in rows_])
+    subjects = len({r["subject"] for r in rows_})
+    if source == "wikipedia":
+        _put_setting(db, setting, {"at": read, "articles": subjects})
+    rep["written"][f"needs ({source})"] = len(rows_)
+
+
+def _gems(db, rows_: list[dict], read_at: dict, rep: dict) -> None:
+    """The hidden-gem search's hits in place of the install's when the pressing searched later, as
+    gems.refresh replaces them: each gem the install has keeps when it was warmed and shown, and
+    its sentence of why unless the pressing's comes from a newer revision."""
+    if GEMS not in read_at:
+        if rows_:
+            rep["skipped"].setdefault("invalid", {})["gems"] = len(rows_)
+        return
+    read = read_at[GEMS]
+    at = _setting(db, gems.STATE).get("at", 0)
+    if isinstance(at, (int, float)) and at >= read:
+        rep["kept"]["gems"] = len(rows_)
+        return
+    by_title = {r["title"]: r for r in rows_}
+    db.executemany(
+        "INSERT INTO gems(title, snippet, fetched, why, why_rev) VALUES(?,?,?,?,?) ON CONFLICT(title) DO UPDATE SET "
+        "snippet = excluded.snippet, fetched = excluded.fetched, "
+        "why = CASE WHEN gems.why IS NULL OR COALESCE(excluded.why_rev, 0) > COALESCE(gems.why_rev, 0) "
+        "THEN excluded.why ELSE gems.why END, "
+        "why_rev = CASE WHEN gems.why IS NULL OR COALESCE(excluded.why_rev, 0) > COALESCE(gems.why_rev, 0) "
+        "THEN excluded.why_rev ELSE gems.why_rev END",
+        [(t, r["snippet"], r["fetched"] or read, r["why"], r["why_rev"]) for t, r in by_title.items()])
+    gone = [r[0] for r in db.execute("SELECT title FROM gems").fetchall() if r[0] not in by_title]
+    db.executemany("DELETE FROM gems WHERE title = ?", [(t,) for t in gone])
+    _put_setting(db, gems.STATE, {"at": read, "count": len(by_title)})
+    rep["written"]["gems"] = len(by_title)
+

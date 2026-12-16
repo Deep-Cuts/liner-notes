@@ -128,6 +128,21 @@ CREATE TABLE IF NOT EXISTS boxart_state (
     fetched_at REAL NOT NULL,
     count INTEGER NOT NULL
 );
+-- Which picture names libretro-thumbnails has (boxart.indexed), from a pressing's index: names
+-- only, each link to another file resolved. Where a repository's names are here, its tree is never
+-- listed and a name it lacks is never asked for (boxart.refresh, art.get).
+CREATE TABLE IF NOT EXISTS art_names (
+    repo TEXT NOT NULL,              -- a libretro-thumbnails repository (boxart.REPOS)
+    kind TEXT NOT NULL,              -- box, title or snap (art.KINDS)
+    name TEXT NOT NULL,              -- 'Tetris (World).png'
+    target TEXT DEFAULT '',          -- the file a link leads to, in the same folder; '' a file of its own
+    PRIMARY KEY (repo, kind, name)
+);
+CREATE TABLE IF NOT EXISTS art_names_state (
+    repo TEXT PRIMARY KEY,
+    read_at REAL NOT NULL,           -- when the pressing read the repository's trees
+    count INTEGER DEFAULT 0
+);
 -- When each game's page was last opened: a game someone looks at has its
 -- article read early (history.reading_order).
 CREATE TABLE IF NOT EXISTS opened (

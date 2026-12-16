@@ -326,8 +326,11 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
             downloaded = False
             with boxart.lock(rel, gate.left(timeout, deadline)):  # games that share the file share the request
                 if not path.is_file():
+                    file = boxart.file_for(store, repo, kind, name)
+                    if file is None:
+                        continue  # a pressing's index says libretro has no picture of this name: not asked for
                     try:
-                        data = boxart.follow(repo, f"{KINDS[kind]}/{name}", fetch, gate, pace, floor, timeout,
+                        data = boxart.follow(repo, f"{KINDS[kind]}/{file}", fetch, gate, pace, floor, timeout,
                                              deadline)
                     except boxart.NotNow:
                         raise

@@ -114,7 +114,7 @@ def _press(cfg, args) -> int:
         store.log("pressing", str(e))
         print(e, file=sys.stderr)
         return 1
-    if report["systems"]:
+    if report["systems"] or report["joined"]:
         library.borrow_years(store)
         ranking.rerank(store)
     print(json.dumps(report, indent=2))

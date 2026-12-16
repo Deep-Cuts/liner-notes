@@ -4,17 +4,23 @@ the Tennis for Two article."""
 
 import contextlib
 import gzip
+import hashlib
 import io
 import json
 import os
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.parse
 from pathlib import Path
 from unittest import mock
 
+import test_dumps
+import test_mame
+import test_names
 from linernotes import __main__ as cli
-from linernotes import corrections, history, pressing
+from linernotes import art, boxart, corrections, dumps, gems, history, names, needs, pressing
 from linernotes.store import Store
 from linernotes.wiki import wikidata, wikipedia
 
@@ -197,7 +203,7 @@ class PressingTest(unittest.TestCase):
         row = dst.one("SELECT label, dumped FROM catalog WHERE qid = 'Q782919'")
         self.assertEqual(row, {"label": "Spacewar!", "dumped": 1})  # what the dumps said stays
         self.assertEqual(dst.one("SELECT label FROM items")["label"], "Spacewar!")
-        self.assertEqual(dst.one("SELECT linked_at FROM known_state")["linked_at"], 0)  # joined again
+        self.assertGreater(dst.one("SELECT linked_at FROM known_state")["linked_at"], 99)  # joined again, at once
         art = dst.one("SELECT lead, checked_at FROM articles WHERE title = 'Spacewar!'")
         self.assertEqual(art, {"lead": "<p>Same</p>", "checked_at": READ})
 
@@ -229,7 +235,9 @@ class PressingTest(unittest.TestCase):
         before = {t: table(dst, f"SELECT * FROM {t}") for t in mine}
         pressing.merge(dst, self.dir)
         self.assertEqual({t: table(dst, f"SELECT * FROM {t}") for t in mine}, before)
-        self.assertEqual({r["key"] for r in table(dst, "SELECT key FROM settings")}, {"pressing"})
+        # Besides its own: the versions of the readings and joins it brings the store to (names.settle).
+        self.assertEqual({r["key"] for r in table(dst, "SELECT key FROM settings")},
+                         {"pressing", "names_reading", "names_linking", "names_chips", "dumps_linking"})
 
     # -- what is refused, skipped and counted --
 
@@ -285,7 +293,8 @@ class PressingTest(unittest.TestCase):
                 if x.get("t") == "catalog" and x["qid"] == "Q782919":
                     x = {**x, "year": 12345, "mood": "glad"}
                 out.append(x)
-            return out + [{"t": "dumps", "sha1": "0" * 40}, {"t": "catalog", "system": "pdp1", "qid": "not a qid",
+            return out + [{"t": "tapes", "sha1": "0" * 40}, {"t": "dumps", "sha1": "0" * 40},
+                          {"t": "catalog", "system": "pdp1", "qid": "not a qid",
                                                               "label": "x"},
                           {"t": "catalog", "system": "nes", "qid": "Q5", "label": "on another system"},
                           {"t": "items", "qid": "Q7", "facts": "not an object", "fetched_at": READ}]
@@ -294,7 +303,7 @@ class PressingTest(unittest.TestCase):
         report = pressing.merge(dst, self.dir)
         data = next(r for r in report["files"] if r["name"] == "pdp1.jsonl.gz")
         self.assertEqual(data["skipped"], {"fields": {"catalog.year (bad)": 1, "catalog.mood": 1, "items.facts (bad)": 1},
-                                           "tables": {"dumps": 1}, "invalid": {"catalog": 2}})
+                                           "tables": {"tapes": 1}, "invalid": {"catalog": 2, "dumps": 1}})
         self.assertIsNone(dst.one("SELECT year FROM catalog WHERE qid = 'Q782919'")["year"])
         self.assertEqual(dst.one("SELECT facts FROM items WHERE qid = 'Q7'")["facts"], "{}")
         self.assertEqual(dst.one("SELECT COUNT(*) AS n FROM catalog")["n"], 2)
@@ -321,6 +330,239 @@ class PressingTest(unittest.TestCase):
                 self.assertEqual(cli.main(["press", "merge", str(out)]), 0)
                 self.assertEqual(cli.main(["press", "export", "--systems", "nowhere", "--out", str(out)]), 2)
         self.assertLess(abs(time.time() - src.setting("pressing")["merged_at"]), 60)
+
+
+class ListsTest(unittest.TestCase):
+    """Dumps, their games and names from a pressing (phase 2): an install that merges one holds the
+    same dumps, games, joins, names and Missing groups as one that read the lists itself, with the
+    corrections both have applied. The Game Boy's lists and rdb (test_dumps), MAME's list for the
+    Arcade and the Neo Geo (test_mame), and the Commodore 64's rdb alone, which has no dump lists."""
+
+    GB = (("Q1", "Lantern Moth", 1992), ("Q2", "The Hollow Family", 1993), ("Q3", "Snow Ward", 1990),
+          ("Q5", "Tin Knight", 1994), ("Q6", "Nothing Dumped", 1995))
+    ARCADE = (("Q11", "Pac-Man", 1980), ("Q12", "Gran Trak 10", 1974), ("Q13", "Computer Space", 1971))
+    C64 = (("Q21", "Lantern Moth", 1993), ("Q22", "Paper Comet", 1985))
+    RECS = test_dumps.RECS + [{"name": "Hotaru Ga (Japan) [T-En by Someone]", "releaseyear": 1991}]
+    MAME_RECS = [{"name": "Pac-Man (Midway)", "releaseyear": 1980, "developer": "Namco"}]
+    C64_RECS = [{"name": "Lantern Moth (USA)", "releaseyear": 1993, "developer": "Moth Works"},
+                {"name": "Paper Comet (Europe)", "releaseyear": 1985}, {"name": "Unknown Thing (Europe)"}]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.dir = self.root / "2027-01"
+
+    def store(self) -> Store:
+        s = Store(":memory:")
+        self.addCleanup(s._memory.close)
+        return s
+
+    def correct(self, st: Store) -> None:
+        """The corrections both installs have: a dump made a game of its own, a game renamed, a
+        dump said to be a Wikidata game, a catalogue game said to be no game."""
+        corrections.save(st, "gb", "apart", "sha1:" + test_dumps.sha(3))
+        corrections.save(st, "gb", "name", "sha1:" + test_dumps.sha(7), "The Hollow Family Deluxe")
+        corrections.save(st, "gb", "is", "sha1:" + test_dumps.sha(9), "Q5")
+        corrections.save(st, "arcade", "year", "sha1:" + dumps.machine_sha("gtrak10"), "1975")
+
+    def read(self) -> Store:
+        """An install that read everything itself, at READ."""
+        st = self.store()
+        for sid, games in (("gb", self.GB), ("arcade", self.ARCADE), ("neogeo", self.ARCADE), ("c64", self.C64)):
+            for qid, label, year in games:
+                st.run("INSERT INTO catalog(system, qid, label, aliases, year) VALUES(?,?,?,?,?)",
+                       (sid, qid, label, json.dumps([label]), year))
+            st.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES(?,?,?)", (sid, READ, len(games)))
+        self.correct(st)
+        with mock.patch("time.time", return_value=READ):
+            needs.refresh(st, None, test_mame.fetch(), ["mame"])
+            for sid, recs in (("gb", self.RECS), ("arcade", self.MAME_RECS), ("neogeo", []), ("c64", self.C64_RECS)):
+                names.refresh(st, sid, lambda url, timeout=None, r=recs: test_names.rdb(r), gate=boxart.Gate(),
+                              clonelists=self.root / "clonelists", dumps_fetch=test_dumps.Lists())
+        st.run("INSERT INTO needs_found(source, subject, need, level) VALUES('wikipedia', 'Lantern Moth', "
+               "'lightgun', 'optional')")
+        st.set_setting(needs.WIKI_STATE, {"at": READ, "articles": 1})
+        st.run("INSERT INTO gems(title, snippet, fetched, why, why_rev, warmed, shown) VALUES"
+               "('Lantern Moth', 'a <span>cult</span> hit', ?, 'It has a cult following.', 7, 5, 6)", (READ,))
+        st.set_setting(gems.STATE, {"at": READ, "count": 1})
+        return st
+
+    def held(self, st: Store) -> dict:
+        """Everything the dumps, their joins and the names come to, by keys that don't depend on ids."""
+        grp = "(SELECT grp FROM titles t WHERE t.id = {})"
+        return {
+            "dumps": table(st, f"SELECT system, sha1, name, crc32, size, serial, region, langs, flags, source, grp, "
+                               f"{grp.format('dumps.title')} AS game FROM dumps ORDER BY system, sha1"),
+            "titles": table(st, "SELECT system, grp, name, sort_name, year, month, developer, publisher, genre, kind, "
+                                "qid, work_qid, how, gone_at IS NULL AS here, fixed FROM titles ORDER BY system, grp"),
+            "parts": table(st, f"SELECT {grp.format('p.title')} AS game, name, qid FROM title_parts p ORDER BY 1, 2"),
+            "dumped": table(st, "SELECT system, qid, dumped FROM catalog ORDER BY system, qid"),
+            "state": table(st, "SELECT system, files, count FROM dump_state ORDER BY system"),
+            "names": table(st, f"SELECT system, key, title, search, year, developer, publisher, genre, source, qid, "
+                               f"langs, fan_langs, chip, size, {grp.format('known_names.title_id')} AS game "
+                               f"FROM known_names ORDER BY system, source, key"),
+            "corrections": table(st, "SELECT system, kind, subject, state FROM corrections ORDER BY 1, 2, 3"),
+            "needs": table(st, "SELECT * FROM needs_found ORDER BY source, subject, need"),
+            "gems": table(st, "SELECT title, snippet, fetched, why, why_rev FROM gems ORDER BY title"),
+            "unlisted": {sid: [r["name"] for r in dumps.unlisted(st, sid)] for sid in ("gb", "arcade", "neogeo")},
+        }
+
+    def test_a_merged_install_holds_what_one_that_read_the_lists_holds(self):
+        src = self.read()
+        index = pressing.export(src, self.dir, ["gb", "arcade", "neogeo", "c64"], tag="2027-01")
+        rows = {f["name"]: f["rows"] for f in index["files"]}
+        self.assertEqual(rows["gb.jsonl.gz"]["dumps"], 9)
+        self.assertEqual(rows["arcade.jsonl.gz"]["dumps"], 8)
+        self.assertNotIn("dumps", rows["c64.jsonl.gz"])
+        self.assertEqual(rows["c64.jsonl.gz"]["known_names"], 3)
+        self.assertEqual(index["sources"]["mame"]["release"], "mame0289")
+        # Not one correction is in it: the games as the lists made them.
+        gb = [json.loads(x) for x in gzip.open(self.dir / "gb.jsonl.gz").read().splitlines()[1:]]
+        self.assertFalse([r for r in gb if r["t"] == "titles" and r["grp"].startswith(corrections.APART)])
+        self.assertIn("The Hollow Family", {r["name"] for r in gb if r["t"] == "titles"})
+        lists = [r for r in gb if r["t"] in ("dumps", "titles", "title_parts", "known_names")]
+        self.assertFalse({"qid", "work_qid", "how", "dumped", "title_id"} & {k for r in lists for k in r})
+        self.assertFalse(any("title" in r for r in lists if r["t"] == "dumps"))  # a game's id is the install's
+
+        dst = self.store()
+        self.correct(dst)
+        report = pressing.merge(dst, self.dir)
+        self.assertEqual(sorted(report["joined"]), ["arcade", "c64", "gb", "neogeo"])
+        want, got = self.held(src), self.held(dst)
+        for k in want:
+            self.assertEqual(got[k], want[k], k)
+        self.assertTrue(want["titles"] and want["names"] and want["parts"])  # the comparison compared something
+        self.assertIn(("gb", "Q5", 1), {(r["system"], r["qid"], r["dumped"]) for r in want["dumped"]})
+        self.assertIn(("gb", "Q6", 0), {(r["system"], r["qid"], r["dumped"]) for r in want["dumped"]})
+        # The read times are the pressing's, and nothing is due to be downloaded again.
+        self.assertEqual(dst.one("SELECT fetched_at FROM dump_state WHERE system = 'gb'")["fetched_at"], READ)
+        self.assertEqual(dst.one("SELECT fetched_at FROM known_state WHERE system = 'c64'")["fetched_at"], READ)
+        with mock.patch("time.time", return_value=READ + 86400):
+            self.assertEqual(needs.due(dst), [])
+            self.assertFalse(any(names.due(dst, sid) for sid in ("gb", "arcade", "neogeo", "c64")))
+        self.assertEqual(dst.setting(needs.MAME_STATE)["release"], "mame0289")
+        # The gem's warm-up and showing are the install's alone.
+        self.assertEqual(dst.one("SELECT warmed, shown FROM gems"), {"warmed": None, "shown": None})
+
+    def test_what_the_install_read_since_stays_and_its_own_gem_state_too(self):
+        src = self.read()
+        pressing.export(src, self.dir, ["gb"], tag="2027-01")
+        dst = self.store()
+        dst.run("INSERT INTO dump_state(system, fetched_at, files, count) VALUES('gb', ?, '{}', 0)", (READ + 1,))
+        dst.run("INSERT INTO gems(title, snippet, fetched, why, why_rev, warmed, shown) VALUES"
+                "('Lantern Moth', 'old', 1, 'An older why.', 9, 5, 6), ('Gone Gem', '', 1, NULL, NULL, NULL, NULL)")
+        report = pressing.merge(dst, self.dir)
+        gb = next(r for r in report["files"] if r["name"] == "gb.jsonl.gz")
+        self.assertEqual((gb.get("dumps"), gb["kept"]["dumps"]), (None, 9))
+        self.assertEqual(dst.one("SELECT COUNT(*) AS n FROM dumps")["n"], 0)
+        self.assertEqual(table(dst, "SELECT title, snippet, why, why_rev, warmed, shown FROM gems"),
+                         [{"title": "Lantern Moth", "snippet": "a <span>cult</span> hit", "why": "An older why.",
+                           "why_rev": 9, "warmed": 5, "shown": 6}])
+
+    def test_lists_read_by_an_older_reading_are_read_again(self):
+        src = self.read()
+        pressing.export(src, self.dir, ["gb"], tag="2027-01")
+        index = json.loads((self.dir / "index.json").read_text())
+        index["sources"]["libretro-database"]["dumps_reading"] = 0
+        (self.dir / "index.json").write_text(json.dumps(index))
+        dst = self.store()
+        pressing.merge(dst, self.dir)
+        self.assertEqual(dst.one("SELECT COUNT(*) AS n FROM dumps")["n"], 9)  # kept meanwhile
+        self.assertTrue(dumps.due(dst, "gb"))
+
+    def test_a_forged_row_brings_no_game_a_correction_makes_and_no_dump_of_another_system(self):
+        src = self.read()
+        pressing.export(src, self.dir, ["gb"], tag="2027-01")
+        path = self.dir / "gb.jsonl.gz"
+        lines = gzip.open(path).read().splitlines()
+        extra = [{"t": "titles", "system": "gb", "grp": "apart:" + "0" * 40, "name": "Forged"},
+                 {"t": "dumps", "system": "gb", "sha1": "1" * 40, "name": "Forged", "source": "no-intro",
+                  "grp": "apart:" + "0" * 40},
+                 {"t": "dumps", "system": "nes", "sha1": "2" * 40, "name": "Elsewhere", "source": "no-intro",
+                  "grp": "lantern moth"},
+                 {"t": "dumps", "system": "gb", "sha1": "NOT HEX", "name": "Bad", "source": "no-intro", "grp": "x"},
+                 {"t": "needs_found", "source": "mame", "subject": "pacman", "need": "lightgun", "level": "required"}]
+        with gzip.GzipFile(path, "wb", mtime=0) as f:
+            f.write(b"\n".join(lines + [json.dumps(x).encode() for x in extra]) + b"\n")
+        index = json.loads((self.dir / "index.json").read_text())
+        for f in index["files"]:
+            if f["name"] == "gb.jsonl.gz":
+                f["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        (self.dir / "index.json").write_text(json.dumps(index))
+        dst = self.store()
+        report = pressing.merge(dst, self.dir)
+        gb = next(r for r in report["files"] if r["name"] == "gb.jsonl.gz")
+        self.assertEqual(gb["skipped"]["invalid"], {"titles": 1, "dumps": 3, "needs_found": 1})
+        self.assertEqual(gb["dumps"], 9)
+        self.assertFalse(dst.one("SELECT 1 AS x FROM titles WHERE name = 'Forged'"))
+        self.assertFalse(dst.one("SELECT 1 AS x FROM needs_found WHERE subject = 'pacman' AND need = 'lightgun'"))
+
+
+class PictureNamesTest(unittest.TestCase):
+    """The picture-name index a pressing carries: an install lists no libretro-thumbnails tree, asks
+    for no name the index lacks, and asks for the file a link leads to at once."""
+
+    REPO = "Nintendo_-_Game_Boy"
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32 + b"\0\0\0\0IEND\xaeB`\x82"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        src = Store(":memory:")
+        self.addCleanup(src._memory.close)
+        src.run("INSERT INTO catalog(system, qid, label, aliases, year) VALUES('gb', 'Q1', 'Lantern Moth', "
+                "'[\"Lantern Moth\"]', 1992)")
+        src.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', ?, 1)", (READ,))
+        src.many("INSERT INTO art_names(repo, kind, name, target) VALUES(?,?,?,?)",
+                 [(self.REPO, "box", "Lantern Moth (USA).png", ""),
+                  (self.REPO, "box", "Hotaru Ga (Japan).png", "Lantern Moth (USA).png"),
+                  (self.REPO, "title", "Lantern Moth (USA).png", "")])
+        src.run("INSERT INTO art_names_state(repo, read_at, count) VALUES(?, ?, 3)", (self.REPO, READ))
+        self.dir = self.root / "2027-01"
+        pressing.export(src, self.dir, ["gb"], tag="2027-01")
+        self.dst = Store(":memory:")
+        self.addCleanup(self.dst._memory.close)
+        self.urls = []
+
+    def fetch(self, url, timeout=None):
+        self.urls.append(url)
+        if url.endswith(urllib.parse.quote("Named_Boxarts/Lantern Moth (USA).png")):
+            return self.PNG
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    def test_the_index_is_merged_and_lists_no_tree(self):
+        report = pressing.merge(self.dst, self.dir)
+        gb = next(r for r in report["files"] if r["name"] == "gb.jsonl.gz")
+        self.assertEqual(gb["written"]["picture names"], 3)
+        self.assertEqual(self.dst.one("SELECT target FROM art_names WHERE name = 'Hotaru Ga (Japan).png'")["target"],
+                         "Lantern Moth (USA).png")
+        self.assertTrue(boxart.names_due(self.dst, "gb"))
+        self.assertEqual(boxart.refresh(self.dst, "gb", fetch=self.fetch, gate=boxart.Gate()), 1)
+        self.assertEqual(self.urls, [])
+        self.assertEqual(self.dst.one("SELECT name FROM boxart WHERE qid = 'Q1'")["name"], "Lantern Moth (USA).png")
+        # Picked: not due again until the catalogue or the index moves.
+        self.assertFalse(boxart.names_due(self.dst, "gb"))
+
+    def test_no_name_the_index_lacks_is_asked_for_and_a_link_is_followed_at_once(self):
+        pressing.merge(self.dst, self.dir)
+        game = {"key": "lib/gb/a", "system": "gb", "qid": None, "cover": None, "screenshots": None}
+        got = art.get(self.dst, self.root / "art", {**game, "path": "Paper Comet (USA).gb"}, "box", self.fetch,
+                      boxart.Gate(), switched=False)
+        self.assertEqual((got, self.urls), ((None, False), []))
+        path, new = art.get(self.dst, self.root / "art", {**game, "key": "lib/gb/b", "path": "Hotaru Ga (Japan).gb"},
+                            "box", self.fetch, boxart.Gate(), switched=False)
+        self.assertTrue(new and path.read_bytes() == self.PNG)
+        self.assertEqual(len(self.urls), 1)
+        self.assertTrue(self.urls[0].endswith(urllib.parse.quote("Named_Boxarts/Lantern Moth (USA).png")))
+
+    def test_a_repository_the_pressing_read_before_the_install_did_stays(self):
+        self.dst.run("INSERT INTO art_names_state(repo, read_at, count) VALUES(?, ?, 0)", (self.REPO, READ + 1))
+        report = pressing.merge(self.dst, self.dir)
+        gb = next(r for r in report["files"] if r["name"] == "gb.jsonl.gz")
+        self.assertEqual(gb["kept"]["picture names"], 3)
+        self.assertIsNone(self.dst.one("SELECT 1 AS x FROM art_names"))
 
 
 if __name__ == "__main__":

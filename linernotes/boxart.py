@@ -404,6 +404,33 @@ def names(repo: str, fetch=fetch_json, gate: Gate | None = None) -> list[str]:
     return [t["path"] for t in doc.get("tree", []) if t.get("type") == "blob" and t["path"].endswith(".png")]
 
 
+# -- the picture-name index ----------------------------------------------------------------------
+# A pressing carries which names each repository has (art_names, docs/design/shared-data.md
+# section 9): where it does, no tree is listed and no name it lacks is asked for.
+
+def indexed(store, repo: str) -> bool:
+    """Whether the repository's picture names are in the index."""
+    return bool(store.one("SELECT 1 AS x FROM art_names_state WHERE repo = ?", (repo,)))
+
+
+def indexed_names(store, repo: str, kind: str = "box") -> list[str] | None:
+    """The repository's names of a kind ("box": Named_Boxarts), as ``names`` lists them, from the
+    index; None when the index doesn't hold the repository."""
+    if not indexed(store, repo):
+        return None
+    return [r["name"] for r in store.all("SELECT name FROM art_names WHERE repo = ? AND kind = ? ORDER BY name",
+                                         (repo, kind))]
+
+
+def file_for(store, repo: str, kind: str, name: str) -> str | None:
+    """The file to ask GitHub for to get a picture name: the name, or the file its link leads to.
+    None when the index holds the repository and lacks the name: no request would find it."""
+    if not indexed(store, repo):
+        return name
+    row = store.one("SELECT target FROM art_names WHERE repo = ? AND kind = ? AND name = ?", (repo, kind, name))
+    return None if row is None else (row["target"] or name)
+
+
 REGIONS = ("Japan", "USA", "Europe")  # the covers around the world a game page sets side by side
 
 
@@ -458,6 +485,10 @@ def refresh(store, system_id: str, fetch=fetch_json, force: bool = False,
     listing = []
     try:
         for repo in repos:
+            known = indexed_names(store, repo)
+            if known is not None:  # a pressing's index: no request
+                listing += [(repo, n) for n in known]
+                continue
             try:
                 listing += [(repo, n) for n in names(repo, fetch, gate)]
             except urllib.error.HTTPError as e:
@@ -656,8 +687,12 @@ def image(store, cache_dir: Path, system_id: str, qid: str, fetch=fetch_bytes,
     with lock(str(path), gate.left(timeout, deadline)):
         if path.is_file():
             return path
+        file = file_for(store, row["repo"], "box", row["name"])
+        if file is None:
+            _mark(miss)  # the index says libretro has no such name
+            return None
         try:
-            data = follow(row["repo"], "Named_Boxarts/" + row["name"], fetch, gate, pace, floor, timeout=timeout,
+            data = follow(row["repo"], "Named_Boxarts/" + file, fetch, gate, pace, floor, timeout=timeout,
                           deadline=deadline)
         except NotNow:
             raise
