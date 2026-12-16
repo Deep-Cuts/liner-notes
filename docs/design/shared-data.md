@@ -221,7 +221,11 @@ As built in phase 2 (the same `TABLES`):
 - `art_repos` and `art_names` are the picture-name index: each
   libretro-thumbnails repository the build read, then each of its names by
   kind (box, title, snap), a link given as the file it leads to (`target`, in
-  the same folder). Their time is `read_at.pictures`.
+  the same folder). Their time is `read_at.pictures`. A tree GitHub's trees
+  API cuts short (it stops at 100,000 entries; the C64's `Named_Snaps` has
+  119,217) is read whole through git instead: one shallow clone of the
+  repository's trees with no blobs (`pressbuild.git_trees`), so the build
+  needs `git`, which Actions and the desktop have.
 - `shared` adds `needs_found` (MAME's and Wikipedia's, by `source`) and `gems`
   (title, snippet, fetched, why, why_rev; never `warmed` or `shown`), timed by
   `read_at.mame`, `read_at.wikipedia-needs` and `read_at.gems`.
@@ -356,7 +360,10 @@ the way `history.refresh_catalog` writes a catalogue:
      body), with the pack's read time.
    - `art_names`: per repository, when `read_at.pictures` is newer than
      `art_names_state.read_at`; the system's `boxart_state` is reset so its
-     covers are picked again from the index, with no request.
+     covers are picked again from the index, with no request, and the
+     pictures libretro lacked for the system's games (and its games you
+     don't have) are forgotten, so they are looked for again under the new
+     names. Only those the index has cost a request.
    - `needs_found` (shared), per source, when newer than the source's state
      setting (`needs_wikipedia_read`, `needs_mame_read`), as `needs._replace`
      does; `gems` when newer than `gems_read`, keeping each gem's `warmed`,
@@ -1033,6 +1040,48 @@ the data:
    today, one at a time through the GitHub gate. The pressing's name index
    means an install no longer lists trees or asks for a name that isn't
    there.
+
+   **TOSEC names** (aa776f2b). libretro-thumbnails files most computers'
+   pictures under TOSEC's names (`Joe the Whizz Kid (1985)(Fasoulas,
+   Stavros)[cr Triad].png`), which neither a plain ROM name (`Joe the Whizz
+   Kid.t64`) nor boxart.py's Wikidata names (No-Intro's only) find. Where the
+   index holds a computer's repository, `art.titled` also looks a library
+   game's picture up by title: its ROM's, its gamelist's, then its Wikidata
+   item's, folded as `names.name_key` folds them (an article moved to the
+   end, II as 2), against the title before the first `(` or `[` of each
+   name. A title's names group into releases (TOSEC's year and publisher, or
+   an undated No-Intro or bare name). The game's own TOSEC name picks its
+   release; else its year keeps the releases of that year (a year either
+   side) and the undated ones; with no year, two dated releases years apart
+   are taken for two games, and only an undated name will do. Of those, the
+   plainest dump (fewest `[flags]`, the first disk, No-Intro's preferred
+   region), then the nearest year; TOSEC's `19xx` only when nothing else
+   will do. Demos and hacks are no match (`names.parse_name`). It comes
+   after the ROM's own name and the item's, and costs no request for a name
+   the index lacks; a lookup takes about a millisecond once a repository's
+   names are read into memory (0.8 s and 10 MB for the C64's snaps). Without
+   an index (no pressing merged) it does nothing. Games you don't have
+   still get only the item's name (9bed070c, filed).
+
+   Measured 2026-12-16 against the public trees (the C64's read whole
+   through git), how many games get any picture:
+
+   | Sample | Before | After |
+   |---|---|---|
+   | C64: Wikidata's 2,718 games named `Title.t64` as rime names them, matched, with their year | 48.9% (by the item's names) | 82.7% (snaps 46.9% to 82.5%) |
+   | The same, unmatched and with no year | 0% | 81.1% |
+   | Amstrad CPC: 1,500 TOSEC dumps from libretro-database's DAT, named in full | 56.2% | 85.1% |
+   | The same, named by title alone | 48.8% | 85.1% |
+   | Atari ST, in full | 83.3% | 89.8% (boxes 21.8% to 60.0%) |
+   | Atari ST, by title alone | 48.0% | 89.7% |
+   | ZX Spectrum, in full | 33.9% | 72.0% |
+   | ZX Spectrum, by title alone | 7.5% | 72.1% |
+
+   Twenty of the C64's new snaps, looked at: eighteen the game, one
+   libretro's own snap of a BASIC loading screen (Lucky Luke, under its
+   No-Intro name), and one uncertain (Viper as `Viper, The
+   (1983)(Compute!)`, a type-in snake game). Amiga, MSX and DOS name few
+   pictures TOSEC's way and gain little.
 
 The library's own pictures always win. Small libretro copies are never
 written into the library; only Picture Disc's frames are, as above.
