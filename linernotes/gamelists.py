@@ -56,7 +56,11 @@ only under a name no file had, so a file still holding those bytes is its own.
 A written frame you later say is wrong (a picture correction), or that the
 frames folder no longer lists (taken down), is taken back out: the file, while it
 is still those bytes, and the gamelist tags naming it; the game's next take, else
-libretro's picture, takes its place. A file changed since is the owner's and stays.
+libretro's picture, takes its place. So is a picture written from IGDB once the
+game's IGDB match has been made again for another game or none (a match through
+a Wikidata item the game no longer has, igdb.stale_matches), while the library
+still shows it as the game's; the new match's, else libretro's, takes its place.
+A file changed since is the owner's and stays.
 Only libraries Liner Notes may write to, and only while the setting
 ``write_library`` is on (it is unless the owner turns it off).
 """
@@ -117,7 +121,7 @@ TODO_SQL = """SELECT g.key, g.library, g.folder, g.system, g.path, g.name, g.des
               LEFT JOIN cartridge c ON c.key = g.key AND c.size = g.size AND c.mtime = g.mtime
               WHERE g.hidden = 0 AND (g.description = '' OR g.developer = '' OR g.publisher = ''
                     OR g.released = '' OR g.genre = '' OR g.cover = '' OR g.screenshots IN ('', '[]')
-                    OR w.wrote != '{}' OR w.pictures LIKE '%"take"%')"""
+                    OR w.wrote != '{}' OR w.pictures LIKE '%"take"%' OR w.pictures LIKE '%"igdb"%')"""
 
 
 def _gone_paths(g: dict) -> set[str]:
@@ -173,15 +177,22 @@ def pictures_of(g: dict) -> dict:
     return out if isinstance(out, dict) else {}
 
 
-def gone(g: dict, folder: Path, wrong: dict) -> list[str]:
-    """The frames written for a game that are to come out again: a take your picture corrections say
-    is wrong (`wrong`, as corrections.pictures gives it), or one the frames folder's index no longer
-    lists (taken down). An empty or missing index takes nothing down: no frames folder at all is
-    not a takedown."""
+def gone(g: dict, folder: Path | None, wrong: dict) -> list[str]:
+    """The pictures written for a game that are to come out again: IGDB's, once the game's IGDB match
+    has been made again and found another game or none (a match through a wrong Wikidata item,
+    igdb.stale_matches); and a frame your picture corrections say is wrong (`wrong`, as
+    corrections.pictures gives it), or one the frames folder's index no longer lists (taken down).
+    An empty or missing index takes nothing down: no frames folder at all is not a takedown."""
     out = []
     idx = None
     for rel, src in sorted(pictures_of(g).items()):
-        if not isinstance(src, dict) or src.get("from") != "frame":
+        if not isinstance(src, dict):
+            continue
+        if src.get("from") == "igdb":
+            if g.get("igdb_at") and src.get("igdb") is not None and g.get("igdb_game") != src["igdb"]:
+                out.append(rel)
+            continue
+        if src.get("from") != "frame" or folder is None:
             continue
         marks = wrong.get((src.get("system"), src.get("sha1"))) or {}
         if src.get("take") in marks or src.get("kind") in marks:
@@ -245,7 +256,8 @@ def todo(store, igdb_on: bool, libraries: set[str] | None = None, folder: Path |
         if libraries is not None and g["library"] not in libraries:
             continue
         g["art"] = art.get(g["key"], {})
-        g["gone"] = gone(g, folder, wrong) if folder is not None and '"take"' in (g["pictures"] or "") else []
+        g["gone"] = gone(g, folder, wrong) if '"take"' in (g["pictures"] or "") and folder is not None \
+            or '"igdb"' in (g["pictures"] or "") else []
         g["takes"] = frames.takes(folder, g["system"], g["file_sha1"], wrong) \
             if g["system"] in covered and g["file_sha1"] and (g["gone"] or lacks_shots(g)) else []
         g["new_sig"] = sig(g, g["art"], igdb_on)
@@ -438,7 +450,7 @@ def note_old_igdb(store, rows: list[dict]) -> int:
             continue
         given = _given(_unrecorded(g), _gamelist_form(old), _gamelist_form(wikidata_fields(store, g)))
         if given:
-            state["games"][r["key"]] = {"igdb": r["game"], "label": r["name"] or f"IGDB game {r['game']}",
+            state["games"][r["key"]] = {"igdb": r["game"], "label": r["igdb_name"] or f"IGDB game {r['game']}",
                                         "tags": given}
             listed += 1
     if listed:
@@ -501,11 +513,15 @@ def settle_old_credits(store, keys: list[str], take: bool) -> int:
     return len(shown)
 
 
-def to_match(store, games: list[dict]) -> list[dict]:
-    """Of `games`, those lacking pictures that IGDB should be asked about now, with their item's facts."""
+def to_match(store, games: list[dict], redo: list[dict] = ()) -> list[dict]:
+    """Of `games`, those lacking pictures that IGDB should be asked about now, and the games whose
+    match came through a Wikidata item they no longer have (`redo`, igdb.stale_matches), with their
+    item's facts."""
     now = time.time()
     want = [g for g in games if lacks_pictures(g) and igdb.due(
         {"game": g["igdb_game"], "tried_at": g["igdb_at"]} if g["igdb_at"] else None, g["item_at"], now)]
+    asked = {g["key"] for g in want}
+    want += [r for r in redo if r["key"] not in asked]
     if not want:
         return []
     facts = {}
@@ -604,7 +620,7 @@ class Fill:
     put: dict = field(default_factory=dict)
     let_go: set = field(default_factory=set)
     pictures: dict = field(default_factory=dict)  # name -> where it came from, for each picture written
-    unput: dict = field(default_factory=dict)  # name -> the sha1 it was written with: frames to take out
+    unput: dict = field(default_factory=dict)  # name -> the sha1 it was written with: pictures to take out
     rest: list = field(default_factory=list)  # the screenshots the game keeps, for the tags a frame leaves
 
     def empty(self) -> bool:
@@ -691,8 +707,22 @@ def plan(store, g: dict, sdir: Path, art_root: Path, pictures: Pictures | None,
     stem = PurePosixPath(rel).name if is_dir else PurePosixPath(rel).stem
     fill = Fill(path=rel, name=g["name"])
     written = pictures_of(g)
+    try:
+        shown = {g["cover"], *json.loads(g["screenshots"] or "[]")}
+    except ValueError:
+        shown = {g["cover"]}
+    taken = []
     for name in g.get("gone") or ():
-        fill.unput[name] = (written.get(name) or {}).get("hash", "")
+        src = written.get(name) or {}
+        igdb_s = src.get("from") == "igdb"
+        if not _ours(sdir / name, src.get("hash", "")) or igdb_s and f"{g['folder']}/{name}" not in shown:
+            # Changed since, or (IGDB's) no longer the game's in the library as read (by a tag, or by
+            # its name next to the game's): the owner's now, let go.
+            fill.unput[name] = ""
+            continue
+        fill.unput[name] = src["hash"]
+        taken.append(name)
+    g["gone"] = taken  # only those really coming out leave a gap to fill
     if fill.unput:
         try:
             kept = json.loads(g["screenshots"] or "[]")
@@ -787,7 +817,7 @@ def plan(store, g: dict, sdir: Path, art_root: Path, pictures: Pictures | None,
     else:
         # A frame taken out of a game that keeps other screenshots: the next take of its kind, else
         # libretro's picture of the kind, in its place.
-        for kind in [k for k in frames.KINDS[::-1] if k in {(written.get(n) or {}).get("kind") for n in fill.unput}]:
+        for kind in [k for k in frames.KINDS[::-1] if k in {(written.get(n) or {}).get("kind") for n in taken}]:
             if take(kind):
                 fill.shots.append(from_take(kind))
             elif local(kind):
@@ -847,7 +877,7 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
         for f in fills:
             el = entries.get(f.path)
             before = ET.tostring(el) if el is not None else None
-            # The frames to take out first, so their slots read as empty below: only a file still
+            # The pictures to take out first, so their slots read as empty below: only a file still
             # holding the bytes written, and only the tags that name it. Either way, no longer kept.
             took = False
             for name, digest in f.unput.items():

@@ -4293,7 +4293,8 @@ class Service:
             with_frames = gamelists.frames_on(self.store)
             games = gamelists.todo(self.store, client is not None, set(roots), shots, with_frames)
             if client is not None:
-                want = gamelists.to_match(self.store, games)
+                redo = igdb.stale_matches(self.store, set(roots))
+                want = gamelists.to_match(self.store, games, redo)
                 try:
                     if self.store.setting("igdb_fields") != igdb.FIELDS:
                         progress("Reading the IGDB games matched so far again")
@@ -4304,6 +4305,8 @@ class Service:
                                                       "knows only to the month or year")
                         self.store.set_setting("igdb_fields", igdb.FIELDS)
                     if want:
+                        # What a match made again leaves no trace of: credits that were word for word its.
+                        gamelists.note_old_igdb(self.store, redo)
                         found = igdb.match(self.store, client, self.config.data, want, job.stop, progress)
                         report["matched"] = found["wikidata"] + found["name"]
                 except igdb.Stopped:

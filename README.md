@@ -786,7 +786,10 @@ where it came from and what its bytes were. A frame you later mark wrong
 under **Something wrong?**, or one Picture Disc takes down, comes back out of
 the library (the file and the tags naming it) as long as the file is still
 the one written, and the game's next frame or libretro's picture takes its
-place; a file you changed since stays. Each
+place; a file you changed since stays. When the Wikidata game an IGDB match
+came through is no longer the game's (a wrong match fixed), the game is
+matched on IGDB again, and the box and screenshots written for the old IGDB
+game come out the same way, IGDB's text with them. Each
 gamelist is written whole to a temporary file and renamed into place, keeping
 its permissions; one that isn't valid XML is left alone. A game is written once
 for what is known of it, and looked at again only when something new arrives

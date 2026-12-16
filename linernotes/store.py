@@ -352,6 +352,7 @@ CREATE TABLE IF NOT EXISTS igdb (
     key TEXT PRIMARY KEY,            -- games.key
     game INTEGER,                    -- IGDB's id; NULL: none found
     how TEXT NOT NULL,               -- wikidata (its IGDB id) or name (matched on the platform's list)
+    via TEXT,                        -- for how wikidata: the IGDB id the item named (since 2026-12-16)
     score REAL DEFAULT 0,
     data TEXT DEFAULT '{}',          -- the game as IGDB gave it: cover, screenshots, summary, credits
     tried_at REAL NOT NULL
@@ -607,6 +608,10 @@ class Store:
             if "pictures" not in {r[1] for r in db.execute("PRAGMA table_info(written)")}:
                 # The pictures written before were not recorded: they stay the library's.
                 db.execute("ALTER TABLE written ADD COLUMN pictures TEXT NOT NULL DEFAULT '{}'")
+            if "via" not in {r[1] for r in db.execute("PRAGMA table_info(igdb)")}:
+                # The IGDB id a match by Wikidata's came through wasn't kept: igdb.stale_matches takes
+                # the matched game's own for those.
+                db.execute("ALTER TABLE igdb ADD COLUMN via TEXT")
             if "fixed" not in {r[1] for r in db.execute("PRAGMA table_info(titles)")}:
                 db.execute("ALTER TABLE titles ADD COLUMN fixed TEXT DEFAULT '{}'")
             self.trigram = _trigram(db)

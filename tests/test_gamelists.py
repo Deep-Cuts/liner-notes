@@ -461,6 +461,90 @@ class WriteTest(unittest.TestCase):
         self.assertTrue(settings["igdb"]["on"])
         self.assertNotIn("secret", json.dumps(settings))
 
+    def igdb_through_q100(self, files=None):
+        """IGDB set up, with the game Q100's IGDB id names (5) and the one Q300's names (6)."""
+        fake = FakeIgdb([
+            {"id": 5, "slug": "comet-garden", "name": "Comet Garden", "cover": {"image_id": "c1"},
+             "screenshots": [{"image_id": "s1"}, {"image_id": "s2"}],
+             "involved_companies": [{"developer": True, "company": {"name": "Lantern Works"}},
+                                    {"publisher": True, "company": {"name": "Wrong Press"}}]},
+            {"id": 6, "slug": "comet-garden-deluxe", "name": "Comet Garden Deluxe", "cover": {"image_id": "c3"},
+             "involved_companies": [{"publisher": True, "company": {"name": "Deluxe Press"}}]}])
+        self.svc.igdb_post = fake
+        self.svc.store.set_setting("igdb", {"id": "id", "secret": "secret"})
+        self.svc.igdb_get = Images(files or {igdb.cover_url("c1"): JPG, igdb.cover_url("c3"): PNG,
+                                             igdb.shot_urls("s1")[0]: PNG, igdb.shot_urls("s2")[0]: PNG})
+        return fake
+
+    def test_an_igdb_match_through_a_wrong_item_is_made_again(self):
+        self.igdb_through_q100()
+        self.assertEqual(self.run_write()["state"], "done")
+        st = self.svc.store
+        row = lambda: st.one("SELECT game, how, via FROM igdb WHERE key=?", (self.COMET,))  # noqa: E731
+        self.assertEqual(row(), {"game": 5, "how": "wikidata", "via": "comet-garden"})
+        images = self.gb / "images"
+        box, shot, shot2 = (images / f"Comet Garden (World)-{n}" for n in ("boxart.jpg", "screenshot.png", "screenshot2.png"))
+        self.assertTrue(box.is_file() and shot.is_file() and shot2.is_file())
+        self.assertEqual(self.entries()["./Comet Garden (World).gb"].findtext("publisher"), "Wrong Press")
+        shot2.write_bytes(PNG + b"edited")  # the owner's now
+        self.assertEqual(igdb.stale_matches(st), [])
+        # Matched to Q200 instead, which names no IGDB game: matched again, by name, to none.
+        self.rematch("Q200")
+        self.assertEqual([r["key"] for r in igdb.stale_matches(st)], [self.COMET])
+        self.assertEqual(igdb.stale_matches(st, {"elsewhere"}), [])
+        self.run_write()
+        self.assertEqual(row()["game"], None)
+        comet = self.entries()["./Comet Garden (World).gb"]
+        self.assertFalse(box.exists() or shot.exists())
+        self.assertTrue(shot2.is_file())  # changed since: it stays
+        self.assertIsNone(comet.find("thumbnail"))
+        self.assertIsNone(comet.find("publisher"))  # IGDB's, for the wrong game
+        self.assertEqual(comet.findtext("image"), "./images/Comet Garden (World)-screenshot2.png")
+        pics = json.loads(st.one("SELECT pictures FROM written WHERE key=?", (self.COMET,))["pictures"])
+        self.assertEqual(pics, {})
+        before = (self.gb / "gamelist.xml").read_bytes()
+        self.run_write()
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+
+    def test_an_igdb_match_follows_the_item_to_its_own_igdb_game(self):
+        self.igdb_through_q100()
+        self.run_write()
+        st = self.svc.store
+        self.rematch("Q300")
+        st.run("UPDATE items SET facts=? WHERE qid='Q300'",
+               (json.dumps({"facts": {}, "identifiers": {"P5794": "comet-garden-deluxe"}}),))
+        self.run_write()
+        self.assertEqual(st.one("SELECT game, how, via FROM igdb WHERE key=?", (self.COMET,)),
+                         {"game": 6, "how": "wikidata", "via": "comet-garden-deluxe"})
+        comet = self.entries()["./Comet Garden (World).gb"]
+        self.assertEqual(comet.findtext("publisher"), "Deluxe Press")
+        self.assertEqual(comet.findtext("thumbnail"), "./images/Comet Garden (World)-boxart2.png")
+        self.assertFalse((self.gb / "images" / "Comet Garden (World)-boxart.jpg").exists())
+        # IGDB renaming its game's slug since is no change of the item's.
+        st.run("UPDATE igdb SET data=json_set(data, '$.slug', 'renamed') WHERE key=?", (self.COMET,))
+        self.assertEqual(igdb.stale_matches(st), [])
+        # A match kept before the slug it came through was: the matched game's own slug stands in.
+        st.run("UPDATE igdb SET via=NULL WHERE key=?", (self.COMET,))
+        self.assertEqual([r["key"] for r in igdb.stale_matches(st)], [self.COMET])
+
+    def test_credits_written_for_an_old_igdb_match_before_records_are_listed(self):
+        self.igdb_through_q100()
+        self.run_write()
+        st = self.svc.store
+        st.run("UPDATE written SET wrote='{}'")  # as written before Liner Notes kept a record
+        self.rematch("Q200")
+        self.run_write()
+        comet = self.entries()["./Comet Garden (World).gb"]
+        self.assertEqual((comet.findtext("developer"), comet.findtext("publisher")), ("Lantern Works", "Wrong Press"))
+        listed = self.svc.old_credits()
+        self.assertEqual([(g["key"], g["from"], g["label"]) for g in listed], [(self.COMET, "igdb", "Comet Garden")])
+        self.assertEqual(listed[0]["tags"], {"developer": "Lantern Works", "publisher": "Wrong Press"})
+        self.svc.settle_old_credits({"keys": [self.COMET], "take": True})
+        self.run_write()
+        comet = self.entries()["./Comet Garden (World).gb"]
+        self.assertIsNone(comet.find("developer"))
+        self.assertIsNone(comet.find("publisher"))
+
     def test_igdb_gives_a_release_date_only_when_it_knows_the_day(self):
         year_only = {"first_release_date": 567907200,  # 1987, which IGDB dates 31 December
                      "release_dates": [{"date": 567907200, "date_format": 2}]}

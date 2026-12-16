@@ -27,8 +27,11 @@ Which IGDB game a library game is:
    (``RULES``), name matches are made again.
 
 A game with no match is looked for again after a month, or once its Wikidata
-item has been read again. What IGDB says of a matched game is kept with the
-match; when ``FIELDS`` asks for more, the kept games are read again (``refresh``).
+item has been read again. A match made by the item's IGDB id is made again once
+the game's item no longer names it (``stale_matches``): a wrong Wikidata match
+fixed must not leave the wrong game's IGDB match behind. What IGDB says of a
+matched game is kept with the match; when ``FIELDS`` asks for more, the kept
+games are read again (``refresh``).
 
 IGDB dates a release it knows only to the year as 31 December of that year, and
 one known to the month or quarter at its end, with ``date_format`` saying which.
@@ -531,6 +534,33 @@ def due(row: dict | None, item_at: float | None, now: float) -> bool:
     return row["tried_at"] < now - AGAIN_DAYS * 86400 or (item_at or 0) > row["tried_at"]
 
 
+STALE_SQL = """SELECT g.key, g.library, g.system, g.name, m.qid, i.fetched_at AS item_at, ig.game, ig.data,
+                      ig.via, json_extract(ig.data, '$.slug') AS slug, json_extract(ig.data, '$.name') AS igdb_name,
+                      json_extract(i.facts, '$.identifiers.P5794') AS item_slug
+               FROM igdb ig JOIN games g ON g.key = ig.key
+               LEFT JOIN matches m ON m.key = g.key LEFT JOIN items i ON i.qid = m.qid
+               WHERE ig.how = 'wikidata' AND ig.game IS NOT NULL"""
+
+
+def stale_matches(store, libraries: set[str] | None = None) -> list[dict]:
+    """The matches made by a Wikidata item's IGDB id that the game's item no longer names: the game is
+    matched to another item since (or to none: a wrong match fixed), or its item was given another
+    IGDB id. The id the match came through is kept with it (``igdb.via``), so IGDB renaming the
+    game's slug isn't taken for a change; a match from before that was kept goes by the matched
+    game's slug. A game whose new item isn't read yet waits. Only `libraries`' games, when named.
+    Each row has what ``match`` reads (key, system, name, qid, item_at) and the match it had (game,
+    data, igdb_name)."""
+    out = []
+    for r in store.all(STALE_SQL):
+        if libraries is not None and r["library"] not in libraries:
+            continue
+        if r["qid"] and not r["item_at"]:
+            continue
+        if (r["item_slug"] or "") != (r["via"] or r["slug"] or ""):
+            out.append(r)
+    return out
+
+
 def match(store, client: Client, data: Path, games: list[dict], stop=None, progress=None) -> dict:
     """Find the IGDB game for each of `games` (rows with key, system, name, facts, item_at) and keep
     it in the ``igdb`` table: by Wikidata's IGDB id first, then by name on the system's platforms.
@@ -544,7 +574,7 @@ def match(store, client: Client, data: Path, games: list[dict], stop=None, progr
     for g in games:
         hit = found.get(slugs[g["key"]])
         if hit:
-            _keep(store, g["key"], hit, "wikidata", 1.0, now)
+            _keep(store, g["key"], hit, "wikidata", 1.0, now, slugs[g["key"]])
             report["wikidata"] += 1
         else:
             rest.append(g)
@@ -593,9 +623,9 @@ def refresh(store, client: Client, stop=None) -> int:
     return len(got)
 
 
-def _keep(store, key: str, game: dict | None, how: str, score_: float, now: float) -> None:
-    store.run("INSERT OR REPLACE INTO igdb(key, game, how, score, data, tried_at) VALUES(?,?,?,?,?,?)",
-              (key, game["id"] if game else None, how, score_, json.dumps(game or {}), now))
+def _keep(store, key: str, game: dict | None, how: str, score_: float, now: float, via: str | None = None) -> None:
+    store.run("INSERT OR REPLACE INTO igdb(key, game, how, via, score, data, tried_at) VALUES(?,?,?,?,?,?,?)",
+              (key, game["id"] if game else None, how, via, score_, json.dumps(game or {}), now))
 
 
 # -- what a game brings ---------------------------------------------------------------------
