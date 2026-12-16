@@ -8,9 +8,12 @@ release is::
     frames/index.tsv                    one line per take ("index, format 1")
     frames/<system>/<sha1>/<take>.png
 
-The monthly data pack (docs/design/shared-data.md) will fill this folder;
-until it exists, whatever is put there by hand is read the same way. The
-index is read again whenever its size or time changes.
+The monthly data pack (docs/design/shared-data.md, section 9) fills this
+folder: each system's takes, chosen by title, with two columns past Picture
+Disc's own (``EXTRA``: the title's clone group and the frames release's tag).
+Whatever is put there by hand (``picture-disc publish --own``) is read the
+same way and stays when a pressing's takes come and go (``press``). The index
+is read again whenever its size or time changes.
 
 A library game has frames when its file's sha1 is in the index. The sha1 is
 the cartridge table's (read_cartridges hashes every file of a system the
@@ -24,12 +27,16 @@ the title screen, ``snap`` takes the gameplay; rank 1 first.
 
 from __future__ import annotations
 
+import contextlib
+import os
 import re
 import threading
 from pathlib import Path
 
 COLUMNS = ("system", "sha1", "list", "kind", "rank", "take", "width", "height", "bytes", "frame", "recipe",
            "by", "day")
+EXTRA = ("grp", "tag")  # what a pressing adds to each line: the title's clone group, the frames release
+HEADER = "# Picture Disc index, format 1: " + ", ".join(COLUMNS) + " (a pressing's lines add " + ", ".join(EXTRA) + ")"
 KINDS = ("title", "snap")
 URL = "https://github.com/Deep-Cuts/picture-disc"
 _SHA1 = re.compile(r"[0-9a-f]{40}")
@@ -57,12 +64,23 @@ def index(folder: Path) -> dict[tuple[str, str], list[dict]]:
         text = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return {}
+    out = parse(text)
+    with _lock:
+        _read[p] = (sig, out)
+    return out
+
+
+def parse(text: str) -> dict[tuple[str, str], list[dict]]:
+    """An index's text as ``index`` gives it. A line's ``grp`` and ``tag`` are '' unless a pressing
+    wrote it."""
     out: dict[tuple[str, str], list[dict]] = {}
     for line in text.splitlines():
         cells = line.split("\t")
         if line.startswith("#") or len(cells) < len(COLUMNS):
             continue
-        t = dict(zip(COLUMNS, (c.strip() for c in cells)))
+        t = dict(zip(COLUMNS + EXTRA, (c.strip() for c in cells)))
+        for k in EXTRA:
+            t.setdefault(k, "")
         t["sha1"], t["take"] = t["sha1"].lower(), t["take"].lower()
         if t["kind"] not in KINDS or not t["rank"].isdigit() or not _SYSTEM.fullmatch(t["system"]) \
                 or not _SHA1.fullmatch(t["sha1"]) or not _TAKE.fullmatch(t["take"]):
@@ -73,9 +91,61 @@ def index(folder: Path) -> dict[tuple[str, str], list[dict]]:
         out.setdefault((t["system"], t["sha1"]), []).append(t)
     for takes in out.values():
         takes.sort(key=lambda t: (KINDS.index(t["kind"]), t["rank"], t["take"]))
-    with _lock:
-        _read[p] = (sig, out)
     return out
+
+
+def key(t: dict) -> str:
+    """A take's place in the folder, as a pressing notes it: '<system>/<sha1>/<take>'."""
+    return f"{t['system']}/{t['sha1']}/{t['take']}"
+
+
+def line(t: dict) -> str:
+    return "\t".join(str(t.get(k, "")) for k in COLUMNS + EXTRA)
+
+
+def press(folder: Path, drop: set[str], add: list[dict], pictures: dict[str, bytes] | None = None) -> None:
+    """Change the folder as a pressing says: the takes ``drop`` names (``key``) leave the index and
+    their pictures go, then ``add``'s lines join it (each replacing a line of the same take), and
+    ``pictures`` (by ``key``) are written. Every other line, a take put here by hand, stays. The
+    index is written whole and moved into place, so a page never reads half of it."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    p = folder / "index.tsv"
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    new = {key(t): t for t in add}
+    for k in drop - set(new):
+        (folder / f"{k}.png").unlink(missing_ok=True)
+        with contextlib.suppress(OSError):  # its folder, once empty
+            (folder / k).parent.rmdir()
+    for k, data in (pictures or {}).items():
+        dest = folder / f"{k}.png"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        tmp.write_bytes(data)
+        os.replace(tmp, dest)
+    if not drop and not add:
+        return
+    kept = []
+    for raw in text.splitlines():
+        cells = raw.split("\t")
+        if raw.startswith("#") or not raw.strip():
+            continue
+        if len(cells) >= 6 and f"{cells[0].strip()}/{cells[1].strip().lower()}/{cells[5].strip().lower()}" \
+                in drop | set(new):
+            continue
+        kept.append(raw)
+    rows = [line(t) for t in new.values()]
+
+    def order(raw: str):
+        c = raw.split("\t") + [""] * 6
+        return (c[0], c[1].lower(), KINDS.index(c[3]) if c[3] in KINDS else 9,
+                int(c[4]) if c[4].isdigit() else 0, c[5].lower())
+    tmp = p.with_name("index.tsv.part")
+    tmp.write_text("\n".join([HEADER] + sorted(kept + rows, key=order)) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
 
 
 def systems(folder: Path) -> set[str]:
