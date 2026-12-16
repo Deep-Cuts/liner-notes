@@ -453,10 +453,12 @@ def _refs(raw: str | None) -> set[str]:
     return set(re.findall(r'"(Q[1-9]\d{0,11})"', raw or ""))
 
 
-def export(store, folder: Path, system_ids: list[str], tag: str | None = None) -> dict:
+def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
+           withdrawn: list[dict] | None = None, sources: dict | None = None) -> dict:
     """Write a pressing of `system_ids` from what `store` holds, as the sources gave it (before any
-    correction): for tests and a first look. The build (phase 3) reads the sources instead.
-    Returns the index."""
+    correction). The build (pressbuild.py) reads the sources into a store of its own, then writes
+    it out here with the rows `withdrawn` names left out of that store, the list in the index, and
+    `sources` adding what it read (commits, MAME's release). Returns the index."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     now = time.time()
@@ -512,7 +514,10 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None) -
         w.read_at["wikipedia"] = max(w.read_at.get("wikipedia", 0), r["checked_at"])
     mame = _export_shared(store, w)
     files.insert(0, w.close())
-    return write_index(folder, tag, files, built=now, sources={"mame": mame} if mame else None)
+    said = {k: dict(v) for k, v in (sources or {}).items()}
+    if mame:
+        said["mame"] = {**said.get("mame", {}), **mame}
+    return write_index(folder, tag, files, built=now, withdrawn=withdrawn, sources=said or None)
 
 
 def _read(state) -> float | None:

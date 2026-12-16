@@ -35,6 +35,16 @@ def main(argv=None) -> int:
     pe.add_argument("--tag", help="its tag, YYYY-MM (default: this month)")
     pc = pa.add_parser("check", help="read a pressing in a folder through and say what it holds; writes nothing")
     pc.add_argument("folder")
+    pb = pa.add_parser("build", help="read the sources and write a pressing, starting from the previous one; "
+                                     "never publishes it")
+    pb.add_argument("--out", required=True, help="the empty folder to write it to")
+    pb.add_argument("--from", dest="previous", help="the previous pressing's folder: only what moved since is read")
+    pb.add_argument("--systems", default="", help="system ids, separated by commas (default: every one)")
+    pb.add_argument("--tag", help="its tag, YYYY-MM (default: this month)")
+    pb.add_argument("--contact", help="the contact Wikimedia sees in the User-Agent "
+                                      "(default: LINER_NOTES_CONTACT)")
+    pb.add_argument("--withdrawn", help="withdrawn.tsv: the rows to leave out")
+    pb.add_argument("--work", help="a folder to keep the build's own store in (default: a temporary one)")
     pm = pa.add_parser("merge", help="merge a pressing in a folder into this install's store")
     pm.add_argument("folder")
     pm.add_argument("--systems", default="", help="only these system ids, separated by commas (shared always)")
@@ -94,6 +104,8 @@ def _press(cfg, args) -> int:
     if args.action == "check":
         return _press_check(pressing, args.folder)
     ids = [x.strip() for x in (args.systems or "").split(",") if x.strip()]
+    if args.action == "build":
+        return _press_build(cfg, args, ids)
     if args.action == "export":
         try:
             index = pressing.export(Store(cfg.db), args.out, ids, args.tag)
@@ -119,6 +131,28 @@ def _press(cfg, args) -> int:
         ranking.rerank(store)
     print(json.dumps(report, indent=2))
     return 0
+
+
+def _press_build(cfg, args, ids) -> int:
+    from pathlib import Path
+
+    from . import pressbuild
+    from .wiki import client as wclient
+    try:
+        client = pressbuild.client(args.contact or cfg.contact or "")
+        withdrawn = pressbuild.read_withdrawn(Path(args.withdrawn) if args.withdrawn else None)
+        report = pressbuild.build(Path(args.out), ids or pressbuild.every_system(), client,
+                                  previous=Path(args.previous) if args.previous else None,
+                                  work=Path(args.work) if args.work else None, tag=args.tag, withdrawn=withdrawn,
+                                  progress=lambda m: print(m, file=sys.stderr, flush=True))
+    except (ValueError, OSError, wclient.ContactMissing, wclient.Unavailable) as e:
+        print(e, file=sys.stderr)
+        return 1
+    index = report.pop("index")
+    for f in index["files"]:
+        print(f"{f['name']}: {f['bytes']:,} bytes, {json.dumps(f['rows'])}", file=sys.stderr)
+    print(json.dumps(report, indent=2, default=str))
+    return 1 if report["errors"] else 0
 
 
 def _press_check(pressing, folder) -> int:

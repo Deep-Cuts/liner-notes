@@ -373,7 +373,9 @@ class Gate:
 GATE = Gate()
 
 
-def user_agent(contact: str) -> str:
+def user_agent(contact: str, name: str = "LinerNotes", home: str = "") -> str:
+    """The User-Agent: `name` and the version, then `home` (the pressings build names its
+    repository) and the operator's contact."""
     contact = (contact or "").strip()
     if not contact:
         raise ContactMissing(
@@ -392,9 +394,10 @@ def user_agent(contact: str) -> str:
                          "(https://...) or a wiki user page (User:Name), or up to three "
                          "of them separated by ';', so Wikimedia can reach you.")
     contact = "; ".join(parts)
-    # The contact is the operator's: this program never adds an address or a
-    # URL of its own, so each install is identified by whoever runs it.
-    return (f"LinerNotes/{__version__} ({contact}) "
+    # The contact is the operator's: an install never adds an address or a URL of
+    # its own, so each install is identified by whoever runs it. Only the pressings
+    # build names its repository beside its operator's contact.
+    return (f"{name}/{__version__} ({'+' + home + '; ' if home else ''}{contact}) "
             f"Python-urllib/{urllib.request.__version__}")
 
 
@@ -404,8 +407,8 @@ class Polite:
     def __init__(self, contact: str, min_interval: float = 1.0,
                  timeout: float = 30.0, max_tries: int = 6,
                  opener=None, sleep=time.sleep, clock=time.monotonic, wall=time.time,
-                 gate: Gate | None = None):
-        self.agent = user_agent(contact)
+                 gate: Gate | None = None, name: str = "LinerNotes", home: str = ""):
+        self.agent = user_agent(contact, name, home)
         self.min_interval = max(float(min_interval), MIN_INTERVAL_FLOOR)
         self.timeout = timeout
         self.max_tries = max_tries

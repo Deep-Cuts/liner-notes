@@ -116,11 +116,11 @@ def due(store, now: float | None = None, shelf: list[dict] | None = None) -> lis
     return sorted(want, key=lambda q: -len(made[q]))
 
 
-def read(store, client, stop=None, progress=None) -> dict:
-    """Read the studios that are due, BATCH at most, and the names their items point at. Returns
-    ``{studios}``, how many were read."""
+def read(store, client, stop=None, progress=None, todo: list[str] | None = None) -> dict:
+    """Read the studios that are due, BATCH at most (or every one of `todo`, a pressing's build),
+    and the names their items point at. Returns ``{studios}``, how many were read."""
     from .wiki import wikidata
-    todo = due(store)[:BATCH]
+    todo = due(store)[:BATCH] if todo is None else todo
     done = 0
     for i in range(0, len(todo), 50):
         if stop is not None and stop.is_set():

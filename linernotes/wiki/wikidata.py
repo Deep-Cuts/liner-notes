@@ -340,6 +340,26 @@ def entities(client, ids, props="labels|descriptions|claims|sitelinks") -> dict[
     return out
 
 
+def edited(client, qids) -> dict[str, float]:
+    """When each item was last edited, as unix time: ``wbgetentities`` with ``props=info``, 50 items a
+    call, for a build that reads again only the items that moved (pressbuild.py). An item missing,
+    deleted or redirected elsewhere is left out: its caller reads it again."""
+    out: dict[str, float] = {}
+    for batch in _batches([i for i in qids if i]):
+        doc = client.json(API, {
+            "action": "wbgetentities", "format": "json", "ids": "|".join(batch), "props": "info",
+            "maxlag": "5", "formatversion": "2"})
+        for qid, ent in (doc.get("entities") or {}).items():
+            if "missing" in ent or ent.get("id", qid) != qid or qid not in batch:
+                continue
+            try:
+                out[qid] = datetime.datetime.strptime(str(ent.get("modified")), "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=datetime.timezone.utc).timestamp()
+            except ValueError:
+                continue
+    return out
+
+
 def _time(value: dict) -> str | None:
     t = (value or {}).get("time")
     if not t:
