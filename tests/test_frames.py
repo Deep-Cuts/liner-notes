@@ -62,6 +62,16 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(frames.takes(self.folder, "nes", sha), [])
         self.assertEqual(frames.takes(self.folder, "c64", None), [])
 
+    def test_a_hand_made_folder_s_zx_takes_are_the_zx_spectrum_s(self):
+        sha = "c" * 40  # picture-disc publish --own keeps Picture Disc's id, in the lines and the paths
+        lay_out(self.folder, [("zx", sha, "title", 1, "7" * 16), ("zx", sha, "snap", 1, "8" * 16)])
+        self.assertEqual(frames.systems(self.folder), {"zxspectrum"})
+        got = frames.takes(self.folder, "zxspectrum", sha)
+        self.assertEqual([t["take"] for t in got], ["7" * 16, "8" * 16])
+        self.assertEqual(frames.path(self.folder, got[0]), self.folder / "zx" / sha / ("7" * 16 + ".png"))
+        self.assertTrue(frames.path(self.folder, got[0]).is_file())
+        self.assertEqual(frames.parse((self.folder / "index.tsv").read_text())[("zx", sha)][0]["system"], "zx")
+
     def test_a_changed_index_is_read_again_and_none_is_nothing(self):
         self.assertEqual(frames.index(self.folder), {})
         lay_out(self.folder, [("c64", "b" * 40, "title", 1, "5" * 16)])

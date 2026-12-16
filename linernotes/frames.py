@@ -42,9 +42,14 @@ URL = "https://github.com/Deep-Cuts/picture-disc"
 _SHA1 = re.compile(r"[0-9a-f]{40}")
 _TAKE = re.compile(r"[0-9a-f]{16}")
 _SYSTEM = re.compile(r"[a-z0-9_-]+")
+# A system Picture Disc names otherwise: Liner Notes' id -> Picture Disc's. A pressing's lines use Liner
+# Notes' id; a folder made by hand (``picture-disc publish --own``) keeps Picture Disc's, lines and paths.
+PICTURE_DISC_IDS = {"zxspectrum": "zx"}
+_OURS = {v: k for k, v in PICTURE_DISC_IDS.items()}
 
 _lock = threading.Lock()
 _read: dict[Path, tuple[tuple, dict]] = {}  # index file -> (its size and time, what it said)
+_seen: dict[Path, tuple[dict, tuple]] = {}  # index file -> (what it said, (its systems, its groups))
 
 
 def index(folder: Path) -> dict[tuple[str, str], list[dict]]:
@@ -148,9 +153,32 @@ def press(folder: Path, drop: set[str], add: list[dict], pictures: dict[str, byt
     os.replace(tmp, p)
 
 
-def systems(folder: Path) -> set[str]:
-    """The systems the index has takes for."""
-    return {s for s, _ in index(folder)}
+def _derived(folder: Path) -> tuple[frozenset[str], dict[tuple[str, str], list[str]]]:
+    """What the index says, by Liner Notes' system ids: the systems it has takes for, and the sha1s
+    a pressing gave each title's clone group, (system, grp) -> sha1s. Worked out once per reading."""
+    idx = index(folder)
+    p = Path(folder) / "index.tsv"
+    with _lock:
+        hit = _seen.get(p)
+        if hit and hit[0] is idx:
+            return hit[1]
+    have: set[str] = set()
+    groups: dict[tuple[str, str], list[str]] = {}
+    for (s, sha1), found in idx.items():
+        s = _OURS.get(s, s)
+        have.add(s)
+        for g in {t["grp"] for t in found if t["grp"]}:
+            groups.setdefault((s, g), []).append(sha1)
+    out = (frozenset(have), groups)  # every caller gets these same ones
+    with _lock:
+        _seen[p] = (idx, out)
+    return out
+
+
+def systems(folder: Path) -> frozenset[str]:
+    """The systems the index has takes for, by Liner Notes' ids (a hand-made folder's ``zx`` is the
+    ``zxspectrum``)."""
+    return _derived(folder)[0]
 
 
 def path(folder: Path, t: dict) -> Path:
@@ -158,10 +186,15 @@ def path(folder: Path, t: dict) -> Path:
 
 
 def takes(folder: Path, system: str, sha1: str | None) -> list[dict]:
-    """A file's takes whose picture is here, in ``index`` order."""
+    """A file's takes whose picture is here, in ``index`` order. `system` is Liner Notes' id; lines
+    under Picture Disc's own id for it count too."""
     if not sha1:
         return []
-    return [t for t in index(folder).get((system, sha1.lower()), []) if path(folder, t).is_file()]
+    idx = index(folder)
+    found = idx.get((system, sha1.lower()), [])
+    if system in PICTURE_DISC_IDS:
+        found = found + idx.get((PICTURE_DISC_IDS[system], sha1.lower()), [])
+    return [t for t in found if path(folder, t).is_file()]
 
 
 def sha1_of(store, key: str) -> str | None:

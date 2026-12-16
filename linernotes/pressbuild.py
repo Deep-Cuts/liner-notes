@@ -83,7 +83,7 @@ FRAMES_OWN = "NOT-FOR-UPLOAD"  # picture-disc publish --own: a folder for one's 
 _FRAME_KEY = re.compile(r"[0-9a-f]{40}(/[0-9a-f]{16})?")
 _SUBJECT = re.compile(r"sha1:([0-9a-f]{40})|take:([0-9a-f]{40}):([0-9a-f]{16})")
 _RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-PICTURE_DISC_IDS = {"zxspectrum": "zx"}  # a system Picture Disc names otherwise: Liner Notes' id -> its
+PICTURE_DISC_IDS = frames.PICTURE_DISC_IDS  # a system Picture Disc names otherwise: Liner Notes' id -> its
 
 
 # -- clients ---------------------------------------------------------------------------------------
