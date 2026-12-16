@@ -45,6 +45,8 @@ def main(argv=None) -> int:
                                       "(default: LINER_NOTES_CONTACT)")
     pb.add_argument("--withdrawn", help="withdrawn.tsv: the rows to leave out")
     pb.add_argument("--work", help="a folder to keep the build's own store in (default: a temporary one)")
+    pb.add_argument("--frames", default="", help="Picture Disc's frames release: its folder, a URL to read it from, "
+                                                 "or 'off' (default: the latest release on GitHub)")
     pm = pa.add_parser("merge", help="merge a pressing in a folder into this install's store")
     pm.add_argument("folder")
     pm.add_argument("--systems", default="", help="only these system ids, separated by commas (shared always)")
@@ -121,7 +123,7 @@ def _press(cfg, args) -> int:
     store = Store(cfg.db)
     try:
         report = pressing.merge(store, args.folder, ids or None, force=args.force,
-                                progress=lambda m: print(m, file=sys.stderr, flush=True))
+                                progress=lambda m: print(m, file=sys.stderr, flush=True), frames_dir=cfg.data / "frames")
     except pressing.Refused as e:
         store.log("pressing", str(e))
         print(e, file=sys.stderr)
@@ -144,7 +146,8 @@ def _press_build(cfg, args, ids) -> int:
         report = pressbuild.build(Path(args.out), ids or pressbuild.every_system(), client,
                                   previous=Path(args.previous) if args.previous else None,
                                   work=Path(args.work) if args.work else None, tag=args.tag, withdrawn=withdrawn,
-                                  progress=lambda m: print(m, file=sys.stderr, flush=True))
+                                  progress=lambda m: print(m, file=sys.stderr, flush=True),
+                                  frames=pressbuild.frames_source(args.frames))
     except (ValueError, OSError, wclient.ContactMissing, wclient.Unavailable) as e:
         print(e, file=sys.stderr)
         return 1
@@ -161,6 +164,10 @@ def _press_check(pressing, folder) -> int:
         index = pressing.read_index(folder)
         for f in index["files"]:
             seen: dict = {}
+            if f["part"] == "frames":
+                got, left = pressing.pictures(Path(folder) / f["name"], f, _takes(Path(folder), index, f["system"]))
+                print(f"{f['name']}: {json.dumps({'pictures': len(got), 'left out': left})}")
+                continue
             for row in pressing.rows(Path(folder) / f["name"], f, index["tag"]):
                 t = row.get("t")
                 if t in pressing.TABLES and pressing.check_row(t, row, seen) is not None:
@@ -174,6 +181,16 @@ def _press_check(pressing, folder) -> int:
         print(e, file=sys.stderr)
         return 1
     return 0
+
+
+def _takes(folder, index, system) -> dict:
+    """The takes a system's data file gives, by frames.key, with their size: what its tar holds."""
+    from . import frames, pressing
+    data = next((f for f in index["files"] if f.get("system") == system and f["part"] == "data"), None)
+    if data is None:
+        return {}
+    return {frames.key(r): r["bytes"] for r in pressing.rows(folder / data["name"], data, index["tag"])
+            if r.get("t") == "frames" and pressing.check_row("frames", r, {}) is not None}
 
 
 _LOCK = None

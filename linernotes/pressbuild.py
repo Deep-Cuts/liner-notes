@@ -25,6 +25,11 @@ build's own daily ceiling. Its User-Agent names the pressings build, this reposi
 contact of whoever runs it. GitHub is asked through a ``boxart.Gate``, with ``GITHUB_TOKEN`` on
 api.github.com when it is set (Actions).
 
+Picture Disc's frames come from its latest frames release (``read_frames``, section 9): every
+asset checked against its ``SHA256SUMS``, its ``takedowns.tsv`` honoured, and for each title the
+takes of its best-region dump that has any, packed as ``<system>.frames.tar`` with ``frames`` rows
+in the system's data file. A release that can't be read leaves the previous pressing's frames.
+
 The rows ``withdrawn.tsv`` lists are left out, and the release gets ``CREDITS.md`` and
 ``LICENCE.md`` (section 7). Nothing is published: that is the owner's, and later the workflow's.
 """
@@ -32,8 +37,15 @@ The rows ``withdrawn.tsv`` lists are left out, and the release gets ``CREDITS.md
 from __future__ import annotations
 
 import datetime
+import gzip
+import hashlib
+import io
 import json
 import os
+import re
+import shutil
+import struct
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -41,7 +53,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import art, bands, boxart, dumps, gems, history, machines, names, needs, pressing, studios
+from . import art, bands, boxart, dumps, frames, gems, history, machines, names, needs, pressing, studios
 from . import systems, years
 from .store import Store
 from .wiki import client as wclient
@@ -60,6 +72,18 @@ RETOOL = ("unexpectedpanda/retool-clonelists-metadata", "main")
 RETOOL_LICENCE = "https://raw.githubusercontent.com/unexpectedpanda/retool-clonelists-metadata/main/LICENSE"
 LINK = "120000"  # a git tree entry's mode for a symlink
 WITHDRAWN_KINDS = ("article", "item", "dump", "picture", "frame")
+# Picture Disc's frames releases (its docs/design.md, section 10): the latest release's tag, then
+# its assets from that tag, so a release cut mid-build can't mix two.
+FRAMES_REPO = "Deep-Cuts/picture-disc-frames"
+FRAMES_LATEST = f"https://api.github.com/repos/{FRAMES_REPO}/releases/latest"
+FRAMES_DOWNLOAD = f"https://github.com/{FRAMES_REPO}/releases/download/{{tag}}/"
+FRAMES_HOME = f"https://github.com/{FRAMES_REPO}"
+FRAMES_INDEX = "# Picture Disc index, format "
+FRAMES_OWN = "NOT-FOR-UPLOAD"  # picture-disc publish --own: a folder for one's own install, never shared
+_FRAME_KEY = re.compile(r"[0-9a-f]{40}(/[0-9a-f]{16})?")
+_SUBJECT = re.compile(r"sha1:([0-9a-f]{40})|take:([0-9a-f]{40}):([0-9a-f]{16})")
+_RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+PICTURE_DISC_IDS = {"zxspectrum": "zx"}  # a system Picture Disc names otherwise: Liner Notes' id -> its
 
 
 # -- clients ---------------------------------------------------------------------------------------
@@ -117,7 +141,7 @@ def read_withdrawn(path: Path | None) -> list[dict]:
             raise ValueError(f"{path}:{n}: a withdrawal is kind, system, key, day and ref, separated by tabs")
         kind, system, key, day, ref = (p.strip() for p in parts)
         if kind not in WITHDRAWN_KINDS or not key or (system and not systems.get(system)) \
-                or not pressing._DAY.fullmatch(day):
+                or not pressing._DAY.fullmatch(day) or (kind == "frame" and not _FRAME_KEY.fullmatch(key.lower())):
             raise ValueError(f"{path}:{n}: not a withdrawal this build knows: {line!r}")
         out.append({"kind": kind, "system": system, "key": key, "day": day, "ref": ref})
     return out
@@ -125,8 +149,8 @@ def read_withdrawn(path: Path | None) -> list[dict]:
 
 def withdraw(store, withdrawn: list[dict]) -> int:
     """Delete the withdrawn rows from the build's store, so the pressing written from it leaves them
-    out. A picture's key is its repository and file name, ``repo/name``. Frames (phase 8) are not
-    in a pressing yet. How many rows went."""
+    out. A picture's key is its repository and file name, ``repo/name``. Frames are left out as
+    they are chosen (``read_frames``, ``_frames_withdrawn``). How many rows went."""
     gone = 0
     for w in withdrawn:
         only, key = w["system"], w["key"]
@@ -320,6 +344,195 @@ def _commit(gate: boxart.Gate, fetch, repo: str, ref: str) -> str | None:
     return sha if isinstance(sha, str) and pressing._SHA1.fullmatch(sha) else None
 
 
+# -- Picture Disc's frames ----------------------------------------------------------------------------
+
+def frames_source(value: str | None) -> str | Path | None:
+    """Where the build reads frames: '' for Picture Disc's latest release on GitHub, None for 'off',
+    a URL of a folder holding a release's assets, or a release folder on disk (``picture-disc
+    publish``'s)."""
+    v = str(value or "").strip()
+    if v.lower() in ("off", "no", "none"):
+        return None
+    if not v or re.match(r"https?://", v, re.I):
+        return v
+    return Path(v).expanduser().resolve()
+
+
+def _frames_gone(withdrawn: list[dict]) -> list[tuple[str, str, str]]:
+    """withdrawn.tsv's frames: (system or '', sha1, take or '')."""
+    out = []
+    for w in withdrawn:
+        if w["kind"] == "frame":
+            sha1, _, take = w["key"].lower().partition("/")
+            out.append((w["system"], sha1, take))
+    return out
+
+
+def _takedowns(text: str) -> tuple[set, set]:
+    """A frames release's takedowns.tsv (system, subject, ref, day, note): the dumps and the takes it
+    keeps out. A line that doesn't parse refuses the release: a takedown is never missed quietly."""
+    dumps_, takes = set(), set()
+    for n, raw in enumerate(text.splitlines(), 1):
+        if not raw.strip() or raw.startswith("#"):
+            continue
+        cells = raw.split("\t")
+        m = _SUBJECT.fullmatch(cells[1].strip()) if len(cells) >= 2 else None
+        if not m or not cells[0].strip():
+            raise ValueError(f"takedowns.tsv:{n}: not a takedown line: {raw!r}")
+        if m.group(1):
+            dumps_.add((cells[0].strip(), m.group(1)))
+        else:
+            takes.add((cells[0].strip(), m.group(2), m.group(3)))
+    return dumps_, takes
+
+
+def _png_size(data: bytes) -> tuple[int, int] | None:
+    """A PNG's width and height from its header, or None for anything that isn't one."""
+    if not data.startswith(pressing.PNG_SIGNATURE) or len(data) < 24 or data[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", data[16:24])
+
+
+def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out: Path,
+                withdrawn: list[dict] | None = None) -> dict:
+    """Read Picture Disc's frames release from `src` (``frames_source``) and lay out in `out`, as
+    frames.py reads a folder, the takes the pressing carries for `system_ids`:
+
+    - every asset read is checked against the release's SHA256SUMS, and one that differs refuses
+      the release (ValueError);
+    - takes the release's takedowns.tsv or withdrawn.tsv names are left out, and so are takes whose
+      picture isn't in the system's tar at the size its line gives;
+    - a dump the build's lists know (its sha1 in ``dumps``) goes by its title's clone group: each
+      title keeps the takes of its best dump that has any (dumps._best: sold first, then World,
+      USA, Europe, the fewest tags), rank 1 first; a dump no list here knows keeps its own;
+    - each line keeps Picture Disc's columns as they are, with the title's group and the release's
+      tag beside them, and Liner Notes' id for its system (PICTURE_DISC_IDS: Picture Disc's `zx` is
+      `zxspectrum` here, in the lines and the pictures' paths alike).
+
+    Returns {tag, takes, titles, systems: {id: takes}, left: {why: n}}, or {} when nothing is
+    published (a 404). A folder built with --own is refused: it holds unreviewed takes."""
+    if isinstance(src, Path):
+        if (src / FRAMES_OWN).exists():
+            raise ValueError(f"{src} was built with --own, for one install: never for a pressing")
+
+        def get(name):
+            return (src / name).read_bytes()
+        base = None
+    else:
+        if src:
+            base = src if src.endswith("/") else src + "/"
+            tag = None
+        else:
+            try:
+                doc = json.loads(gate.get(fetch, FRAMES_LATEST))
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    return {}
+                raise
+            tag = doc.get("tag_name") if isinstance(doc, dict) else None
+            if not isinstance(tag, str) or not _RELEASE_TAG.fullmatch(tag):
+                raise ValueError("Picture Disc's latest release has no tag this build reads")
+            base = FRAMES_DOWNLOAD.format(tag=urllib.parse.quote(tag))
+
+        def get(name):
+            return gate.get(fetch, base + name)
+    sums = {}
+    for raw in get("SHA256SUMS").decode("utf-8").splitlines():
+        digest, _, name = raw.partition("  ")
+        if re.fullmatch(r"[0-9a-f]{64}", digest) and name:
+            sums[name] = digest
+
+    def asset(name):
+        data = get(name)
+        if sums.get(name) != hashlib.sha256(data).hexdigest():
+            raise ValueError(f"Picture Disc's {name} doesn't match its SHA256SUMS")
+        return data
+    credits = asset("CREDITS.md").decode("utf-8", "replace")
+    if base is None or tag is None:
+        m = re.match(r"# Picture Disc frames, (\S+)", credits)
+        tag = m.group(1) if m and _RELEASE_TAG.fullmatch(m.group(1)) else \
+            (src.name if isinstance(src, Path) and _RELEASE_TAG.fullmatch(src.name) else "")
+    text = gzip.decompress(asset("index.tsv.gz")).decode("utf-8")
+    head = text.split("\n", 1)[0]
+    if not head.startswith(FRAMES_INDEX) or not head[len(FRAMES_INDEX):].split(":")[0].strip() == "1":
+        raise ValueError(f"Picture Disc's index is not format 1: {head[:80]!r}")
+    gone_dumps, gone_takes = _takedowns(asset("takedowns.tsv").decode("utf-8"))
+    mine = _frames_gone(withdrawn or [])
+    taken = frames.parse(text)
+    left: dict[str, int] = {}
+
+    def leave(why, n=1):
+        left[why] = left.get(why, 0) + n
+    chosen: list[dict] = []
+    pictures: dict[str, bytes] = {}
+    by_system: dict[str, int] = {}
+    titles = 0
+    for sid in system_ids:
+        pd = PICTURE_DISC_IDS.get(sid, sid)
+        held = {k: v for k, v in taken.items() if k[0] == pd}
+        if not held:
+            continue
+        tar_data = asset(f"{pd}.tar")
+        with tarfile.open(fileobj=io.BytesIO(tar_data), mode="r:") as tar:
+            inside = {m.name: m for m in tar.getmembers() if m.isfile() and m.size <= pressing.PNG_MAX}
+            known = {r["sha1"]: r for r in store.all(
+                "SELECT d.sha1, d.name, d.region, d.flags, COALESCE(NULLIF(d.grp, ''), t.grp) AS grp FROM dumps d "
+                "LEFT JOIN titles t ON t.id = d.title WHERE d.system = ?", (sid,))}
+            groups: dict[str, list] = {}
+            for (_s, sha1), takes in sorted(held.items()):
+                keep = []
+                for t in takes:
+                    if (pd, sha1) in gone_dumps or (pd, sha1, t["take"]) in gone_takes:
+                        leave("takedown")
+                        continue
+                    if any((not s_ or s_ == sid) and sh == sha1 and (not tk or tk == t["take"]) for s_, sh, tk in mine):
+                        leave("withdrawn")
+                        continue
+                    m = inside.get(frames.key(t) + ".png")
+                    data = tar.extractfile(m).read() if m is not None else None
+                    size = _png_size(data) if data else None
+                    if size is None or str(len(data)) != str(t["bytes"]) \
+                            or (t["width"] and t["height"] and size != (t["width"], t["height"])):
+                        leave("no picture")
+                        continue
+                    keep.append((t, data))
+                if not keep:
+                    continue
+                d = known.get(sha1)
+                grp = d["grp"] if d and d["grp"] and not d["grp"].startswith("apart:") else ""
+                if not grp:
+                    groups[f"\0{sha1}"] = [((), sha1, keep)]
+                    continue
+                best = dumps._best({"flags": d["flags"] or "", "region": d["region"] or "", "name": d["name"]})
+                groups.setdefault(grp, []).append((best, sha1, keep))
+            for grp, dumps_ in sorted(groups.items()):
+                best = min(dumps_, key=lambda x: (x[0], x[1]))
+                for other in dumps_:
+                    if other is not best:
+                        leave("another dump of the title", len(other[2]))
+                titles += not grp.startswith("\0")
+                for t, data in best[2]:
+                    row = {**t, "system": sid, "grp": "" if grp.startswith("\0") else grp, "tag": tag}
+                    chosen.append(row)
+                    pictures[frames.key(row)] = data
+                    by_system[sid] = by_system.get(sid, 0) + 1
+    shutil.rmtree(out, ignore_errors=True)
+    frames.press(out, set(), chosen, pictures)
+    return {"tag": tag, "takes": len(chosen), "titles": titles, "systems": by_system, "left": left}
+
+
+def _frames_withdrawn(folder: Path, withdrawn: list[dict]) -> int:
+    """Take withdrawn.tsv's frames out of a frames folder carried from the previous pressing."""
+    mine = _frames_gone(withdrawn)
+    if not mine:
+        return 0
+    hit = {frames.key(t) for (sid, sha1), takes in frames.index(folder).items() for t in takes
+           if any((not s_ or s_ == sid) and sh == sha1 and (not tk or tk == t["take"]) for s_, sh, tk in mine)}
+    if hit:
+        frames.press(folder, hit, [])
+    return len(hit)
+
+
 # -- the build -------------------------------------------------------------------------------------
 
 def every_system() -> list[str]:
@@ -331,9 +544,10 @@ def every_system() -> list[str]:
 
 def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Gate | None = None,
           previous: Path | None = None, work: Path | None = None, tag: str | None = None,
-          withdrawn: list[dict] | None = None, progress=None) -> dict:
+          withdrawn: list[dict] | None = None, progress=None, frames=None) -> dict:
     """Read the sources for `system_ids` and write a pressing to `out`, starting from `previous`
-    (a pressing's folder) when given. `work` keeps the build's own store and Retool's lists (a
+    (a pressing's folder) when given. `frames` is where Picture Disc's frames release is read
+    (``frames_source``; None reads none, and the previous pressing's frames go on as they were). `work` keeps the build's own store and Retool's lists (a
     temporary folder, removed after, when not given). A system whose reading fails keeps what the
     previous pressing had of it, with its older read time, and the failure is in the report; a
     closed Wikimedia gate (Unavailable) stops the build. Returns a report: the index, the time,
@@ -356,10 +570,17 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
     try:
         store = Store(Path(work) / "build.db")
         report: dict = {"systems": {}, "errors": []}
+        shots = Path(work) / "frames"
+        frames_read, frames_said = None, None
         if previous is not None:
             say(f"Starting from the pressing in {previous}")
-            merged = pressing.merge(store, Path(previous), system_ids, progress=say)
+            merged = pressing.merge(store, Path(previous), system_ids, progress=say, frames_dir=shots)
             report["from"] = merged["tag"]
+            before = pressing.read_index(Path(previous))
+            frames_read = max((f["read_at"][pressing.FRAMES] for f in before["files"]
+                               if pressing._time((f.get("read_at") or {}).get(pressing.FRAMES)) is not pressing.BAD),
+                              default=None)
+            frames_said = (before.get("sources") or {}).get("picture-disc")
         gone = {w["key"] for w in withdrawn if w["kind"] in ("item", "article")}
         clonelists = Path(work) / "clonelists"
         for sid in system_ids:
@@ -391,6 +612,23 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
             if boxart.REPOS.get(sid):
                 say(f"{sysdef.name}: libretro-thumbnails' picture names")
                 step("pictures", lambda: read_pictures(store, sid, fetch, gate))
+        if frames is not None:
+            say("Picture Disc's frames")
+            try:
+                got = read_frames(store, frames, system_ids, fetch, gate, Path(work) / "frames-read", withdrawn)
+            except boxart.NotNow:
+                raise
+            except Exception as e:  # the previous pressing's frames go on
+                got = None
+                report["errors"].append(f"frames: {type(e).__name__}: {e}")
+            if got:
+                shutil.rmtree(shots, ignore_errors=True)
+                os.replace(Path(work) / "frames-read", shots)
+                frames_read = time.time()
+                frames_said = {"licence": "text CC0-1.0; no rights claimed in the frames", "url": FRAMES_HOME,
+                               "tag": got["tag"]}
+            report["frames"] = got if got is not None else {"error": True}
+        report["frames_withdrawn"] = _frames_withdrawn(shots, withdrawn) if shots.exists() else 0
         report["shared"] = shared(store, client_, fetch, system_ids, start, gone, say)
         report["errors"] += report["shared"].pop("errors")
         sources = {}
@@ -407,7 +645,10 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
             report["errors"].append(f"Retool's licence: {e}")
         report["withdrawn"] = withdraw(store, withdrawn)
         say("Writing the pressing")
-        index = pressing.export(store, out, system_ids, tag, withdrawn=withdrawn, sources=sources)
+        if frames_said and frames_read:
+            sources["picture-disc"] = frames_said
+        index = pressing.export(store, out, system_ids, tag, withdrawn=withdrawn, sources=sources,
+                                frames_from=shots if frames_read else None, frames_read=frames_read)
         write_credits(out, index, retool_licence)
         write_licence(out, index)
         report["index"] = index
@@ -491,6 +732,20 @@ def write_credits(out: Path, index: dict, retool_licence: str = "") -> None:
         "No picture is in this pressing.",
         f"- Read: {_read_days(index, pressing.PICTURES)}.", "",
     ]
+    pd = src.get("picture-disc")
+    if pd and any(f["part"] == "frames" for f in index["files"]):
+        lines += [
+            "## Picture Disc", "",
+            f"- From: {FRAMES_HOME}, the frames release {pd.get('tag') or 'read'}.",
+            "- Taken: title screens and gameplay frames captured from verified dumps, each title's from its "
+            "best dump with any, as `<system>.frames.tar`, and each frame's index line (its dump's sha1, "
+            "kind, rank, size, recipe) as the `frames` rows of the system's data file.",
+            f"- Read: {_read_days(index, pressing.FRAMES)}.",
+            "- Credit: every frame carries Picture Disc's line in its PNG (a `tEXt` chunk): \"Captured by "
+            "Picture Disc from a verified dump. The game belongs to its publisher.\"",
+            "- Licence: Picture Disc's text (the index lines) is CC0 1.0. The frames get no licence from "
+            "Picture Disc or from this pressing: each game and its screens belong to their publisher. "
+            f"To report a wrong frame or ask for a takedown, see {FRAMES_HOME}.", ""]
     if index.get("withdrawn"):
         lines += ["## Withdrawn", "", f"{len(index['withdrawn'])} rows are left out of this pressing on request; "
                   "index.json lists them.", ""]
@@ -502,6 +757,12 @@ def write_credits(out: Path, index: dict, retool_licence: str = "") -> None:
 
 def write_licence(out: Path, index: dict) -> None:
     """LICENCE.md: the pressing's licence, and the freer terms of its parts."""
+    shots = "" if not any(f["part"] == "frames" for f in index["files"]) else """
+Picture Disc's frames (each system's `.frames.tar`) are not licensed by this pressing,
+and not by Picture Disc: each game and its screens belong to their publisher. They are
+carried for identification and history, each with its credit, and taken down on request.
+Their index lines (the `frames` rows) are CC0 1.0, as Picture Disc publishes them.
+"""
     text = f"""# Licence of the {index['tag']} pressing
 
 The files of this pressing are licensed as a whole under the Creative Commons
@@ -516,7 +777,7 @@ Some parts carry freer terms of their own, kept as their sources give them:
 - Redump's dump lists are in the public domain by Redump's statement (https://redump.info/about).
 - Retool's clone lists are under the BSD 3-Clause licence, reproduced in CREDITS.md.
 - MAME's facts are from MAME, which is GPL-2.0 or later.
-
+{shots}
 CREDITS.md names every source, what was taken and which version. Each article keeps
 its title and revision, which lead to its history and authors.
 

@@ -3309,7 +3309,8 @@ class Service:
         progress("Looking for this month's pressing")
         try:
             out = pressing.fetch(self.store, self.config.pressings, followed, self.config.data / "pressing",
-                                 self.pressing_fetch, self.github, progress=progress)
+                                 self.pressing_fetch, self.github, progress=progress,
+                                 frames_dir=self.config.data / "frames")
         except boxart.NotNow:  # the gate is closed: the next pass asks again
             return None
         except Exception as e:  # a bug, never the host's trouble (fetch keeps that): said, and the sync goes on

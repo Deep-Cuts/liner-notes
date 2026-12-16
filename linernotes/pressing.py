@@ -9,6 +9,9 @@ published) of
     <system>.jsonl.gz          the system's catalogue and credits, dump lists, rdb names and
                                picture-name index
     <system>.articles.jsonl.gz the system's Wikipedia articles
+    <system>.frames.tar        Picture Disc's frames for the system's titles, as
+                               <system>/<sha1>/<take>.png (their index lines are the
+                               data file's ``frames`` rows)
 
 A data file is gzip JSON lines: the first line a header (``{"pressing": 1, "tag": ..., "system":
 ..., "part": ...}``), every line after it one row naming its table in ``t``, with the store's
@@ -37,23 +40,26 @@ import datetime
 import gzip
 import hashlib
 import html
+import io
 import json
 import random
 import re
 import subprocess
+import tarfile
 import time
 import urllib.error
 import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import __version__, art, boxart, clones, corrections, dumps, gems, history, library, machines, names, needs, systems, welcome
+from . import __version__, art, boxart, clones, corrections, dumps, frames, gems, history, library, machines, names
+from . import needs, systems, welcome
 from .wiki import wikidata, wikipedia
 
 FORMAT = 1  # the newest file format this version reads and writes
 INDEX = "index.json"
 SHARED = "shared"
-PARTS = ("data", "articles", "shared")  # "frames" (phase 8) is a tar, not JSON lines
+PARTS = ("data", "articles", "shared", "frames")  # "frames" is a tar of PNGs, not JSON lines
 MAX_LINE = 8 * 1024 * 1024  # a longer line refuses the file: no article comes near it
 SETTING = "pressing"  # {"tag", "files": {name: sha256}, "merged_at"}
 SOURCES = {
@@ -73,6 +79,8 @@ SOURCES = {
 # The sources a file's read_at may name beside wikidata and wikipedia: a system's dump lists and its
 # rdb names; and in shared, MAME's machine list, Wikipedia's input-device categories, the gem search.
 DUMPS, NAMES, PICTURES, MAME, WIKI_NEEDS, GEMS = "dumps", "names", "pictures", "mame", "wikipedia-needs", "gems"
+FRAMES = "frames"  # a data file's read_at for its frames rows: they replace the takes a pressing gave before
+PNG_MAX = 4 * 1024 * 1024  # a frame larger than this is not one (Picture Disc's are 1 to 13 KB)
 YEARS = (1900, 2100)  # a year outside these is not one
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TAG = re.compile(r"\d{4}-\d{2}(\.\d+)?")
@@ -222,6 +230,32 @@ def _level(v):
     return v if v in (needs.REQUIRED, needs.OPTIONAL) else BAD
 
 
+def _cell(v):
+    """A frames index cell: text with no tab or line break in it, as index.tsv holds it."""
+    return v if isinstance(v, str) and len(v) <= 200 and not any(c in v for c in "\t\r\n") else BAD
+
+
+def _list_name(v):
+    return v if _cell(v) is not BAD and _WORD.fullmatch(v.replace("-", "_")) else BAD
+
+
+def _take(v):
+    return v if isinstance(v, str) and frames._TAKE.fullmatch(v) else BAD
+
+
+def _frame_kind(v):
+    return v if v in frames.KINDS else BAD
+
+
+def _rank(v):
+    return v if _count(v) is not BAD and v >= 1 else BAD
+
+
+def _grp_or_empty(v):
+    """A frame's title: '' for a dump no list this pressing reads gives a title (a computer's)."""
+    return "" if v == "" else (v if _grp(v) is not BAD and _cell(v) is not BAD else BAD)
+
+
 def _sections(v):
     if not isinstance(v, list):
         return BAD
@@ -274,9 +308,17 @@ TABLES = {
                     "level": (_level, BAD)},
     "gems": {"title": (_key, BAD), "snippet": (_text, ""), "fetched": (_time, None), "why": (_text_or_none, None),
              "why_rev": (_revid, None)},
+    # Picture Disc's takes for the system's titles: each its index line as the frames release gave it
+    # (frames.COLUMNS), with the title's clone group and that release's tag (frames.EXTRA). The
+    # pictures are in <system>.frames.tar.
+    "frames": {"system": (_system, BAD), "sha1": (_sha1, BAD), "list": (_list_name, ""), "kind": (_frame_kind, BAD),
+               "rank": (_rank, BAD), "take": (_take, BAD), "width": (_count, 0), "height": (_count, 0),
+               "bytes": (_rank, BAD), "frame": (_count, 0), "recipe": (_cell, ""), "by": (_cell, ""),
+               "day": (_day, ""), "grp": (_grp_or_empty, ""), "tag": (_cell, "")},
 }
 # The tables only a system's file carries, each of that system, and those only shared carries.
-SYSTEM_TABLES = ("catalog", "dumps", "titles", "title_parts", "dump_state", "known_names", "art_repos", "art_names")
+SYSTEM_TABLES = ("catalog", "dumps", "titles", "title_parts", "dump_state", "known_names", "art_repos", "art_names",
+                 "frames")
 SHARED_TABLES = ("needs_found", "gems")
 # Which source each table's rows came from: a row with no time of its own takes the file's read_at.
 SOURCE_OF = {"catalog": "wikidata", "items": "wikidata", "labels": "wikidata", "studios": "wikidata",
@@ -367,6 +409,8 @@ def again(lead: str, sections: list[dict]) -> dict:
 def file_name(system: str | None, part: str) -> str:
     if part == "shared":
         return f"{SHARED}.jsonl.gz"
+    if part == "frames":
+        return f"{system}.frames.tar"
     return f"{system}.jsonl.gz" if part == "data" else f"{system}.{part}.jsonl.gz"
 
 
@@ -403,9 +447,11 @@ class Writer:
 def write_index(folder: Path, tag: str, files: list[dict], built: float | None = None,
                 withdrawn: list[dict] | None = None, sources: dict | None = None) -> dict:
     """index.json for the files written: the pressing's table of contents. `sources` adds to
-    SOURCES what this build read (MAME's release)."""
+    SOURCES what this build read (MAME's release), and the sources a build carries only when it
+    read them (Picture Disc's frames release)."""
     built = time.time() if built is None else built
     said = {k: {**v, **((sources or {}).get(k) or {})} for k, v in SOURCES.items()}
+    said.update({k: v for k, v in (sources or {}).items() if k not in SOURCES and isinstance(v, dict)})
     index = {"pressing": FORMAT, "tag": tag,
              "built": datetime.datetime.fromtimestamp(built, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "app": f"liner-notes@{_commit()}", "min_app": __version__, "sources": said,
@@ -456,11 +502,15 @@ def _refs(raw: str | None) -> set[str]:
 
 
 def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
-           withdrawn: list[dict] | None = None, sources: dict | None = None) -> dict:
+           withdrawn: list[dict] | None = None, sources: dict | None = None,
+           frames_from: Path | None = None, frames_read: float | None = None) -> dict:
     """Write a pressing of `system_ids` from what `store` holds, as the sources gave it (before any
     correction). The build (pressbuild.py) reads the sources into a store of its own, then writes
     it out here with the rows `withdrawn` names left out of that store, the list in the index, and
-    `sources` adding what it read (commits, MAME's release). Returns the index."""
+    `sources` adding what it read (commits, MAME's release). With `frames_from`, a frames folder as
+    frames.py reads it holding the takes chosen for each title (pressbuild.read_frames), each
+    system's takes go in as `frames` rows of its data file, read at `frames_read`, and its pictures
+    in `<system>.frames.tar`. Returns the index."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     now = time.time()
@@ -485,6 +535,9 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
                             "enwiki": r["enwiki"], "facts": _loads(r["facts"], {}), "fetched_at": r["fetched_at"]})
             named |= _refs(r["facts"])
         _export_lists(store, w, sid)
+        tar = None
+        if frames_from is not None and _time(frames_read) is not BAD:
+            tar = _export_frames(w, folder, sid, Path(frames_from), frames_read)
         files.append(w.close())
         wanted = sorted({r["enwiki"] for r in cat if r["enwiki"]} | {r["enwiki"] for r in items if r["enwiki"]})
         w = Writer(folder, tag, sid, "articles")
@@ -492,6 +545,8 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
             w.row("articles", _article(r))
             w.read_at["wikipedia"] = max(w.read_at.get("wikipedia", 0), r["checked_at"])
         files.append(w.close())
+        if tar:
+            files.append(tar)
     # shared: the machines and their articles, the engineers', the years', the studios the credits
     # name, and the labels of everything named.
     w = Writer(folder, tag, None, "shared")
@@ -520,6 +575,45 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
     if mame:
         said["mame"] = {**said.get("mame", {}), **mame}
     return write_index(folder, tag, files, built=now, withdrawn=withdrawn, sources=said or None)
+
+
+def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float) -> dict | None:
+    """The system's takes in the frames folder `src` as `frames` rows of its data file (each read at
+    `read`, so an install replaces the takes an older pressing gave even when there are none now),
+    and their pictures as `<sid>.frames.tar`, written with no time or owner in it so the same takes
+    make the same bytes. Returns the tar's entry for the index, or None with no take."""
+    try:
+        text = (src / "index.tsv").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    w.read_at[FRAMES] = read
+    pictures: dict[str, bytes] = {}
+    for (system, _sha1), takes in sorted(frames.parse(text).items()):
+        if system != sid:
+            continue
+        for t in takes:
+            try:
+                data = frames.path(src, t).read_bytes()
+            except OSError:
+                continue  # a take whose picture isn't here doesn't go out
+            row = {k: t[k] for k in frames.COLUMNS + frames.EXTRA}
+            row.update(bytes=len(data), frame=int(t["frame"]) if str(t["frame"]).isdigit() else 0)
+            w.row("frames", row)
+            pictures[frames.key(t) + ".png"] = data
+    if not pictures:
+        return None
+    name = file_name(sid, "frames")
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for member in sorted(pictures):
+            info = tarfile.TarInfo(member)
+            info.size, info.mode, info.mtime = len(pictures[member]), 0o644, 0
+            tar.addfile(info, io.BytesIO(pictures[member]))
+    data = raw.getvalue()
+    (Path(folder) / name).write_bytes(data)
+    return {"name": name, "system": sid, "part": "frames", "format": FORMAT,
+            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "rows": {"frames": len(pictures)},
+            "read_at": {FRAMES: read}}
 
 
 def _read(state) -> float | None:
@@ -647,11 +741,8 @@ def index_of(index) -> dict:
     return index
 
 
-def rows(path: Path, entry: dict, tag: str):
-    """The header's checks, then each line of a data file as a dict. Refused: a file that isn't
-    the one the index names (its sha256), a header for another file, a newer format, a line past
-    MAX_LINE or one that isn't JSON."""
-    path = Path(path)
+def _same(path: Path, entry: dict) -> None:
+    """Refused unless the file is the one the index names (its sha256)."""
     digest = hashlib.sha256()
     try:
         with open(path, "rb") as f:
@@ -661,6 +752,41 @@ def rows(path: Path, entry: dict, tag: str):
         raise Refused(f"{entry['name']}: {e}") from None
     if digest.hexdigest() != entry["sha256"]:
         raise Refused(f"{entry['name']} is not the file the index names (its sha256 differs).")
+
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def pictures(path: Path, entry: dict, wanted: dict[str, int]) -> tuple[dict[str, bytes], int]:
+    """The frames a system's tar holds (after the sha256 check), by frames.key: only those `wanted`
+    names, at the size it gives, each a PNG under PNG_MAX. Anything else in the tar (another path,
+    a link, a folder) is never read. Returns them and how many members were left out."""
+    path = Path(path)
+    _same(path, entry)
+    out, left = {}, 0
+    try:
+        with tarfile.open(path, "r:") as tar:
+            for m in tar:
+                k = m.name[:-4] if m.name.endswith(".png") else ""
+                if not m.isfile() or wanted.get(k) != m.size or m.size > PNG_MAX:
+                    left += not m.isdir()
+                    continue
+                data = tar.extractfile(m).read()
+                if not data.startswith(PNG_SIGNATURE) or len(data) != m.size:
+                    left += 1
+                    continue
+                out[k] = data
+    except tarfile.TarError as e:
+        raise Refused(f"{entry['name']}: not a tar ({e})") from None
+    return out, left
+
+
+def rows(path: Path, entry: dict, tag: str):
+    """The header's checks, then each line of a data file as a dict. Refused: a file that isn't
+    the one the index names (its sha256), a header for another file, a newer format, a line past
+    MAX_LINE or one that isn't JSON."""
+    path = Path(path)
+    _same(path, entry)
     with gzip.open(path, "rb") as f:
         try:
             header = json.loads(f.readline(MAX_LINE))
@@ -694,7 +820,7 @@ def rows(path: Path, entry: dict, tag: str):
 # -- merging ------------------------------------------------------------------------------------
 
 def merge(store, folder: Path, system_ids: list[str] | None = None, force: bool = False,
-          progress=None) -> dict:
+          progress=None, frames_dir: Path | None = None) -> dict:
     """Merge a pressing in `folder`: shared first, then each system's data and articles (only
     `system_ids`' when given), each file in its own transaction. Then, as a names pass does after
     reading the lists (names.refresh), every system whose catalogue, dumps or names moved has its
@@ -702,23 +828,32 @@ def merge(store, folder: Path, system_ids: list[str] | None = None, force: bool 
     names for search, names.link), and the library's games are matched again: every one where the
     catalogue moved, the new ones where only the dumps did (pins kept). Ranking again is the
     caller's (Service.rerank). A file already merged (same sha256) is skipped unless `force`.
-    Returns {tag, files: [each file's report], systems: [catalogues replaced], joined: [systems
-    joined again]}."""
+    Picture Disc's frames go to `frames_dir` (the install's data/frames): without it they are left
+    for a merge that has one. Returns {tag, files: [each file's report], systems: [catalogues
+    replaced], joined: [systems joined again]}."""
     folder = Path(folder)
     index = read_index(folder)
     names.settle(store)  # the joins below are this version's: no second pass for an older one later
     want = None if system_ids is None else set(system_ids)
     todo = sorted((f for f in index["files"] if f["part"] == "shared" or want is None or f.get("system") in want),
-                  key=lambda f: (f["part"] != "shared", str(f.get("system")), f["part"] == "articles"))
+                  key=lambda f: (f["part"] != "shared", str(f.get("system")), PARTS.index(f["part"])))
     reports = []
     for f in todo:
         if progress:
             progress(f"Merging the {index['tag']} pressing: {f['name']}")
-        reports.append(merge_file(store, index, f, folder / f["name"], force=force))
-    return settle_merged(store, index, reports, progress)
+        reports.append(merge_entry(store, index, f, folder / f["name"], force=force, frames_dir=frames_dir))
+    return settle_merged(store, index, reports, progress, frames_dir)
 
 
-def settle_merged(store, index: dict, reports: list[dict], progress=None) -> dict:
+def merge_entry(store, index: dict, entry: dict, path: Path, force: bool = False, lists_only: bool = False,
+                frames_dir: Path | None = None) -> dict:
+    """Merge one file of a pressing, whichever part it is (merge_file, merge_frames)."""
+    if entry["part"] == "frames":
+        return merge_frames(store, index, entry, path, frames_dir, force=force)
+    return merge_file(store, index, entry, path, force=force, lists_only=lists_only, frames_dir=frames_dir)
+
+
+def settle_merged(store, index: dict, reports: list[dict], progress=None, frames_dir: Path | None = None) -> dict:
     """What follows merging some of a pressing's files (their `reports`): each system whose
     catalogue, dumps or names moved joined again, the library's games matched again, MAME's
     reading marked once it all came from the pressing, and the rows the index withdraws taken out.
@@ -740,7 +875,7 @@ def settle_merged(store, index: dict, reports: list[dict], progress=None) -> dic
         elif dumps.trusted(sid):
             history.match_system(store, sid, only_new=True)
     _mame_read(store, index)
-    withdraw(store, index)
+    withdraw(store, index, frames_dir)
     return {"tag": index["tag"], "files": reports, "systems": moved, "joined": joined}
 
 
@@ -799,12 +934,14 @@ def merged(store, entry: dict, lists_only: bool = False) -> bool:
         or (lists_only and (done.get("lists") or {}).get(entry["name"]) == entry["sha256"])
 
 
-def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False, lists_only: bool = False) -> dict:
+def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False, lists_only: bool = False,
+               frames_dir: Path | None = None) -> dict:
     """Merge one file of a pressing in one transaction (docs/design/shared-data.md section 4).
     Refused when the file can't be trusted; returns what it wrote, kept and skipped. With
     `lists_only`, a data file gives its dump lists alone (the Arcade's and the Neo Geo's for an
     install that follows neither: MAME's list brings those to every install), and is noted apart,
-    so following the system later merges the rest."""
+    so following the system later merges the rest. A data file's `frames` rows replace the takes
+    an older pressing gave the system in `frames_dir` (``_frames``)."""
     name, tag, system = entry["name"], index["tag"], entry.get("system")
     if not force and merged(store, entry, lists_only):
         return {"name": name, "system": system, "already": True}
@@ -867,6 +1004,9 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False,
                     _pressed(db, tag, [("dumps", system, read_at[DUMPS])])
                 _names(db, system, by_table.pop("known_names", []), read_at, sources, rep)
                 _pictures(db, system, by_table.pop("art_repos", []), by_table.pop("art_names", []), read_at, rep)
+                takes = by_table.pop("frames", [])
+                if frames_dir is not None and FRAMES in read_at:
+                    rep["frames"] = _frames(db, tag, system, takes, frames_dir)
             elif entry["part"] == "shared":
                 for source in ("mame", "wikipedia"):
                     _needs(db, source, [r for r in by_table.get("needs_found", ()) if r["source"] == source],
@@ -907,18 +1047,63 @@ def _pressed_rows(db, tag: str, kind: str, table: str, key: str, mark: str, rows
                        f"FROM {table} WHERE {key} = ? AND {mark} = ?", [(kind, tag, k, m) for k, m in rows_])
 
 
+def _frames(db, tag: str, system: str, takes: list[dict], folder: Path) -> int:
+    """The system's takes as the pressing gives them: every take an older pressing gave (the pressed
+    table, kind 'frame', by frames.key, marked with its size) leaves the folder's index, and its
+    picture goes unless it is given again; then these join the index, their pictures to come from
+    the system's tar (merge_frames). A take put in the folder by hand is never touched. How many."""
+    pre = system + "/"
+    old = {r[0] for r in db.execute("SELECT key FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?",
+                                    (len(pre), pre))}
+    new = {frames.key(t): t for t in takes}
+    db.execute("DELETE FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?", (len(pre), pre))
+    _pressed(db, tag, [("frame", k, t["bytes"]) for k, t in new.items()])
+    if old or new:
+        frames.press(folder, old, list(new.values()))
+    return len(new)
+
+
+def merge_frames(store, index: dict, entry: dict, path: Path, folder: Path | None, force: bool = False) -> dict:
+    """Merge a system's `<system>.frames.tar`: the pictures of the takes its data file gave (the
+    pressed table), each at the size its row gave, into `folder` as <system>/<sha1>/<take>.png.
+    Without a folder nothing is merged, and the file stays due. Refused when the file isn't the
+    one the index names."""
+    name, system = entry["name"], entry.get("system")
+    if folder is None or not systems.get(str(system)):
+        return {"name": name, "system": system, "already": True}
+    if not force and merged(store, entry):
+        return {"name": name, "system": system, "already": True}
+    pre = system + "/"
+    wanted = {r["key"]: int(r["mark"]) for r in store.all(
+        "SELECT key, mark FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?", (len(pre), pre))}
+    got, left = pictures(path, entry, wanted)
+    frames.press(folder, set(), [], got)
+    rep = {"name": name, "system": system, "pictures": len(got), "written": {}, "kept": {},
+           "skipped": {"invalid": {"frames": left}} if left else {}}
+    with store._write_lock, store.connect() as db:
+        done = _json_setting(db)
+        done["tag"] = index["tag"]
+        done.setdefault("files", {})[name] = entry["sha256"]
+        done["merged_at"] = time.time()
+        db.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = "
+                   "excluded.value", (SETTING, json.dumps(done)))
+    store.log("pressing", f"Merged {name} from the {index['tag']} pressing: " + _said(rep))
+    return rep
+
+
 def _mark(store, kind: str, key: str):
     r = store.one("SELECT mark FROM pressed WHERE kind = ? AND key = ?", (kind, key))
     return r["mark"] if r else None
 
 
-def withdraw(store, index: dict) -> int:
+def withdraw(store, index: dict, frames_dir: Path | None = None) -> int:
     """Delete what the index withdraws (a takedown since the row was pressed), where the store
     still holds it as a pressing brought it: an article at the revision pressed, an item read when
     the pressing read it, a catalogue's game or a dump while the system's catalogue or lists are
     the pressing's, and any picture name (the index of names comes only from pressings). A row the
-    install read itself since stays: the withdrawal is the pressing's, not Wikipedia's. Frames are
-    not in a pressing yet. How many rows went."""
+    install read itself since stays: the withdrawal is the pressing's, not Wikipedia's. A frame
+    (its dump's sha1, or '<sha1>/<take>' for one take) leaves `frames_dir` where a pressing gave
+    it, never where it was put by hand. How many rows went."""
     gone = 0
     for w in index.get("withdrawn") or ():
         if not isinstance(w, dict) or not isinstance(w.get("key"), str) or not w["key"]:
@@ -950,6 +1135,18 @@ def withdraw(store, index: dict) -> int:
         elif kind == "picture" and "/" in key:
             repo, name = key.split("/", 1)
             gone += store.run("DELETE FROM art_names WHERE repo = ? AND (name = ? OR target = ?)", (repo, name, name))
+        elif kind == "frame" and frames_dir is not None:
+            sha1, _, take = key.lower().partition("/")
+            hit = set()
+            for r in store.all("SELECT key FROM pressed WHERE kind = 'frame'"):
+                s_, sh, tk = (r["key"].split("/") + ["", "", ""])[:3]
+                if sh == sha1 and (not take or tk == take) and (not only or s_ == only):
+                    hit.add(r["key"])
+            if hit:
+                frames.press(frames_dir, hit, [])
+                for k in hit:
+                    store.run("DELETE FROM pressed WHERE kind = 'frame' AND key = ?", (k,))
+                gone += len(hit)
     if gone:
         store.log("pressing", f"Took out {gone:,} row{'' if gone == 1 else 's'} the {index.get('tag')} pressing "
                   "withdraws.")
@@ -967,6 +1164,10 @@ def _json_setting(db) -> dict:
 
 def _said(rep: dict) -> str:
     parts = [f"{n:,} {t}" for t, n in rep["written"].items() if n]
+    if rep.get("pictures") is not None:
+        parts.insert(0, f"{rep['pictures']:,} pictures of Picture Disc's takes")
+    if rep.get("frames") is not None:
+        parts.insert(0, f"{rep['frames']:,} Picture Disc takes")
     if rep.get("names") is not None:
         parts.insert(0, f"{rep['names']:,} names")
     if rep.get("dumps") is not None:
@@ -1273,7 +1474,7 @@ ENV = "LINER_NOTES_PRESSINGS"  # off; a mirror's URL; a folder holding a pressin
 FETCH = "pressing_fetch"  # {"at": the index last read, "day", "hour": this install's turn, "tag", "built", "files"}
 FAILED = "pressing"  # the wiki_failures kind
 FRESH_DAYS = 45  # a pressing this young still brings a system followed since it was read
-_FILE = re.compile(r"[a-z0-9_-][a-z0-9_.-]*\.jsonl\.gz")
+_FILE = re.compile(r"[a-z0-9_-][a-z0-9_.-]*\.(jsonl\.gz|frames\.tar)")
 
 
 def source(value: str | None) -> str | Path | None:
@@ -1321,12 +1522,13 @@ def next_check(state: dict) -> float:
 
 def wanted(index: dict, followed: list[str]) -> list[tuple[dict, bool]]:
     """The files of the pressing this install merges, in order, each with whether its dump lists
-    alone are wanted: shared, then each followed system's data and articles in the order given
-    (history.system_order), then the Arcade's and the Neo Geo's lists where neither is followed."""
+    alone are wanted: shared, then each followed system's data, articles and frames in the order
+    given (history.system_order), then the Arcade's and the Neo Geo's lists where neither is
+    followed."""
     by = {(f.get("system"), f["part"]): f for f in index["files"] if _FILE.fullmatch(f["name"])}
     out = [(by[(None, "shared")], False)] if (None, "shared") in by else []
     for sid in followed:
-        out += [(by[(sid, part)], False) for part in ("data", "articles") if (sid, part) in by]
+        out += [(by[(sid, part)], False) for part in ("data", "articles", "frames") if (sid, part) in by]
     out += [(by[(sid, "data")], True) for sid in dumps.FROM_MAME if sid not in followed and (sid, "data") in by]
     return out
 
@@ -1392,12 +1594,12 @@ def merging(entry: dict, order: list[str]) -> str:
 
 
 def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_bytes=None, gate=None,
-          progress=None, now: float | None = None) -> dict | None:
+          progress=None, now: float | None = None, frames_dir: Path | None = None) -> dict | None:
     """Read the pressing's index from `value`'s source (``source``), then download, check and merge
     each wanted file (``wanted``) whose sha256 isn't merged yet, one at a time through the gate,
     each merged as soon as it arrives (a folder's are merged where they are). What was merged is
     joined and matched again (settle_merged); ranking again is the caller's. A file is downloaded
-    into `folder` and removed once merged.
+    into `folder` and removed once merged. Picture Disc's frames go to `frames_dir`.
 
     None when switched off. {"published": False} when nothing is published (a 404 on the index):
     quiet, asked again next month. {"error": ...} after any other failure, logged once and waited
@@ -1424,7 +1626,7 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
                 _checked(store, now)  # nothing published yet: today's reading goes on, and next month asks again
                 return {"published": False}
             folder.mkdir(parents=True, exist_ok=True)
-            for old in folder.glob("*.jsonl.gz"):
+            for old in [*folder.glob("*.jsonl.gz"), *folder.glob("*.frames.tar")]:
                 old.unlink()  # a download a stop left behind
             (folder / INDEX).write_bytes(data)
             base = folder
@@ -1453,18 +1655,18 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
                     raise Refused(f"{f['name']} is not the file the index names (its sha256 differs).")
                 path.write_bytes(data)
             try:
-                reports.append(merge_file(store, index, f, path, lists_only=lists))
+                reports.append(merge_entry(store, index, f, path, lists_only=lists, frames_dir=frames_dir))
             finally:
                 if remote:
                     path.unlink(missing_ok=True)
     except boxart.NotNow:
-        settle_merged(store, index, reports, progress)
+        settle_merged(store, index, reports, progress, frames_dir)
         raise
     except Exception as e:
-        settle_merged(store, index, reports, progress)
+        settle_merged(store, index, reports, progress, frames_dir)
         _failed_once(store, e)
         return {"error": str(e)}
-    out = settle_merged(store, index, reports, progress)
+    out = settle_merged(store, index, reports, progress, frames_dir)
     _checked(store, now, index)
     done = [r for r in reports if not r.get("already")]
     if done:
