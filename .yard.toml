@@ -1,0 +1,8 @@
+# Switchyard (Lamproom/switchyard): `yard exec` and `lowprio` from this repo run
+# on a place (hoarfrost, then rime) in docker/yard.Dockerfile, and on this
+# desktop only when both are full or down. The pre-push hook's `make check` goes
+# there too. Commands that need the desktop (broker, a push, a deploy to rime)
+# must not: run them bare, or with LOWPRIO_HERE=1 or `yard exec --here`.
+[remote]
+image = "docker/yard.Dockerfile"
+places = ["hoarfrost", "rime", "here"]

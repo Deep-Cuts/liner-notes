@@ -31,9 +31,13 @@ if [[ -z $py ]]; then
   exit 1
 fi
 run=()
-command -v lowprio >/dev/null && run=(lowprio)
+command -v lowprio >/dev/null && run=(env LOWPRIO_MEM=2G lowprio)
+# lowprio usually runs make check on a Switchyard place (.yard.toml), where this desk's
+# path to 3.11 doesn't exist, so make gets the name python3.11: the place image has it,
+# and for a run that stays here the desk's 3.11 goes first on PATH.
+PATH="$(dirname "$py"):$PATH"
 echo "pre-push: make check on $("$py" --version)" >&2
-if ! ${run[@]+"${run[@]}"} make check PY="$py" </dev/null; then
+if ! ${run[@]+"${run[@]}"} make check PY=python3.11 </dev/null; then
   echo "error: make check failed on Python 3.11; fix it before pushing" >&2
   exit 1
 fi
