@@ -429,7 +429,9 @@ class WarmUpTest(unittest.TestCase):
         self.assertEqual(sum(1 for a in self.wiki.asked if a == ("article", "Day Star")), 1)
         self.assertEqual(self.pictures()[0], ["Named_Boxarts", "Day Star (USA).png"])
         self.assertFalse(self.st.setting("spotlight_warm"))
-        # By now the day's other game is ready too: the draw picks between them.
+        # The sync hands the day's other pictures to a pictures job of its own (_today_pictures):
+        # once that ends the other game is ready too, and the draw picks between them.
+        self.assertEqual(wait_for(self.svc, "pictures", timeout=10)["state"], "done")
         self.assertEqual(sorted(g["qid"] for g in self.svc.spotlight()["games"]), ["Q900", "Q901"])
 
     def test_a_game_read_already_goes_straight_to_its_pictures(self):
