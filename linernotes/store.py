@@ -143,6 +143,15 @@ CREATE TABLE IF NOT EXISTS art_names_state (
     read_at REAL NOT NULL,           -- when the pressing read the repository's trees
     count INTEGER DEFAULT 0
 );
+-- Which rows came from a pressing (pressing.merge_file), so a row the index withdraws is deleted
+-- only while it is still the pressing's: a first-hand read that replaces it changes its mark.
+CREATE TABLE IF NOT EXISTS pressed (
+    kind TEXT NOT NULL,              -- article (by title), item (by qid), catalog or dumps (by system)
+    key TEXT NOT NULL,
+    tag TEXT NOT NULL,               -- the pressing it came from ('2027-01')
+    mark REAL NOT NULL,              -- what it wrote: an article's revid, an item's fetched_at, a read time
+    PRIMARY KEY (kind, key)
+);
 -- When each game's page was last opened: a game someone looks at has its
 -- article read early (history.reading_order).
 CREATE TABLE IF NOT EXISTS opened (

@@ -7,8 +7,9 @@ libretro lacks), no clone list and no dump list for any system (dumps.py), and a
 to a host that is not this machine fails at once. A test that wants names, dumps or pictures sets
 ``svc.names_fetch``, ``svc.dumps_fetch``, ``svc.boxart_fetch`` or ``svc.boxart_bytes`` itself.
 The schedule never finds MAME's or Wikipedia's input facts due (needs.py), nor GitHub's copy of
-the shared list of corrections, so it starts no job a test didn't ask for; a test of that reading
-deletes ``svc._needs_due`` or ``svc._shared_due``.
+the shared list of corrections, nor the monthly pressing (none is published), so it starts no job
+a test didn't ask for; a test of that reading deletes ``svc._needs_due``, ``svc._shared_due`` or
+``svc._pressing_due``.
 
 A temporary folder is never removed under a Service still writing to it. A job a test started (a
 send, a sync, a read) runs on its own thread and may write after the test's last line; removing
@@ -76,6 +77,8 @@ def _remembered(self, *args, **kwargs):
     self.dumps_fetch = _no_dumps
     self._needs_due = lambda: False
     self._shared_due = lambda: False  # the shared list of corrections, likewise
+    self.pressing_fetch = _not_found  # no pressing is published (pressing.fetch)
+    self._pressing_due = lambda: False  # nor asked for: a test of that reading deletes it
     _services.add(self)
 
 

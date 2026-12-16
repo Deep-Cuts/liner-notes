@@ -19,6 +19,9 @@ data are, and where to listen.
     LINER_NOTES_OPEN       set to 1 to listen beyond this computer without
                            a password (anyone on the network can then send
                            games to and delete games from your devices)
+    LINER_NOTES_PRESSINGS  where the monthly pressing comes from: off to read
+                           every source here, a mirror's URL, or a folder
+                           holding one (no internet); default GitHub's
 
 Plugins: Python packages in the data folder's plugins/ folder, loaded at
 start (plugins.py). A plugin reads its own settings from the environment and
@@ -56,6 +59,7 @@ class Config:
     contact: str = ""
     hostnames: list[str] = field(default_factory=list)
     open: bool = False
+    pressings: str = ""  # pressing.source: '' GitHub's latest, 'off', a mirror's URL or a folder
     igdb_id: str = ""
     igdb_secret: str = ""
     file: dict = field(default_factory=dict)  # config.json as read, for plugins' settings
@@ -106,6 +110,7 @@ def load(env=os.environ) -> Config:
         open=str(env.get("LINER_NOTES_OPEN") or file.get("open") or "").lower() in ("1", "true", "yes"),
         igdb_id=opt("LINER_NOTES_IGDB_ID", "igdb_id"),
         igdb_secret=opt("LINER_NOTES_IGDB_SECRET", "igdb_secret"),
+        pressings=opt("LINER_NOTES_PRESSINGS", "pressings"),
         file=file,
     )
     return cfg

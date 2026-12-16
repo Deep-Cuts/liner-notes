@@ -20,7 +20,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
-               engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, ranking, spotlight, storage, studios, systems,
+               engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pressing, ranking, spotlight, storage, studios, systems,
                welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -110,6 +110,7 @@ class Service:
         self.clones_fetch = names.fetch_bytes  # Retool's clone lists, for set merges
         self.dumps_fetch = names.fetch_bytes  # No-Intro's and Redump's lists and their clone lists (dumps.py)
         self.shared_fetch = corrections.fetch_bytes  # the shared list of corrections on GitHub
+        self.pressing_fetch = names.fetch_bytes  # the monthly pressing's index and files (pressing.fetch)
         self.shared_dir = corrections.BUNDLED  # and the copy this version brings
         self.needs_fetch = None  # MAME's machine list, from GitHub (needs.py); tests swap in a fake
         self.manifests = storage.Manifests(self)  # what belongs on a card filled for each device
@@ -3223,10 +3224,39 @@ class Service:
             self.rerank()
         return changed
 
+    def refresh_pressing(self, job=None) -> dict | None:
+        """Read the monthly pressing when it is due (pressing.fetch): its index, then the files of
+        the systems followed that changed, each checked and merged; the ranks follow when any
+        merged. With nothing published, switched off or any trouble, the install reads every
+        source itself as before; trouble is logged once inside and waits there."""
+        if not self._pressing_due():
+            return None
+        followed = history.system_order(self.store, history.followed_systems(self.store))
+
+        def progress(text):
+            if job is not None:
+                job.progress = text
+        progress("Looking for this month's pressing")
+        try:
+            out = pressing.fetch(self.store, self.config.pressings, followed, self.config.data / "pressing",
+                                 self.pressing_fetch, self.github, progress=progress)
+        except boxart.NotNow:  # the gate is closed: the next pass asks again
+            return None
+        except Exception as e:  # a bug, never the host's trouble (fetch keeps that): said, and the sync goes on
+            self.store.log("pressing", f"Merging the pressing failed: {type(e).__name__}: {e}")
+            return None
+        if out and any(not r.get("already") for r in out.get("files", ())):
+            self.rerank()
+        return out
+
+    def _pressing_due(self) -> bool:
+        return pressing.due(self.store, self.config.pressings, history.followed_systems(self.store))
+
     def gather_names(self):
-        """Read the game names of every library system that is due, in the background, and the
-        shared list of corrections when it is due."""
+        """Read the monthly pressing when it is due, then the game names of every library system
+        that is due, in the background, and the shared list of corrections when it is due."""
         def work(job):
+            self.refresh_pressing(job)
             self.refresh_shared(job)
             report = self.refresh_names(history.system_order(self.store, history.followed_systems(self.store)),
                                         job=job)
@@ -3277,7 +3307,7 @@ class Service:
         return corrections.shared_due(self.store)
 
     def _names_due(self) -> bool:
-        return self._shared_due() or any(
+        return self._pressing_due() or self._shared_due() or any(
             names.due(self.store, s) for s in history.followed_systems(self.store))
 
     def boxart_image(self, sid: str, qid: str, region: str = "") -> Path | None:

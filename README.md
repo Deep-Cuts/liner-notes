@@ -446,6 +446,15 @@ donations. Liner Notes follows the
   The one thing read again unasked is a page you open, when its credits are
   90 days old or its article was last checked 30 days ago: one game, at
   most three requests.
+- **It takes the monthly pressing when there is one.** Once a month Liner
+  Notes looks on GitHub for the newest
+  [pressing](docs/design/shared-data.md): the catalogues, credits, articles
+  and dump lists read once for everyone. It downloads only the files for
+  your systems that changed, checks each against the hash its index gives,
+  and merges it under the same newer-wins rule as its own reads, so a game
+  it has from the pressing is not asked of Wikimedia again. Your pins and
+  corrections stay yours. No pressing has been published yet; until one is
+  (or with `LINER_NOTES_PRESSINGS=off`), everything above is how it reads.
 
 A first sync of a large library (around 15,000 games) takes about 2 to 2.5
 hours at the default pace, or about twice that if you use the page the whole
@@ -673,6 +682,7 @@ right owner.
 | `LINER_NOTES_OPEN` | | `1` to listen beyond this computer without a password |
 | `LINER_NOTES_IGDB_ID` | | a Twitch developer app's client id, for pictures from IGDB (or give it during setup or on Settings) |
 | `LINER_NOTES_IGDB_SECRET` | | and its client secret |
+| `LINER_NOTES_PRESSINGS` | GitHub | where the monthly pressing comes from: `off` to read every source yourself, a mirror's URL, or a folder holding a pressing downloaded by hand |
 
 Or put them in `data/config.json`, where the environment still wins:
 
@@ -1012,6 +1022,15 @@ longer than it first was, even when the clock is wrong). A picture is only
 kept once all of it has arrived. If the data folder won't take a picture (a
 full disk, no permission), the event log says so once, and Liner Notes asks
 again in ten minutes rather than on every view.
+
+The monthly pressing costs GitHub one request a month for its index, on a
+day each install picks between the 3rd and the 6th, then one download for
+each changed file of your systems, one at a time through the same gate as
+the pictures. While none is published that one request comes back empty and
+nothing else is sent. Trouble is said once in the event log and waited out:
+ten minutes, doubling up to a day, while GitHub can't be reached; a day, a
+week, then a month for a file that doesn't match its hash. Meanwhile Liner
+Notes reads the sources itself as before.
 
 Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom) and
 [IGDB](https://www.igdb.com). Game art belongs to its publishers. Frames

@@ -38,9 +38,11 @@ import gzip
 import hashlib
 import html
 import json
+import random
 import re
 import subprocess
 import time
+import urllib.error
 import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
@@ -702,16 +704,26 @@ def merge(store, folder: Path, system_ids: list[str] | None = None, force: bool 
     want = None if system_ids is None else set(system_ids)
     todo = sorted((f for f in index["files"] if f["part"] == "shared" or want is None or f.get("system") in want),
                   key=lambda f: (f["part"] != "shared", str(f.get("system")), f["part"] == "articles"))
-    reports, moved, joined = [], [], []
+    reports = []
     for f in todo:
         if progress:
             progress(f"Merging the {index['tag']} pressing: {f['name']}")
-        rep = merge_file(store, index, f, folder / f["name"], force=force)
-        reports.append(rep)
+        reports.append(merge_file(store, index, f, folder / f["name"], force=force))
+    return settle_merged(store, index, reports, progress)
+
+
+def settle_merged(store, index: dict, reports: list[dict], progress=None) -> dict:
+    """What follows merging some of a pressing's files (their `reports`): each system whose
+    catalogue, dumps or names moved joined again, the library's games matched again, MAME's
+    reading marked once it all came from the pressing, and the rows the index withdraws taken out.
+    Returns {tag, files, systems: [catalogues replaced], joined: [systems joined again]}."""
+    moved, joined = [], []
+    for rep in reports:
+        sid = rep.get("system")
         if rep.get("catalog"):
-            moved.append(f["system"])
+            moved.append(sid)
         if rep.get("catalog") or rep.get("dumps") is not None or rep.get("names") is not None:
-            joined.append(f["system"])
+            joined.append(sid)
     for sid in joined:
         if progress:
             progress(f"Joining {systems.display(sid)}'s games to its catalogue")
@@ -722,6 +734,7 @@ def merge(store, folder: Path, system_ids: list[str] | None = None, force: bool 
         elif dumps.trusted(sid):
             history.match_system(store, sid, only_new=True)
     _mame_read(store, index)
+    withdraw(store, index)
     return {"tag": index["tag"], "files": reports, "systems": moved, "joined": joined}
 
 
@@ -769,18 +782,34 @@ def _mame_read(store, index: dict) -> None:
                                          "reading": reading})
 
 
-def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False) -> dict:
-    """Merge one file of a pressing in one transaction (docs/design/shared-data.md section 4).
-    Refused when the file can't be trusted; returns what it wrote, kept and skipped."""
-    name, tag, system = entry["name"], index["tag"], entry.get("system")
+LISTS = ("dumps", "titles", "title_parts", "dump_state")  # a data file's dump lists, merged alone by lists_only
+
+
+def merged(store, entry: dict, lists_only: bool = False) -> bool:
+    """Whether the file was merged already (its sha256 in the pressing setting); with `lists_only`,
+    its dump lists alone count too."""
     done = store.setting(SETTING, {}) or {}
-    if not force and (done.get("files") or {}).get(name) == entry["sha256"]:
-        return {"name": name, "already": True}
-    read_at = {k: v for k, v in (entry.get("read_at") or {}).items() if _time(v) is not BAD}
+    return (done.get("files") or {}).get(entry["name"]) == entry["sha256"] \
+        or (lists_only and (done.get("lists") or {}).get(entry["name"]) == entry["sha256"])
+
+
+def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False, lists_only: bool = False) -> dict:
+    """Merge one file of a pressing in one transaction (docs/design/shared-data.md section 4).
+    Refused when the file can't be trusted; returns what it wrote, kept and skipped. With
+    `lists_only`, a data file gives its dump lists alone (the Arcade's and the Neo Geo's for an
+    install that follows neither: MAME's list brings those to every install), and is noted apart,
+    so following the system later merges the rest."""
+    name, tag, system = entry["name"], index["tag"], entry.get("system")
+    if not force and merged(store, entry, lists_only):
+        return {"name": name, "system": system, "already": True}
+    read_at = {k: v for k, v in (entry.get("read_at") or {}).items() if _time(v) is not BAD
+               and (not lists_only or k == DUMPS)}
     skipped: dict = {}
     by_table: dict[str, list[dict]] = {}
     for raw in rows(path, entry, tag):
         t = raw.get("t")
+        if lists_only and t not in LISTS:
+            continue
         if t not in TABLES:
             _bump(skipped, "tables", str(t)[:40])
             continue
@@ -804,24 +833,32 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False)
         by_table.setdefault(t, []).append(row)
     articles = _reduced(store, by_table.pop("articles", []), skipped)
     now = time.time()
-    rep = {"name": name, "written": {}, "kept": {}, "skipped": skipped}
+    rep = {"name": name, "system": system, "written": {}, "kept": {}, "skipped": skipped}
     with store._write_lock, store.connect() as db:
         try:
             if entry["part"] == "data" and "wikidata" in read_at:
                 rep["catalog"] = _catalog(db, system, by_table.pop("catalog", []), read_at["wikidata"],
                                           index.get("sources") or {})
+                if rep["catalog"] is not None:
+                    _pressed(db, tag, [("catalog", system, read_at["wikidata"])])
             elif by_table.pop("catalog", None):
                 _bump(skipped, "invalid", "catalog")  # no read time: nothing to weigh it by
             for t in ("items", "labels", "studios", "machines"):
                 if t in by_table:
                     n = _newer(db, t, by_table[t])
                     rep["written"][t], rep["kept"][t] = n, len(by_table[t]) - n
+            _pressed_rows(db, tag, "item", "items", "qid", "fetched_at",
+                          [(r["qid"], r["fetched_at"]) for r in by_table.get("items", ())])
             if articles:
                 n = _articles(db, articles, now)
                 rep["written"]["articles"], rep["kept"]["articles"] = n, len(articles) - n
+                _pressed_rows(db, tag, "article", "articles", "title", "COALESCE(revid, 0)",
+                              [(r["title"], r["revid"] or 0) for r in articles])
             sources = index.get("sources") or {}
             if entry["part"] == "data":
                 _lists(db, system, by_table, read_at, sources, rep)
+                if rep.get("dumps") is not None:
+                    _pressed(db, tag, [("dumps", system, read_at[DUMPS])])
                 _names(db, system, by_table.pop("known_names", []), read_at, sources, rep)
                 _pictures(db, system, by_table.pop("art_repos", []), by_table.pop("art_names", []), read_at, rep)
             elif entry["part"] == "shared":
@@ -839,7 +876,7 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False)
             done = _json_setting(db)
             if done.get("tag") != tag:
                 done["tag"] = tag
-            done.setdefault("files", {})[name] = entry["sha256"]
+            done.setdefault("lists" if lists_only else "files", {})[name] = entry["sha256"]
             done["merged_at"] = now
             db.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = "
                        "excluded.value", (SETTING, json.dumps(done)))
@@ -848,6 +885,69 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False)
             raise
     store.log("pressing", f"Merged {name} from the {tag} pressing: " + _said(rep))
     return rep
+
+
+def _pressed(db, tag: str, marks: list[tuple]) -> None:
+    """Note that these (kind, key, mark) came from the `tag` pressing (the pressed table)."""
+    db.executemany("INSERT OR REPLACE INTO pressed(kind, key, tag, mark) VALUES(?,?,?,?)",
+                   [(kind, key, tag, mark) for kind, key, mark in marks])
+
+
+def _pressed_rows(db, tag: str, kind: str, table: str, key: str, mark: str, rows_: list[tuple]) -> None:
+    """Note each (key, mark) of the pressing's rows that the store now holds as the pressing gave
+    it: one the install read later keeps no mark, and one it read since changes its own."""
+    if rows_:
+        db.executemany(f"INSERT OR REPLACE INTO pressed(kind, key, tag, mark) SELECT ?, {key}, ?, {mark} "
+                       f"FROM {table} WHERE {key} = ? AND {mark} = ?", [(kind, tag, k, m) for k, m in rows_])
+
+
+def _mark(store, kind: str, key: str):
+    r = store.one("SELECT mark FROM pressed WHERE kind = ? AND key = ?", (kind, key))
+    return r["mark"] if r else None
+
+
+def withdraw(store, index: dict) -> int:
+    """Delete what the index withdraws (a takedown since the row was pressed), where the store
+    still holds it as a pressing brought it: an article at the revision pressed, an item read when
+    the pressing read it, a catalogue's game or a dump while the system's catalogue or lists are
+    the pressing's, and any picture name (the index of names comes only from pressings). A row the
+    install read itself since stays: the withdrawal is the pressing's, not Wikipedia's. Frames are
+    not in a pressing yet. How many rows went."""
+    gone = 0
+    for w in index.get("withdrawn") or ():
+        if not isinstance(w, dict) or not isinstance(w.get("key"), str) or not w["key"]:
+            continue
+        kind, key, only = w.get("kind"), w["key"], w.get("system") or ""
+        if only and not systems.get(str(only)):
+            continue
+        if kind == "article":
+            mark = _mark(store, "article", key)
+            if mark is not None:
+                gone += store.run("DELETE FROM articles WHERE title = ? AND COALESCE(revid, 0) = ?", (key, mark))
+                store.run("DELETE FROM pressed WHERE kind = 'article' AND key = ?", (key,))
+        elif kind == "item":
+            mark = _mark(store, "item", key)
+            if mark is not None:
+                gone += store.run("DELETE FROM items WHERE qid = ? AND fetched_at = ?", (key, mark))
+                store.run("DELETE FROM pressed WHERE kind = 'item' AND key = ?", (key,))
+            for r in store.all("SELECT system FROM catalog WHERE qid = ?", (key,)):
+                state = store.one("SELECT fetched_at FROM catalog_state WHERE system = ?", (r["system"],))
+                if (not only or r["system"] == only) and state \
+                        and state["fetched_at"] == _mark(store, "catalog", r["system"]):
+                    gone += store.run("DELETE FROM catalog WHERE system = ? AND qid = ?", (r["system"], key))
+        elif kind == "dump":
+            for r in store.all("SELECT DISTINCT system FROM dumps WHERE sha1 = ?", (key.lower(),)):
+                state = store.one("SELECT fetched_at FROM dump_state WHERE system = ?", (r["system"],))
+                if (not only or r["system"] == only) and state \
+                        and state["fetched_at"] == _mark(store, "dumps", r["system"]):
+                    gone += store.run("DELETE FROM dumps WHERE system = ? AND sha1 = ?", (r["system"], key.lower()))
+        elif kind == "picture" and "/" in key:
+            repo, name = key.split("/", 1)
+            gone += store.run("DELETE FROM art_names WHERE repo = ? AND (name = ? OR target = ?)", (repo, name, name))
+    if gone:
+        store.log("pressing", f"Took out {gone:,} row{'' if gone == 1 else 's'} the {index.get('tag')} pressing "
+                  "withdraws.")
+    return gone
 
 
 def _json_setting(db) -> dict:
@@ -1150,3 +1250,206 @@ def _gems(db, rows_: list[dict], read_at: dict, rep: dict) -> None:
     _put_setting(db, gems.STATE, {"at": read, "count": len(by_title)})
     rep["written"]["gems"] = len(by_title)
 
+
+
+# -- fetching -----------------------------------------------------------------------------------
+# docs/design/shared-data.md sections 4 and 6. Once a month, on a day this install picks between
+# the 3rd and the 6th (the build runs on the 2nd), the names job reads the newest pressing's index,
+# then downloads, checks and merges only the files this install wants whose sha256 it hasn't
+# merged: shared, each followed system's data then its articles, and the Arcade's and the Neo
+# Geo's dump lists, which MAME's list would otherwise bring. Nothing published (a 404) is quiet and
+# asked again next month; any other trouble is logged once and waits as names._failure waits.
+# Meanwhile, and whenever no pressing is there, the install reads every source itself as before.
+
+URL = "https://github.com/Deep-Cuts/pressings/releases/latest/download/index.json"
+_LATEST = "/releases/latest/download/"
+ENV = "LINER_NOTES_PRESSINGS"  # off; a mirror's URL; a folder holding a pressing (config.pressings)
+FETCH = "pressing_fetch"  # {"at": the index last read, "day", "hour": this install's turn, "tag", "built", "files"}
+FAILED = "pressing"  # the wiki_failures kind
+FRESH_DAYS = 45  # a pressing this young still brings a system followed since it was read
+_FILE = re.compile(r"[a-z0-9_-][a-z0-9_.-]*\.jsonl\.gz")
+
+
+def source(value: str | None) -> str | Path | None:
+    """Where pressings come from: None when switched off ('off'), the index's URL (GitHub's latest
+    release by default, or a mirror's), or a folder holding one, for an install with no internet."""
+    v = str(value or "").strip()
+    if v.lower() in ("off", "no", "false", "0", "none"):
+        return None
+    if not v:
+        return URL
+    if re.match(r"https?://", v, re.I):
+        return v if v.endswith(".json") else v.rstrip("/") + "/" + INDEX
+    return Path(v).expanduser().resolve()
+
+
+def file_url(index_url: str, tag: str, name: str) -> str:
+    """A file of the pressing the index at `index_url` names: GitHub's latest release is read from
+    its tag, so a release published mid-download can't mix two months; a mirror's sit beside its
+    index."""
+    if _LATEST in index_url:
+        return index_url.split(_LATEST)[0] + f"/releases/download/{urllib.parse.quote(tag)}/{name}"
+    return urllib.parse.urljoin(index_url, name)
+
+
+def _fetch_state(store) -> dict:
+    st = store.setting(FETCH, {})
+    return st if isinstance(st, dict) else {}
+
+
+def next_check(state: dict) -> float:
+    """When the index is next read: at once if it never was, else this install's day and hour of
+    the month after the last reading (of the same month, when that came before the turn)."""
+    at = state.get("at")
+    if not isinstance(at, (int, float)) or at <= 0:
+        return 0.0
+    day, hour = state.get("day"), state.get("hour")
+    day = day if isinstance(day, int) and 3 <= day <= 6 else 4
+    hour = hour if isinstance(hour, int) and 0 <= hour <= 23 else 0
+    t = datetime.datetime.fromtimestamp(at, datetime.timezone.utc)
+    turn = datetime.datetime(t.year, t.month, day, hour, tzinfo=datetime.timezone.utc)
+    if turn <= t:
+        turn = datetime.datetime(t.year + t.month // 12, t.month % 12 + 1, day, hour, tzinfo=datetime.timezone.utc)
+    return turn.timestamp()
+
+
+def wanted(index: dict, followed: list[str]) -> list[tuple[dict, bool]]:
+    """The files of the pressing this install merges, in order, each with whether its dump lists
+    alone are wanted: shared, then each followed system's data and articles in the order given
+    (history.system_order), then the Arcade's and the Neo Geo's lists where neither is followed."""
+    by = {(f.get("system"), f["part"]): f for f in index["files"] if _FILE.fullmatch(f["name"])}
+    out = [(by[(None, "shared")], False)] if (None, "shared") in by else []
+    for sid in followed:
+        out += [(by[(sid, part)], False) for part in ("data", "articles") if (sid, part) in by]
+    out += [(by[(sid, "data")], True) for sid in dumps.FROM_MAME if sid not in followed and (sid, "data") in by]
+    return out
+
+
+def due(store, value: str | None, followed: list[str], now: float | None = None) -> bool:
+    """Whether the pressing's index is due a reading: switched on, no failure waited out, and this
+    install's monthly turn come, or a system followed since the last reading that the pressing read
+    then has files for that aren't merged, while that pressing is under FRESH_DAYS old."""
+    if source(value) is None or names._failed(store, "", FAILED):
+        return False
+    now = time.time() if now is None else now
+    st = _fetch_state(store)
+    if now >= next_check(st):
+        return True
+    built = st.get("built")
+    if not isinstance(built, (int, float)) or now - built > FRESH_DAYS * 86400:
+        return False
+    files = st.get("files") if isinstance(st.get("files"), dict) else {}
+    return any(isinstance(f, list) and len(f) == 3 and f[0] in followed
+               and not merged(store, {"name": name, "sha256": f[2]}) for name, f in files.items())
+
+
+def _built(index: dict) -> float:
+    try:
+        return datetime.datetime.fromisoformat(str(index.get("built")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _checked(store, now: float, index: dict | None = None) -> None:
+    """Note the index read now (and what it named), so it is read again at the next turn; this
+    install's day and hour are picked the first time."""
+    st = _fetch_state(store)
+    if not isinstance(st.get("day"), int):
+        st["day"], st["hour"] = random.randint(3, 6), random.randint(0, 23)
+    st["at"] = now
+    if index is not None:
+        st["tag"], st["built"] = index["tag"], _built(index)
+        st["files"] = {f["name"]: [f.get("system"), f["part"], f["sha256"]] for f in index["files"]}
+    store.set_setting(FETCH, st)
+    store.run("DELETE FROM wiki_failures WHERE kind = ? AND key = ''", (FAILED,))
+
+
+def _failed_once(store, e: BaseException) -> None:
+    """A failure waits as names._failure waits (ten minutes doubling for trouble that passes; a
+    day, a week, a month for a refusal), and is said in the events log the first time only."""
+    first = not store.one("SELECT 1 AS x FROM wiki_failures WHERE kind = ? AND key = ''", (FAILED,))
+    names._failure(store, "", e if isinstance(e, Exception) else Exception(str(e)), FAILED)
+    if first:
+        store.log("pressing", f"Could not read the monthly pressing: {e}. Liner Notes reads the sources "
+                  "itself meanwhile and asks for the pressing again later. Said once until it is read.")
+
+
+def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_bytes=None, gate=None,
+          progress=None, now: float | None = None) -> dict | None:
+    """Read the pressing's index from `value`'s source (``source``), then download, check and merge
+    each wanted file (``wanted``) whose sha256 isn't merged yet, one at a time through the gate,
+    each merged as soon as it arrives (a folder's are merged where they are). What was merged is
+    joined and matched again (settle_merged); ranking again is the caller's. A file is downloaded
+    into `folder` and removed once merged.
+
+    None when switched off. {"published": False} when nothing is published (a 404 on the index):
+    quiet, asked again next month. {"error": ...} after any other failure, logged once and waited
+    out (_failed_once); what merged before it stays. A closed gate (boxart.NotNow) is raised, as
+    everywhere: the next pass asks again. Otherwise the merge's report."""
+    src = source(value)
+    if src is None:
+        return None
+    now = time.time() if now is None else now
+    gate = gate or boxart.GATE
+    fetch_bytes = fetch_bytes or names.fetch_bytes
+    folder = Path(folder)
+    remote = not isinstance(src, Path)
+    try:
+        if not remote:
+            base = src
+            index = read_index(src)
+        else:
+            try:
+                data = gate.get(fetch_bytes, src)
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                _checked(store, now)  # nothing published yet: today's reading goes on, and next month asks again
+                return {"published": False}
+            folder.mkdir(parents=True, exist_ok=True)
+            for old in folder.glob("*.jsonl.gz"):
+                old.unlink()  # a download a stop left behind
+            (folder / INDEX).write_bytes(data)
+            base = folder
+            index = read_index(folder)
+    except boxart.NotNow:
+        raise
+    except Refused as e:  # a newer format, or one that needs a newer Liner Notes: asked again next month
+        store.log("pressing", f"{e} Liner Notes reads the sources itself until it is updated.")
+        _checked(store, now)
+        return {"error": str(e)}
+    except Exception as e:
+        _failed_once(store, e)
+        return {"error": str(e)}
+    names.settle(store)
+    todo = [(f, lists) for f, lists in wanted(index, followed) if not merged(store, f, lists)]
+    reports: list[dict] = []
+    try:
+        for i, (f, lists) in enumerate(todo, 1):
+            if progress:
+                progress(f"Merging the {index['tag']} pressing: {f['name']}, {i} of {len(todo)}")
+            path = base / f["name"]
+            if remote:
+                data = gate.get(fetch_bytes, file_url(src, index["tag"], f["name"]))
+                if hashlib.sha256(data).hexdigest() != f["sha256"]:
+                    raise Refused(f"{f['name']} is not the file the index names (its sha256 differs).")
+                path.write_bytes(data)
+            try:
+                reports.append(merge_file(store, index, f, path, lists_only=lists))
+            finally:
+                if remote:
+                    path.unlink(missing_ok=True)
+    except boxart.NotNow:
+        settle_merged(store, index, reports, progress)
+        raise
+    except Exception as e:
+        settle_merged(store, index, reports, progress)
+        _failed_once(store, e)
+        return {"error": str(e)}
+    out = settle_merged(store, index, reports, progress)
+    _checked(store, now, index)
+    done = [r for r in reports if not r.get("already")]
+    if done:
+        store.log("pressing", f"The {index['tag']} pressing: merged {len(done)} file{'' if len(done) == 1 else 's'} "
+                  f"for {len(followed)} system{'' if len(followed) == 1 else 's'}.")
+    return out
