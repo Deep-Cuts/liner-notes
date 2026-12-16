@@ -115,6 +115,17 @@ effect only when it returns; if it raises, none of them do.
 | `on(event, fn)` | `requests.viewed` (the page asked for requests), `close(timeout)` (the service is stopping; return False if work is still writing) |
 | `requests(states, cancel, fields=None, on=None)` | The request handler: see section 5 |
 | `settings(fn)` | `fn()` returns a JSON summary for the plugin's Settings panel |
+| `running()` | The names of the background jobs queued or running, in every lane |
+| `md(text)` | Text made safe for a `notify` message: no Markdown, no links |
+| `rescan(system, folder, library=None)` | Read one system's folder of a library (the first, unless named) again after filing into it, and match its never-matched games |
+| `pin(key, qid)` | Hold a library game to a Wikidata item, as the page's "This is the game" does |
+| `rerank()` | Rank every game again, so a new one gets its crest and stamp |
+| `read_history(systems)` | Read those systems' history, when a contact is set and no reading is under way; held for resume while background reading is stopped |
+| `open_request(system, title, qid=None, states=None)` | The open request for a game (by item, or by name alone), in those states |
+| `requestable(system, title, qid=None)` | Raises `ValueError` with the page's words when the game can't be asked for there |
+| `settle_wanted()` | Close the wanted requests whose games are now in the library, sending each on to its device |
+| `device(id)`, `send(key, device_id)` | A device's row; queue a library game to go to it. `KeyError` when either is gone |
+| `nointro` | The No-Intro DATs, falsy when the install reads none: `read(path, header)` a cartridge's hashes, `lookup(dat, facts)` its dump's name, `names(dat)`, `clones(dat)` Retool's clone groups. `dat` and `header` are a system's (`systems.get(id)`) |
 | `service` | The core's `Service` itself. Not part of the interface: see section 6 |
 
 Errors a route raises map as the core's do: `ValueError` is a 400 with its
@@ -197,11 +208,15 @@ a column a plugin added.
   changing what an argument means, is version 2, and the core keeps
   accepting 1 alongside it for at least one release where it can.
 - **`host.service` is outside the contract.** It is the core's own
-  `Service`, which changes in any release. The lifted plugin uses it widely
+  `Service`, which changes in any release. The lifted plugin used it widely
   (matching a filed game, the No-Intro index, sending to a device), because
-  it was core code this morning. A plugin that uses it is tied to the core
-  versions it was tested with; phase 3 moves what the lifted plugin reaches
-  for into named `host` methods.
+  it was core code the morning it moved out. Phase 3 named what it reached
+  for as `host` methods (section 3), added under `API = 1`, and moved the
+  plugin onto them. `host.service` stays, so a plugin written before them
+  keeps loading; a plugin that still uses it is tied to the core versions
+  it was tested with. A plugin that needs the named methods checks for one
+  (`hasattr(host, "rescan")`) and refuses to load on an older core, which
+  Settings then shows with its reason.
 
 ## 7. Failure isolation
 
@@ -246,10 +261,14 @@ dropped or rewritten:
    page parts move into the private plugin unchanged in behaviour; the core,
    its README and its compose example lose every trace; the owner's install
    gets the plugin in its data folder.
-3. **Name what the lifted plugin reaches for.** Replace its `host.service`
-   calls with `host` methods (file into the library, match and pin, send to
-   a device, the No-Intro index) so it stops depending on the core's
-   internals.
+3. (done 2026-12-16) **Name what the lifted plugin reaches for.** Its
+   `host.service` calls became `host` methods (file into the library, match
+   and pin, send to a device, the No-Intro DATs, the jobs line, requests),
+   tested in `tests/test_plugins.py`. The plugin's 1.1.0 uses only them;
+   its 1.0.0 still runs on this core through `host.service`. It still
+   imports a few of the core's modules for plain helpers (`systems`,
+   `names`, `match`, `library`'s system sets, `history.load_catalog`):
+   module functions, not the running core.
 4. **System tools.** Let a plugin say which programs it needs, show a
    missing one on Settings, and decide whether the image keeps carrying
    them.
