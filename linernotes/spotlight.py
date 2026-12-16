@@ -109,7 +109,9 @@ def pictures(store, data: Path, config, games: list[dict], place: dict[str, int]
 
     A game you don't have: its first system (`place`, ``history.system_order``'s, read here when
     not given) with a picture here, ``{system, box, shots}``, ``box`` being the cover's libretro
-    name when the cover is here, and ``shots`` the snap and title screen /media/item has."""
+    name when the cover is here, and ``shots`` what /media/item has: Picture Disc's takes for the
+    game ("pd-<take>", gameplay first, frames.of_item), then the fetched snap and title screen
+    of a kind no take fills."""
     if not games:
         return {}
     mine = [g["qid"] for g in games if g.get("owned")]
@@ -129,6 +131,7 @@ def pictures(store, data: Path, config, games: list[dict], place: dict[str, int]
         place = places(store)
     here = _fetched(store, data, [c["key"] for cs in copies.values() for c in cs]
                     + [art.item_key(s, g["qid"]) for g in rest for s in g["systems"] if s in boxart.REPOS])
+    shot = frames.systems(data / "frames") if rest else frozenset()
     out: dict[str, dict] = {}
     for qid in mine:
         best = None
@@ -154,13 +157,15 @@ def pictures(store, data: Path, config, games: list[dict], place: dict[str, int]
             out[qid] = best
     for game in rest:
         for system in sorted(game["systems"], key=lambda s: (place.get(s, len(place)), s)):
-            if system not in boxart.REPOS:
+            takes = frames.of_item(store, data / "frames", system, game["qid"]) if system in shot else []
+            if system not in boxart.REPOS and not takes:
                 continue
             name = names.get((system, game["qid"]))
             path = boxart.cover_at(data / "boxart", system, game["qid"], name) if name else None
             box = path is not None and path.is_file()
             kinds = here.get(art.item_key(system, game["qid"]), set())
-            shots = [k for k in ("snap", "title") if k in kinds]
+            shots = frames.shots(takes) + [k for k in ("snap", "title") if k in kinds
+                                           and k not in {t["kind"] for t in takes}]
             if box or shots:
                 out[game["qid"]] = {"system": system, "box": name if box else "", "shots": shots}
                 break

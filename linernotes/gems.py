@@ -320,9 +320,10 @@ def pictures(store, data: Path, row: dict) -> dict:
 
     For your own copy, its own first: `cover` "library" (the scraper's) or "own-box" (fetched for
     it by art.py), `shot` "library" (its first screenshot), "disc" (Picture Disc's takes for its file,
-    frames.py), "own-snap" or "own-title". Then, for any
-    gem, those fetched as an item page fetches them: `cover` "box" (Discover's), `shot` "snap" or
-    "title"."""
+    frames.py), "own-snap" or "own-title". For a game you don't have, `shot` "item-disc": Picture
+    Disc's takes for the game, through its dumps (frames.of_item), as its item page shows them. Then,
+    for any gem, those fetched as an item page fetches them: `cover` "box" (Discover's), `shot`
+    "snap" or "title"."""
     data = Path(data)
 
     def fetched(key: str) -> dict[str, str]:
@@ -347,6 +348,8 @@ def pictures(store, data: Path, row: dict) -> dict:
         box = boxart.cover_path(store, data / "boxart", row["system"], row["qid"])
         if box is not None and box.is_file():
             cover = "box"
+    if shot is None and not row.get("key") and frames.of_item(store, data / "frames", row["system"], row["qid"]):
+        shot = "item-disc"
     if shot is None:
         item = fetched(art.item_key(row["system"], row["qid"]))
         shot = next((k for k in ("snap", "title") if k in item), None)

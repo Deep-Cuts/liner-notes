@@ -4046,6 +4046,10 @@ class Service:
         if pics["shot"] in art.ITEM_KINDS:
             tag = _art(*art.files(self.store, art.item_key(r["system"], r["qid"])), era=self._era)
             shot = f"/media/item?{item}&i={pics['shot']}&v={tag}"
+        if pics["shot"] == "item-disc":  # Picture Disc's takes for a game you don't have, gameplay first
+            found = frames.of_item(self.store, self.config.data / "frames", r["system"], r["qid"])
+            shots = [f"/media/item?{item}&i={i}&v={i[3:]}" for i in frames.shots(found)]  # a take never changes
+            shot = shots[0] if shots else ""
         if not shots and shot:  # fetched screens: the snap, then the title screen, those on disk
             own = (pics["shot"] or "").startswith("own-")
             have = self._fetched_kinds(key if own else art.item_key(r["system"], r["qid"]))

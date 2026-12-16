@@ -348,6 +348,24 @@ class ElsewhereTest(unittest.TestCase):
         self.assertEqual(g["corrected"]["list"], [])  # the footer has it once, through frame_fix
         self.assertNotIn("frame", {c["name"]: c for c in self.svc.dump_only("nes")["games"]}["Moth Lantern"])
 
+    def test_gems_and_the_spotlight_show_the_takes_of_a_game_you_don_t_have(self):
+        st = self.svc.store
+        self.assertEqual(gems.pictures(st, self.data, {"key": None, "system": "nes", "qid": "Q7"})["shot"], "item-disc")
+        self.assertIsNone(gems.pictures(st, self.data, {"key": None, "system": "nes", "qid": "Q8"})["shot"])
+        card = self.svc._gem_card({"qid": "Q7", "system": "nes", "key": None, "label": "Tin Knight", "year": 1990,
+                                   "title": "Tin Knight", "box": "", "article": {"lead": "<p>A knight.</p>", "sections": "[]", "title": "Tin Knight", "revid": 1},
+                                   "pictures": {"cover": None, "shot": "item-disc"}})
+        self.assertEqual(card["shots"], [f"/media/item?system=nes&qid=Q7&i=pd-{t}&v={t}" for t in ("c" * 16, "b" * 16)])
+        self.assertEqual(card["shot"], card["shots"][0])
+        game = {"qid": "Q7", "owned": False, "systems": ["nes"]}
+        got = spotlight.pictures(st, self.data, self.svc.config, [game], place={})
+        self.assertEqual(got["Q7"], {"system": "nes", "box": "", "shots": ["pd-" + "c" * 16, "pd-" + "b" * 16]})
+        # A take you said is wrong leaves them too.
+        self.svc.correct({"system": "nes", "kind": "picture", "subject": "sha1:" + self.usa,
+                          "value": f"snap:{'c' * 16}:boot"})
+        got = spotlight.pictures(st, self.data, self.svc.config, [game], place={})
+        self.assertEqual(got["Q7"]["shots"], ["pd-" + "b" * 16])
+
     def test_no_frames_means_no_lookups(self):
         for p in sorted((self.data / "frames").rglob("*"), reverse=True):
             p.unlink() if p.is_file() else p.rmdir()

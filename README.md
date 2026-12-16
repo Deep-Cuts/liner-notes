@@ -1031,9 +1031,10 @@ first, and libretro-thumbnails is not asked for a slot a frame fills; a card
 with no box shows the title screen. The files of the systems the index covers
 are hashed once in the background, at the lowest priority (a game page hashes
 its own small file at once), and the index is read again when it changes.
-Games you don't have show frames too: their pages, dump-only pages and cards
-find a game's takes through its dumps in the dump lists (its best dump with
-any), or through the title the pressing filed them under. The monthly
+Games you don't have show frames too: their pages, dump-only pages, cards,
+hidden gems and the spotlight find a game's takes through its dumps in the
+dump lists (its best dump with any), or through the title the pressing filed
+them under. The monthly
 pressing fills the folder; takes put there by hand stay, and a hand-made
 folder's `zx` takes are read as the ZX Spectrum's.
 

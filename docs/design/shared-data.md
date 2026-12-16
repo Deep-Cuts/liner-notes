@@ -1017,7 +1017,11 @@ the data:
    covers. A folder made by hand keeps Picture Disc's `zx`;
    `frames.systems` and `frames.takes` read it as `zxspectrum`
    (`frames.PICTURE_DISC_IDS`, which `pressbuild` shares). Gems and the
-   spotlight still show frames only for games you have.
+   spotlight show a game you don't have's takes as its screens, gameplay
+   first, before libretro's fetched title and snap (f1a8a44d: the gem's
+   `shot` is `item-disc`; the spotlight's `shots` lead with `pd-<take>`
+   and keep a fetched kind no take fills), by the same `/media/item`
+   address.
 2. **Small libretro copies** (phase 9, after the owner's lawyer). Only for
    games no frame covers. Box art scaled to about 200 px on its long side;
    titles and snaps are already native size (3 to 12 KB median, research
