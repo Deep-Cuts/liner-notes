@@ -786,7 +786,8 @@ forms `list_line` reads; a sha1 is kept in small letters. Saving `is` or
 `same` on a dump replaces the other, as `not_on` and `kind` do. The passes:
 
 - **`apply_groups(db, system)`** runs inside `apply`, so at the end of
-  `dumps._keep` (every No-Intro, Redump and MAME build), of `dumps.link`, of a
+  `dumps._keep` (every No-Intro, Redump and MAME build, and a pressing's
+  merge of them through `dumps.keep_into`), of `dumps.link`, of a
   catalogue read and of each save and undo. It first puts every dump back in
   the game its lists gave it (`dumps.grp`, filled from `titles.grp` once for
   existing rows), then applies `apart` (the dump becomes a game of its own,

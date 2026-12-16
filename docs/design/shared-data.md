@@ -205,6 +205,38 @@ the writer and the reader share):
   (`catalog.fixed`) is put back before it is written, so a pressing exported
   from a corrected store carries Wikidata's values, never the corrections.
 
+As built in phase 2 (the same `TABLES`):
+
+- A system's data file carries its dump lists as read: `dumps` (each dump with
+  the clone group its lists give it, `grp`, never a `titles.id`), `titles` (one
+  a group, with what corrections replaced in `titles.fixed` put back, and no
+  game a correction made, `apart:...`), `title_parts` (by the compilation's
+  `grp`) and one `dump_state` row with the files read (their blob shas, or
+  MAME's release). Their time is `read_at.dumps`.
+- `known_names` rows are libretro-database's names for the system
+  (`names.collapse` of its rdb: key, title, year, makers, languages, fan
+  languages, chip, size), never `qid` or `title_id`. Where the system's dump
+  lists are read they give what the lists lack (fan translations, chips, a
+  year), as the rdb does in a names pass. Their time is `read_at.names`.
+- `art_repos` and `art_names` are the picture-name index: each
+  libretro-thumbnails repository the build read, then each of its names by
+  kind (box, title, snap), a link given as the file it leads to (`target`, in
+  the same folder). Their time is `read_at.pictures`.
+- `shared` adds `needs_found` (MAME's and Wikipedia's, by `source`) and `gems`
+  (title, snippet, fetched, why, why_rev; never `warmed` or `shown`), timed by
+  `read_at.mame`, `read_at.wikipedia-needs` and `read_at.gems`.
+- `sources` names the readings the build used beside Wikidata's:
+  `libretro-database.names_reading` and `dumps_reading` (`names.READING`,
+  `dumps.READING`), and `mame.release` and `mame.reading`
+  (`needs.MAME_READING`). The joins' versions (`dumps.LINKING`, 6 at phase 2,
+  and `names.LINKING`, 3) are not in a pressing: the joins are the install's,
+  made by its own code.
+- Validation by form: sha1s are 40 small hex digits, crc32s 8, a dump's source
+  is `no-intro`, `redump` or `mame`, a group never starts `apart:`, a picture
+  name is a `.png` with no folder in it, a need and its level are ones
+  `needs.py` knows. A dump or name row in `shared`, a need or gem in a
+  system's file, or a row naming another system is skipped and counted.
+
 ### One file per system, and a shared one
 
 - **Per system**, because an install follows a handful of systems and should
@@ -312,20 +344,43 @@ the way `history.refresh_catalog` writes a catalogue:
      data and 2.4 MB of articles gzipped, 135 KB shared) took 0.7 s and
      merging it into an empty store 3.7 s, its catalogue identical to the
      source's; the SNES was 0.6 s and 3.5 s.
-   - `dumps`, `titles`, `title_parts`: through the same path as
-     `dumps._keep` (update by `(system, grp)`, `gone_at` for titles gone, the
-     local `titles.id` kept, since `known_names.title_id` and requests point
-     at it), then `dumps.link`.
-   - `known_names`: through `names._keep`; `needs_found` by source.
+   - `dumps`, `titles`, `title_parts`: when the pack's `read_at.dumps` is
+     newer than `dump_state.fetched_at`, through `dumps.keep_into`, the body of
+     `dumps._keep` inside the file's transaction (update by `(system, grp)`,
+     `gone_at` for titles gone, the local `titles.id` kept, since
+     `known_names.title_id` and requests point at it, corrections applied).
+     `dump_state.fetched_at` is the pack's read and `linked_at` is reset. Lists
+     read by an older `dumps_reading` are kept and marked to read again.
+   - `known_names`: when `read_at.names` is newer than
+     `known_state.fetched_at`, through `names.keep_into` (`names._keep`'s
+     body), with the pack's read time.
+   - `art_names`: per repository, when `read_at.pictures` is newer than
+     `art_names_state.read_at`; the system's `boxart_state` is reset so its
+     covers are picked again from the index, with no request.
+   - `needs_found` (shared), per source, when newer than the source's state
+     setting (`needs_wikipedia_read`, `needs_mame_read`), as `needs._replace`
+     does; `gems` when newer than `gems_read`, keeping each gem's `warmed`,
+     `shown`, and its `why` unless the pack's comes from a newer revision.
 4. End in `corrections.apply(db, system)` inside the same transaction, as
    every source read does since corrections phase 1. Once a pressing's files
-   are merged, each system whose catalogue was replaced has its library games
-   matched again with `history.match_system(store, system)`, as
+   are merged, each system whose catalogue, dumps or names moved is joined as
+   a names pass joins it after reading (`pressing._join`, what
+   `names.refresh` and `names.rejoin` do): `dumps.link` (with
+   `corrections.apply_joins`), its names for search made from its games
+   (`dumps.search_names`, the pack's rdb names giving what the lists lack),
+   then `names.link`. Then its library games are matched again: with
+   `history.match_system(store, system)` where the catalogue was replaced, as
    `history._catalogues` does after a first-hand catalogue read (pins are
    never touched; this note said `only_new=True` before phase 1, but a
-   replaced catalogue can drop or rename the item a game matched), and the
+   replaced catalogue can drop or rename the item a game matched), and with
+   `only_new=True` where only the dumps moved, as the names job does. The
    caller ranks again (`Service.rerank`; `press merge` calls
-   `ranking.rerank`).
+   `ranking.rerank`). The merge first brings the store's readings and joins
+   to this version (`names.settle`), so a fresh install doesn't download
+   every rdb again to catch up a reading it never had.
+   MAME's state (`needs_mame_read`) takes the pack's time and release only
+   once the Arcade's and the Neo Geo's games from that release are merged
+   too; until then the install reads MAME's list itself when it is due.
 5. Record what was merged in a `pressing` setting (`{"tag": ..., "files":
    {name: sha256}, "merged_at": ...}`) and one line in the events log.
 
@@ -346,7 +401,9 @@ layers, read by someone else. Concretely:
 - **Never written:** `matches`, `corrections`, `stamp_overrides`,
   `need_overrides`, `not_interested`, `opened`, `requests`, `devices`,
   `cards`, `art` (the library's and fetched pictures), `igdb`, and settings
-  other than `pressing`.
+  other than `pressing`, the source states a first-hand read writes
+  (`needs_mame_read`, `needs_wikipedia_read`, `gems_read`) and the reading
+  and joining versions `names.settle` keeps.
 
 ### What the install still asks for
 
@@ -677,8 +734,9 @@ written into the library; only Picture Disc's frames are, as above.
 ## 10. Migration
 
 - **Schema:** none needed for the data: the pressing fills existing tables.
-  One new setting (`pressing`); phase 2 adds a table for the picture-name
-  index (`art_names`); phase 8 fills `<data>/frames/` (section 9), no table.
+  One new setting (`pressing`); phase 2 added two tables for the picture-name
+  index (`art_names`, and `art_names_state` for each repository's read time);
+  phase 8 fills `<data>/frames/` (section 9), no table.
 - **An install that already read everything** merges its first pressing like
   any other: rows it read more recently than the pressing stay; the rest are
   replaced by the same data or newer. Nothing is deleted except withdrawn
@@ -709,7 +767,22 @@ and leaves the app working. Ids are the tasks filed with this note.
 2. (406ce6bc) **Merge dumps and names from a pressing.** Dumps, titles and
    parts through the `dumps._keep` path, rdb names, MAME machines and needs,
    the picture-name index; then the joins, corrections and a rerank. Depends
-   on 1.
+   on 1. Built 2026-12-15, with Wikipedia's needs and the hidden gems, which
+   phase 1 left. `press export` writes the lists, names and index a store holds (a
+   store has no index of its own until a pressing brings one: phase 3's build
+   reads the trees). `boxart.refresh` takes a repository's names from the
+   index instead of listing its tree, and `art.get` and `boxart.image` never
+   ask for a name the index lacks and ask for a link's target at once.
+   Measured on 2026-12-15 against a read-only copy of rime's store (NES,
+   SNES, Game Boy, PlayStation, Mega Drive, Arcade, Neo Geo, Commodore 64:
+   42,639 dumps, 18,507 games, 25,177 names, 18,060 needs, 361 gems): export
+   1.3 s, 4.5 MB gzipped; merged into an empty store with the same 13
+   corrections in 6.0 s, its dumps, games, compilations' parts, joins
+   (`titles.qid`, `work_qid`, `how`), `catalog.dumped`, names for search,
+   corrections' states, needs, gems and both Missing groups identical to the
+   source's. Making them identical took one change to `dumps.search_names`:
+   where two games share a name (9 of 25,177), the one whose own name it is
+   keeps it, then by clone group, not by which an install read first.
 3. (baae5611) **Build a pressing from the sources.** `press build` from the
    previous pressing, at the build pace, `lastrevid` and revision checks,
    `withdrawn.tsv`, `CREDITS.md` and `LICENCE.md`. A first full build on the
