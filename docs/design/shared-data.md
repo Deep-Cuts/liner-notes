@@ -858,6 +858,29 @@ note and the code differ, the code is right and this section says how:
   Roadmap line that said a shared dataset was replaced by corrections is
   rewritten, since corrections now make one safe.
 
+### Phase 7 as built
+
+- **Settings' "Where this comes from"** (`Service.sources`, `sourcesPanel`)
+  sits above Activity: one quiet row a source (`pressing.CREDITS`, one for
+  each key of `SOURCES`, so a source added to a pressing without a credit
+  fails a test), each with what it gives, its licence and a link to both.
+  With a pressing in use (the `pressing` setting's tag) it says that month's
+  pressing brought much of what is shown, links the release's `CREDITS.md`
+  (GitHub's release of that tag, or beside a mirror's index; a pressing read
+  from a folder links GitHub's) and the takedown page (`TAKEDOWN.md` in
+  Deep-Cuts/pressings), and says the pressing is CC BY-SA 4.0 as a whole.
+  With none in use it lists the same sources as read first hand, and leaves
+  out the credits and takedown links, which lead nowhere until phase 4
+  publishes. The code's MIT licence and IGDB's absence close the panel.
+- **The article signature** on a game page reads the `pressed` table
+  (`pressing.article_month`): while the store holds the article at the
+  revision a pressing gave, "Read 3 days ago" becomes "from the January 2027
+  pressing"; a first-hand read since changes the revid and the line goes back.
+  The feature bands' short "From Wikipedia's ... · CC BY-SA 4.0" lines are
+  unchanged.
+- **Existing credit lines stay** as they were: the dump list's name on a game
+  page, libretro-database under searches, "Data from IGDB.com".
+
 ## 8. Takedowns
 
 - `TAKEDOWN.md` in Deep-Cuts/pressings says how to ask (a GitHub issue, or

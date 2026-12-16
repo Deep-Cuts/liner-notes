@@ -1475,10 +1475,33 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
 
 # -- what the page says of it -------------------------------------------------------------------
 # Setup's Pace and contact screens say what this month's pressing brings before anything is read
-# (peek, plan).
+# (peek, plan), and Settings and a game page say where their words came from (month, credits).
 
 MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
           "October", "November", "December")
+HOME = "https://github.com/Deep-Cuts/pressings"
+TAKEDOWN = HOME + "/blob/main/TAKEDOWN.md"
+# Each source a pressing carries, as Settings credits it: name, link, what it gives, its licence
+# and the licence's link. The licences are those of CREDITS.md and SOURCES; IGDB is never in one.
+CREDITS = (
+    ("Wikidata", "https://www.wikidata.org", "games, release dates, platforms, credits and studios",
+     "CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/"),
+    ("Wikipedia", "https://en.wikipedia.org", "the articles, each signed with its revision",
+     "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"),
+    ("libretro-database", names.SOURCE["url"], "game names, years and makers, and its copy of the dump lists",
+     "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"),
+    ("No-Intro", "https://no-intro.org", "the cartridge and disk dump lists",
+     "No-Intro's terms", "https://datomatic.no-intro.org/terms.html"),
+    ("Redump", "https://redump.info", "the disc dump lists",
+     "public domain, by Redump's statement", "https://redump.info/about"),
+    ("Retool", clones.SOURCE["url"], "which dumps are the same game",
+     "BSD 3-Clause", clones.SOURCE["url"] + "/blob/main/LICENSE"),
+    ("MAME", "https://www.mamedev.org", "facts about arcade machines, never its code",
+     "GPL-2.0 or later", "https://github.com/mamedev/mame/blob/master/COPYING"),
+    ("libretro-thumbnails", "https://github.com/libretro-thumbnails", "the names of its pictures, never the pictures",
+     "names only", "https://github.com/libretro-thumbnails"),
+)
+
 
 def month(tag: str | None) -> str | None:
     """A pressing's tag as a person says it: '2026-12' (or '2026-12.1') is 'December 2026'."""
@@ -1486,6 +1509,21 @@ def month(tag: str | None) -> str | None:
     if not m or not 1 <= int(m[2]) <= 12:
         return None
     return f"{MONTHS[int(m[2]) - 1]} {m[1]}"
+
+
+def article_month(store, title: str, revid) -> str | None:
+    """The month of the pressing an article came from, while the store holds it at the revision
+    that pressing gave (the pressed table): a first-hand read since is the install's own."""
+    r = store.one("SELECT tag, mark FROM pressed WHERE kind = 'article' AND key = ?", (title,))
+    return month(r["tag"]) if r and revid is not None and r["mark"] == revid else None
+
+
+def in_use(store) -> dict:
+    """The pressing last merged: its tag, month and when ({} when none ever was)."""
+    st = store.setting(SETTING, {})
+    if not isinstance(st, dict) or not month(st.get("tag")):
+        return {}
+    return {"tag": st["tag"], "month": month(st["tag"]), "merged_at": st.get("merged_at")}
 
 
 def peek(value: str | None, fetch_bytes, gate=None) -> dict | None:

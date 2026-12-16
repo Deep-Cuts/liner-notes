@@ -2473,7 +2473,8 @@ function article(g) {
       art.revid ? [" (", h("a", { href: art.revision_url, target: "_blank", rel: "noopener noreferrer" }, `revision ${art.revid}`), ")"] : null,
       ", by its contributors, under ",
       h("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener noreferrer" }, "CC BY-SA 4.0"),
-      `. Read ${ago(art.fetched_at)}; reduced to its prose.`)];
+      // A copy from the monthly pressing says which; the revision link still leads to its authors.
+      art.pressing ? `, from the ${art.pressing} pressing. Reduced to its prose.` : `. Read ${ago(art.fetched_at)}; reduced to its prose.`)];
 }
 
 // A few sentences from Wikidata's facts, and nothing they don't say: who made it, when, what came before and after.
@@ -5428,12 +5429,31 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
           h("span", { class: "spacer" }),
           s.discord ? h("button", { class: "btn ghost", onclick: () => save({ discord: "" }, "Removed") }, "Remove") : null,
           h("button", { class: "btn", onclick: () => save({ discord: discord.value }) }, "Save"))),
+      sourcesPanel(s),
       h("div", { class: "panel" },
         h("h2", {}, "Activity"),
         h("div", { class: "log" }, events.length ? events.map((e) => h("div", {}, h("b", {}, new Date(e.at * 1000).toLocaleString()), e.message)) : h("p", { class: "muted" }, "Nothing yet.")),
         h("p", { class: "note", style: "margin-top:10px" }, `Liner Notes ${s.version}`)),
       MODE.library ? follows : null));
 });
+
+// Where this comes from: each source the monthly pressing carries (Service.sources), with what it gives,
+// its licence and a link, and with a pressing in use its month, its CREDITS.md and the takedown page.
+function sourcesPanel(s) {
+  const src = s.sources || { list: [] };
+  const use = src.pressing || {};
+  const out = (href, text) => h("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+  return h("div", { class: "panel sources" },
+    h("h2", {}, "Where this comes from"),
+    h("p", { class: "muted" }, use.month
+      ? ["Much of it came in the ", out(src.home, `${use.month} pressing`), ", a monthly pack of these sources read once for everyone. What it lacks is read here, first hand."]
+      : src.off ? "Everything here is read first hand from these sources. The monthly pressing is switched off."
+        : "Everything here so far was read first hand from these sources. Once a monthly pressing is published, it brings the same, read once for everyone."),
+    h("ul", { class: "source-list" }, src.list.map((x) => h("li", {}, out(x.url, x.name), h("span", { class: "gives" }, x.gives), out(x.licence_url, x.licence)))),
+    h("p", { class: "note" }, use.month ? ["The pressing as a whole is under CC BY-SA 4.0. ", out(src.credits, "Its credits"),
+      " name what was taken from each source and which version; to ask for something to leave every pressing, see ", out(src.takedown, "taking something down"), ". "] : "",
+      "Liner Notes' code is MIT. IGDB's pictures come with your own key and are never in a pressing."));
+}
 
 // -- jobs ---------------------------------------------------------------------------------------------
 let jobsTimer = null;

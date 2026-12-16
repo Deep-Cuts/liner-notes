@@ -180,6 +180,7 @@ class Service:
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
             "dats": str(self.config.dats) if self.config.dats else "",
             **self.plugins.view(),
+            "sources": self.sources(),
             "version": __import__("linernotes").__version__,
         }
 
@@ -369,6 +370,20 @@ class Service:
         plan = pressing.plan(self.store, view["index"],
                              history.system_order(self.store, history.followed_systems(self.store)))
         return {"state": "ready", **plan, "says": welcome.rough(plan["seconds"])}
+
+    def sources(self) -> dict:
+        """Where this comes from, for Settings: the pressing in use (its month, CREDITS.md, the
+        takedown page), and each source it carries with its licence and link."""
+        use = pressing.in_use(self.store)
+        src = pressing.source(self.config.pressings)
+        credits = None
+        if use:
+            credits = (pressing.file_url(src, use["tag"], "CREDITS.md") if isinstance(src, str)
+                       else pressing.file_url(pressing.URL, use["tag"], "CREDITS.md"))
+        return {"pressing": use, "off": src is None, "credits": credits, "home": pressing.HOME,
+                "takedown": pressing.TAKEDOWN,
+                "list": [{"name": n, "url": u, "gives": g, "licence": l, "licence_url": lu}
+                         for n, u, g, l, lu in pressing.CREDITS]}
 
     def start_pressing(self) -> None:
         """Merge this month's pressing now, in the background, when it is due: setup has ended, or
@@ -1642,12 +1657,13 @@ class Service:
         sysdef = systems.get(system)
         return further.links(data, system, title, sysdef.platforms if sysdef else ())
 
-    @staticmethod
-    def _article_view(article: dict | None) -> dict | None:
-        """A stored article as the page shows it, signed with its title and revision."""
+    def _article_view(self, article: dict | None) -> dict | None:
+        """A stored article as the page shows it, signed with its title and revision, and the month
+        of the pressing it came from while it is that pressing's copy."""
         if not article:
             return None
         return {"title": article["title"], "revid": article["revid"],
+                "pressing": pressing.article_month(self.store, article["title"], article["revid"]),
                 "url": wikipedia.page_url(article["title"]),
                 "revision_url": wikipedia.revision_url(article["title"], article["revid"]),
                 "lead": article["lead"], "sections": json.loads(article["sections"] or "[]"),

@@ -977,6 +977,24 @@ The code is MIT. What Liner Notes downloads is not its own: Wikipedia text is
 article on a game page is signed with its title, revision and licence, linking
 to the revision it came from. Wikidata is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
 
+The [monthly pressing](docs/design/shared-data.md), once one is published,
+carries what these sources gave, read once for everyone: Wikidata's
+catalogue and credits (CC0), Wikipedia's articles (CC BY-SA 4.0),
+libretro-database's names and its copy of the dump lists (CC BY-SA 4.0),
+No-Intro's lists ([their terms](https://datomatic.no-intro.org/terms.html)),
+Redump's (public domain, by [Redump's statement](https://redump.info/about)),
+Retool's clone lists (BSD 3-Clause), facts from MAME's machine list, and the
+names of libretro-thumbnails' pictures, never the pictures. A pressing's
+files are licensed as a whole under CC BY-SA 4.0, since they carry
+Wikipedia's text and libretro-database's names; each release's `CREDITS.md`
+and `LICENCE.md` list the freer terms of its parts and which version of each
+was read. Liner Notes' code, which builds and reads them, stays MIT. IGDB is
+never in a pressing. Settings' **Where this comes from** names every source
+with its licence and a link, and, with a pressing in use, its month, its
+credits and the page for asking that something be taken down. An article
+that came in a pressing is still signed with its title, revision and
+licence, and adds "from the January 2027 pressing".
+
 Box art and screenshots are first of all whatever your scraper saved; they
 stay in your library and are never replaced. Where the library has none, Liner
 Notes fills the gap from IGDB (when it is set up) and from
@@ -1095,9 +1113,10 @@ which also carries hacks, pirate carts and bad dumps. The lists are
 [No-Intro's](https://no-intro.org), free to use and publish for any lawful
 purpose with no attribution required
 ([their terms](https://datomatic.no-intro.org/terms.html)), and
-[Redump's](http://redump.org), whose downloads page states no licence. Each
-install reads them itself and shares nothing it read; a game page names the
-list its dumps come from.
+[Redump's](https://redump.info), which [Redump states](https://redump.info/about)
+is public domain. An install reads them itself or takes them from the
+monthly pressing, and shares nothing it read; a game page names the list its
+dumps come from.
 
 What arcade machines need, and which arcade and Neo Geo games there are,
 come from MAME's own machine list (`-listxml`, in every
@@ -1128,8 +1147,10 @@ Lantern Moth and Orbit Relay are made up.
   (**Share**), dumps joined to the wrong item or none are set right from
   their pages or a system's, and the shared list carries what no source
   takes; a pin on a verified dump corrects that dump too
-  ([the design](docs/design/corrections.md)). This
-  replaces the old plan of a shared history dataset, which would have handed
+  ([the design](docs/design/corrections.md)). Corrections are also what
+  make the [monthly pressing](docs/design/shared-data.md) safe to share: a
+  mistake in it is set right on each install by the same correction that
+  sets right a first-hand read, so a shared dataset no longer hands
   Wikidata's mistakes to every install.
 - More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).
 - **Picture Disc's frames from the data pack**, so every install gets them
