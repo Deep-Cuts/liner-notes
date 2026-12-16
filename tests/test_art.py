@@ -15,6 +15,7 @@ import offline  # noqa: F401  (before any Service: no downloads, no folder remov
 from linernotes import app, art, boxart, history, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
+from linernotes.store import Store
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 32 + b"\0\0\0\0IEND\xaeB`\x82"
 API = "https://api.github.com/repos/libretro-thumbnails/x/git/trees/master:Named_Boxarts"
@@ -1472,6 +1473,111 @@ class GateTest(unittest.TestCase):
         self.assertEqual([boxart.transient(e) for e in passing], [True] * len(passing))
         self.assertEqual([boxart.transient(e) for e in lasting], [False] * len(lasting))
 
+
+C64 = "Commodore_-_64"
+
+
+class TitleTest(unittest.TestCase):
+    """A computer game's pictures by its title, where a pressing's index lists TOSEC names: the
+    library names its file "Joe the Whizz Kid.t64", libretro "Joe the Whizz Kid (1985)(Fasoulas,
+    Stavros).png"."""
+
+    SNAPS = ["Joe the Whizz Kid (1985)(Fasoulas, Stavros)[cr Triad].png",
+             "Joe the Whizz Kid (1985)(Fasoulas, Stavros).png",
+             "Joe the Whizz Kid (1985)(Fasoulas, Stavros)[a].png",
+             "Last Ninja, The (1987)(System 3)(Disk 1 of 2 Side B)[cr Triad].png",
+             "Last Ninja, The (1987)(System 3)(Disk 1 of 2 Side A)[cr Triad].png",
+             "Fortress (1984)(Kingsoft).png", "Fortress (1989)(Players).png",
+             "Comet Garden (demo) (1986)(Acme).png", "Lantern Moth (USA).png"]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.store = Store(":memory:")
+        self.addCleanup(self.store._memory.close)
+        rows = [(C64, "snap", n, "") for n in self.SNAPS] + [(GB, "snap", "Lantern Moth (1991)(Acme).png", "")]
+        self.store.many("INSERT INTO art_names(repo, kind, name, target) VALUES(?,?,?,?)", rows)
+        for repo in (C64, GB):
+            self.store.run("INSERT INTO art_names_state(repo, read_at, count) VALUES(?, 1, ?)",
+                           (repo, sum(r[0] == repo for r in rows)))
+        self.urls = []
+
+    def fetch(self, url, timeout=None):
+        self.urls.append(url)
+        return PNG
+
+    def game(self, path, system="c64", name=None, year=None, qid=None):
+        key = f"lib/{system}/{path}"
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, year, added_at, "
+                       "seen_at) VALUES(?, 'lib', ?, ?, ?, ?, ?, ?, 0, 0)",
+                       (key, system, system, path, name or path, (name or path).lower(), year))
+        return {"key": key, "system": system, "path": path, "cover": "", "screenshots": "[]", "qid": qid}
+
+    def asked(self, game, kind="snap"):
+        path, _ = art.get(self.store, self.root / "art", game, kind, self.fetch, boxart.Gate())
+        names = [urllib.parse.unquote(u.rsplit("/Named_Snaps/", 1)[1]) for u in self.urls]
+        self.urls.clear()
+        return path, names
+
+    def test_a_plain_file_name_finds_the_plainest_dump_of_its_title(self):
+        path, names = self.asked(self.game("Joe the Whizz Kid.t64"))
+        self.assertEqual(path.read_bytes(), PNG)
+        # The ROM's own name isn't in the index, so only the title's is asked for.
+        self.assertEqual(names, ["Joe the Whizz Kid (1985)(Fasoulas, Stavros).png"])
+
+    def test_the_first_disk_and_an_article_moved_to_the_front(self):
+        _, names = self.asked(self.game("The Last Ninja.d64"))
+        self.assertEqual(names, ["Last Ninja, The (1987)(System 3)(Disk 1 of 2 Side A)[cr Triad].png"])
+
+    def test_two_games_of_one_title_need_a_year(self):
+        self.assertEqual(self.asked(self.game("Fortress.t64"))[1], [])  # 1984 or 1989: neither
+        self.assertEqual(self.asked(self.game("Fortress (1989).t64", name="Fortress", year=1989))[1],
+                         ["Fortress (1989)(Players).png"])
+        self.store.run("INSERT INTO catalog(system, qid, label, year) VALUES('c64', 'Q9', 'Fortress', 1985)")
+        self.assertEqual(self.asked(self.game("Fort.t64", qid="Q9"))[1], ["Fortress (1984)(Kingsoft).png"])
+
+    def test_a_tosec_named_file_finds_its_own_release(self):
+        self.assertEqual(self.asked(self.game("Fortress (1984)(Kingsoft)[cr X].t64"))[1],
+                         ["Fortress (1984)(Kingsoft).png"])
+
+    def test_a_demo_is_not_the_game(self):
+        self.assertEqual(self.asked(self.game("Comet Garden.t64"))[1], [])
+
+    def test_only_computers_and_only_where_an_index_lists_the_names(self):
+        self.assertEqual(self.asked(self.game("Lantern Moth.gb", system="gb"))[1], [])  # a console: no title match
+        self.store.run("DELETE FROM art_names_state WHERE repo = ?", (C64,))
+        # No index: the ROM's own name, as before, and nothing by title.
+        self.assertEqual(self.asked(self.game("Joe the Whizz Kid.t64"))[1], ["Joe the Whizz Kid.png"])
+
+    def test_release_reads_tosec_and_no_intro_names(self):
+        self.assertEqual(art.release("Joe the Whizz Kid (1985)(Fasoulas, Stavros)[cr Triad]")[:2],
+                         ("joethewhizzkid", (1985, "fasoulas, stavros")))
+        self.assertEqual(art.release("Rambo (19xx)(Geir Drange)[t]")[1], (0, "geir drange"))
+        self.assertEqual(art.release("Joe Blade (Europe)")[1], (None, "europe"))
+        self.assertEqual(art.release("Populous II")[:2], ("populous2", (None, "")))
+        self.assertIsNone(art.release("Joe (1985)(Data Companiet)(NO)[cr JA][h ASS]"))  # a hack
+
+    def test_pick_goes_by_the_year_then_the_plainest_dump(self):
+        two = {(1984, "kingsoft"): [(0, 0, 0), "K.png", 1], (1989, "players"): [(0, 0, 0), "P.png", 3]}
+        self.assertEqual(art.pick(two, 1989), "P.png")
+        self.assertEqual(art.pick(two, 1985), "K.png")  # a year either side
+        self.assertIsNone(art.pick(two, 1995))
+        self.assertIsNone(art.pick(two, None))  # two games, maybe: neither
+        self.assertEqual(art.pick(two, None, own=(1984, "kingsoft")), "K.png")
+        undated = {**two, (None, "europe"): [(0, 0, 2), "E.png", 1]}
+        self.assertEqual(art.pick(undated, None), "E.png")  # the undated is the game as sold
+        cracked = {(1987, "a"): [(1, 0, 0), "A.png", 5], (None, "europe"): [(0, 2, 2), "E.png", 1]}
+        self.assertEqual(art.pick(cracked, 1987), "E.png")  # fewer flags, though a later disk
+        self.assertEqual(art.pick({(1987, "a"): [(1, 0, 0), "A.png", 5], (0, "b"): [(0, 0, 0), "B.png", 1]}, 1987),
+                         "A.png")  # an unknown year only when nothing else will do
+        self.assertEqual(art.pick({(0, "b"): [(0, 0, 0), "B.png", 1]}, 1995), "B.png")
+
+    def test_a_later_disk_ranks_after_the_first(self):
+        first = art.release("Tale (1988)(EA)(Disk 1 of 3 Side A)")
+        third = art.release("Tale (1988)(EA)(Disk 3 of 3 Side A)")
+        self.assertLess(first[2], third[2])
+        self.assertGreater(art.release("Tale (1988)(EA)(Disk 1 of 3 Side B)")[2], first[2])
 
 if __name__ == "__main__":
     unittest.main()

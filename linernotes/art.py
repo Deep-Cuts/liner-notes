@@ -12,7 +12,11 @@ A game's picture is looked for under, in order:
 1. its ROM file's name, since libraries use No-Intro names as libretro does:
    ``Mega Man 2 (USA).nes`` is ``Mega Man 2 (USA).png``, in each of the
    system's repositories;
-2. the name boxart.py picked for its Wikidata item from the system's list.
+2. the name boxart.py picked for its Wikidata item from the system's list;
+3. for a computer game, where a pressing's index lists the repository's names,
+   the name filed under its title (``titled``): libretro files most
+   computers' pictures under TOSEC's names, ``Joe the Whizz Kid
+   (1985)(Fasoulas, Stavros).png`` for ``Joe the Whizz Kid.t64``.
 
 Names go through libretro's own clean-up first: each of ``&*/:`<>?\\|"``
 becomes ``_``.
@@ -72,10 +76,11 @@ import hashlib
 import re
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
-from . import boxart, follow, history
+from . import boxart, follow, history, names as dumpnames, systems
 
 KINDS = {"box": "Named_Boxarts", "title": "Named_Titles", "snap": "Named_Snaps"}
 BACKGROUND = ("title", "snap")  # what the background fill fetches; box waits for a view
@@ -139,6 +144,140 @@ def names(game: dict, via: str) -> list[tuple[str, str]]:
         repo, name = via.split("/", 1)
         if (repo, name) not in out:
             out.append((repo, name))
+    return out
+
+
+# -- a computer game's pictures by its title -------------------------------------------------------
+# libretro-thumbnails files most computers' pictures under TOSEC's names ("Joe the Whizz Kid
+# (1985)(Fasoulas, Stavros)[cr Triad].png"): the title, the year and the publisher, then the dump's
+# flags. A library's file is often named for the title alone ("Joe the Whizz Kid.t64"), so where a
+# pressing's index lists the repository's names, a computer game's picture is also looked for by
+# its title: the name whose title (before the first "(" or "[") is the game's, as names.name_key
+# folds titles, the plain dump before its cracks and alternates.
+
+_DATE_RE = re.compile(r"^(\d{4}|[12][0-9x]{3})(?:-[0-9x]{2}){0,2}$")
+_GROUP_RE = re.compile(r"\(([^()]*)\)")
+_FLAG_RE = re.compile(r"\[[^\]]*\]")
+_PART_RE = re.compile(r"^(?:Disk|Side|Tape|Part|File) ", re.I)
+_FIRST_RE = re.compile(r"\b(?:1 of \d+|Side A)\b", re.I)
+_LATER_RE = re.compile(r"\b(?:Side [B-Z2-9]|(?:[2-9]|\d\d+) of \d+)\b", re.I)
+
+
+def release(stem: str) -> tuple[str, tuple[int | None, str], tuple] | None:
+    """A picture or ROM name (without its extension) as (title key, release, rank): the release is
+    TOSEC's (year, publisher in lower case; year 0 for "19xx") or, for a name with no date, (None,
+    its first group);
+    the rank orders one release's dumps, the plainest first (fewest [flags], the first disk, fewest
+    groups). None for a name that is no game as sold (names.parse_name: a demo, a hack)."""
+    title = dumpnames.parse_name(stem)
+    if not title:
+        return None
+    m = dumpnames.CUT_RE.search(stem)
+    rest = stem[m.start():] if m else ""
+    groups = _GROUP_RE.findall(rest)
+    flags = len(_FLAG_RE.findall(rest))
+    dated = bool(groups) and bool(_DATE_RE.match(groups[0].strip()))
+    if dated:
+        year = int(groups[0][:4]) if groups[0][:4].isdigit() else 0
+        rel = (year, groups[1].strip().casefold() if len(groups) > 1 else "")
+        region = 0
+    else:
+        rel = (None, groups[0].strip().casefold() if groups else "")
+        region = min((boxart.PREFER.get(r.strip(), 3) for r in groups[0].split(",")), default=0) if groups else 0
+    parts = [g for g in groups if _PART_RE.match(g.strip())]
+    part = 0 if not parts else 1 if all(_FIRST_RE.search(g) and not _LATER_RE.search(g) for g in parts) else 2
+    return dumpnames.name_key(title), rel, (flags, part, region, len(groups), len(stem))
+
+
+_titles: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # store -> {(repo, kind): (index state, table)}
+_titles_lock = threading.Lock()
+
+
+def by_title(store, repo: str, kind: str) -> dict[str, dict[tuple, list]]:
+    """The index's names for a repository and kind by title: {title key: {release: [rank, name,
+    dumps]}}, each release's plainest dump. Empty when the index doesn't hold the repository. Kept
+    while the index is the same (``art_names_state``)."""
+    state = store.one("SELECT read_at, count FROM art_names_state WHERE repo = ?", (repo,))
+    if not state:
+        return {}
+    at, stamp = (repo, kind), (state["read_at"], state["count"])
+    with _titles_lock:
+        hit = _titles.get(store, {}).get(at)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    table: dict[str, dict[tuple, list]] = {}
+    for r in store.all("SELECT name FROM art_names WHERE repo = ? AND kind = ?", (repo, kind)):
+        got = release(r["name"][:-4]) if r["name"].endswith(".png") else None
+        if not got:
+            continue
+        key, rel, rank = got
+        best = table.setdefault(key, {}).setdefault(rel, [rank, r["name"], 0])
+        best[2] += 1
+        if rank < best[0] or (rank == best[0] and r["name"] < best[1]):
+            best[0], best[1] = rank, r["name"]
+    with _titles_lock:
+        _titles.setdefault(store, {})[at] = (stamp, table)
+    return table
+
+
+def pick(releases: dict[tuple, list], year: int | None, own: tuple | None = None) -> str | None:
+    """The picture name for a game among its title's releases (``by_title``).
+
+    The release the game's own TOSEC name gives (`own`) when it is there. Else, with the game's
+    year, the releases of that year (a year either side, for a dump dated by its re-release) and
+    those with no date (No-Intro's, a bare title); with no year, the dated only when they agree on
+    one, since two games of one title years apart are often two games. Of those, the plainest
+    dump (fewest flags, the first disk, the preferred region), then the nearest year, then the
+    release most dumps share; TOSEC's of an unknown year ("19xx") only when nothing else will do."""
+    if own and own in releases:
+        return releases[own][1]
+    found = [(rel, v) for rel, v in releases.items() if not rel[0] or year is None or abs(rel[0] - year) <= 1]
+    if year is None and len({rel[0] for rel, _ in found if rel[0]}) > 1:
+        found = [(rel, v) for rel, v in found if rel[0] is None]
+    if not found:
+        return None
+
+    def order(f):
+        (dated, _), (rank, name, dumps) = f
+        return dated == 0, rank[:3], abs(dated - year) if year and dated else 0, -dumps, name
+    return min(found, key=order)[1][1]
+
+
+def titled(store, game: dict, kind: str) -> list[tuple[str, str]]:
+    """(repo, file name) of a computer game's picture of this kind by its title, one per repository
+    the index holds: its ROM's title, then the gamelist's, then its Wikidata item's, the first that
+    finds one. Nothing for other systems, or where no pressing's index holds the repository."""
+    system = systems.get(game["system"])
+    if system is None or system.kind != "computer":
+        return []
+    tables = [(repo, t) for repo in boxart.REPOS.get(game["system"], ()) if (t := by_title(store, repo, kind))]
+    if not tables:
+        return []
+    own, year, titles = None, None, []
+    if game.get("path"):
+        got = release(PurePosixPath(game["path"]).stem)
+        if got:
+            titles.append(got[0])
+            own = got[1] if got[1][0] is not None else None
+            year = own[0] if own else None
+            year = year or None  # "19xx" says nothing
+    row = store.one("SELECT name, year FROM games WHERE key = ?", (game["key"],)) \
+        if not game["key"].startswith("item:") else None
+    if row:
+        titles.append(dumpnames.name_key(row["name"]))
+        year = year or row["year"]
+    if game.get("qid"):
+        item = store.one("SELECT label, year FROM catalog WHERE system = ? AND qid = ?", (game["system"], game["qid"]))
+        if item:
+            titles.append(dumpnames.name_key(item["label"]))
+            year = year or item["year"]
+    out = []
+    for repo, table in tables:
+        for key in dict.fromkeys(t for t in titles if t):
+            name = pick(table[key], year, own) if key in table else None
+            if name:
+                out.append((repo, name))
+                break
     return out
 
 
@@ -316,6 +455,7 @@ def get(store, root: Path, game: dict, kind: str, fetch=boxart.fetch_bytes, gate
             return here, False
         now = time.time()
         todo = names(game, via)
+        todo += [n for n in titled(store, game, kind) if n not in todo]
         if row and not row["file"] and not row["error"]:
             # A miss under the old names: only the item's new name is worth a request.
             todo = todo[len(names(game, "")):]
