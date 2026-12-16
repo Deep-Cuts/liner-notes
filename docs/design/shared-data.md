@@ -643,8 +643,8 @@ publishes to its own repository with no long-lived token.
   stream, and no job comes near the 6-hour limit (the largest, the PS2's,
   about an hour on a first build, estimate). Each job downloads its system's
   file from the previous release, updates it and hands it on as an artifact;
-  `shared` is its own job; a last job writes the index, `CREDITS.md` and
-  `LICENCE.md`.
+  a last job, the join, makes the shared readings once and writes `shared`,
+  the index, `CREDITS.md` and `LICENCE.md` ("Phase 4 as built", below).
 - Wikimedia's rate-limit page doesn't say how it treats shared cloud
   addresses. If Actions' addresses draw 429s, the build already backs off;
   if they become the rule, the desktop is the fallback.
@@ -660,7 +660,9 @@ publishes to its own repository with no long-lived token.
   publishes it, as GitHub advises for immutable releases. `permissions:
   contents: write`, the workflow's own token.
 - **Nothing is committed.** The tag points at the commit the workflow ran
-  from, so the build adds no commit and no contributor. If a job ever has to
+  from, so the build adds no commit and no contributor. As built, the tag is
+  an annotated one the workflow makes before it publishes, authored as below,
+  so the release's one git object names whoever ran it. If a job ever has to
   commit (a manifest, a changelog), it authors the commit as the person who
   triggered it (`git config user.name "$GITHUB_ACTOR"`, `user.email
   "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"`), never as
@@ -672,6 +674,95 @@ publishes to its own repository with no long-lived token.
   contents does it; it doesn't change contributors either way.
 - The first public release waits for the owner's word, like every public
   step of this project.
+
+### Phase 4 as built
+
+The pressings repository's files live in this repository under `pressings/`
+until the owner creates Deep-Cuts/pressings and copies them to its root:
+`README.md`, `TAKEDOWN.md` (its private address still a placeholder,
+`TAKEDOWN-ADDRESS-TO-COME`), an empty `withdrawn.tsv` with its format in
+comments, and two workflows. A workflow under `pressings/.github` never runs
+here: GitHub reads only a repository's top `.github/workflows`. Both pass
+actionlint 1.7.12 with shellcheck.
+
+- **It never runs by itself.** `press.yml` keeps the monthly cron (the 2nd,
+  03:00 UTC), but its first job is skipped unless the repository variable
+  `PRESS_SCHEDULE` is `on`. A run by hand (`workflow_dispatch`) takes
+  `publish` (off by default: the release stays a draft to look over), `tag`,
+  `systems` (only these are read, the rest carry over) and `from_scratch`.
+- **plan** checks that `PRESS_CONTACT` is set, that `withdrawn.tsv` parses
+  (`press withdrawn`), and, when publishing, that `TAKEDOWN.md` has its
+  address. It finds the previous pressing (the latest published release;
+  with none, it stops unless `from_scratch`), picks the tag (this month, or
+  the next free `.N`; drafts count), lists the systems (`press systems`) and
+  pins the liner-notes commit every later job checks out.
+- **leg**, one a system, `max-parallel: 1`, `fail-fast: false`, 340 minutes
+  each: downloads `index.json`, `shared.jsonl.gz` and the system's files from
+  the previous release, then `press build --systems <id> --from ... --no-shared`.
+  `--no-shared` leaves the readings every system shares (machines, years,
+  engineers, studios, Wikipedia's categories, the gems) and the commits
+  `CREDITS.md` names to the join: run in each leg, the year articles and the
+  gems would be read once a system. MAME's list is still read by the
+  Arcade's and the Neo Geo's legs, since their dump lists come from it. The
+  leg hands on its pressing and `report.json` (`--report`, written even when
+  the build stops, with the requests it sent).
+- **The Wikimedia budget** is a run's, not a job's: `PRESS_WIKIMEDIA_BUDGET`
+  (40,000 by default, the build's daily ceiling). Each leg downloads the
+  reports the run's earlier legs left, adds them up (`press spent`) and runs
+  with `--ceiling` set to what is left, less `PRESS_JOIN_RESERVE` (2,000)
+  kept for the join. A leg with nothing left doesn't run; its system carries
+  over.
+- **join** (`press join`): merges each leg's pressing for its own system
+  (shared always, for the labels its credits read) and the previous pressing
+  for every system no leg finished, which carry over with their older read
+  times; reads MAME's list itself when the merged legs left no reading of it
+  (an install's merge marks MAME read only once both its systems' lists come
+  from one pressing, which no leg's holds); makes the shared readings once;
+  and writes the whole pressing, `CREDITS.md` and `LICENCE.md` as `press
+  build` does. Then `press check` reads it through, and a pressing where no
+  system was read is not released.
+- **Release notes** (`pressbuild.release_notes`, written by `--notes`): the
+  month, how many systems were read and which carried over, the requests to
+  Wikimedia and GitHub and the reading time across every job, the size, the
+  rows withdrawn, links to `CREDITS.md`, `LICENCE.md` and `TAKEDOWN.md`, and
+  what couldn't be read (40 lines, then a count). The same text goes in the
+  run's summary.
+- **Publishing:** `gh release create --draft` with every file, then, when
+  publishing, the annotated tag authored as `$GITHUB_ACTOR` with the noreply
+  address, pushed, and `gh release edit --draft=false --latest`. A draft an
+  earlier attempt of the same run left is deleted first. With the optional
+  secret `PRESS_RELEASE_TOKEN` the release names its owner as publisher.
+- **Failure reporting** is GitHub's email to whoever ran it (for the
+  schedule, whoever last changed the workflow). A leg that fails fails its
+  job; the join still runs, releases what it has, and its last step fails the
+  run when any leg failed or the join reported errors, each listed in the
+  notes and the summary.
+- `withdrawn.yml` checks `withdrawn.tsv` on every push and pull request that
+  touches it, with the same parser the build uses, offline.
+- Not tested in Actions: no run has been made, since the repository doesn't
+  exist yet. The Python (`press join`, `--no-shared`, `--ceiling`, `--report`,
+  `press spent`, `press withdrawn`, `press systems`, the notes) is covered by
+  `tests/test_pressbuild.py`, including a join whose pressing merges to the
+  same rows as one build of the same sources.
+
+**The owner's steps, in order:**
+
+1. Pick the contact and takedown address (43da9f4a).
+2. Create Deep-Cuts/pressings (public) and copy `pressings/` into its root,
+   with the address in place of `TAKEDOWN-ADDRESS-TO-COME` in `TAKEDOWN.md`.
+3. While liner-notes is private: make a key pair (`ssh-keygen -t ed25519 -N ""
+   -f pressings-deploy`), add the public half to Deep-Cuts/liner-notes as a
+   read-only deploy key, and the private half to Deep-Cuts/pressings as the
+   secret `LINER_NOTES_DEPLOY_KEY`.
+4. In Deep-Cuts/pressings, set the variable `PRESS_CONTACT` to the contact.
+   Optional: `PRESS_WIKIMEDIA_BUDGET`, `PRESS_JOIN_RESERVE`,
+   `LINER_NOTES_REF`, and the secret `PRESS_RELEASE_TOKEN`.
+5. Turn on immutable releases (Settings, General, Releases).
+6. Run the first full build on the desktop (b9a81e21) and publish it as the
+   first release, so the workflow starts from a full pressing.
+7. Run **Press** by hand with `publish` off, look over the draft, then
+   publish it (or run again with `publish` on).
+8. Set the variable `PRESS_SCHEDULE` to `on` to turn on the monthly run.
 
 ## 6. First run, offline, and the host down
 
@@ -1168,7 +1259,11 @@ and leaves the app working. Ids are the tasks filed with this note.
    pressings repository's README, `TAKEDOWN.md`, `withdrawn.tsv` and its
    check, `press.yml` (schedule, matrix, draft then publish), the deploy key,
    immutable releases; the first release from phase 3's build once the owner
-   says go. Depends on 3.
+   says go. Depends on 3. Built 2026-12-16 under `pressings/` ("Phase 4 as
+   built", section 5): the workflow, its legs and join (`press join`), the
+   run's Wikimedia budget, the release notes and the takedown files. What is
+   left is the owner's checklist there: the contact, the repository and its
+   secrets, the first release and the schedule.
 5. (8e8de084) **Fetch and merge the monthly pressing.** The monthly index
    read, changed files only, the gate, sha256, the merge in the names job,
    due windows, withdrawn rows deleted, the fallback, the off switch and the

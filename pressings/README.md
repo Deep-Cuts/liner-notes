@@ -1,0 +1,40 @@
+# Pressings
+
+A **pressing** is Liner Notes' monthly data pack: the history behind retro games, read once a month from public sources and published here as a release, so every install of [Liner Notes](https://github.com/Deep-Cuts/liner-notes) starts with it instead of asking Wikimedia for the same things on its own. Each release is tagged by month (`2027-01`); a fix or a takedown between months is `2027-01.1`.
+
+## What's in one
+
+- `index.json`: the table of contents. Every file with its sha256, size, row counts and when each source was read.
+- `shared.jsonl.gz`: the machines, studios, people's and companies' names, year articles, hidden gems and what games need (light guns, paddles and so on).
+- `<system>.jsonl.gz`: a system's Wikidata catalogue and credits, its No-Intro or Redump dump lists, libretro-database's names and the names of the pictures libretro-thumbnails has.
+- `<system>.articles.jsonl.gz`: the Wikipedia articles of that system's games, each with its title and revision.
+- `<system>.frames.tar`: title screens and gameplay frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc), where there are any.
+- `CREDITS.md`: every source, what was taken, which version and its licence.
+- `LICENCE.md`: the licence of the pressing as a whole.
+
+The data files are gzipped JSON lines. The first line is a header; each line after it names its table in `t`.
+
+## Sources and licences
+
+The pressing as a whole is CC BY-SA 4.0, because it carries Wikipedia's text and libretro-database's names. Wikidata's parts are CC0. No-Intro's and Redump's dump lists and Retool's clone lists keep their own terms. MAME gives facts only. Each release's `CREDITS.md` has the details, with the version of every source it read.
+
+IGDB's data is not in it. Neither is any box art or screenshot from other sites: Liner Notes fetches those from their source when someone looks.
+
+## Using one by hand
+
+Liner Notes fetches the latest pressing by itself. To use one offline, download a release's files into a folder and point the install at it:
+
+```sh
+gh release download --repo Deep-Cuts/pressings --dir pressing
+LINER_NOTES_PRESSINGS=$PWD/pressing python3 -m linernotes
+```
+
+`python3 -m linernotes press check pressing` reads a pressing through and says what it holds, without writing anything.
+
+## How it is built
+
+`.github/workflows/press.yml` builds each pressing with Liner Notes' own readers (`press build`), one system at a time, starting from the previous release so a month reads only what changed. Wikimedia sees one request at a time from a User-Agent that names the build and a contact. The run's logs are public, so anyone can see exactly what it asked of each source.
+
+## Taking something out
+
+See [TAKEDOWN.md](TAKEDOWN.md).

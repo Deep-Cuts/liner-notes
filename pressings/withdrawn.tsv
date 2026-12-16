@@ -1,0 +1,9 @@
+# Rows left out of every pressing from the next one on, kept by hand (never by CI). See TAKEDOWN.md.
+# One withdrawal a line, five fields separated by tabs: kind, system, key, day, ref.
+#   kind    article (a Wikipedia title), item (a Wikidata qid), dump (a sha1),
+#           picture (repository/file name), frame (a dump's sha1, or sha1/take)
+#   system  a Liner Notes system id, or empty for every system
+#   day     YYYY-MM-DD, when it was withdrawn
+#   ref     the request: an issue number (#3) or a short note
+# Example (with tabs):
+# article		Some Title	2027-01-04	#3
