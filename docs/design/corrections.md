@@ -73,6 +73,7 @@ game's "dump" is a MAME machine, whose sha1 is the sha1 of `mame/<machine>`
 | `kind` | qid or sha1 | `sold`, `hack`, `bootleg`, `homebrew`, `unreleased`, `unlicensed`, `aftermarket`, `not_game` | Sets `catalog.kind` or `titles.kind` (`sold` is `''`; `titles.kind` says `pirate` for a bootleg) | Wikidata's instance of (P31) for the four classes `wikidata.py` reads (hack Q64139617, bootleg Q2910554, homebrew Q123002395, unreleased Q61475894); No-Intro for a dump's flags |
 | `name` | qid or sha1 | English text | The name shown on this system (`catalog.label`, put first in `catalog.aliases` so library files match by it; `titles.name`) | Wikidata's English label |
 | `year` | qid or sha1 | a year | The year it came out on this system (`catalog.year`, and `catalog.released` emptied when its day is of another year; `titles.year`) | Wikidata's publication date (P577) with the platform (P400) as qualifier |
+| `picture` | sha1 | marks, `<kind>:<take or *>:<reason>` | Picture Disc frames of the dump that are wrong leave every page on this install (frames.py); `*` turns down every take of a kind | Nowhere on its own: yours only. Share fills in Picture Disc's wrong-frame form |
 
 Not corrections, and why:
 
@@ -1016,6 +1017,58 @@ lists on the SNES by name, by its name rules and by an alias on the Super
 Famicom, a Game Boy Color game not counted on the Game Boy, the lists read
 once and kept, bad and too many games refused, a list IGDB can't give and
 the month-old one serving, and the route.
+
+### A wrong Picture Disc frame, as built
+
+Waybill b6092782, the `picture` kind of local-capture.md section 10 as
+Picture Disc's design section 15 changed it. A correction of yours on a dump
+(`sha1:` the dump whose takes a page shows), one a dump, whose value is its
+marks, sorted and joined by spaces: `snap:<16 hex>:story` (this take is
+wrong, and why) or `title:*:boot` (no take of the kind fits; it stands in
+for the kind's other marks). The reasons are those of Picture Disc's
+`takes.REASONS` a person gives (`wrong`, `boot`, `text`, `story`, `blank`,
+`title`, `other`), the options of its wrong-frame form. Saving again
+replaces it whole; with nothing marked the dialog undoes it.
+
+- **Nothing in the database changes.** `corrections.pictures(store)` reads
+  your picture corrections once per change (a counter every save, undo,
+  set-aside and import moves), and `frames.takes`, `of_title`, `of_item`,
+  `of_dump` and `of_game` leave out what they name, so game, item and
+  dump-only pages, cards, gems and the spotlight all lose the take at once.
+  The next take of its kind fills the slot, else libretro's picture. A dump
+  whose takes you turned down is still the dump picked: its pictures give
+  way to libretro's, never to another region's takes. `every=True` gives
+  them all, which `/media` and `/media/item` use, so the dialog can show a
+  turned-down take to bring back. A picture correction joins nothing again
+  and reranks nothing.
+- **Yours only.** `list_line` refuses the kind in the shared list ("a wrong
+  frame goes to Picture Disc's verdict list"), so `check_file` fails on it;
+  an export or the mirror reads it (`own=True`), so it outlives a rebuilt
+  database. Its system needs no catalogue, only to be one Liner Notes knows.
+- **On screen.** Pages carry `frame_fix` (`frames.fix`): the dump's sha1,
+  every take with the reason you gave or '', the kinds turned down whole and
+  your correction. Something wrong? offers **A picture is wrong** wherever
+  takes show (`frameFix` in `app.js`): the takes side by side by kind, each
+  a button marking it wrong with a reason under it, **None of these** for a
+  kind, and an optional **Anything else?**. The foot of the page reads
+  "Corrected by you: a gameplay picture is wrong. Undo · Share"; the
+  system page's list names a file no dump list holds by the library's name.
+  A dump-only page lists it through `frame_fix` only (`of_dump` leaves the
+  kind out), so it shows once.
+- **Share** (`_share_picture`, `frames.wrong_frame`) opens Picture Disc's
+  form (`Deep-Cuts/picture-disc-frames`, `wrong-frame.yml`) filled in by
+  field id, one issue a mark since the form takes one take: `system` in
+  Picture Disc's ids (`zx` for the ZX Spectrum), `sha1`, `take` (or `*`),
+  `reason` as the dropdown's label word for word, and `words` saying what is
+  wrong, Anything else? and the app's version. The title names the game by
+  the dump lists' name only, else "a nes dump": a library game's name can be
+  its file's. Section 15's **Report** is this Share, as for every other kind.
+
+Tests: `tests/test_frames.py` (`WrongFrameTest`, and a game you don't have in
+`ElsewhereTest`): a take leaving the page, cards and the spotlight and coming
+back on Undo, a kind turned down whole giving its slot to libretro, the marks
+checked, the form's address naming no file, the mirror keeping it and the
+shared list refusing it, and an item and a dump-only page.
 
 ## Left open
 

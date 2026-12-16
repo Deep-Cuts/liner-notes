@@ -2955,6 +2955,7 @@ function somethingWrong(g) {
         pick("name", "Its name is wrong"),
         pick("year", `It came out on the ${where} in another year`)] : null,
       pick("credit", "A credit is wrong"),
+      g.frame_fix ? pick("picture", "A picture is wrong") : null,
       c && c.dump_lists && c.dump_lists.length ? pick("dump", "A dump of it is wrong or missing") : null),
     c ? null : h("p", { class: "note" }, `Liner Notes' list of ${where} games doesn't have ${g.match.label || qid}, so only the match itself can be corrected here.`),
     form,
@@ -2972,11 +2973,13 @@ function somethingWrong(g) {
       if (f.evidence && !evidence.value) evidence.value = f.evidence;
     } catch (e) { /* the field stays empty: it is optional */ }
   })());
+  let frame = null; // "A picture is wrong": the takes, side by side (frameFix)
   function show(id) {
     kind = id;
     field = null;
     if (id === "different") { close(); picker(g); return; }
     save.hidden = id === "credit" || id === "dump";
+    if (id === "picture") { frame = frameFix(g); form.replaceChildren(frame.el); return; }
     if (id === "dump") {
       // Dumps are the lists' own: a report to them, with your copy's header and hashes to copy. Nothing is saved.
       const facts = h("pre", { class: "key share-text", hidden: true });
@@ -3012,6 +3015,7 @@ function somethingWrong(g) {
     (field || evidence).focus();
   }
   async function send() {
+    if (kind === "picture") { if (await frame.send()) close(); return; }
     const value = field ? field.value : "";
     const out = await api("/api/corrections", { system: g.system, kind, subject: qid, value, evidence: evidence.value });
     close();
@@ -3052,6 +3056,7 @@ function somethingWrongDump(g) {
       pick("kind", "It's a hack, a bootleg, a prototype or homebrew"),
       pick("name", "Its name is wrong"),
       pick("year", `It came out on the ${where} in another year`),
+      g.frame_fix ? pick("picture", "A picture is wrong") : null,
       c.dump_lists.length ? pick("dump", "A dump of it is wrong or missing") : null),
     form,
     h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }),
@@ -3064,9 +3069,11 @@ function somethingWrongDump(g) {
     const mine = c.list.filter((x) => x.source === "yours" && !x.aside && kinds.includes(x.kind) && x.subject === subj);
     return mine.length ? h("p", { class: "note" }, `This replaces your correction of ${fmtDay(mine[0].at)}: ${mine[0].says}.`) : null;
   };
+  let frame = null; // "A picture is wrong" (frameFix)
   function show(which) {
     id = which; field = null; chosen = null;
     save.hidden = which === "dump" || which === "same";
+    if (which === "picture") { frame = frameFix(g); form.replaceChildren(frame.el); return; }
     if (which === "dump") {
       form.replaceChildren(h("p", { class: "muted" }, "Dumps come from the dump lists, which take reports from people who have the game. Tell them what's wrong."),
         dumpListsNote(c.dump_lists, "Tell "));
@@ -3120,6 +3127,7 @@ function somethingWrongDump(g) {
     field.focus();
   }
   async function send() {
+    if (id === "picture") { if (await frame.send()) close(); return; }
     let body;
     if (id === "same") {
       if (!chosen) return;
@@ -3132,9 +3140,81 @@ function somethingWrongDump(g) {
   }
 }
 
+// "A picture is wrong": every take Picture Disc captured of the game's dump, side by side by kind, those you
+// turned down before among them. A take is a button: pressing it marks it wrong and asks why (Picture Disc's
+// reasons, as its wrong-frame form lists them); None of these turns down a whole kind. Saving keeps one
+// picture correction of yours on the dump (corrections.py): what it names leaves the page on this install,
+// the next take of its kind or libretro's picture standing in. Nothing is sent; Share at the foot of the
+// page fills in Picture Disc's form. {el, send}: send saves, or takes back the correction once nothing is
+// marked, and says whether it did either.
+const FRAME_REASONS = [["wrong", "Another game"], ["boot", "The machine's screen"], ["text", "A loader or listing"],
+  ["story", "Story, not play"], ["blank", "Blank or fading"], ["title", "Still the title"], ["other", "Something else"]];
+
+function frameFix(g) {
+  const fx = g.frame_fix;
+  const src = (take) => (g.key ? media(g, `pd-${take}`) : takeSrc(g, take));
+  const marks = new Map(fx.takes.filter((t) => t.wrong).map((t) => [t.take, t.wrong])); // take -> reason
+  const none = new Map(Object.entries(fx.none || {})); // kind -> reason, for every take of it
+  const reason = (now, set, label) => {
+    const sel = h("select", { "aria-label": label }, FRAME_REASONS.map(([k, l]) => h("option", { value: k }, l)));
+    sel.value = now;
+    sel.addEventListener("change", () => set(sel.value));
+    return sel;
+  };
+  const words = h("textarea", { rows: "2", maxlength: "2000", style: "width:100%;resize:vertical",
+    placeholder: "What it shows instead, or what you expected to see", "aria-label": "Anything else" });
+  if (fx.correction && fx.correction.evidence) words.value = fx.correction.evidence;
+  const groups = [["title", "Title screen", "None of these is its title screen"], ["snap", "In the game", "None of these shows it being played"]]
+    .filter(([kind]) => fx.takes.some((t) => t.kind === kind)).map(([kind, head, noneLabel]) => {
+      const takes = fx.takes.filter((t) => t.kind === kind);
+      const grid = h("div", { class: "take-grid" });
+      const all = h("input", { type: "checkbox" });
+      const allWhy = h("span", { class: "take-why" });
+      const draw = () => {
+        const off = none.has(kind);
+        all.checked = off;
+        allWhy.replaceChildren(...(off ? [reason(none.get(kind), (v) => none.set(kind, v), `Why none of the ${head.toLowerCase()} pictures fits`)] : []));
+        grid.replaceChildren(...takes.map((t, i) => {
+          const wrong = off || marks.has(t.take);
+          const tile = h("button", { type: "button", class: "take" + (wrong ? " wrong" : ""), "aria-pressed": String(wrong), disabled: off,
+            title: wrong ? "Marked wrong: press to keep it" : "Press if this picture is wrong",
+            "aria-label": `${head} ${i + 1}${wrong ? ", marked wrong" : ""}`,
+            onclick: () => { if (marks.has(t.take)) marks.delete(t.take); else marks.set(t.take, "wrong"); draw(); } },
+          h("img", { src: src(t.take), alt: "", loading: "lazy", class: t.width && t.width <= 512 ? "px" : null }));
+          return h("div", { class: "take-cell" }, tile,
+            !off && marks.has(t.take) ? reason(marks.get(t.take), (v) => marks.set(t.take, v), `Why ${head.toLowerCase()} ${i + 1} is wrong`)
+              : h("span", { class: "faint take-ok" }, off ? "Turned down" : "Fine"));
+        }));
+      };
+      all.addEventListener("change", () => { if (all.checked) none.set(kind, "wrong"); else none.delete(kind); draw(); });
+      draw();
+      return h("div", { class: "take-group" }, h("div", { class: "faint take-head" }, head), grid,
+        h("div", { class: "take-none" }, h("label", { class: "toggle" }, all, noneLabel), allWhy));
+    });
+  const el = h("div", { class: "wrong-form" },
+    h("p", { class: "muted" }, "Picture Disc caught these from a verified dump of the game. Press any that's wrong: Liner Notes stops showing it here, and the next one, or another source's, takes its place."),
+    ...groups,
+    h("label", { class: "wrong-field" }, h("span", { class: "faint" }, "Anything else? (optional)"), words),
+    h("p", { class: "note" }, "This stays on this install. To tell Picture Disc, use Share beside it at the foot of the page."));
+  async function send() {
+    const value = [...[...none].map(([kind, why]) => `${kind}:*:${why}`),
+      ...fx.takes.filter((t) => marks.has(t.take) && !none.has(t.kind)).map((t) => `${t.kind}:${t.take}:${marks.get(t.take)}`)];
+    if (!value.length) {
+      if (!fx.correction) { toast("Press a picture that's wrong first."); return false; }
+      corrected(await api("/api/corrections", { undo: fx.correction.id }), "Taken back: every picture shows again.");
+      return true;
+    }
+    const out = await api("/api/corrections", { system: g.system, kind: "picture", subject: `sha1:${fx.sha1}`, value: value.join(" "), evidence: words.value });
+    corrected(out, "Hidden on this install. Share at the foot of the page tells Picture Disc.");
+    return true;
+  }
+  return { el, send };
+}
+
 // The corrections of a Wikidata game on its page's foot: "Corrected by you: never came out on the PSP. Undo".
 function correctedLine(g) {
-  const list = ((g.corrected || {}).list || []).filter((x) => !x.aside);
+  const fix = g.frame_fix && g.frame_fix.correction;
+  const list = ((g.corrected || {}).list || []).concat(fix ? [fix] : []).filter((x) => !x.aside);
   if (!list.length) return null;
   const state = (x) => (x.state === "agrees" ? " (the sources agree now)" : x.state === "waiting" ? " (waiting for its catalogue)" : "");
   const one = (x) => h("span", { title: `Corrected on ${fmtDay(x.at)}` }, `${x.says}${state(x)}. `);
@@ -3201,6 +3281,17 @@ async function shareCorrection(x) {
       h("dl", { class: "facts", style: "margin:12px 0" }, h("dt", {}, "Title"), h("dd", {}, r.title), h("dt", {}, "Label"), h("dd", {}, "corrections")),
       sent("What the issue says", r.body),
       h("div", { class: "row", style: "margin-top:12px" }, ext(r.url, "Open a GitHub issue", !w)));
+  }
+  if ((d.frames || []).length) {
+    // One form a take: Picture Disc's takes one take an issue.
+    parts.push(h("h3", { class: "share-to" }, "To Picture Disc"),
+      h("p", { class: "muted" }, `Picture Disc keeps a list of frames people found wrong, which its next release leaves out for everyone. GitHub opens its wrong-frame form filled in, under your GitHub account${d.frames.length > 1 ? ", one for each picture" : ""}.`),
+      ...d.frames.map((f, i) => h("div", { class: "share-frame" },
+        h("dl", { class: "facts", style: "margin:12px 0 6px" }, h("dt", {}, "Title"), h("dd", {}, f.title),
+          h("dt", {}, "Take"), h("dd", { class: "mono" }, f.take === "*" ? `none of its ${f.kind === "title" ? "title screens" : "gameplay pictures"}` : f.take),
+          h("dt", {}, "Why"), h("dd", {}, (FRAME_REASONS.find(([k]) => k === f.reason) || [, f.reason])[1])),
+        sent("What the issue says", f.words),
+        h("div", { class: "row", style: "margin-top:10px" }, ext(f.url, d.frames.length > 1 ? `Open issue ${i + 1} of ${d.frames.length}` : "Open a GitHub issue", i === 0)))));
   }
   if (d.dumps.length) parts.push(dumpListsNote(d.dumps, "If a dump list flags it wrongly too, tell "));
   body.replaceChildren(...parts);

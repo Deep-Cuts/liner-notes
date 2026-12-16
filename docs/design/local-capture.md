@@ -563,6 +563,12 @@ Changes:
 
 ## 10. Rejecting a bad capture, through corrections
 
+> **As built (b6092782):** for Picture Disc frames, not captures. The value
+> is a list of marks with Picture Disc's reasons, `snap:<take>:story` or
+> `title:*:boot`, not a chosen frame, and Share fills in Picture Disc's
+> wrong-frame form. See "A wrong Picture Disc frame, as built" in
+> [corrections.md](corrections.md).
+
 [User-contributed corrections](corrections.md) gives every game page a
 **Something wrong?** link (dd0c5926) and stores corrections in one table
 with undo, the events log and a mirror file that survives a deleted

@@ -21,8 +21,14 @@ items (one game here) are applied inside the join itself (``apply_joins``, calle
 before it marks what is dumped). Saving, undoing or reading one of those marks the system's dumps
 for joining again (``dump_state.linked_at``), which the service does at once in the background.
 
+A ``picture`` correction says a Picture Disc frame of a dump is wrong (frames.py): one of its takes,
+or every take of a kind ("none of these"). It is yours only: the shared list refuses it, and nothing
+is applied to the database. frames.py leaves the takes it names out wherever frames show
+(``pictures``); the frame itself stays on disk, so Undo brings it back.
+
 Share (``share``) never edits anything either: it drafts what a correction says for the source that
-has it wrong, to open in the user's own browser and account (section 6 of the design).
+has it wrong, to open in the user's own browser and account (section 6 of the design). A picture's
+goes to Picture Disc's wrong-frame form.
 """
 
 from __future__ import annotations
@@ -34,12 +40,13 @@ import re
 import time
 import urllib.error
 import urllib.parse
+import weakref
 from pathlib import Path
 
 from . import boxart, library, names, newitem, systems
 
 # The kinds of correction, by what they name: a Wikidata game (qid) or a dump (sha1).
-KINDS = ("not_on", "kind", "name", "year", "is", "same", "apart")
+KINDS = ("not_on", "kind", "name", "year", "is", "same", "apart", "picture")
 CATALOG_KINDS = ("not_on", "kind", "name", "year")  # on a qid: apply_catalog
 GROUP_KINDS = ("same", "apart")  # on a sha1: apply_groups
 TITLE_KINDS = ("kind", "name", "year")  # on a sha1: apply_titles
@@ -59,6 +66,13 @@ APART = "apart:"  # titles.grp of a game an apart correction made: 'apart:' and 
 QID_RE = re.compile(r"Q[1-9]\d{0,11}")
 SHA1_RE = re.compile(r"sha1:[0-9a-f]{40}")
 FIRST_YEAR = 1947  # the cathode-ray tube amusement device
+# A picture correction's value: one mark a wrong frame, '<kind>:<take>:<reason>', sorted and joined by
+# spaces; the take is 16 hex digits, or '*' for every take of that kind (none of them fits). The
+# reasons are Picture Disc's (takes.REASONS) that a person gives, as its wrong-frame form lists them.
+FRAME_KINDS = ("title", "snap")
+FRAME_REASONS = ("wrong", "boot", "text", "story", "blank", "title", "other")
+FRAME_MARK_RE = re.compile(r"(title|snap):([0-9a-f]{16}|\*):(" + "|".join(FRAME_REASONS) + ")")
+FRAME_MARKS = 40  # marks in one correction at most: far more takes than a game has
 SAID = {"hack": "a hack", "bootleg": "a bootleg", "homebrew": "homebrew", "unreleased": "never released",
         "unlicensed": "unlicensed", "aftermarket": "an aftermarket release", "not_game": "not a game",
         "sold": "a game that was sold"}
@@ -69,6 +83,12 @@ def check(system: str, kind: str, subject: str, value) -> str:
     Wikidata game may be said not to be on the system, of another kind, name or year, or the
     same game as another item; a dump may be said to be a Wikidata game (is), the same game as
     another dump, a game apart from the rest of its clone group, or of another kind, name or year."""
+    if kind == "picture":  # a frame of a dump: any system Picture Disc captures
+        if not systems.get(system):
+            raise ValueError("Not a system Liner Notes knows.")
+        if not SHA1_RE.fullmatch(subject or ""):
+            raise ValueError("Name the dump: 'sha1:' and its 40 hex digits.")
+        return picture_value(value)
     if not systems.get(system) or not systems.get(system).platforms:
         raise ValueError("Not a system Liner Notes reads a catalogue for.")
     if kind not in KINDS:
@@ -113,6 +133,76 @@ def _value(kind: str, value) -> str:
     return str(int(value))
 
 
+def picture_value(value) -> str:
+    """A picture correction's value as it is stored (its marks, sorted, one a kind's '*' alone), or
+    ValueError. A list of marks is taken too."""
+    marks = value.split() if isinstance(value, str) else list(value or [])
+    if not marks or len(marks) > FRAME_MARKS:
+        raise ValueError("Say which picture is wrong.")
+    out: dict[tuple[str, str], str] = {}
+    for m in marks:
+        m = str(m).strip().lower()
+        hit = FRAME_MARK_RE.fullmatch(m)
+        if not hit:
+            raise ValueError("Not a picture: " + m[:60])
+        out[(hit.group(1), hit.group(2))] = hit.group(3)
+    none = {k for k, take in out if take == "*"}
+    return " ".join(f"{k}:{take}:{why}" for (k, take), why in sorted(out.items(), key=lambda x: (
+        FRAME_KINDS.index(x[0][0]), x[0][1])) if take == "*" or k not in none)
+
+
+def picture_marks(value: str) -> list[tuple[str, str, str]]:
+    """A stored picture correction's marks: (kind, take or '*', reason)."""
+    return [tuple(m.split(":")) for m in (value or "").split() if FRAME_MARK_RE.fullmatch(m)]
+
+
+def _picture_says(value: str) -> str:
+    """"a title screen is wrong", "2 gameplay pictures are wrong", "none of its title screens is right"."""
+    marks = picture_marks(value)
+    parts = []
+    for kind, one, many in (("title", "a title screen", "title screens"),
+                            ("snap", "a gameplay picture", "gameplay pictures")):
+        mine = [m for m in marks if m[0] == kind]
+        if any(m[1] == "*" for m in mine):
+            parts.append(f"none of its {many} is right")
+        elif len(mine) == 1:
+            parts.append(f"{one} is wrong")
+        elif mine:
+            parts.append(f"{len(mine)} {many} are wrong")
+    return " and ".join(parts) or "a picture is wrong"
+
+
+_pictures: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()  # store -> (_moved when read, what it said)
+_moved = [0]  # goes up with every save, undo, set-aside and import: what ``pictures`` kept is read again
+
+
+def pictures(store) -> dict[tuple[str, str], dict[str, str]]:
+    """The frames your picture corrections say are wrong: (system, sha1) -> {take or kind: reason},
+    a kind ('title', 'snap') standing for every take of it. Read once per change, so a list of cards
+    asks once (frames.takes)."""
+    hit = _pictures.get(store)
+    if hit and hit[0] == _moved[0]:
+        return hit[1]
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    for r in store.all("SELECT system, subject, value FROM corrections WHERE kind = 'picture' "
+                       "AND source = 'yours' AND aside = 0"):
+        if SHA1_RE.fullmatch(r["subject"]):
+            out[(r["system"], r["subject"][5:])] = {(k if take == "*" else take): why
+                                                    for k, take, why in picture_marks(r["value"])}
+    _pictures[store] = (_moved[0], out)
+    return out
+
+
+def of_picture(store, system: str, sha1: str) -> dict | None:
+    """Your picture correction of a dump's frames as a page lists it (with what it says), or None."""
+    r = store.one("SELECT id, source, kind, subject, value, aside, ref, at, state FROM corrections "
+                  "WHERE source = 'yours' AND system = ? AND kind = 'picture' AND subject = ?",
+                  (system, "sha1:" + (sha1 or "").lower()))
+    if not r:
+        return None
+    return {**dict(r), "aside": bool(r["aside"]), "says": _picture_says(r["value"])}
+
+
 def says(c: dict, subject: str = "", other: str = "") -> str:
     """What a correction says, as a line ends: "never came out on the PSP". For is and same,
     `other` names the game it says this one is, and `subject` this one when the line isn't on its
@@ -131,6 +221,8 @@ def says(c: dict, subject: str = "", other: str = "") -> str:
         return "is " + SAID.get(c["value"], c["value"])
     if c["kind"] == "name":
         return f'is called "{c["value"]}"'
+    if c["kind"] == "picture":
+        return _picture_says(c["value"])
     return f"came out on the {where} in {c['value']}"
 
 
@@ -190,8 +282,8 @@ def of_dump(store, system: str, title_id: int) -> dict | None:
     shas = ["sha1:" + d["sha1"] for d in ds]
     marks = ",".join("?" * len(shas))
     with store.connect() as db:
-        rows = _listed(db, system, f"subject IN ({marks}) OR (kind = 'same' AND value IN ({marks}))",
-                       (*shas, *shas)) if shas else []
+        rows = _listed(db, system, f"(subject IN ({marks}) AND kind != 'picture') "
+                                   f"OR (kind = 'same' AND value IN ({marks}))", (*shas, *shas)) if shas else []
         listed = [_shown(db, system, r, page=tuple(shas)) for r in rows]
     was = _json(t["fixed"])
     fixed = {k: was[f] for k, f in (("label", "name"), ("year", "year"), ("kind", "kind")) if f in was}
@@ -244,6 +336,8 @@ def of_system(store, system: str, who: str = "", q: str = "", offset: int = 0, l
             if SHA1_RE.fullmatch(r["subject"]):
                 name = names.display(_json(r["tfixed"]).get("name") or r["tname"]) if r["tname"] else ""
                 key = "d-" + r["subject"][5:17] if r["tname"] else None  # dumps.ref
+                if not name and r["kind"] == "picture":
+                    name = _library_name(db, r["subject"][5:])
             else:
                 name = _json(r["kfixed"]).get("label") or r["klabel"] or r["ilabel"] or ""
                 key = r["subject"] if r["klabel"] or r["ilabel"] else None
@@ -302,6 +396,13 @@ def _shown(db, system: str, r: dict, page: tuple = ()) -> dict:
         other = label(db, system, c["subject"], dump=True)
     del c["system"]
     return {**c, "says": says({**c, "system": system}, subject, other)}
+
+
+def _library_name(db, sha1: str) -> str:
+    """The library's name for a file with this sha1 (a picture of a file no dump list names), or ''."""
+    r = db.execute("SELECT g.name FROM cartridge c JOIN games g ON g.key = c.key WHERE c.sha1 = ? LIMIT 1",
+                   (sha1,)).fetchone()
+    return r[0] if r else ""
 
 
 def label(db, system: str, ref: str, dump: bool = False) -> str:
@@ -624,7 +725,7 @@ def apply_joins(db, system: str, qid: dict, work_qid: dict) -> dict[int, str]:
 def joins_moved(kind: str, subject: str) -> bool:
     """Whether a correction changes how the system's dumps join its catalogue, or their games'
     names for search: then its dumps are joined again (``relink``)."""
-    return kind in ("is", "same", "apart") or bool(SHA1_RE.fullmatch(subject or ""))
+    return kind != "picture" and (kind in ("is", "same", "apart") or bool(SHA1_RE.fullmatch(subject or "")))
 
 
 def relink(db, system: str) -> None:
@@ -691,6 +792,7 @@ def save(store, system: str, kind: str, subject: str, value="", evidence: str = 
             relink(db, system)
         c = _row(db.execute("SELECT * FROM corrections WHERE id = ?", (cid,)).fetchone())
         name, said = _name(db, system, subject), _said_of(db, system, c)
+    _moved[0] += 1
     store.log("corrections", f"Corrected {name} ({systems.display(system)}): {said}.")
     return {"correction": c, "replaced": [g for g in gone if (g["kind"], g["value"]) != (kind, value)],
             "rejoin": rejoin}
@@ -714,6 +816,7 @@ def undo(store, cid: int) -> dict:
                                 "AND subject = ?", (c["system"], c["kind"], c["subject"])).fetchone()
             c = {**c, "value": shared[0] if shared else c["value"]}
         said = _said_of(db, c["system"], c)
+    _moved[0] += 1
     if c["aside"]:
         store.log("corrections", f"Brought back the shared list's correction of {name} "
                   f"({systems.display(c['system'])}): {said}.")
@@ -746,6 +849,7 @@ def set_aside(store, cid: int) -> dict:
         c = _row(db.execute("SELECT * FROM corrections WHERE source = 'yours' AND system = ? AND kind = ? "
                             "AND subject = ?", (s["system"], s["kind"], s["subject"])).fetchone())
         name, said = _name(db, s["system"], s["subject"]), _said_of(db, s["system"], s)
+    _moved[0] += 1
     store.log("corrections", f"Set aside the shared list's correction of {name} "
               f"({systems.display(s['system'])}): {said}.")
     return {"correction": c, "shared": s, "rejoin": rejoin}
@@ -763,7 +867,7 @@ def _name(db, system: str, subject: str) -> str:
     if SHA1_RE.fullmatch(subject or ""):
         r = db.execute("SELECT t.name, t.fixed FROM dumps d JOIN titles t ON t.id = d.title "
                        "WHERE d.system = ? AND d.sha1 = ?", (system, subject[5:])).fetchone()
-        return names.display(_json(r[1]).get("name") or r[0]) if r else subject
+        return names.display(_json(r[1]).get("name") or r[0]) if r else (_library_name(db, subject[5:]) or subject)
     r = db.execute("SELECT label, fixed FROM catalog WHERE system = ? AND qid = ?", (system, subject)).fetchone()
     if not r:
         return subject
@@ -921,6 +1025,8 @@ def share(store, cid: int, version: str = "", now: float | None = None) -> dict:
         raise KeyError(cid)
     c = _row(r)
     system = c["system"]
+    if c["kind"] == "picture":
+        return _share_picture(store, c, version)
     with store.connect() as db:
         said = _said_of(db, system, c)
         dumped = _name(db, system, c["subject"]) if SHA1_RE.fullmatch(c["subject"]) else ""
@@ -965,6 +1071,25 @@ def share(store, cid: int, version: str = "", now: float | None = None) -> dict:
     return out
 
 
+def _share_picture(store, c: dict, version: str) -> dict:
+    """Share for a picture correction: Picture Disc's wrong-frame form, filled in, one for each mark
+    (its form takes one take). The game is named by the dump lists' name for it only, never the
+    library's, which can be a file's name."""
+    from . import frames  # frames reads the dump lists, which read corrections
+    system, sha1 = c["system"], c["subject"][5:]
+    said = _picture_says(c["value"])
+    with store.connect() as db:
+        r = db.execute("SELECT t.name, t.fixed FROM dumps d JOIN titles t ON t.id = d.title "
+                       "WHERE d.system = ? AND d.sha1 = ?", (system, sha1)).fetchone()
+        listed = names.display(_json(r[1]).get("name") or r[0]) if r else ""
+        name = listed or _library_name(db, sha1) or "This game"
+    drafts = [frames.wrong_frame(system, sha1, kind, take, why, listed, c.get("evidence") or "", version)
+              for kind, take, why in picture_marks(c["value"])]
+    return {"correction": {**c, "says": said}, "name": name, "sentence": f"{name}: {said}",
+            "system_name": systems.display(system), "wikidata": None, "report": None, "note": "", "dumps": [],
+            "frames": drafts}
+
+
 def label_or(it: dict | None, qid: str) -> str:
     return (it or {}).get("label") or qid
 
@@ -994,17 +1119,33 @@ class UnknownKind(ValueError):
     """A line of a kind this version doesn't know: skipped and counted, never an error at home."""
 
 
-def list_line(fields: list[str], system: str, aside: bool = False) -> dict:
+def list_line(fields: list[str], system: str, aside: bool = False, own: bool = False) -> dict:
     """One line of corrections/<system>.tsv as a correction, or ValueError saying what is wrong:
     seven fields, the file's system, a known kind, and a subject and value of the forms its kind
     takes (a Wikidata item, 'sha1:' and 40 hex digits, a kind of game, a name, a year), a ref
     that is an issue number ('#12') or empty, and the day it was added. With `aside` (an
-    exported set-aside, ``aside:<kind>``) the value is empty: it only names what it sets aside."""
+    exported set-aside, ``aside:<kind>``) the value is empty: it only names what it sets aside.
+    `own` reads a line of your own export, which may say a picture is wrong: the shared list may
+    not (Picture Disc's verdict list is where a wrong frame goes)."""
     if len(fields) != len(LIST_FIELDS):
         raise ValueError(f"{len(fields)} fields, not {len(LIST_FIELDS)}")
     line_system, kind, subject, value, evidence, ref, day = fields
     if line_system != system:
         raise ValueError(f"the system is {line_system!r}, not the file's {system!r}")
+    if kind == "picture":
+        if not own:
+            raise ValueError("a picture is yours only: a wrong frame goes to Picture Disc's verdict list")
+        if aside or not SHA1_RE.fullmatch(subject) or not systems.get(system):
+            raise ValueError("picture names a dump of a system Liner Notes knows: 'sha1:' and 40 hex digits")
+        value = picture_value(value)
+        if not DAY_RE.fullmatch(day):
+            raise ValueError(f"the day is YYYY-MM-DD, not {day[:20]!r}")
+        try:
+            at = calendar.timegm(time.strptime(day, "%Y-%m-%d"))
+        except ValueError:
+            raise ValueError(f"no such day: {day}") from None
+        return {"system": system, "kind": kind, "subject": subject, "value": value, "evidence": _cell(evidence),
+                "ref": "", "at": float(at)}
     if not systems.get(system) or not systems.get(system).platforms:
         raise ValueError(f"{system[:40]!r} is no system Liner Notes reads a catalogue for")
     if kind not in LIST_KINDS:
@@ -1293,7 +1434,7 @@ def read_export(text: str) -> tuple[list[dict], list[str], int]:
         if aside:
             fields[1] = fields[1][len(ASIDE):]
         try:
-            rows.append({**list_line(fields, fields[0], aside), "aside": aside, "line": n})
+            rows.append({**list_line(fields, fields[0], aside, own=True), "aside": aside, "line": n})
         except UnknownKind:
             unknown += 1
         except ValueError as e:
@@ -1358,6 +1499,7 @@ def import_text(store, text: str, preview: bool = False) -> dict:
         else:
             for system in sorted(moved):
                 apply(db, system)
+            _moved[0] += 1
     out["systems"] = sorted(moved)
     out["rejoin"] = sorted(out["rejoin"]) if not preview else []
     out["said"] = import_said(out)

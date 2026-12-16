@@ -290,6 +290,12 @@ you don't have, asks what:
 - **A credit is wrong** links to the game on Wikidata, where credits live.
 - **A dump of it is wrong or missing** links to No-Intro or Redump, whichever
   lists the system's dumps, with your copy's header and hashes to copy.
+- **A picture is wrong** shows the frames Picture Disc caught of the game side
+  by side. Press any that's wrong and say why, or turn down a whole kind with
+  **None of these**: Liner Notes stops showing them on your install, and the
+  next frame, or libretro's picture, takes its place. **Share** at the foot
+  of the page opens Picture Disc's wrong-frame form filled in, for you to
+  send from your own GitHub account.
 
 A game only the dump lists know has the same link at the foot of its page,
 with what a dump can have wrong:

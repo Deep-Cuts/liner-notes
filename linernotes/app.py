@@ -822,11 +822,12 @@ class Service:
         out = []
         box_on = "box" in art.kinds_on(self.store)
         shot = self.config.data / "frames"
+        wrong = corrections.pictures(self.store) if frames.systems(shot) else None
         for r in rows:
             fill = art.card_box(r, box_on)
             # With no box of its own or to fetch, Picture Disc's title screen (else its gameplay) stands in.
             take = "" if r.get("cover") or fill else next(
-                (t["take"] for t in frames.takes(shot, r["system"], r.get("file_sha1"))), "")
+                (t["take"] for t in frames.takes(shot, r["system"], r.get("file_sha1"), wrong)), "")
             out.append({
                 "key": r["key"], "name": r["name"], "system": r["system"],
                 "system_name": systems.display(r["system"]), "year": r.get("year"),
@@ -1833,8 +1834,8 @@ class Service:
                "not_interested": bool(self.store.one(
                    f"SELECT 1 AS x FROM not_interested WHERE system = ? AND sha1 IN ({marks})", (system, *shas))),
                "request": self._dump_request(system, t),
-               "frames": [frames.view(x) for x in frames.of_title(self.store, self.config.data / "frames", system,
-                                                                   t["id"])]}
+               **self._take_views(system, frames.of_title(self.store, self.config.data / "frames", system, t["id"],
+                                                          every=True))}
         self._add_languages([out])
         out["language_names"] = [names.LANGUAGE_NAMES.get(x, x) for x in langs]
         return out
@@ -1845,21 +1846,28 @@ class Service:
         snap no take fills, under the name boxart.py found for the item. The tag names the pictures
         here, so it changes when one arrives, and when pictures are forgotten."""
         ikey = art.item_key(system, qid)
-        found = frames.of_item(self.store, self.config.data / "frames", system, qid)
+        shown = self._take_views(system, frames.of_item(self.store, self.config.data / "frames", system, qid,
+                                                        every=True))
         view = art.item_view(self.store, system, qid)
-        view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in found}]
-        return {"art": _art(*art.files(self.store, ikey), era=self._era), **view,
-                "frames": [frames.view(t) for t in found]}
+        view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in shown["frames"]}]
+        return {"art": _art(*art.files(self.store, ikey), era=self._era), **view, **shown}
+
+    def _take_views(self, system: str, every: list[dict]) -> dict:
+        """A page's Picture Disc takes, from every take of its dump: ``frames``, those it shows (less
+        those you said are wrong), and ``frame_fix``, what "A picture is wrong" offers (frames.fix)."""
+        found = frames.keep(every, system, corrections.pictures(self.store))
+        return {"frames": [frames.view(t) for t in found], "frame_fix": frames.fix(self.store, system, every)}
 
     def item_frame(self, system: str, qid: str, ref: str, take: str) -> Path | None:
         """One of Picture Disc's takes for a game you don't have: a Wikidata game's (`qid`) or a
         dump-only game's (`ref`, its page key)."""
         folder = self.config.data / "frames"
+        # Every take, those you said are wrong too: "A picture is wrong" shows them to take back.
         if re.fullmatch(r"Q\d+", qid or ""):
-            found = frames.of_item(self.store, folder, system, qid)
+            found = frames.of_item(self.store, folder, system, qid, every=True)
         else:
             t = dumps.resolve(self.store, system, ref)
-            found = frames.of_title(self.store, folder, system, t["id"]) if t else []
+            found = frames.of_title(self.store, folder, system, t["id"], every=True) if t else []
         return next((frames.path(folder, t) for t in found if t["take"] == take), None)
 
     def _add_frames(self, games: list[dict]) -> None:
@@ -1893,17 +1901,19 @@ class Service:
         """The game page's art tag, Picture Disc's takes for its file, and which fetched pictures to
         show where the library has none and no take fills the slot."""
         lacks = any(art.lacks(g, k) for k in art.KINDS)
-        found = self._frames(g)
+        every = self._frames(g)
+        found = frames.keep(every, g["system"], corrections.pictures(self.store))
         view = art.view(self.store, {**g, "qid": m["qid"] if m else None})
         view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in found}]
         return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"]),
                             *[t["take"] for t in found], era=self._era if lacks else 0),
-                **view, "frames": [frames.view(t) for t in found]}
+                **view, "frames": [frames.view(t) for t in found],
+                "frame_fix": frames.fix(self.store, g["system"], every)}
 
     def _frames(self, g: dict) -> list[dict]:
-        """A library game's Picture Disc takes (frames.py). A file of a system the frames cover that
-        no one has hashed yet is hashed now, while the page waits, when it is small (FRAMES_HASH_NOW);
-        a larger one waits for read_cartridges."""
+        """A library game's Picture Disc takes (frames.py), every one, those you said are wrong too. A
+        file of a system the frames cover that no one has hashed yet is hashed now, while the page
+        waits, when it is small (FRAMES_HASH_NOW); a larger one waits for read_cartridges."""
         folder = self.config.data / "frames"
         if g["system"] not in frames.systems(folder):
             return []
@@ -2334,7 +2344,7 @@ class Service:
             return self.picture(key, which)
         if which.startswith("pd-"):
             folder = self.config.data / "frames"
-            return next((frames.path(folder, t) for t in frames.of_game(self.store, folder, key)
+            return next((frames.path(folder, t) for t in frames.of_game(self.store, folder, key, every=True)
                          if t["take"] == which[3:]), None)
         g = self.store.one("SELECT library, cover, screenshots FROM games WHERE key=?", (key,))
         if not g:
@@ -3748,7 +3758,8 @@ class Service:
             out = corrections.save(self.store, str(body.get("system") or ""), str(body.get("kind") or ""),
                                    str(body.get("subject") or ""), body.get("value"),
                                    str(body.get("evidence") or ""))
-        self.rerank()
+        if (out.get("correction") or out.get("undone") or {}).get("kind") != "picture":  # a frame ranks nothing
+            self.rerank()
         self._write_mirror()
         if out.get("rejoin"):
             c = out.get("correction") or out.get("undone") or {}

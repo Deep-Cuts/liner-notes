@@ -673,6 +673,26 @@ a.local:hover { text-decoration: underline; }
 .wrong-form:not(:empty) { margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--line2); }
 .wrong-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .wrong-field select { align-self: flex-start; max-width: 100%; }
+/* A picture is wrong (frameFix): a game's takes side by side, a wrong one dimmed and struck through. */
+.take-group { display: flex; flex-direction: column; gap: 8px; }
+.take-head { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.take-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; }
+.take-cell { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.take-cell select, .take-why select { font-size: 12px; max-width: 100%; }
+.take-ok { font-size: 12px; padding: 3px 0; }
+.take { position: relative; display: block; padding: 0; border: 1px solid var(--line2); border-radius: var(--radius);
+        background: #000; overflow: hidden; cursor: pointer; aspect-ratio: 4 / 3; }
+.take img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.take img.px { image-rendering: pixelated; }
+.take:hover { border-color: var(--faint); }
+.take.wrong { border-color: var(--bad); }
+.take.wrong img { opacity: .35; filter: grayscale(.6); }
+.take.wrong::after { content: ""; position: absolute; inset: 0;
+                     background: linear-gradient(to top right, transparent calc(50% - 1px), var(--bad) 50%, transparent calc(50% + 1px)); }
+.take:disabled { cursor: default; }
+.take-none { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13px; }
+.take-none .toggle { color: var(--dim); }
+.share-frame + .share-frame { border-top: 1px solid var(--line); margin-top: 12px; }
 .same-list { max-height: 260px; overflow-y: auto; margin-top: -4px; }
 .same-list .same-cand { cursor: pointer; padding: 8px 2px; }
 .same-list .same-cand:last-child { border-bottom: 0; }

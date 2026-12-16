@@ -27,6 +27,12 @@ then the sha1s a pressing gave its clone group.
 Where they show (Picture Disc's design, section 15): after the library's
 own screenshots and before libretro-thumbnails'. A ``title`` take fills
 the title screen, ``snap`` takes the gameplay; rank 1 first.
+
+A take you said is wrong (a ``picture`` correction, corrections.pictures) is
+left out wherever takes show, and so is every take of a kind you said none of
+fits; the next take of its kind, else libretro's picture, takes its place.
+``every`` gives them all, for Something wrong? to show them again. Share
+fills in Picture Disc's wrong-frame form (``wrong_frame``).
 """
 
 from __future__ import annotations
@@ -35,9 +41,10 @@ import contextlib
 import os
 import re
 import threading
+import urllib.parse
 from pathlib import Path
 
-from . import dumps
+from . import corrections, dumps
 
 COLUMNS = ("system", "sha1", "list", "kind", "rank", "take", "width", "height", "bytes", "frame", "recipe",
            "by", "day")
@@ -45,6 +52,16 @@ EXTRA = ("grp", "tag")  # what a pressing adds to each line: the title's clone g
 HEADER = "# Picture Disc index, format 1: " + ", ".join(COLUMNS) + " (a pressing's lines add " + ", ".join(EXTRA) + ")"
 KINDS = ("title", "snap")
 URL = "https://github.com/Deep-Cuts/picture-disc"
+WRONG_FRAME = "https://github.com/Deep-Cuts/picture-disc-frames/issues/new"  # the frames repo's issue form
+# What the form's reason dropdown says for each of corrections.FRAME_REASONS, word for word: GitHub
+# fills a dropdown in only from an option's own label.
+FORM_REASONS = {"wrong": "wrong (another game, a compilation's menu, a crack intro)",
+                "boot": "boot (the machine's or emulator's own screen)",
+                "text": "text (a loader, a listing, an error)",
+                "story": "story (a page of story, not play)",
+                "blank": "blank or fading",
+                "title": "title (gameplay still showing the title)",
+                "other": "other"}
 _SHA1 = re.compile(r"[0-9a-f]{40}")
 _TAKE = re.compile(r"[0-9a-f]{16}")
 _SYSTEM = re.compile(r"[a-z0-9_-]+")
@@ -191,23 +208,33 @@ def path(folder: Path, t: dict) -> Path:
     return Path(folder) / t["system"] / t["sha1"] / f"{t['take']}.png"
 
 
-def takes(folder: Path, system: str, sha1: str | None) -> list[dict]:
-    """A file's takes whose picture is here, in ``index`` order. `system` is Liner Notes' id; lines
-    under Picture Disc's own id for it count too."""
+def takes(folder: Path, system: str, sha1: str | None, wrong: dict | None = None) -> list[dict]:
+    """A file's takes whose picture is here, in ``index`` order, less those `wrong` names
+    (corrections.pictures; None leaves them all in). `system` is Liner Notes' id; lines under
+    Picture Disc's own id for it count too."""
     if not sha1:
         return []
     idx = index(folder)
     found = idx.get((system, sha1.lower()), [])
     if system in PICTURE_DISC_IDS:
         found = found + idx.get((PICTURE_DISC_IDS[system], sha1.lower()), [])
-    return [t for t in found if path(folder, t).is_file()]
+    return keep([t for t in found if path(folder, t).is_file()], system, wrong)
 
 
-def of_title(store, folder: Path, system: str, title_id: int) -> list[dict]:
+def keep(found: list[dict], system: str, wrong: dict | None) -> list[dict]:
+    """A dump's takes less those your picture corrections say are wrong (``wrong``, as
+    corrections.pictures gives it): the take itself, or every take of its kind."""
+    marks = (wrong or {}).get((system, found[0]["sha1"])) if found else None
+    return [t for t in found if t["take"] not in marks and t["kind"] not in marks] if marks else found
+
+
+def of_title(store, folder: Path, system: str, title_id: int, every: bool = False) -> list[dict]:
     """The takes of a game the dump lists know (a ``titles`` row), whether or not you have it: those of
     its best dump that has any here (dumps._best: sold first, then World, USA, Europe, the fewest
     tags), found by its dumps' sha1s, then by the sha1s a pressing gave its clone group (``grp``),
-    for a dump this install's lists don't hold."""
+    for a dump this install's lists don't hold. Less those you said are wrong, unless `every`: a
+    dump whose takes you turned down is still the one picked, so its pictures give way to
+    libretro's, not to another dump's."""
     if system not in systems(folder):
         return []
     t = store.one("SELECT grp FROM titles WHERE id = ?", (title_id,))
@@ -221,29 +248,31 @@ def of_title(store, folder: Path, system: str, title_id: int) -> list[dict]:
     for sha1 in order:
         found = takes(folder, system, sha1)
         if found:
-            return found
+            return found if every else keep(found, system, corrections.pictures(store))
     return []
 
 
-def of_item(store, folder: Path, system: str, qid: str) -> list[dict]:
+def of_item(store, folder: Path, system: str, qid: str, every: bool = False) -> list[dict]:
     """The takes of a Wikidata game on a system, through the dump lists' games joined to it (the sold
     one first)."""
     if system not in systems(folder):
         return []
     for t in store.all("SELECT id FROM titles WHERE system = ? AND qid = ? AND gone_at IS NULL "
                        "ORDER BY kind != '', id", (system, qid)):
-        found = of_title(store, folder, system, t["id"])
+        found = of_title(store, folder, system, t["id"], every=True)
         if found:
-            return found
+            return found if every else keep(found, system, corrections.pictures(store))
     return []
 
 
-def of_dump(store, folder: Path, system: str, sha1: str) -> list[dict]:
+def of_dump(store, folder: Path, system: str, sha1: str, every: bool = False) -> list[dict]:
     """The takes of the game one of whose dumps has this sha1 (a dump-only game's page or card)."""
     if system not in systems(folder):
         return []
     d = store.one("SELECT title FROM dumps WHERE system = ? AND sha1 = ?", (system, (sha1 or "").lower()))
-    return of_title(store, folder, system, d["title"]) if d else takes(folder, system, sha1)
+    if d:
+        return of_title(store, folder, system, d["title"], every)
+    return takes(folder, system, sha1, None if every else corrections.pictures(store))
 
 
 def sha1_of(store, key: str) -> str | None:
@@ -254,12 +283,15 @@ def sha1_of(store, key: str) -> str | None:
     return r["sha1"] if r else None
 
 
-def of_game(store, folder: Path, key: str) -> list[dict]:
-    """A library game's takes, from its file's sha1 as already read; none while it is unread."""
+def of_game(store, folder: Path, key: str, every: bool = False) -> list[dict]:
+    """A library game's takes, from its file's sha1 as already read; none while it is unread. Less
+    those you said are wrong, unless `every`."""
     if not index(folder):
         return []  # no frames here: not even a query
     g = store.one("SELECT system FROM games WHERE key = ?", (key,))
-    return takes(folder, g["system"], sha1_of(store, key)) if g else []
+    if not g:
+        return []
+    return takes(folder, g["system"], sha1_of(store, key), None if every else corrections.pictures(store))
 
 
 def shots(found: list[dict]) -> list[str]:
@@ -272,3 +304,33 @@ def view(t: dict) -> dict:
     """A take as a page gets it."""
     return {"take": t["take"], "kind": t["kind"], "rank": t["rank"], "list": t["list"],
             "width": t["width"], "height": t["height"]}
+
+
+def fix(store, system: str, found: list[dict]) -> dict | None:
+    """What Something wrong?'s "A picture is wrong" shows for a page's takes (`found`, every one of
+    them, of one dump): the dump's sha1, each take with the reason you said it is wrong ('' when you
+    didn't), the kinds you said none of fits, and your picture correction of the dump. None with no
+    takes."""
+    if not found:
+        return None
+    sha1 = found[0]["sha1"]
+    marks = corrections.pictures(store).get((system, sha1), {})
+    return {"sha1": sha1, "takes": [{**view(t), "wrong": marks.get(t["take"], "")} for t in found],
+            "none": {k: marks[k] for k in KINDS if k in marks},
+            "correction": corrections.of_picture(store, system, sha1)}
+
+
+def wrong_frame(system: str, sha1: str, kind: str, take: str, reason: str, name: str = "", words: str = "",
+                version: str = "") -> dict:
+    """Picture Disc's wrong-frame issue form, filled in by its field ids, for one take (or '*', no
+    take of its kind fits): {kind, take, reason, title, words, url}. It names the game only by
+    `name` (the dump lists' name for it) and the dump by its sha1, never a file's name or path."""
+    lead = {("title", "*"): "None of its title screens is right.", ("snap", "*"): "None of its gameplay pictures is right."}
+    said = [lead.get((kind, take)) or ("This title screen is wrong." if kind == "title" else "This gameplay picture is wrong."),
+            " ".join(str(words or "").split()), f"Seen in Liner Notes {version}." if version else "Seen in Liner Notes."]
+    title = f"Wrong frame: {name}" if name else f"Wrong frame: a {PICTURE_DISC_IDS.get(system, system)} dump"
+    text = "\n\n".join(x for x in said if x)
+    query = {"template": "wrong-frame.yml", "title": title[:200], "system": PICTURE_DISC_IDS.get(system, system),
+             "sha1": sha1, "take": take, "reason": FORM_REASONS.get(reason, FORM_REASONS["other"]), "words": text}
+    return {"kind": kind, "take": take, "reason": reason, "title": title[:200], "words": text,
+            "url": f"{WRONG_FRAME}?{urllib.parse.urlencode(query, quote_via=urllib.parse.quote)}"}

@@ -7,7 +7,7 @@ import zlib
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import app, frames, gems, history, library, spotlight
+from linernotes import app, corrections, frames, gems, history, library, spotlight
 from linernotes.app import Service
 from linernotes.config import Config, Library
 
@@ -156,6 +156,110 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(got["Q1"]["shots"], ["pd-" + self.snap, "pd-" + self.snap2, "pd-" + self.title])
 
 
+class WrongFrameTest(unittest.TestCase):
+    """A picture correction turns down a library game's takes on this install, until Undo."""
+
+    setUp, tearDown = ServiceTest.setUp, ServiceTest.tearDown
+
+    def fix(self, *marks, evidence=""):
+        return self.svc.correct({"system": "c64", "kind": "picture", "subject": "sha1:" + self.sha,
+                                 "value": " ".join(marks), "evidence": evidence})
+
+    def test_a_wrong_take_leaves_the_page_and_comes_back_on_undo(self):
+        self.svc.game(self.key)  # hashed
+        out = self.fix(f"snap:{self.snap}:story")
+        self.assertEqual(out["correction"]["value"], f"snap:{self.snap}:story")
+        self.assertFalse(out["rejoin"])
+        self.assertNotIn("job", out)  # a frame joins nothing again
+        g = self.svc.game(self.key)
+        self.assertEqual([f["take"] for f in g["frames"]], [self.title, self.snap2])
+        self.assertNotIn("snap", g["fill"])  # the next gameplay take fills the slot
+        fx = g["frame_fix"]
+        self.assertEqual(fx["sha1"], self.sha)
+        self.assertEqual([(t["take"], t["wrong"]) for t in fx["takes"]],
+                         [(self.title, ""), (self.snap, "story"), (self.snap2, "")])
+        self.assertEqual(fx["correction"]["says"], "a gameplay picture is wrong")
+        self.assertIsNotNone(self.svc.media(self.key, "pd-" + self.snap))  # still served, for the dialog
+        listed = self.svc.system_corrections("c64")["list"]
+        self.assertEqual([(c["name"], c["says"]) for c in listed], [("Comet Garden", "a gameplay picture is wrong")])
+        self.assertIn("Corrected Comet Garden (Commodore 64): a gameplay picture is wrong.",
+                      [e["message"] for e in self.svc.store.events()])
+        # Saving again replaces it whole; two of a kind say so.
+        self.fix(f"snap:{self.snap}:story", f"snap:{self.snap2}:blank")
+        g = self.svc.game(self.key)
+        self.assertEqual([f["take"] for f in g["frames"]], [self.title])
+        self.assertIn("snap", g["fill"])  # libretro's snap, with no take left
+        self.assertEqual(g["frame_fix"]["correction"]["says"], "2 gameplay pictures are wrong")
+        self.svc.correct({"undo": g["frame_fix"]["correction"]["id"]})
+        g = self.svc.game(self.key)
+        self.assertEqual(len(g["frames"]), 3)
+        self.assertIsNone(g["frame_fix"]["correction"])
+
+    def test_none_of_a_kind_gives_its_slot_to_the_next_source(self):
+        self.svc.game(self.key)
+        self.svc.store.run("INSERT INTO art(key, kind, file, via, tried_at, retry_at, tries, error) "
+                           "VALUES(?, 'box', NULL, '', ?, 0, 0, '')", (self.key, time.time()))  # libretro has none
+        self.fix("title:*:boot", f"title:{self.title}:wrong")  # the '*' covers the take
+        g = self.svc.game(self.key)
+        self.assertEqual(g["frame_fix"]["correction"]["value"], "title:*:boot")
+        self.assertEqual(g["frame_fix"]["none"], {"title": "boot"})
+        self.assertEqual(g["frame_fix"]["correction"]["says"], "none of its title screens is right")
+        self.assertEqual([f["kind"] for f in g["frames"]], ["snap", "snap"])
+        self.assertIn("title", g["fill"])
+        cards = {c["key"]: c for c in self.svc.games(system="c64")["games"]}
+        self.assertEqual(cards[self.key]["frame"], self.snap)  # its gameplay stands in for the box
+        got = spotlight.pictures(self.svc.store, self.data, self.svc.config, [{"qid": "Q1", "owned": True}])
+        self.assertEqual(got, {})  # not matched yet: nothing to say there
+        history.pin(self.svc.store, self.key, "Q1")
+        got = spotlight.pictures(self.svc.store, self.data, self.svc.config, [{"qid": "Q1", "owned": True}])
+        self.assertEqual(got["Q1"]["shots"], ["pd-" + self.snap, "pd-" + self.snap2])
+
+    def test_marks_are_checked(self):
+        for bad in ("", "snap", f"snap:{self.snap}", f"snap:{self.snap}:ugly", f"box:{self.snap}:wrong",
+                    "snap:12:wrong", " ".join(f"snap:{i:016x}:wrong" for i in range(41))):
+            with self.assertRaises(ValueError, msg=bad):
+                self.fix(bad)
+        with self.assertRaises(ValueError):
+            self.svc.correct({"system": "c64", "kind": "picture", "subject": "Q1", "value": f"snap:{self.snap}:wrong"})
+        self.assertEqual(corrections.picture_value(f"snap:{self.snap2.upper()}:wrong title:{self.title}:text "
+                                                   f"snap:*:blank"), f"title:{self.title}:text snap:*:blank")
+
+    def test_share_fills_in_picture_disc_s_form_and_names_no_file(self):
+        self.svc.game(self.key)
+        out = self.fix(f"title:{self.title}:boot", "snap:*:story", evidence="The tape loader's border")
+        d = self.svc.share_correction(out["correction"]["id"])
+        self.assertIsNone(d["wikidata"])
+        self.assertIsNone(d["report"])
+        self.assertEqual(d["sentence"], "Comet Garden: a title screen is wrong and none of its gameplay pictures is right")
+        self.assertEqual([(f["kind"], f["take"], f["reason"]) for f in d["frames"]],
+                         [("title", self.title, "boot"), ("snap", "*", "story")])
+        url = d["frames"][0]["url"]
+        self.assertTrue(url.startswith(frames.WRONG_FRAME + "?template=wrong-frame.yml&"))
+        for part in (f"&system=c64&sha1={self.sha}&take={self.title}&",
+                     "&reason=boot%20%28the%20machine%27s%20or%20emulator%27s%20own%20screen%29&"):
+            self.assertIn(part, url)
+        self.assertIn("The tape loader's border", d["frames"][0]["words"])
+        self.assertIn("None of its gameplay pictures is right.", d["frames"][1]["words"])
+        for f in d["frames"]:  # the file's name is no dump list's: the issue names only the dump
+            self.assertEqual(f["title"], "Wrong frame: a c64 dump")
+            self.assertNotIn("Comet", f["url"])
+            self.assertNotIn("prg", f["url"])
+        self.assertEqual(self.svc.store.one("SELECT COUNT(*) AS n FROM corrections")["n"], 1)  # nothing else saved
+
+    def test_the_mirror_keeps_it_and_the_shared_list_refuses_it(self):
+        self.fix(f"snap:{self.snap}:story")
+        text = (self.data / corrections.MIRROR).read_text()
+        line = f"c64\tpicture\tsha1:{self.sha}\tsnap:{self.snap}:story\t"
+        self.assertIn(line, text)
+        other = Service(Config(data=Path(self.tmp.name) / "other", libraries=[], port=0))
+        self.addCleanup(other.close)
+        self.assertEqual(corrections.import_text(other.store, text)["new"], 1)
+        self.assertEqual(corrections.pictures(other.store), {("c64", self.sha): {self.snap: "story"}})
+        rows, problems, _ = corrections.read_list(corrections.LIST_HEADER + "\n" + text.splitlines()[-1] + "\n", "c64")
+        self.assertEqual(rows, [])
+        self.assertIn("yours only", problems[0])
+
+
 class ElsewhereTest(unittest.TestCase):
     """Games you don't have find their takes through their title in the dump lists."""
 
@@ -217,6 +321,32 @@ class ElsewhereTest(unittest.TestCase):
         self.assertNotIn("frame", cards["Bare Cart"])
         cards = self.svc.missing("nes")["games"]
         self.assertEqual([(g["qid"], g.get("frame")) for g in cards], [("Q7", "b" * 16)])
+
+    def test_a_wrong_take_of_a_game_you_don_t_have(self):
+        out = self.svc.correct({"system": "nes", "kind": "picture", "subject": "sha1:" + self.usa,
+                                "value": f"title:{'b' * 16}:wrong"})
+        self.assertEqual(out["correction"]["kind"], "picture")
+        g = self.svc.item("nes", "Q7")
+        self.assertEqual([f["take"] for f in g["frames"]], ["c" * 16])
+        self.assertEqual([(t["take"], t["wrong"]) for t in g["frame_fix"]["takes"]], [("b" * 16, "wrong"), ("c" * 16, "")])
+        self.assertEqual(self.svc.item_frame("nes", "Q7", "", "b" * 16).name, "b" * 16 + ".png")  # for the dialog
+        self.assertEqual([(c["qid"], c.get("frame")) for c in self.svc.missing("nes")["games"]], [("Q7", "c" * 16)])
+        d = self.svc.share_correction(out["correction"]["id"])
+        self.assertEqual(d["frames"][0]["title"], "Wrong frame: Tin Knight")
+        # Every take of the dump turned down: the page gives way to libretro, not to the Europe dump's takes.
+        self.svc.correct({"system": "nes", "kind": "picture", "subject": "sha1:" + self.usa,
+                          "value": "title:*:wrong snap:*:wrong"})
+        g = self.svc.item("nes", "Q7")
+        self.assertEqual(g["frames"], [])
+        self.assertEqual(g["frame_fix"]["none"], {"title": "wrong", "snap": "wrong"})
+        # A dump-only game whose take came from a dump this install's lists don't hold.
+        self.svc.correct({"system": "nes", "kind": "picture", "subject": "sha1:" + self.far,
+                          "value": f"snap:{'d' * 16}:text"})
+        g = self.svc.dump_item("nes", "d-" + "4" * 12)
+        self.assertEqual(g["frames"], [])
+        self.assertEqual(g["frame_fix"]["correction"]["says"], "a gameplay picture is wrong")
+        self.assertEqual(g["corrected"]["list"], [])  # the footer has it once, through frame_fix
+        self.assertNotIn("frame", {c["name"]: c for c in self.svc.dump_only("nes")["games"]}["Moth Lantern"])
 
     def test_no_frames_means_no_lookups(self):
         for p in sorted((self.data / "frames").rglob("*"), reverse=True):
