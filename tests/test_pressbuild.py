@@ -105,12 +105,17 @@ class GitHub(test_dumps.Lists):
              "Hotaru Ga (Japan) (Rev 1).png": "Hotaru Ga (Japan).png",  # a link to a link
              "Gone (USA).png": "Not There (USA).png"}
 
-    def __init__(self):
+    def __init__(self, folders: dict | None = None):
         super().__init__()
         self.requests = 0
+        self.folders = folders or {}  # a listing URL (pressbuild.RDB_LISTING, RETOOL_LISTING): {file: sha}
 
     def __call__(self, url, timeout=None):
         self.requests += 1
+        if url in self.folders:
+            self.urls.append(url)
+            return json.dumps([{"type": "file", "name": n, "sha": sha} for n, sha in self.folders[url].items()]
+                              + [{"type": "dir", "name": "old", "sha": "dddd"}]).encode()
         if url == names.RDB.format(name=urllib.parse.quote("Nintendo - Game Boy")):
             self.urls.append(url)
             return rdb(test_dumps.RECS)
@@ -281,6 +286,58 @@ class BuildTest(unittest.TestCase):
         dst = self.empty()
         pressing.merge(dst, self.root / "second")
         self.assertEqual(dst.one("SELECT revid FROM articles WHERE title = 'Snow Ward'")["revid"], 2)
+
+    def test_names_and_dump_lists_whose_blobs_did_not_move_are_not_read_again(self):
+        rdb_url = names.RDB.format(name=urllib.parse.quote("Nintendo - Game Boy"))
+        clone_file = "Nintendo - Game Boy (No-Intro).json"
+
+        def github(rdb_sha="r1", list_sha="t1"):
+            return GitHub({pressbuild.RDB_LISTING: {"Nintendo - Game Boy.rdb": rdb_sha, "Amstrad - CPC.rdb": "r9"},
+                           pressbuild.RETOOL_LISTING: {clone_file: list_sha}})
+
+        def clone_reads(g):
+            return [u for u in g.urls if "retool-clonelists-metadata" in u and "Game%20Boy" in u]
+
+        report, first = self.build("first", github=github())
+        self.assertEqual(report["errors"], [])
+        self.assertIn(rdb_url, first.urls)
+        index = json.loads((self.root / "first" / "index.json").read_text())
+        self.assertEqual(index["sources"]["libretro-database"]["blobs"],
+                         {"gb": {"rdb/Nintendo - Game Boy.rdb": "r1", f"retool/{clone_file}": "t1"}})
+        self.assertEqual(index["sources"]["libretro-database"]["dumps_linking"], dumps.LINKING)
+        rows = next(f for f in index["files"] if f["name"] == "gb.jsonl.gz")["rows"]
+        # Nothing moved: no rdb, DAT or clone list is read, and the rows and blobs carry over, read now.
+        self.wiki = Wiki()
+        report, second = self.build("second", previous=self.root / "first", github=github())
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["systems"]["gb"]["names"], "unmoved")
+        self.assertNotIn(rdb_url, second.urls)
+        self.assertNotIn(test_dumps.DAT_URL, second.urls)
+        self.assertEqual(clone_reads(second), [])
+        again = json.loads((self.root / "second" / "index.json").read_text())
+        gb = next(f for f in again["files"] if f["name"] == "gb.jsonl.gz")
+        self.assertEqual(gb["rows"], rows)
+        self.assertGreater(gb["read_at"]["names"], next(f for f in index["files"]
+                                                        if f["name"] == "gb.jsonl.gz")["read_at"]["names"])
+        self.assertEqual(again["sources"]["libretro-database"]["blobs"], index["sources"]["libretro-database"]["blobs"])
+        # The rdb moved: it is read again. Then Retool's list moved: the pass runs again too.
+        for name, g in (("third", github(rdb_sha="r2")), ("fourth", github(rdb_sha="r2", list_sha="t2"))):
+            self.wiki = Wiki()
+            report, got = self.build(name, previous=self.root / ("second" if name == "third" else "third"), github=g)
+            self.assertEqual(report["errors"], [])
+            self.assertIn(rdb_url, got.urls)
+            self.assertEqual(len(clone_reads(got)), 1)
+            self.assertNotIn(test_dumps.DAT_URL, got.urls)  # the DAT's own blob didn't move
+        # A pressing an older LINKING made is read again, as are the rows of one with no blobs.
+        self.wiki = Wiki()
+        with mock.patch.object(dumps, "LINKING", dumps.LINKING + 1):
+            _, got = self.build("fifth", previous=self.root / "fourth", github=github(rdb_sha="r2", list_sha="t2"))
+        self.assertIn(rdb_url, got.urls)
+        self.wiki = Wiki()
+        _, got = self.build("sixth", previous=self.root / "fourth")  # GitHub lists neither folder
+        self.assertIn(rdb_url, got.urls)
+        sixth = json.loads((self.root / "sixth" / "index.json").read_text())
+        self.assertNotIn("blobs", sixth["sources"]["libretro-database"])
 
     def test_withdrawn_rows_are_left_out_and_listed(self):
         tsv = self.root / "withdrawn.tsv"

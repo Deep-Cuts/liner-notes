@@ -13,10 +13,12 @@ that first and reads only what moved since:
 - Articles: the 50-titles revision check, then only moved revisions and new titles
   (``history.refresh_articles``).
 - GitHub: libretro-database's listings, then only the DATs whose blob sha moved (``dumps.read``),
-  its rdb files and Retool's lists (``names.refresh``), MAME's latest release, read only when it is
-  a new one (``needs.read_mame``), and each libretro-thumbnails repository's three trees, a link
-  known from its blob's sha, a tree too large for the API through a shallow git clone of the trees
-  alone (``read_pictures``). Never redump.info.
+  its rdb files and Retool's lists (``names.refresh``) only for a system where one of its rdb files,
+  DATs or clone lists moved since the previous pressing (``unmoved``: the rdb and clone-list
+  folders are listed once a build, their blobs kept in the index), MAME's latest release, read only
+  when it is a new one (``needs.read_mame``), and each libretro-thumbnails repository's three trees,
+  a link known from its blob's sha, a tree too large for the API through a shallow git clone of the
+  trees alone (``read_pictures``). Never redump.info.
 - The machines, their engineers' and the years' articles, the studios the credits name, Wikipedia's
   input-device categories and the hidden-gem search, when last read a month ago or more.
 
@@ -76,6 +78,11 @@ COMMIT = "https://api.github.com/repos/{repo}/commits/{ref}"
 DATABASE = ("libretro/libretro-database", "master")
 RETOOL = ("unexpectedpanda/retool-clonelists-metadata", "main")
 RETOOL_LICENCE = "https://raw.githubusercontent.com/unexpectedpanda/retool-clonelists-metadata/main/LICENSE"
+# The folders listed once a build for their files' blob shas: libretro-database's rdb files and
+# Retool's clone lists. A system whose rdb, DATs and clone lists all kept their blobs since the
+# previous pressing is not read again (``unmoved``).
+RDB_LISTING = "https://api.github.com/repos/libretro/libretro-database/contents/rdb"
+RETOOL_LISTING = "https://api.github.com/repos/unexpectedpanda/retool-clonelists-metadata/contents/clonelists"
 LINK = "120000"  # a git tree entry's mode for a symlink
 WITHDRAWN_KINDS = ("article", "item", "dump", "picture", "frame")
 # Picture Disc's frames releases (its docs/design.md, section 10): the latest release's tag, then
@@ -375,6 +382,91 @@ def shared(store, client_, fetch, system_ids: list[str], start: float, leave_out
     return report
 
 
+# -- names and dump lists that didn't move ----------------------------------------------------------
+
+def blobs(gate: boxart.Gate, fetch, url: str) -> dict[str, str] | None:
+    """{file name: blob sha} of a folder the contents API lists (RDB_LISTING, RETOOL_LISTING), or
+    None when it can't be read. One request."""
+    try:
+        data = json.loads(gate.get(fetch, url))
+    except boxart.NotNow:
+        raise
+    except Exception:
+        return None
+    if not isinstance(data, list):
+        return None
+    return {e["name"]: e["sha"] for e in data if isinstance(e, dict) and e.get("type") == "file"
+            and isinstance(e.get("name"), str) and isinstance(e.get("sha"), str)}
+
+
+def inputs(store, sid: str, rdbs: dict | None, lists: dict | None, fetch, gate: boxart.Gate,
+           start: float) -> dict[str, str] | None:
+    """The blob shas of what the system's names pass reads beside its DATs (whose shas dump_state
+    keeps): ``{"rdb/<name>.rdb": sha}`` for each of its rdb files and, where its dump lists are read,
+    ``{"retool/<file>": sha}`` for each clone list ('' for a file not there). None when a listing
+    couldn't be read."""
+    if rdbs is None:
+        return None
+    out = {f"rdb/{n}.rdb": rdbs.get(f"{n}.rdb", "") for n in names.databases(sid)}
+    if dumps.listed(sid):
+        if lists is None:
+            return None
+        try:
+            listed = dumps.listing(store, fetch, gate, since=start)
+        except boxart.NotNow:
+            raise
+        except Exception:
+            return None
+        out.update({f"retool/{f}": lists.get(f, "") for f in dumps.clone_files(sid, listed)})
+    return out
+
+
+def unmoved(store, sid: str, now: dict | None, before: dict, fetch, gate: boxart.Gate, start: float) -> bool:
+    """Whether the system's names and dump lists, as merged from the previous pressing (`before`,
+    its index's libretro-database source), are what a names pass would read now: its rdb files and
+    clone lists have the blobs that pressing read (``inputs``), its DATs the blobs ``dump_state``
+    keeps, and both were read by this version's readings and joins (a merge from an older reading
+    leaves their read time 0)."""
+    if now is None or (before.get("blobs") or {}).get(sid) != now or before.get("dumps_linking") != dumps.LINKING:
+        return False
+    state = store.one("SELECT fetched_at FROM known_state WHERE system = ?", (sid,))
+    if not state or not state["fetched_at"]:
+        return False
+    if dumps.listed(sid):
+        held = store.one("SELECT fetched_at, files FROM dump_state WHERE system = ?", (sid,))
+        if not held or not held["fetched_at"]:
+            return False
+        listed = dumps.listing(store, fetch, gate, since=start)  # kept from ``inputs``: no request
+        try:
+            files = json.loads(held["files"] or "{}")
+        except ValueError:
+            return False
+        if files != {p: listed[p] for p in dumps.files(sid, listed)}:
+            return False
+    return True
+
+
+def _read_since(store, sid: str, start: float) -> bool:
+    """Whether the names pass read the system's names, and its dump lists where it has them, in
+    this build."""
+    state = store.one("SELECT fetched_at FROM known_state WHERE system = ?", (sid,))
+    if not state or (state["fetched_at"] or 0) < start:
+        return False
+    if dumps.listed(sid):
+        held = store.one("SELECT fetched_at FROM dump_state WHERE system = ?", (sid,))
+        return bool(held) and (held["fetched_at"] or 0) >= start
+    return True
+
+
+def keep_unmoved(store, sid: str, start: float) -> str:
+    """For a system whose sources didn't move: join its games and names to the catalogue read this
+    build (names.rejoin, no download), and mark them read now, which they are: the same blobs."""
+    names.rejoin(store, sid)
+    store.run("UPDATE known_state SET fetched_at = ? WHERE system = ?", (start, sid))
+    store.run("UPDATE dump_state SET fetched_at = ? WHERE system = ?", (start, sid))
+    return "unmoved"
+
+
 def _commit(gate: boxart.Gate, fetch, repo: str, ref: str) -> str | None:
     try:
         doc = json.loads(gate.get(fetch, COMMIT.format(repo=repo, ref=ref)))
@@ -625,6 +717,11 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
             frames_said = (before.get("sources") or {}).get("picture-disc")
         gone = {w["key"] for w in withdrawn if w["kind"] in ("item", "article")}
         clonelists = Path(work) / "clonelists"
+        was = {}  # the previous pressing's libretro-database source: the blobs it read
+        if previous is not None:
+            was = (before.get("sources") or {}).get("libretro-database") or {}
+        listings: dict = {}  # the rdb and Retool folders, listed once a build when a system needs them
+        read_blobs: dict[str, dict] = {}  # each system's inputs as read or confirmed in this build
         for sid in system_ids:
             sysdef = systems.get(sid)
             rep: dict = {}
@@ -648,9 +745,18 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
                 report["mame"] = got.get("mame") or {}
                 report["errors"] += got.get("errors", [])
             if names.databases(sid):
-                say(f"{sysdef.name}: libretro-database's names and dump lists")
-                step("names", lambda: names.refresh(store, sid, fetch, gate, since=start, clonelists=clonelists,
-                                                    dumps_fetch=fetch))
+                if not listings:
+                    listings.update(rdb=blobs(gate, fetch, RDB_LISTING), retool=blobs(gate, fetch, RETOOL_LISTING))
+                now = inputs(store, sid, listings["rdb"], listings["retool"], fetch, gate, start)
+                if previous is not None and unmoved(store, sid, now, was, fetch, gate, start):
+                    say(f"{sysdef.name}: libretro-database's names and dump lists haven't moved")
+                    step("names", lambda: keep_unmoved(store, sid, start))
+                else:
+                    say(f"{sysdef.name}: libretro-database's names and dump lists")
+                    step("names", lambda: names.refresh(store, sid, fetch, gate, since=start,
+                                                        clonelists=clonelists, dumps_fetch=fetch))
+                if now is not None and _read_since(store, sid, start):
+                    read_blobs[sid] = now
             if boxart.REPOS.get(sid):
                 say(f"{sysdef.name}: libretro-thumbnails' picture names")
                 step("pictures", lambda: read_pictures(store, sid, fetch, gate))
@@ -678,6 +784,8 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
             sha = _commit(gate, fetch, repo, ref)
             if sha:
                 sources[key] = {"commit": sha}
+        if read_blobs:  # for the next build: what each system's names pass read beside its DATs
+            sources.setdefault("libretro-database", {})["blobs"] = read_blobs
         try:
             retool_licence = gate.get(fetch, RETOOL_LICENCE).decode("utf-8", "replace")
         except boxart.NotNow:

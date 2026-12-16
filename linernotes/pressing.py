@@ -68,7 +68,8 @@ SOURCES = {
     "wikipedia": {"licence": "CC-BY-SA-4.0", "url": "https://en.wikipedia.org"},
     # The dump lists come through libretro-database's metadat copy, the names from its rdb files.
     "libretro-database": {"licence": "CC-BY-SA-4.0", "url": names.SOURCE["url"],
-                          "names_reading": names.READING, "dumps_reading": dumps.READING},
+                          "names_reading": names.READING, "dumps_reading": dumps.READING,
+                          "dumps_linking": dumps.LINKING},
     "libretro-thumbnails": {"licence": "names only", "url": "https://github.com/libretro-thumbnails"},
     "no-intro": {"licence": "No-Intro's terms", "url": "https://datomatic.no-intro.org/terms.html"},
     "redump": {"licence": "public domain (Redump's statement)", "url": "https://redump.info/about"},

@@ -138,6 +138,11 @@ class Groups:
         return [{_group_key(g), names.name_key(g)} for g in self.part_names(name)]
 
 
+def file_name(dat: str, source: str = "No-Intro") -> str:
+    """The file Retool keeps a DAT's clone list in: "Nintendo - Game Boy (No-Intro).json"."""
+    return f"{LIST_NAME.get(dat, dat) if source == 'No-Intro' else dat} ({source}).json"
+
+
 def load(dat: str, folder: Path, fetch=None, now: float | None = None, source: str = "No-Intro") -> Groups:
     """The clone groups for a DAT's name, No-Intro's or ("Redump") Redump's. Raises OSError when
     the list can be neither fetched nor read from the kept copy; a DAT Retool has no list for has
@@ -147,13 +152,14 @@ def load(dat: str, folder: Path, fetch=None, now: float | None = None, source: s
     now = time.time() if now is None else now
     name = LIST_NAME.get(dat, dat) if source == "No-Intro" else dat
     kept = Path(folder) / (f"{name}.json" if source == "No-Intro" else f"{name} ({source}).json")
+    file = file_name(dat, source)
     if kept.is_file() and now - kept.stat().st_mtime < STALE:
         try:
             return Groups(json.loads(kept.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             pass
     try:
-        raw = fetch(URL.format(name=urllib.parse.quote(f"{name} ({source}).json")))
+        raw = fetch(URL.format(name=urllib.parse.quote(file)))
         data = json.loads(raw)
     except boxart.NotNow:
         if kept.is_file():

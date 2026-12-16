@@ -553,9 +553,21 @@ in `linernotes/pressbuild.py`. It never publishes.
   - articles: `history.refresh_articles` with the build's start as `since`:
     the 50-titles revision check, then only moved and new titles;
   - names and dump lists: `names.refresh` with the build's start as `since`,
-    so the rdb is read every build and the DATs only when their blob sha
-    moved (`dumps.read`); MAME through `needs.read_mame`, which downloads the
-    list only for a new release;
+    the DATs read only when their blob sha moved (`dumps.read`). The rdb
+    folder and Retool's clone lists are listed once a build (two contents
+    API requests, `pressbuild.blobs`), and the index keeps what each system's
+    pass read beside its DATs under `sources.libretro-database.blobs`
+    (`{"gb": {"rdb/Nintendo - Game Boy.rdb": sha, "retool/Nintendo - Game
+    Boy (No-Intro).json": sha}}`) with `dumps_linking`. A system whose rdb
+    files, clone lists and DATs (`dump_state.files`) all kept the previous
+    pressing's blobs, read by the same `names.READING`, `dumps.READING` and
+    `dumps.LINKING`, is not read again (05902db0): its games and names are
+    joined to the catalogue read this build (`names.rejoin`, no download)
+    and marked read at the build's start, since they are the same blobs.
+    Retool's lists count because they group the dumps (`dumps.group`). A
+    listing that fails, or a pressing with no blobs, reads every system as
+    before. MAME through `needs.read_mame`, which downloads the list only
+    for a new release;
   - picture names: each repository's `Named_Boxarts`, `Named_Titles` and
     `Named_Snaps` trees, one request each (`read_pictures`). A git link's
     blob is the path it holds, so a link to a name in its own folder is

@@ -405,6 +405,11 @@ def _list_for(path: str) -> tuple[str, str]:
     return name, "No-Intro"
 
 
+def clone_files(system_id: str, listed: dict[str, str]) -> list[str]:
+    """The Retool files the system's clone lists come from, one for each of its listed DATs."""
+    return [clones.file_name(*_list_for(p)) for p in files(system_id, listed)]
+
+
 def read(store, system_id: str, recs: list[dict], listed: dict[str, str], fetch, folder: Path,
          gate: boxart.Gate | None = None, force: bool = False) -> int:
     """Read the system's dumps into ``dumps`` and its games into ``titles``: fetching its DATs when
