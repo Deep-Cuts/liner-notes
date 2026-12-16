@@ -2,8 +2,13 @@ FROM python:3.13-slim
 # The uid the app runs as. Give it the uid that owns your library folder,
 # e.g. --build-arg UID=568 on TrueNAS, so filed games and sends work.
 ARG UID=1000
+# Programs Liner Notes itself never runs, kept for plugins that do (each says so
+# on Settings when it is missing). innoextract adds about 9 MB to the image and
+# 7zip about 10 MB (20 of its 219 MB; 4.5 MB compressed). Build with
+# --build-arg EXTRAS= to leave them out.
+ARG EXTRAS="innoextract 7zip"
 RUN apt-get update \
- && apt-get install -y --no-install-recommends openssh-client tini innoextract 7zip \
+ && apt-get install -y --no-install-recommends openssh-client tini $EXTRAS \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid "$UID" --create-home liner
 WORKDIR /app
