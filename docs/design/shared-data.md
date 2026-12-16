@@ -128,7 +128,7 @@ Each row is a table an install fills today, and the code that fills it.
 | libretro-database `rdb` (names, years, makers, genres) | `known_names`, `titles` years and makers | `names.refresh` | CC BY-SA 4.0 | yes |
 | MAME `-listxml` facts | `dumps`, `titles` (arcade, Neo Geo), `needs_found` (mame) | `mame.keep`, `needs.py` | MAME is GPL-2.0 or later; only facts are kept | yes |
 | libretro-thumbnails picture names | `boxart`, `boxart_regions` (derived) | `boxart.names` tree listing | names only | yes, the name index; installs derive their own `boxart` |
-| Picture Disc frames (`Deep-Cuts/picture-disc-frames`) | `frames` (new, phase 8) | nothing today | Picture Disc's terms: text CC0, frames credited, no licence claimed | from phase 8, in their own file |
+| Picture Disc frames (`Deep-Cuts/picture-disc-frames`) | `<data>/frames/` (no table) and `pressed` | `pressing.merge_frames` (phase 8) | Picture Disc's terms: text CC0, frames credited, no licence claimed | from phase 8, in their own file |
 
 Derived on the install, never shipped: `matches`, `catalog.dumped`,
 `titles.qid` and `work_qid` (the joins, `dumps.link`, 0.16 to 0.56 s a system
@@ -571,7 +571,9 @@ in `linernotes/pressbuild.py`. It never publishes.
   (`pressbuild.withdraw`: an article by title, an item by qid from the
   catalogue and credits, a dump by sha1, a picture as `repo/name`, with every
   link to it), are never read in that build, and the index's `withdrawn`
-  carries the list. `frame` lines parse and wait for phase 8.
+  carries the list. A `frame` line's key is a dump's sha1 (every take of it)
+  or `<sha1>/<take>` (one take); phase 8 leaves them out of the frames it
+  packs.
 - **`CREDITS.md` and `LICENCE.md`** are written beside the index, as section
   7 says. No-Intro's terms are linked, not quoted.
 - **A pressing built from another is not byte for byte the same** even when
@@ -942,6 +944,63 @@ the data:
    correction of yours and a report on the frames repository (b6092782).
    Frames have no IGDB-style restriction on keeping them, so they may be
    written into the library when writing is on (ecd5198a).
+
+   **Phase 8 as built** (`pressbuild.read_frames`, `pressing.merge_frames`,
+   `frames.press`). Where this list and the code differ, the code is right:
+
+   - `press build --frames` names the release: by default Picture Disc's
+     latest on GitHub (the tag from `api.github.com/.../releases/latest`, then
+     every asset from that tag, so a release cut mid-build can't mix two), a
+     URL of a folder holding a release's assets, a release folder on disk, or
+     `off`. A 404 on the latest release (none published yet) is quiet. A
+     folder built with `picture-disc publish --own` is refused: it holds
+     unreviewed and unlisted takes.
+   - Every asset it reads (`CREDITS.md`, for the tag; `index.tsv.gz`;
+     `takedowns.tsv`; each covered system's tar) is checked against
+     `SHA256SUMS`, and the index must be format 1. Any mismatch, or a takedown
+     line that doesn't parse, refuses the release: the build reports the
+     error and the previous pressing's frames go on as they were (withdrawn
+     ones taken out).
+   - A take is left out when the release's takedowns or `withdrawn.tsv` name
+     it or its dump, or when its PNG isn't in the tar at the size and pixel
+     size its line gives.
+   - **Which takes.** A dump the build's lists know goes by its title's clone
+     group: each title keeps the takes of its best dump that has any, by
+     `dumps._best` (sold before not, then World, USA, Europe, the fewest
+     tags), every one of that dump's title and gameplay takes in Picture
+     Disc's ranks. A dump no list here names (a TOSEC or homebrew dump, or a
+     computer's, which Liner Notes reads no dump list for) keeps its own takes
+     with an empty `grp`, since an install still finds them by its file's
+     sha1.
+   - `frames` rows are Picture Disc's columns as they are, with `bytes` the
+     PNG's, plus `grp` and `tag` (the frames release's). The one id the two
+     name differently is the ZX Spectrum's: Picture Disc's `zx` is
+     `zxspectrum` in the rows and the tar's paths
+     (`pressbuild.PICTURE_DISC_IDS`). The data file's
+     `read_at.frames` is when the build read the release; a data file that has
+     it replaces the takes an older pressing gave the system, even with no row.
+     The tar has no times or owners in it, so the same takes make the same
+     bytes. The index's `sources` gains `picture-disc` (its tag) only when
+     frames were read, and `CREDITS.md` a Picture Disc section and
+     `LICENCE.md` a paragraph saying the frames are not licensed by the
+     pressing.
+   - **The install.** Merging a data file writes its rows to
+     `<data>/frames/index.tsv` with `grp` and `tag` as two more columns
+     (`frames.EXTRA`, which `frames.index` reads), and notes each take in
+     `pressed` (kind `frame`, key `<system>/<sha1>/<take>`, mark its size).
+     Takes an older pressing gave and this one doesn't lose their line and
+     their PNG; a take put in the folder by hand is never touched. The tar
+     (`merge_frames`, after the system's articles in `wanted`) writes only the
+     PNGs its rows name, at their size, each a PNG under 4 MiB, and never
+     extracts a path of its own. A withdrawn `frame` is deleted where a
+     pressing gave it.
+   - Measured on Picture Disc's homebrew test release (frames-2026.12: Thwaite
+     and Nova the Squirrel on the NES, uCity on the Game Boy Color, 6 takes),
+     with the NES's and GBC's dump lists read from libretro-database:
+     `nes.frames.tar` 20 KB and `gbc.frames.tar` 10 KB, `press check` read both
+     through, and an empty install merged all 6 takes onto disk. uCity joined
+     its title (`group:ucity`); Thwaite's release build and Nova aren't in
+     Liner Notes' No-Intro copy, so they kept their own takes by sha1.
 2. **Small libretro copies** (phase 9, after the owner's lawyer). Only for
    games no frame covers. Box art scaled to about 200 px on its long side;
    titles and snaps are already native size (3 to 12 KB median, research
@@ -962,7 +1021,8 @@ written into the library; only Picture Disc's frames are, as above.
 - **Schema:** none needed for the data: the pressing fills existing tables.
   One new setting (`pressing`); phase 2 added two tables for the picture-name
   index (`art_names`, and `art_names_state` for each repository's read time);
-  phase 8 fills `<data>/frames/` (section 9), no table.
+  phase 8 fills `<data>/frames/` (section 9), no table, and notes each take
+  it gave in `pressed`.
 - **An install that already read everything** merges its first pressing like
   any other: rows it read more recently than the pressing stay; the rest are
   replaced by the same data or newer. Nothing is deleted except withdrawn
@@ -1043,7 +1103,10 @@ and leaves the app working. Ids are the tasks filed with this note.
    the existing 0a5f7752, **Show Picture Disc frames from the data pack**,
    which now waits on this; its followers b6092782 (a wrong frame) and
    ecd5198a (frames into the library) stay as Picture Disc's design filed
-   them.
+   them. Built 2026-12-16 ("Phase 8 as built", section 9). A system's tar
+   is downloaded whole, under the caps every file has (64 MB for the build,
+   48 MB for an install), which the computers' frames will pass; streaming
+   it is its own task.
 9. (b09d1809) **Ship small libretro copies in the pressing.** Depends on 8
    and on f75caa64, **Ask a lawyer about small picture copies**, the owner's
    own task.
