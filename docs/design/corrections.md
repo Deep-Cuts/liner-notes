@@ -1040,7 +1040,9 @@ replaces it whole; with nothing marked the dialog undoes it.
   way to libretro's, never to another region's takes. `every=True` gives
   them all, which `/media` and `/media/item` use, so the dialog can show a
   turned-down take to bring back. A picture correction joins nothing again
-  and reranks nothing.
+  and reranks nothing. A take written into the library (**Write Picture
+  Disc frames too**, ecd5198a) comes back out at the write job's next run,
+  while its file is still the one written.
 - **Yours only.** `list_line` refuses the kind in the shared list ("a wrong
   frame goes to Picture Disc's verdict list"), so `check_file` fails on it;
   an export or the mirror reads it (`own=True`), so it outlives a rebuilt

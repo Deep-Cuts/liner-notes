@@ -561,6 +561,27 @@ Changes:
   writing together with taking a rejected capture back out of the
   library's `images/`, using the `written` records gamelists keep.
 
+> **As built (ecd5198a), for Picture Disc frames.** Off by default: Settings,
+> Library, **Write Picture Disc frames too** (`write_frames`), shown only when
+> the data folder has frames, and only while writing into the library is on.
+> A game with no screenshots gets its rank 1 gameplay take where libretro's
+> snap went and its rank 1 title take where libretro's title went (frames
+> before libretro, as on the page); IGDB's screenshots still fill between.
+> The `written` records had no pictures, so `written.pictures` now keeps
+> every picture gamelists writes (IGDB's, libretro's and frames), by its name
+> in the system folder, with its source and the sha1 of its bytes. Pictures
+> written before it was kept stay the library's. A frame is Liner Notes' own
+> while its file still holds those bytes: it is written only under a name no
+> file had. Each run, a written frame whose take a picture correction marks
+> wrong (the take, or its kind with `*`), or that a non-empty index no longer
+> lists (taken down), comes out: the gamelist tags naming it, then the file;
+> the next take of its kind, else libretro's picture, is written in its
+> place, and with nothing to stand in the tags go to a screenshot the game
+> keeps. A file changed since is let go, never deleted. A missing index takes
+> nothing down. A picture correction has the schedule look within a minute.
+> A game page leaves out a take whose copy the library shows, so it shows
+> once; "A picture is wrong" still offers every take.
+
 ## 10. Rejecting a bad capture, through corrections
 
 > **As built (b6092782):** for Picture Disc frames, not captures. The value
