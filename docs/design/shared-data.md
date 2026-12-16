@@ -705,6 +705,79 @@ files whose sha256 changed are fetched. Most of a system's articles file
 changes every month, so a 12-system install downloads about 25 MB a month
 from GitHub (estimate) and sends Wikimedia nothing for it.
 
+### Phase 5 as built
+
+`pressing.fetch`, run first in the names job (`Service.refresh_pressing`,
+then the shared list of corrections, then the names), with `pressing.due` in
+`Service._names_due`. Where this note and the code differ, the code is right
+and this section says how:
+
+- **The source** is `LINER_NOTES_PRESSINGS` (or `pressings` in
+  `config.json`): empty for
+  `https://github.com/Deep-Cuts/pressings/releases/latest/download/index.json`,
+  `off`, a mirror's URL (its index, or the folder it sits in), or a folder on
+  disk. Files of GitHub's latest release are read from the index's own tag
+  (`releases/download/<tag>/<name>`); a mirror's sit beside its index. There
+  is no switch on Settings yet: phase 6 shows the pressing on the page.
+- **When.** The index is read at once on a new install, then once a month on
+  this install's turn: a day between the 3rd and the 6th and an hour, picked
+  at random the first time and kept in the `pressing_fetch` setting with the
+  last reading (`at`) and what that index named (tag, built, each file's
+  system, part and sha256). The merge still writes only `pressing`; this
+  setting is the fetch's, as `shared corrections` is the shared list's.
+  Between turns the index is read again only for a system followed since:
+  when the last index has files for it that aren't merged and that pressing
+  is under 45 days old (`FRESH_DAYS`), it is due at once.
+- **Which files** (`pressing.wanted`): `shared`, then each followed system's
+  data and then its articles file in `history.system_order`, then the
+  Arcade's and the Neo Geo's data files where neither is followed, merged for
+  their dump lists alone (`merge_file(lists_only=True)`: no catalogue, names,
+  pictures or credits of a system nobody follows). MAME's list brings those
+  lists to every install, so this is what lets `_mame_read` mark it read. A
+  lists-only merge is noted under `pressing.lists`, apart from `files`, so
+  following the system later merges the rest. A file whose sha256 is merged
+  already is not downloaded.
+- **Each file** is fetched through the GitHub gate, its sha256 checked before
+  it is written to `data/pressing/`, merged at once, and removed. A folder's
+  files are merged where they are. What merged is then joined and matched
+  again (`settle_merged`, the tail `merge` had), even when a later file
+  fails, and the ranks follow (`Service.rerank`).
+- **Trouble.** A 404 on the index (nothing published, or no such
+  repository) is quiet: no event, no failure row, read again at next month's
+  turn, and nothing is held back meanwhile. An index this version can't read
+  (a newer format, `min_app`) is said in the events log and also waits for
+  next month. Anything else (the network, a 5xx, a file's 404, a sha256 that
+  differs) is said once in the events log and waits as `names._failure`
+  does under the kind `pressing`: ten minutes doubling to a day for trouble
+  that passes, a day, a week, a month for a refusal. Files merged before it
+  stay merged and are not fetched again. A closed gate is the gate's to keep.
+- **No due window was needed.** This note planned to hold a covered system's
+  catalogue, credits and article reads back for 45 days. The code never reads
+  any of them again on a schedule: a catalogue is read once (again only for
+  `reread` or a Refresh), credits once a game, articles once and checked
+  again only for a page opened past its check age or a Refresh. A merged
+  pressing fills exactly what the sync would have read, so the sync finds it
+  done and asks only for what is missing. The pressing's `checked_at` on each
+  article keeps a page's check age true.
+- **Which rows came from a pressing** is the `pressed(kind, key, tag, mark)`
+  table, written by `merge_file`: `article` by title with the revid the store
+  holds as the pressing gave it, `item` by qid with its `fetched_at`,
+  `catalog` and `dumps` by system with the pressing's read time. A
+  first-hand read that replaces a row changes its revid or time, so the mark
+  goes stale on its own. Phase 7's signature month reads the tag here.
+- **Withdrawn rows** (`pressing.withdraw`, at the end of every merge, `press
+  merge` too) are deleted only while they are still the pressing's: an
+  article at its pressed revid, an item at its pressed time, a catalogue's
+  game or a dump while that system's catalogue or lists are the pressing's
+  read, and any picture name (the index of names only ever comes from a
+  pressing). A row read here since stays: the takedown is the pressing's to
+  honour, not the install's own reading of Wikipedia.
+- Tested in `tests/test_pressing_fetch.py` against a pressing `press build`
+  writes from the Game Boy fixtures of `tests/test_pressbuild.py`, read from
+  its folder and from a fake GitHub serving it. No pressing is published, so
+  rime's install reads the index once a month, gets a 404 and goes on as
+  before.
+
 ## 7. Attribution and licence
 
 **In each release.**
@@ -889,7 +962,9 @@ and leaves the app working. Ids are the tasks filed with this note.
    read, changed files only, the gate, sha256, the merge in the names job,
    due windows, withdrawn rows deleted, the fallback, the off switch and the
    mirror or folder. Depends on 3 (a local pressing is enough to build
-   against; the real host comes with 4).
+   against; the real host comes with 4). Built 2026-12-15 ("Phase 5 as
+   built", section 6): no due window was needed, and the Arcade's and the
+   Neo Geo's dump lists come with `shared` for every install.
 6. (42977ffa) **Show the pressing on first run.** The Pace and contact
    screens, the estimate, the jobs line, the README's setup paragraph.
    Depends on 5.
