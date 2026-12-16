@@ -1564,5 +1564,6 @@ def plan(store, index: dict, followed: list[str]) -> dict:
           for s in covered}
     return {"tag": index["tag"], "month": month(index["tag"]), "bytes": size, "files": len(todo),
             "covered": covered, "missing": [s for s in followed if s not in covered],
-            "systems": [{"id": s, "short": welcome.tile_name(systems.get(s)), "bytes": by[s]} for s in covered],
+            "systems": [{"id": s, "short": welcome.tile_name(systems.get(s)), "abbr": systems.SHORT.get(s, s.upper()),
+                         "bytes": by[s]} for s in covered],
             "seconds": round(len(systems_) * MERGE_SECONDS + size / DOWNLOAD_RATE)}

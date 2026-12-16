@@ -5036,7 +5036,7 @@ function pressLane(w) {
       : `In already, for ${plural(p.covered.length, "system")}. Next month's merges in on its own.`,
       p.missing.length ? ` Not in it: ${andList(p.missing.map((id) => (((w.follow || {}).systems || []).find((s) => s.id === id) || { short: id }).short))}, read here as before.` : ""),
     total ? h("div", { class: "press-bar", "aria-hidden": "true" }, segs.map((sy) => h("span", { style: `flex:${sy.bytes}`, title: `${sy.short}: ${megabytes(sy.bytes)}` },
-      sy.bytes / total > 0.09 ? h("small", {}, sy.short) : null))) : null,
+      sy.bytes / total > 0.06 ? h("small", {}, sy.abbr || sy.short) : null))) : null,
     total ? h("div", { class: "key", "aria-hidden": "true" }, h("span", {}, h("i"), "Each system's part, merged as it lands")) : null);
 }
 
