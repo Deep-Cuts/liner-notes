@@ -6,6 +6,9 @@ reads through and merges into an empty store."""
 import contextlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -208,6 +211,48 @@ class BuildTest(unittest.TestCase):
         # A link to a name in its folder is known from its blob's sha: only the one to nothing is asked for.
         raw = [u for u in self.github.urls if u.startswith(boxart.RAW.format(repo=REPO, path=""))]
         self.assertEqual(raw, [boxart.RAW.format(repo=REPO, path=urllib.parse.quote("Named_Boxarts/Gone (USA).png"))])
+
+    def test_a_tree_the_api_cuts_short_is_read_whole_through_git(self):
+        class Cut(GitHub):
+            def __call__(self, url, timeout=None):
+                if url.endswith(":Named_Snaps"):
+                    self.urls.append(url)
+                    return json.dumps({"tree": [], "truncated": True}).encode()
+                return super().__call__(url, timeout)
+
+        asked = []
+
+        def trees(repo, folders):
+            asked.append((repo, folders))
+            return {"Named_Snaps": [{"path": "Lantern Moth (1992)(Acme).png", "mode": "100644", "type": "blob",
+                                     "sha": "d1"},
+                                    {"path": "Moth.png", "mode": "120000", "type": "blob",
+                                     "sha": dumps.blob_sha(b"Lantern Moth (1992)(Acme).png")}]}
+
+        store = self.empty()
+        got = pressbuild.read_pictures(store, "gb", Cut(), boxart.Gate(), trees=trees)
+        self.assertEqual(asked, [(REPO, ["Named_Boxarts", "Named_Titles", "Named_Snaps"])])
+        self.assertEqual(got[REPO]["names"], 6)
+        snaps = {r["name"]: r["target"] for r in store.all("SELECT name, target FROM art_names WHERE kind = 'snap'")}
+        self.assertEqual(snaps, {"Lantern Moth (1992)(Acme).png": "", "Moth.png": "Lantern Moth (1992)(Acme).png"})
+
+    @unittest.skipUnless(shutil.which("git"), "git isn't here")
+    def test_git_trees_lists_a_folder_whole_without_its_pictures(self):
+        src = self.root / "thumbs"
+        (src / "Named_Snaps").mkdir(parents=True)
+        (src / "Named_Snaps" / "Joe the Whizz Kid (1985)(Fasoulas, Stavros).png").write_bytes(PNG)
+        os.symlink("Joe the Whizz Kid (1985)(Fasoulas, Stavros).png", src / "Named_Snaps" / "Joe.png")
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        for args in (["init", "-q", "-b", "master"], ["config", "uploadpack.allowFilter", "true"], ["add", "-A"],
+                     ["commit", "-q", "-m", "x"]):
+            subprocess.run(["git", "-C", str(src), *args], check=True, env=env)
+        got = pressbuild.git_trees("thumbs", ["Named_Snaps", "Named_Titles"], url=f"file://{self.root}/{{repo}}")
+        self.assertEqual(list(got), ["Named_Snaps"])  # no such folder: left out
+        by = {e["path"]: e for e in got["Named_Snaps"]}
+        self.assertEqual(by["Joe.png"]["mode"], pressbuild.LINK)
+        self.assertEqual(by["Joe.png"]["sha"], dumps.blob_sha(b"Joe the Whizz Kid (1985)(Fasoulas, Stavros).png"))
+        self.assertEqual(by["Joe the Whizz Kid (1985)(Fasoulas, Stavros).png"]["type"], "blob")
 
     def test_a_build_from_the_previous_pressing_reads_only_what_moved(self):
         self.build("first")

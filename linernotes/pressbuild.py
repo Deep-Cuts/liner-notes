@@ -15,7 +15,8 @@ that first and reads only what moved since:
 - GitHub: libretro-database's listings, then only the DATs whose blob sha moved (``dumps.read``),
   its rdb files and Retool's lists (``names.refresh``), MAME's latest release, read only when it is
   a new one (``needs.read_mame``), and each libretro-thumbnails repository's three trees, a link
-  known from its blob's sha (``read_pictures``). Never redump.info.
+  known from its blob's sha, a tree too large for the API through a shallow git clone of the trees
+  alone (``read_pictures``). Never redump.info.
 - The machines, their engineers' and the years' articles, the studios the credits name, Wikipedia's
   input-device categories and the hidden-gem search, when last read a month ago or more.
 
@@ -45,6 +46,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import tarfile
 import tempfile
 import time
@@ -66,6 +68,10 @@ MONTH = 20 * 86400  # a reading older than this when a build starts is read agai
 FETCH_MAX = 64 * 1024 * 1024  # MAME's zipped list, the largest file read, is about 20 MB
 FETCH_TIMEOUT = 300
 TREE = "https://api.github.com/repos/libretro-thumbnails/{repo}/git/trees/master:{folder}"
+# A folder the trees API cuts short (it stops at 100,000 entries; the C64's Named_Snaps has 119,217)
+# is listed through git instead: one shallow clone of the repository's trees, without its pictures.
+GIT = "https://github.com/libretro-thumbnails/{repo}.git"
+GIT_TIMEOUT = 900
 COMMIT = "https://api.github.com/repos/{repo}/commits/{ref}"
 DATABASE = ("libretro/libretro-database", "master")
 RETOOL = ("unexpectedpanda/retool-clonelists-metadata", "main")
@@ -206,17 +212,50 @@ def articles(store, client_, sid: str, start: float, leave_out: set[str], progre
     return history.refresh_articles(store, client_, titles, progress=say, since=start)
 
 
-def read_pictures(store, sid: str, fetch, gate: boxart.Gate, now: float | None = None) -> dict:
+def git_trees(repo: str, folders, url: str = GIT) -> dict[str, list[dict]]:
+    """The entries of a libretro-thumbnails repository's folders as the trees API gives them
+    ({path, mode, type, sha}), read through git: a shallow clone of the trees only (``--filter=
+    blob:none``), so not one picture comes. For a folder the API cuts short. A folder the
+    repository lacks is left out."""
+    if not shutil.which("git"):
+        raise ValueError(f"GitHub cut {repo}'s trees short, and git, which reads them whole, isn't here")
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    with tempfile.TemporaryDirectory(prefix="press-trees-") as tmp:
+        def git(*args: str) -> bytes:
+            return subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True, env=env,
+                                  timeout=GIT_TIMEOUT).stdout
+        git("init", "-q", "--bare")
+        git("fetch", "-q", "--depth", "1", "--filter=blob:none", url.format(repo=repo), "master")
+        out = {}
+        for folder in folders:
+            try:
+                listing = git("ls-tree", "-z", f"FETCH_HEAD:{folder}")
+            except subprocess.CalledProcessError:
+                continue  # no such folder
+            entries = []
+            for line in listing.decode("utf-8", "replace").split("\0"):
+                head, _, path = line.partition("\t")
+                if not path:
+                    continue
+                mode, kind, sha = head.split(" ")
+                entries.append({"path": path, "mode": mode, "type": kind, "sha": sha})
+            out[folder] = entries
+    return out
+
+
+def read_pictures(store, sid: str, fetch, gate: boxart.Gate, now: float | None = None,
+                  trees=git_trees) -> dict:
     """The picture-name index for the system's libretro-thumbnails repositories: each one's
     Named_Boxarts, Named_Titles and Named_Snaps trees (one request each), every link resolved to
     the file it leads to in the same folder. A git link's blob is the path it holds, so a link to a
     name in its folder is known from its sha; only one that holds anything else is asked for
     (raw.githubusercontent.com). A link that leads out of its folder or to nothing is left out.
-    {repo: {names, links_asked}} of those read."""
+    A tree the API cuts short is read whole through git (``trees``, ``git_trees``), once a
+    repository. {repo: {names, links_asked}} of those read."""
     now = time.time() if now is None else now
     out = {}
     for repo in boxart.REPOS.get(sid, ()):
-        rows, links_asked = [], 0
+        rows, links_asked, whole = [], 0, None
         for kind, folder in art.KINDS.items():
             try:
                 doc = json.loads(gate.get(fetch, TREE.format(repo=repo, folder=folder)))
@@ -225,7 +264,10 @@ def read_pictures(store, sid: str, fetch, gate: boxart.Gate, now: float | None =
                     continue  # a repository with no such folder yet
                 raise
             if doc.get("truncated"):
-                raise ValueError(f"GitHub cut {repo}'s {folder} tree short")
+                whole = trees(repo, list(art.KINDS.values())) if whole is None else whole
+                if folder not in whole:
+                    raise ValueError(f"GitHub cut {repo}'s {folder} tree short, and git didn't find it")
+                doc = {"tree": whole[folder]}
             files, links = set(), {}
             for t in doc.get("tree") or []:
                 path = str(t.get("path", ""))
