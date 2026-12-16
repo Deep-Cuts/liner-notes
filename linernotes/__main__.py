@@ -1,4 +1,4 @@
-"""Command line: `python -m linernotes [serve|scan|sync|key|card]`."""
+"""Command line: `python -m linernotes [serve|scan|sync|key|card|press]`."""
 
 from __future__ import annotations
 
@@ -26,9 +26,24 @@ def main(argv=None) -> int:
     card.add_argument("--plan", action="store_true", help="only say what would go on it, as JSON")
     card.add_argument("--lists-only", action="store_true",
                       help="only the gamelists and BIOS, for a card whose games are on it already")
+    press = sub.add_parser("press", help="write, check or merge a pressing, the monthly data pack "
+                                         "(docs/design/shared-data.md)")
+    pa = press.add_subparsers(dest="action", required=True)
+    pe = pa.add_parser("export", help="write a pressing from this install's store, as the sources gave it")
+    pe.add_argument("--systems", required=True, help="system ids, separated by commas")
+    pe.add_argument("--out", required=True, help="the folder to write it to")
+    pe.add_argument("--tag", help="its tag, YYYY-MM (default: this month)")
+    pc = pa.add_parser("check", help="read a pressing in a folder through and say what it holds; writes nothing")
+    pc.add_argument("folder")
+    pm = pa.add_parser("merge", help="merge a pressing in a folder into this install's store")
+    pm.add_argument("folder")
+    pm.add_argument("--systems", default="", help="only these system ids, separated by commas (shared always)")
+    pm.add_argument("--force", action="store_true", help="merge files already merged too")
     args = ap.parse_args(argv)
 
     cfg = config.load()
+    if args.cmd == "press":
+        return _press(cfg, args)
     if args.cmd in (None, "serve", "sync", "scan") and not _only_one(cfg):
         print("Another Liner Notes is already running on this data folder. While the server "
               "runs, use Read now and Gather history on its Settings page: two at once would "
@@ -71,6 +86,60 @@ def _card(svc: Service, args) -> int:
           f"folders" + (f"; {len(report['failed'])} could not be read" if report["failed"] else ""),
           file=sys.stderr)
     return 1 if report["failed"] else 0
+
+
+def _press(cfg, args) -> int:
+    from . import library, pressing, ranking
+    from .store import Store
+    if args.action == "check":
+        return _press_check(pressing, args.folder)
+    ids = [x.strip() for x in (args.systems or "").split(",") if x.strip()]
+    if args.action == "export":
+        try:
+            index = pressing.export(Store(cfg.db), args.out, ids, args.tag)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 2
+        for f in index["files"]:
+            print(f"{f['name']}: {f['bytes']:,} bytes, {json.dumps(f['rows'])}", file=sys.stderr)
+        return 0
+    if not _only_one(cfg):
+        print("Liner Notes is running on this data folder: merge a pressing while it is stopped.", file=sys.stderr)
+        return 1
+    store = Store(cfg.db)
+    try:
+        report = pressing.merge(store, args.folder, ids or None, force=args.force,
+                                progress=lambda m: print(m, file=sys.stderr, flush=True))
+    except pressing.Refused as e:
+        store.log("pressing", str(e))
+        print(e, file=sys.stderr)
+        return 1
+    if report["systems"]:
+        library.borrow_years(store)
+        ranking.rerank(store)
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _press_check(pressing, folder) -> int:
+    from pathlib import Path
+    try:
+        index = pressing.read_index(folder)
+        for f in index["files"]:
+            seen: dict = {}
+            for row in pressing.rows(Path(folder) / f["name"], f, index["tag"]):
+                t = row.get("t")
+                if t in pressing.TABLES and pressing.check_row(t, row, seen) is not None:
+                    seen.setdefault("rows", {})
+                    seen["rows"][t] = seen["rows"].get(t, 0) + 1
+                elif t not in pressing.TABLES:
+                    seen.setdefault("tables", {})
+                    seen["tables"][str(t)] = seen["tables"].get(str(t), 0) + 1
+            print(f"{f['name']}: {json.dumps(seen)}")
+    except pressing.Refused as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
 
 
 _LOCK = None
