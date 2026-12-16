@@ -1104,6 +1104,22 @@ the data:
      PNGs its rows name, at their size, each a PNG under 4 MiB, and never
      extracts a path of its own. A withdrawn `frame` is deleted where a
      pressing gave it.
+   - **Large tars** (9adecb48). No frames tar is held whole on either side:
+     the computers' frames come to about 330 MB (Picture Disc's section 14),
+     past the 64 MB the build reads a file to and the 48 MB an install does.
+     The build streams Picture Disc's `<system>.tar` to its work folder a
+     MB at a time (`names.stream`, through `pressbuild.GitHub.save`),
+     hashing it on the way for `SHA256SUMS`, under `pressing.FRAMES_MAX`
+     (1 GiB; GitHub takes 2 GB an asset); a release folder's is hashed and
+     read where it is. Each title's pictures are read from the tar again
+     only once its best dump is chosen, and written out at once. The
+     pressing's `<system>.frames.tar` is written straight to disk from the
+     chosen PNGs. An install streams every file of the pressing the same way
+     (`fetch_bytes.save`), under the size its index entry gives (at most
+     `FRAMES_MAX` for a tar and 48 MB for the rest), checks the sha256 the
+     stream gave, and writes each PNG into `<data>/frames/` as it reads it
+     from the tar. A download that stops leaves only a `.part`, cleared on
+     the next reading.
    - Measured on Picture Disc's homebrew test release (frames-2026.12: Thwaite
      and Nova the Squirrel on the NES, uCity on the Game Boy Color, 6 takes),
      with the NES's and GBC's dump lists read from libretro-database:
@@ -1286,9 +1302,10 @@ and leaves the app working. Ids are the tasks filed with this note.
    which now waits on this; its followers b6092782 (a wrong frame) and
    ecd5198a (frames into the library) stay as Picture Disc's design filed
    them. Built 2026-12-16 ("Phase 8 as built", section 9). A system's tar
-   is downloaded whole, under the caps every file has (64 MB for the build,
-   48 MB for an install), which the computers' frames will pass; streaming
-   it is its own task.
+   was first downloaded whole, under the caps every file has (64 MB for the
+   build, 48 MB for an install), which the computers' frames would pass;
+   since 9adecb48 (2026-12-16) it streams to disk on both sides ("Large
+   tars", section 9).
 9. (b09d1809) **Ship small libretro copies in the pressing.** Depends on 8
    and on f75caa64, **Ask a lawyer about small picture copies**, the owner's
    own task.

@@ -40,7 +40,6 @@ import datetime
 import gzip
 import hashlib
 import html
-import io
 import json
 import random
 import re
@@ -82,6 +81,10 @@ SOURCES = {
 DUMPS, NAMES, PICTURES, MAME, WIKI_NEEDS, GEMS = "dumps", "names", "pictures", "mame", "wikipedia-needs", "gems"
 FRAMES = "frames"  # a data file's read_at for its frames rows: they replace the takes a pressing gave before
 PNG_MAX = 4 * 1024 * 1024  # a frame larger than this is not one (Picture Disc's are 1 to 13 KB)
+# A frames tar is streamed to disk under this cap, never held whole (names.stream), on the build's
+# side and an install's: the computers' frames come to about 330 MB (Picture Disc's design, section
+# 14), and GitHub takes up to 2 GB a release asset. An install's is held to the size the index gives.
+FRAMES_MAX = 1024 * 1024 * 1024
 YEARS = (1900, 2100)  # a year outside these is not one
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _TAG = re.compile(r"\d{4}-\d{2}(\.\d+)?")
@@ -588,32 +591,33 @@ def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float) ->
     except FileNotFoundError:
         text = ""
     w.read_at[FRAMES] = read
-    pictures: dict[str, bytes] = {}
+    pictures: dict[str, tuple[Path, int]] = {}  # each member's file and size: none is held whole
     for (system, _sha1), takes in sorted(frames.parse(text).items()):
         if system != sid:
             continue
         for t in takes:
+            p = frames.path(src, t)
             try:
-                data = frames.path(src, t).read_bytes()
+                size = p.stat().st_size
             except OSError:
                 continue  # a take whose picture isn't here doesn't go out
             row = {k: t[k] for k in frames.COLUMNS + frames.EXTRA}
-            row.update(bytes=len(data), frame=int(t["frame"]) if str(t["frame"]).isdigit() else 0)
+            row.update(bytes=size, frame=int(t["frame"]) if str(t["frame"]).isdigit() else 0)
             w.row("frames", row)
-            pictures[frames.key(t) + ".png"] = data
+            pictures[frames.key(t) + ".png"] = (p, size)
     if not pictures:
         return None
     name = file_name(sid, "frames")
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+    dest = Path(folder) / name
+    with tarfile.open(dest, mode="w", format=tarfile.USTAR_FORMAT) as tar:
         for member in sorted(pictures):
+            p, size = pictures[member]
             info = tarfile.TarInfo(member)
-            info.size, info.mode, info.mtime = len(pictures[member]), 0o644, 0
-            tar.addfile(info, io.BytesIO(pictures[member]))
-    data = raw.getvalue()
-    (Path(folder) / name).write_bytes(data)
+            info.size, info.mode, info.mtime = size, 0o644, 0
+            with open(p, "rb") as f:
+                tar.addfile(info, f)
     return {"name": name, "system": sid, "part": "frames", "format": FORMAT,
-            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "rows": {"frames": len(pictures)},
+            "sha256": sha256_of(dest), "bytes": dest.stat().st_size, "rows": {"frames": len(pictures)},
             "read_at": {FRAMES: read}}
 
 
@@ -742,26 +746,34 @@ def index_of(index) -> dict:
     return index
 
 
+def sha256_of(path: Path) -> str:
+    """A file's sha256, read a block at a time."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(names.BLOCK), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def _same(path: Path, entry: dict) -> None:
     """Refused unless the file is the one the index names (its sha256)."""
-    digest = hashlib.sha256()
     try:
-        with open(path, "rb") as f:
-            for block in iter(lambda: f.read(1 << 20), b""):
-                digest.update(block)
+        digest = sha256_of(path)
     except OSError as e:
         raise Refused(f"{entry['name']}: {e}") from None
-    if digest.hexdigest() != entry["sha256"]:
+    if digest != entry["sha256"]:
         raise Refused(f"{entry['name']} is not the file the index names (its sha256 differs).")
 
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
-def pictures(path: Path, entry: dict, wanted: dict[str, int]) -> tuple[dict[str, bytes], int]:
+def pictures(path: Path, entry: dict, wanted: dict[str, int], write=None) -> tuple[dict, int]:
     """The frames a system's tar holds (after the sha256 check), by frames.key: only those `wanted`
     names, at the size it gives, each a PNG under PNG_MAX. Anything else in the tar (another path,
-    a link, a folder) is never read. Returns them and how many members were left out."""
+    a link, a folder) is never read. Returns them and how many members were left out. With
+    `write(key, data)`, each is handed to it as it is read and only its size kept, so a tar of
+    hundreds of MB is never held whole."""
     path = Path(path)
     _same(path, entry)
     out, left = {}, 0
@@ -776,7 +788,11 @@ def pictures(path: Path, entry: dict, wanted: dict[str, int]) -> tuple[dict[str,
                 if not data.startswith(PNG_SIGNATURE) or len(data) != m.size:
                     left += 1
                     continue
-                out[k] = data
+                if write is None:
+                    out[k] = data
+                else:
+                    write(k, data)
+                    out[k] = len(data)
     except tarfile.TarError as e:
         raise Refused(f"{entry['name']}: not a tar ({e})") from None
     return out, left
@@ -1077,8 +1093,7 @@ def merge_frames(store, index: dict, entry: dict, path: Path, folder: Path | Non
     pre = system + "/"
     wanted = {r["key"]: int(r["mark"]) for r in store.all(
         "SELECT key, mark FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?", (len(pre), pre))}
-    got, left = pictures(path, entry, wanted)
-    frames.press(folder, set(), [], got)
+    got, left = pictures(path, entry, wanted, lambda k, data: frames.press(folder, set(), [], {k: data}))
     rep = {"name": name, "system": system, "pictures": len(got), "written": {}, "kept": {},
            "skipped": {"invalid": {"frames": left}} if left else {}}
     with store._write_lock, store.connect() as db:
@@ -1599,13 +1614,22 @@ def merging(entry: dict, order: list[str]) -> str:
     return f"Merging this month's pressing: {name}, {order.index(sid) + 1} of {len(order)}"
 
 
+def cap(entry: dict) -> int:
+    """The most bytes a file of the pressing is downloaded to: the size its index entry gives,
+    under FRAMES_MAX for a frames tar and names.MAX_BYTES for the rest."""
+    most = FRAMES_MAX if entry.get("part") == "frames" else names.MAX_BYTES
+    n = entry.get("bytes")
+    return min(most, n) if isinstance(n, int) and not isinstance(n, bool) and n > 0 else most
+
+
 def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_bytes=None, gate=None,
           progress=None, now: float | None = None, frames_dir: Path | None = None) -> dict | None:
     """Read the pressing's index from `value`'s source (``source``), then download, check and merge
     each wanted file (``wanted``) whose sha256 isn't merged yet, one at a time through the gate,
     each merged as soon as it arrives (a folder's are merged where they are). What was merged is
-    joined and matched again (settle_merged); ranking again is the caller's. A file is downloaded
-    into `folder` and removed once merged. Picture Disc's frames go to `frames_dir`.
+    joined and matched again (settle_merged); ranking again is the caller's. A file is streamed
+    into `folder` (names.saver: hashed as it comes, never held whole, under ``cap``) and removed
+    once merged. Picture Disc's frames go to `frames_dir`.
 
     None when switched off. {"published": False} when nothing is published (a 404 on the index):
     quiet, asked again next month. {"error": ...} after any other failure, logged once and waited
@@ -1617,6 +1641,7 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
     now = time.time() if now is None else now
     gate = gate or boxart.GATE
     fetch_bytes = fetch_bytes or names.fetch_bytes
+    save = names.saver(fetch_bytes)
     folder = Path(folder)
     remote = not isinstance(src, Path)
     try:
@@ -1632,7 +1657,7 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
                 _checked(store, now)  # nothing published yet: today's reading goes on, and next month asks again
                 return {"published": False}
             folder.mkdir(parents=True, exist_ok=True)
-            for old in [*folder.glob("*.jsonl.gz"), *folder.glob("*.frames.tar")]:
+            for old in [*folder.glob("*.jsonl.gz"), *folder.glob("*.frames.tar"), *folder.glob("*.part")]:
                 old.unlink()  # a download a stop left behind
             (folder / INDEX).write_bytes(data)
             base = folder
@@ -1655,12 +1680,12 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
             if progress:
                 progress(merging(f, order))
             path = base / f["name"]
-            if remote:
-                data = gate.get(fetch_bytes, file_url(src, index["tag"], f["name"]))
-                if hashlib.sha256(data).hexdigest() != f["sha256"]:
-                    raise Refused(f"{f['name']} is not the file the index names (its sha256 differs).")
-                path.write_bytes(data)
             try:
+                if remote:
+                    digest = gate.get(lambda url, f=f, path=path: save(url, path, cap(f)),
+                                      file_url(src, index["tag"], f["name"]))
+                    if digest != f["sha256"]:
+                        raise Refused(f"{f['name']} is not the file the index names (its sha256 differs).")
                 reports.append(merge_entry(store, index, f, path, lists_only=lists, frames_dir=frames_dir))
             finally:
                 if remote:

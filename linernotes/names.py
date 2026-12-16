@@ -38,12 +38,15 @@ from __future__ import annotations
 
 import collections
 import difflib
+import hashlib
 import json
+import os
 import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from . import boardchips, boxart, match
 
@@ -91,6 +94,75 @@ def fetch_bytes(url: str, timeout: float = TIMEOUT) -> bytes:
     if length and length.isdigit() and len(data) < int(length):
         raise boxart.Incomplete(f"got {len(data)} of {length} bytes")
     return data
+
+
+# -- a large file, a block at a time ---------------------------------------------------------------
+# A file that may pass MAX_BYTES (a pressing's or Picture Disc's frames tar: hundreds of MB once the
+# computers' frames ship) is never held whole: it is written to disk as it arrives and hashed on
+# the way, under a cap of its own. A fetch that can do this carries it as ``fetch.save`` (saver).
+
+BLOCK = 1 << 20
+
+
+def stream(r, path: Path, cap: int) -> str:
+    """Write an open response's body to `path` a block at a time, hashing it as it comes, and
+    return its sha256. ValueError past `cap` bytes (or a Content-Length over it, before any is
+    read), boxart.Incomplete when it ends short of its Content-Length. It is written beside `path`
+    as a .part and moved into place only whole, so a stop never leaves half a file there."""
+    path = Path(path)
+    length = (r.headers or {}).get("Content-Length")
+    length = int(length) if length and str(length).isdigit() else None
+    if length is not None and length > cap:
+        raise ValueError(f"file too large: {length} bytes, more than {cap}")
+    tmp = path.with_name(path.name + ".part")
+    digest, got = hashlib.sha256(), 0
+    try:
+        with open(tmp, "wb") as f:
+            while block := r.read(min(BLOCK, cap + 1 - got)):
+                got += len(block)
+                if got > cap:
+                    raise ValueError(f"file too large: more than {cap} bytes")
+                digest.update(block)
+                f.write(block)
+        if length is not None and got < length:
+            raise boxart.Incomplete(f"got {got} of {length} bytes")
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return digest.hexdigest()
+
+
+def save(url: str, path: Path, cap: int, timeout: float = TIMEOUT) -> str:
+    """``fetch_bytes`` for a large file: `url` streamed to `path` under `cap` (``stream``); its
+    sha256."""
+    req = urllib.request.Request(url, headers={"User-Agent": boxart.AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return stream(r, path, cap)
+
+
+fetch_bytes.save = save
+
+
+def saving(fetch):
+    """A save(url, path, cap) for a fetch that returns bytes whole: a test's fake host, or one
+    with no ``save`` of its own. The same cap holds, and the file is written as ``stream`` writes."""
+    def save_(url: str, path: Path, cap: int) -> str:
+        data = fetch(url)
+        if len(data) > cap:
+            raise ValueError(f"file too large: {len(data)} bytes, more than {cap}")
+        path = Path(path)
+        tmp = path.with_name(path.name + ".part")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+        return hashlib.sha256(data).hexdigest()
+    return save_
+
+
+def saver(fetch):
+    """How `fetch` saves a large file to disk: its own ``save`` when it has one (fetch_bytes,
+    pressbuild.GitHub), else whole through ``saving``."""
+    return getattr(fetch, "save", None) or saving(fetch)
 
 
 # -- reading an rdb file --------------------------------------------------------------------------

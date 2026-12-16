@@ -42,7 +42,6 @@ from __future__ import annotations
 import datetime
 import gzip
 import hashlib
-import io
 import json
 import os
 import re
@@ -120,14 +119,25 @@ class GitHub:
         self.requests = 0
         self.bytes = 0
 
-    def __call__(self, url: str, timeout: float | None = None) -> bytes:
+    def _request(self, url: str) -> urllib.request.Request:
         headers = {"User-Agent": boxart.AGENT}
         if urllib.parse.urlsplit(url).hostname == "api.github.com":
             headers["Accept"] = "application/vnd.github+json"
             if self.token:
                 headers["Authorization"] = f"Bearer {self.token}"
         self.requests += 1
-        with self._open(urllib.request.Request(url, headers=headers), timeout=timeout or FETCH_TIMEOUT) as r:
+        return urllib.request.Request(url, headers=headers)
+
+    def save(self, url: str, path: Path, cap: int) -> str:
+        """A large file (Picture Disc's frames tar) streamed to `path` under `cap` (names.stream),
+        never held whole; its sha256."""
+        with self._open(self._request(url), timeout=FETCH_TIMEOUT) as r:
+            digest = names.stream(r, path, cap)
+        self.bytes += Path(path).stat().st_size
+        return digest
+
+    def __call__(self, url: str, timeout: float | None = None) -> bytes:
+        with self._open(self._request(url), timeout=timeout or FETCH_TIMEOUT) as r:
             data = r.read(FETCH_MAX + 1)
             length = r.headers.get("Content-Length")
         if len(data) > FETCH_MAX:
@@ -571,6 +581,8 @@ def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out
 
         def get(name):
             return gate.get(fetch, base + name)
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir(parents=True)
     sums = {}
     for raw in get("SHA256SUMS").decode("utf-8").splitlines():
         digest, _, name = raw.partition("  ")
@@ -582,6 +594,22 @@ def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out
         if sums.get(name) != hashlib.sha256(data).hexdigest():
             raise ValueError(f"Picture Disc's {name} doesn't match its SHA256SUMS")
         return data
+
+    def tar_of(name) -> Path:
+        """A system's tar, never held whole: read where it is in a folder, else streamed beside
+        `out` under pressing.FRAMES_MAX; either way hashed a block at a time against SHA256SUMS."""
+        if isinstance(src, Path):
+            path = src / name
+            digest = pressing.sha256_of(path)
+        else:
+            path = out.parent / f"{out.name}.{name}"
+            save = names.saver(fetch)
+            digest = gate.get(lambda url: save(url, path, pressing.FRAMES_MAX), base + name)
+        if sums.get(name) != digest:
+            if not isinstance(src, Path):
+                path.unlink(missing_ok=True)
+            raise ValueError(f"Picture Disc's {name} doesn't match its SHA256SUMS")
+        return path
     credits = asset("CREDITS.md").decode("utf-8", "replace")
     if base is None or tag is None:
         m = re.match(r"# Picture Disc frames, (\S+)", credits)
@@ -599,7 +627,6 @@ def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out
     def leave(why, n=1):
         left[why] = left.get(why, 0) + n
     chosen: list[dict] = []
-    pictures: dict[str, bytes] = {}
     by_system: dict[str, int] = {}
     titles = 0
     for sid in system_ids:
@@ -607,53 +634,70 @@ def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out
         held = {k: v for k, v in taken.items() if k[0] == pd}
         if not held:
             continue
-        tar_data = asset(f"{pd}.tar")
-        with tarfile.open(fileobj=io.BytesIO(tar_data), mode="r:") as tar:
-            inside = {m.name: m for m in tar.getmembers() if m.isfile() and m.size <= pressing.PNG_MAX}
-            known = {r["sha1"]: r for r in store.all(
-                "SELECT d.sha1, d.name, d.region, d.flags, COALESCE(NULLIF(d.grp, ''), t.grp) AS grp FROM dumps d "
-                "LEFT JOIN titles t ON t.id = d.title WHERE d.system = ?", (sid,))}
-            groups: dict[str, list] = {}
-            for (_s, sha1), takes in sorted(held.items()):
-                keep = []
-                for t in takes:
-                    if (pd, sha1) in gone_dumps or (pd, sha1, t["take"]) in gone_takes:
-                        leave("takedown")
-                        continue
-                    if any((not s_ or s_ == sid) and sh == sha1 and (not tk or tk == t["take"]) for s_, sh, tk in mine):
-                        leave("withdrawn")
-                        continue
-                    m = inside.get(frames.key(t) + ".png")
-                    data = tar.extractfile(m).read() if m is not None else None
-                    size = _png_size(data) if data else None
-                    if size is None or str(len(data)) != str(t["bytes"]) \
-                            or (t["width"] and t["height"] and size != (t["width"], t["height"])):
-                        leave("no picture")
-                        continue
-                    keep.append((t, data))
-                if not keep:
-                    continue
-                d = known.get(sha1)
-                grp = d["grp"] if d and d["grp"] and not d["grp"].startswith("apart:") else ""
-                if not grp:
-                    groups[f"\0{sha1}"] = [((), sha1, keep)]
-                    continue
-                best = dumps._best({"flags": d["flags"] or "", "region": d["region"] or "", "name": d["name"]})
-                groups.setdefault(grp, []).append((best, sha1, keep))
-            for grp, dumps_ in sorted(groups.items()):
-                best = min(dumps_, key=lambda x: (x[0], x[1]))
-                for other in dumps_:
-                    if other is not best:
-                        leave("another dump of the title", len(other[2]))
-                titles += not grp.startswith("\0")
-                for t, data in best[2]:
-                    row = {**t, "system": sid, "grp": "" if grp.startswith("\0") else grp, "tag": tag}
-                    chosen.append(row)
-                    pictures[frames.key(row)] = data
-                    by_system[sid] = by_system.get(sid, 0) + 1
-    shutil.rmtree(out, ignore_errors=True)
-    frames.press(out, set(), chosen, pictures)
+        path = tar_of(f"{pd}.tar")
+        try:
+            titles += _frames_of(store, sid, pd, path, held, gone_dumps, gone_takes, mine, tag, leave, chosen,
+                                 by_system, out)
+        finally:
+            if not isinstance(src, Path):
+                path.unlink(missing_ok=True)
+    frames.press(out, set(), chosen)
     return {"tag": tag, "takes": len(chosen), "titles": titles, "systems": by_system, "left": left}
+
+
+def _frames_of(store, sid: str, pd: str, path: Path, held: dict, gone_dumps: set, gone_takes: set, mine: list,
+               tag: str, leave, chosen: list[dict], by_system: dict[str, int], out: Path) -> int:
+    """One system's takes from its tar at `path` (read_frames): each checked against its line,
+    each title's best dump's kept, their lines added to `chosen` and their pictures written to
+    `out` as they are chosen, so no more than one title's pictures are held at a time. How many
+    titles (of a clone group) kept takes."""
+    titles = 0
+    with tarfile.open(path, mode="r:") as tar:
+        inside = {m.name: m for m in tar.getmembers() if m.isfile() and m.size <= pressing.PNG_MAX}
+        known = {r["sha1"]: r for r in store.all(
+            "SELECT d.sha1, d.name, d.region, d.flags, COALESCE(NULLIF(d.grp, ''), t.grp) AS grp FROM dumps d "
+            "LEFT JOIN titles t ON t.id = d.title WHERE d.system = ?", (sid,))}
+        groups: dict[str, list] = {}
+        for (_s, sha1), takes in sorted(held.items()):
+            keep = []
+            for t in takes:
+                if (pd, sha1) in gone_dumps or (pd, sha1, t["take"]) in gone_takes:
+                    leave("takedown")
+                    continue
+                if any((not s_ or s_ == sid) and sh == sha1 and (not tk or tk == t["take"]) for s_, sh, tk in mine):
+                    leave("withdrawn")
+                    continue
+                m = inside.get(frames.key(t) + ".png")
+                data = tar.extractfile(m).read() if m is not None else None
+                size = _png_size(data) if data else None
+                if size is None or str(len(data)) != str(t["bytes"]) \
+                        or (t["width"] and t["height"] and size != (t["width"], t["height"])):
+                    leave("no picture")
+                    continue
+                keep.append((t, m))  # the member, read again if this dump is the title's best
+            if not keep:
+                continue
+            d = known.get(sha1)
+            grp = d["grp"] if d and d["grp"] and not d["grp"].startswith("apart:") else ""
+            if not grp:
+                groups[f"\0{sha1}"] = [((), sha1, keep)]
+                continue
+            best = dumps._best({"flags": d["flags"] or "", "region": d["region"] or "", "name": d["name"]})
+            groups.setdefault(grp, []).append((best, sha1, keep))
+        for grp, dumps_ in sorted(groups.items()):
+            best = min(dumps_, key=lambda x: (x[0], x[1]))
+            for other in dumps_:
+                if other is not best:
+                    leave("another dump of the title", len(other[2]))
+            titles += not grp.startswith("\0")
+            pictures = {}
+            for t, m in best[2]:
+                row = {**t, "system": sid, "grp": "" if grp.startswith("\0") else grp, "tag": tag}
+                chosen.append(row)
+                pictures[frames.key(row)] = tar.extractfile(m).read()
+                by_system[sid] = by_system.get(sid, 0) + 1
+            frames.press(out, set(), [], pictures)
+    return titles
 
 
 def _frames_withdrawn(folder: Path, withdrawn: list[dict]) -> int:

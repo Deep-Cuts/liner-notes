@@ -269,7 +269,8 @@ def _press_check(pressing, folder) -> int:
         for f in index["files"]:
             seen: dict = {}
             if f["part"] == "frames":
-                got, left = pressing.pictures(Path(folder) / f["name"], f, _takes(Path(folder), index, f["system"]))
+                got, left = pressing.pictures(Path(folder) / f["name"], f, _takes(Path(folder), index, f["system"]),
+                                             lambda k, data: None)
                 print(f"{f['name']}: {json.dumps({'pictures': len(got), 'left out': left})}")
                 continue
             for row in pressing.rows(Path(folder) / f["name"], f, index["tag"]):
