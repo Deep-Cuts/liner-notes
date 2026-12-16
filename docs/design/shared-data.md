@@ -509,6 +509,95 @@ It starts from the previous pressing and reads only what changed.
 A normal month costs Wikimedia about what one install's first sync costs
 today, once, for every install there is.
 
+### Phase 3 as built
+
+`python3 -m linernotes press build --out DIR [--from PREVIOUS] [--systems
+a,b] [--tag YYYY-MM] [--contact C] [--withdrawn withdrawn.tsv] [--work DIR]`,
+in `linernotes/pressbuild.py`. It never publishes.
+
+- **A store of its own.** The build reads into a SQLite store in a work
+  folder (a temporary one unless `--work` keeps it), never an install's, then
+  writes it out with `pressing.export`. With `--from`, the previous pressing
+  is merged into that store first (`pressing.merge`), so each reader's own
+  rules skip what is held and current. Every system is in the build's store
+  at once: `--systems` defaults to every system with a catalogue, an rdb, MAME
+  or pictures.
+- **Wikimedia** goes through `wiki/client.Polite` with a gate of its own: the
+  0.5 s floor (`client.MIN_INTERVAL_FLOOR`), the slow-request pause,
+  `maxlag`, Retry-After and the stop on 403 as an install has them, and a
+  ceiling of 40,000 a day (`pressbuild.CEILING`). The User-Agent is
+  `LinerNotes-pressings/<version> (+https://github.com/Deep-Cuts/liner-notes;
+  <contact>)`; the contact is `--contact` or `LINER_NOTES_CONTACT`, and the
+  build refuses to run without one. The owner's choice of contact is still
+  43da9f4a. A closed gate (`Unavailable`) stops the build; any other failure
+  of one source for one system is reported and that source keeps what the
+  previous pressing had, with its older read time, so an install reads it
+  again itself when due.
+- **What each source costs a build:**
+  - the catalogue, every build (`history.refresh_catalog`, 2 to 5 queries a
+    system);
+  - credits: `wikidata.edited` (`wbgetentities props=info`, 50 a call) for
+    every item held, then `history.refresh_facts` only for new items, items
+    edited since they were read (Wikidata's `modified` against the row's
+    `fetched_at`, so no new column), items with no label and items read by
+    an older `IDENTIFIERS_READ`; labels read in the last 90 days are not asked
+    for again. An item another system of the same build read is neither
+    checked nor read again;
+  - articles: `history.refresh_articles` with the build's start as `since`:
+    the 50-titles revision check, then only moved and new titles;
+  - names and dump lists: `names.refresh` with the build's start as `since`,
+    so the rdb is read every build and the DATs only when their blob sha
+    moved (`dumps.read`); MAME through `needs.read_mame`, which downloads the
+    list only for a new release;
+  - picture names: each repository's `Named_Boxarts`, `Named_Titles` and
+    `Named_Snaps` trees, one request each (`read_pictures`). A git link's
+    blob is the path it holds, so a link to a name in its own folder is
+    resolved from its sha with no request; only a link holding anything else
+    is asked for on raw.githubusercontent.com. A link to a link is followed
+    to the file at its end; a link to nothing, or out of its folder, is left
+    out;
+  - shared: each machine (`machines._read_one`) and Wikipedia's input-device
+    categories and the gem search when last read 20 days or more before the
+    build (`pressbuild.MONTH`), the engineers' and the years' articles
+    through the revision check, and the studios two games or more of the
+    build's systems were developed by when not read for `studios.REFRESH`.
+- **GitHub** goes through a `boxart.Gate`, with `GITHUB_TOKEN` sent to
+  api.github.com only when it is set (`pressbuild.GitHub`). The build also
+  reads libretro-database's and Retool's newest commits for the index and
+  `CREDITS.md`, and Retool's `LICENSE`, which `CREDITS.md` reproduces in full.
+- **`withdrawn.tsv`** (`--withdrawn`): tab-separated `kind, system, key, day,
+  ref`, `#` comments allowed; a line that doesn't parse stops the build. The
+  listed rows are deleted from the build's store before it is written
+  (`pressbuild.withdraw`: an article by title, an item by qid from the
+  catalogue and credits, a dump by sha1, a picture as `repo/name`, with every
+  link to it), are never read in that build, and the index's `withdrawn`
+  carries the list. `frame` lines parse and wait for phase 8.
+- **`CREDITS.md` and `LICENCE.md`** are written beside the index, as section
+  7 says. No-Intro's terms are linked, not quoted.
+- **A pressing built from another is not byte for byte the same** even when
+  nothing moved: the merge reduces each article again (section 4), so the
+  articles files of the second build below were 0.3 to 0.6% smaller than the
+  first's. From then on they are stable.
+
+Measured on this desktop on 2026-12-15 (Virtual Boy and Vectrex, the
+throwaway output deleted after):
+
+| | First build | Built from it a minute later |
+|---|---|---|
+| Wikimedia requests | 108 | 13 |
+| GitHub requests | 17 (595 KB) | 15 (569 KB): no DAT read again |
+| Time | 197 s | 55 s |
+| Items read again | 44 of 44 | 0 (44 edit checks in 2 calls) |
+| Articles fetched | 40 games', 11 years' and engineers' | 0 (3 revision checks) |
+| Pressing | 202 KB in 5 files | 202 KB |
+
+Both passed `press check` with nothing skipped, and each merged into an empty
+store gave the same catalogue, dumps, games and their joins, articles at the
+same revisions, names and picture names. The shared file (needs, gems, the 2
+machines, 5 studios and 105 labels) was 94 KB of the 202. The first full build
+of every system and its measured time, requests and sizes are still to come
+(a separate task); the estimates above stand until then.
+
 ### Where it runs
 
 | | GitHub Actions in Deep-Cuts/pressings | rime's cron, through `run-logged.py` | This desktop, through Switchyard |
@@ -784,10 +873,13 @@ and leaves the app working. Ids are the tasks filed with this note.
    where two games share a name (9 of 25,177), the one whose own name it is
    keeps it, then by clone group, not by which an install read first.
 3. (baae5611) **Build a pressing from the sources.** `press build` from the
-   previous pressing, at the build pace, `lastrevid` and revision checks,
-   `withdrawn.tsv`, `CREDITS.md` and `LICENCE.md`. A first full build on the
-   desktop under `lowprio`; its measured time, requests and sizes replace
-   this note's estimates. Depends on 2.
+   previous pressing, at the build pace, edit and revision checks,
+   `withdrawn.tsv`, `CREDITS.md` and `LICENCE.md`. Depends on 2. Built
+   2026-12-15 and tried on the Virtual Boy and the Vectrex ("Phase 3 as
+   built", section 5). Wikidata's `modified` from `props=info` stands in for
+   `lastrevid`, so the store needs no new column. The first full build on the
+   desktop under `lowprio`, whose measured time, requests and sizes replace
+   this note's estimates, is its own task.
 4. (44ad39aa) **Publish pressings monthly from GitHub Actions.** The
    pressings repository's README, `TAKEDOWN.md`, `withdrawn.tsv` and its
    check, `press.yml` (schedule, matrix, draft then publish), the deploy key,
