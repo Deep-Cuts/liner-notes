@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 
 from . import __version__, config
 from .app import Service
@@ -47,6 +48,29 @@ def main(argv=None) -> int:
     pb.add_argument("--work", help="a folder to keep the build's own store in (default: a temporary one)")
     pb.add_argument("--frames", default="", help="Picture Disc's frames release: its folder, a URL to read it from, "
                                                  "or 'off' (default: the latest release on GitHub)")
+    pb.add_argument("--no-shared", action="store_true",
+                    help="one leg of the monthly workflow: leave the shared readings (machines, years, studios, "
+                         "categories, gems) and the commits to press join")
+    _budget(pb)
+    pj = pa.add_parser("join", help="write a whole pressing from the legs press build --no-shared wrote, "
+                                    "making the shared readings once; never publishes it")
+    pj.add_argument("legs", help="a folder of legs, one a folder: <leg>/pressing (the leg's pressing) and "
+                                 "<leg>/report.json (its --report)")
+    pj.add_argument("--out", required=True, help="the empty folder to write it to")
+    pj.add_argument("--from", dest="previous", help="the previous pressing's folder: what no leg read carries over")
+    pj.add_argument("--systems", default="", help="system ids, separated by commas (default: every one)")
+    pj.add_argument("--tag", help="its tag, YYYY-MM (default: this month)")
+    pj.add_argument("--contact", help="the contact Wikimedia sees in the User-Agent (default: LINER_NOTES_CONTACT)")
+    pj.add_argument("--withdrawn", help="withdrawn.tsv: the rows to leave out")
+    pj.add_argument("--work", help="a folder to keep the join's own store in (default: a temporary one)")
+    pj.add_argument("--notes", help="where to write the release notes (Markdown)")
+    _budget(pj)
+    pw = pa.add_parser("withdrawn", help="check that every line of a withdrawn.tsv parses; reads nothing else")
+    pw.add_argument("file")
+    pa.add_parser("systems", help="print every system a pressing carries, as a JSON list")
+    ps = pa.add_parser("spent", help="print how many requests the legs in a folder sent Wikimedia "
+                                     "(<leg>/report.json, from press build --report)")
+    ps.add_argument("folder")
     pm = pa.add_parser("merge", help="merge a pressing in a folder into this install's store")
     pm.add_argument("folder")
     pm.add_argument("--systems", default="", help="only these system ids, separated by commas (shared always)")
@@ -100,13 +124,29 @@ def _card(svc: Service, args) -> int:
     return 1 if report["failed"] else 0
 
 
+def _budget(parser) -> None:
+    parser.add_argument("--ceiling", type=int, help="the most requests to send Wikimedia "
+                                                    "(default: the build's daily ceiling, 40,000)")
+    parser.add_argument("--report", help="write the report here as JSON too, with the requests sent "
+                                         "even when the build stops")
+
+
 def _press(cfg, args) -> int:
     from . import library, pressing, ranking
     from .store import Store
     if args.action == "check":
         return _press_check(pressing, args.folder)
+    if args.action == "systems":
+        from . import pressbuild
+        print(json.dumps(pressbuild.every_system()))
+        return 0
+    if args.action == "withdrawn":
+        return _press_withdrawn(args.file)
+    if args.action == "spent":
+        print(_spent(args.folder))
+        return 0
     ids = [x.strip() for x in (args.systems or "").split(",") if x.strip()]
-    if args.action == "build":
+    if args.action in ("build", "join"):
         return _press_build(cfg, args, ids)
     if args.action == "export":
         try:
@@ -136,26 +176,90 @@ def _press(cfg, args) -> int:
 
 
 def _press_build(cfg, args, ids) -> int:
+    """press build, and press join: the same build given the legs' pressings to join."""
     from pathlib import Path
 
     from . import pressbuild
     from .wiki import client as wclient
+    client = None
+    joining = args.action == "join"
+    legs: dict = {}
+    started = time.time()
     try:
-        client = pressbuild.client(args.contact or cfg.contact or "")
+        client = pressbuild.client(args.contact or cfg.contact or "", ceiling=args.ceiling)
         withdrawn = pressbuild.read_withdrawn(Path(args.withdrawn) if args.withdrawn else None)
+        parts = None
+        if joining:
+            parts, legs = _legs(Path(args.legs))
         report = pressbuild.build(Path(args.out), ids or pressbuild.every_system(), client,
                                   previous=Path(args.previous) if args.previous else None,
                                   work=Path(args.work) if args.work else None, tag=args.tag, withdrawn=withdrawn,
                                   progress=lambda m: print(m, file=sys.stderr, flush=True),
-                                  frames=pressbuild.frames_source(args.frames))
+                                  frames=None if joining else pressbuild.frames_source(args.frames),
+                                  shared_reads=joining or not args.no_shared, parts=parts)
     except (ValueError, OSError, wclient.ContactMissing, wclient.Unavailable) as e:
         print(e, file=sys.stderr)
+        if args.report:  # what a workflow's budget and notes need, even from a build that stopped
+            _write_json(args.report, {"error": str(e), "errors": [], "seconds": round(time.time() - started, 1),
+                                      "requests": {"wikimedia": getattr(client, "requests", 0)}})
         return 1
     index = report.pop("index")
     for f in index["files"]:
         print(f"{f['name']}: {f['bytes']:,} bytes, {json.dumps(f['rows'])}", file=sys.stderr)
     print(json.dumps(report, indent=2, default=str))
+    if args.report:
+        _write_json(args.report, report)
+    if joining and args.notes:
+        Path(args.notes).write_text(pressbuild.release_notes(index, report, legs), encoding="utf-8")
     return 1 if report["errors"] else 0
+
+
+def _legs(folder) -> tuple[list, dict]:
+    """The legs in a folder press join reads: each leg's pressing (<leg>/pressing) and its report
+    (<leg>/report.json), by the leg's folder name. A leg with no pressing has only its report."""
+    if not folder.is_dir():
+        raise ValueError(f"{folder}: no folder of legs here")
+    parts, legs = [], {}
+    for leg in sorted(p for p in folder.iterdir() if p.is_dir()):
+        if (leg / "pressing" / "index.json").is_file():
+            parts.append(leg / "pressing")
+        try:
+            got = json.loads((leg / "report.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(got, dict):
+            legs[leg.name] = got
+    return parts, legs
+
+
+def _spent(folder) -> int:
+    """The Wikimedia requests the legs in `folder` sent, by their reports (0 for no folder)."""
+    from pathlib import Path
+    if not Path(folder).is_dir():
+        return 0
+    total = 0
+    for report in _legs(Path(folder))[1].values():
+        n = (report.get("requests") or {}).get("wikimedia") if isinstance(report.get("requests"), dict) else 0
+        total += n if isinstance(n, int) and n > 0 else 0
+    return total
+
+
+def _write_json(path, obj) -> None:
+    from pathlib import Path
+    Path(path).write_text(json.dumps(obj, indent=2, default=str) + "\n", encoding="utf-8")
+
+
+def _press_withdrawn(path) -> int:
+    from pathlib import Path
+
+    from . import pressbuild
+    try:
+        rows = pressbuild.read_withdrawn(Path(path))
+    except (ValueError, OSError) as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"{path}: {len(rows)} withdrawals, every line in order")
+    return 0
 
 
 def _press_check(pressing, folder) -> int:

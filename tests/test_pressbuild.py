@@ -142,7 +142,9 @@ class GitHub(test_dumps.Lists):
         return super().__call__(url, timeout)
 
 
-class BuildTest(unittest.TestCase):
+class Building(unittest.TestCase):
+    """A folder to build in, the fake Wikimedia, and a build of the Game Boy."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -161,6 +163,8 @@ class BuildTest(unittest.TestCase):
         self.addCleanup(s._memory.close)
         return s
 
+
+class BuildTest(Building):
     def test_a_first_build_reads_every_source_and_writes_a_pressing_that_merges(self):
         report, github = self.build("first")
         self.assertEqual(report["errors"], [])
@@ -370,6 +374,194 @@ class BuildTest(unittest.TestCase):
         (self.root / "full" / "x").write_text("x")
         with self.assertRaises(ValueError):
             self.build("full")
+
+
+class LegsTest(Building):
+    """The monthly workflow's split build: one leg a system with the shared readings left out, then
+    the join that makes them once and writes the whole pressing (section 5, "Phase 4 as built")."""
+
+    FOLDERS = {pressbuild.RDB_LISTING: {"Nintendo - Game Boy.rdb": "r1"},
+               pressbuild.RETOOL_LISTING: {"Nintendo - Game Boy (No-Intro).json": "t1"}}
+
+    def leg(self, sid="gb", previous=None):
+        github = GitHub(self.FOLDERS)
+        with self.wiki.on():
+            report = pressbuild.build(self.root / "legs" / sid / "pressing", [sid], self.wiki, github,
+                                      boxart.Gate(), previous=previous, tag="2027-01", shared_reads=False)
+        return report, github
+
+    def join(self, parts, previous=None, name="joined"):
+        github = GitHub(self.FOLDERS)
+        with self.wiki.on():
+            report = pressbuild.build(self.root / name, ["gb"], self.wiki, github, boxart.Gate(),
+                                      previous=previous, tag="2027-01", parts=parts)
+        return report, github
+
+    def test_a_leg_leaves_the_shared_readings_to_the_join_which_makes_them_once(self):
+        report, github = self.leg()
+        self.assertEqual(report["errors"], [])
+        self.assertNotIn("shared", report)
+        for kind in ("machine", "needs", "gems"):
+            self.assertNotIn(kind, self.wiki.asked)
+        self.assertFalse([u for u in github.urls if "/commits/" in u or u == pressbuild.RETOOL_LICENCE])
+        self.assertNotIn("1992 in video games", self.wiki.asked["article"])
+        self.wiki = Wiki()
+        report, github = self.join([self.root / "legs" / "gb" / "pressing"])
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["carried"], [])
+        asked = self.wiki.asked
+        for kind in ("catalog", "describe", "edited"):
+            self.assertNotIn(kind, asked)  # nothing a system's leg read is read again
+        self.assertEqual((asked["machine"], len(asked["needs"]), len(asked["gems"])), (["gb"], 1, 1))
+        self.assertIn("1992 in video games", asked["article"])
+        self.assertNotIn("Lantern Moth", asked["article"])
+        self.assertNotIn(test_dumps.DAT_URL, github.urls)
+        index = json.loads((self.root / "joined" / "index.json").read_text())
+        self.assertEqual(index["sources"]["libretro-database"]["commit"], "c" * 40)
+        self.assertEqual(index["sources"]["libretro-database"]["blobs"],
+                         {"gb": {"rdb/Nintendo - Game Boy.rdb": "r1",
+                                 "retool/Nintendo - Game Boy (No-Intro).json": "t1"}})
+        self.assertIn("Copyright (c) unexpectedpanda", (self.root / "joined" / "CREDITS.md").read_text())
+        # The joined pressing holds what one build of the same sources holds.
+        self.wiki = Wiki()
+        self.build("whole", github=GitHub(self.FOLDERS))
+        joined, whole = self.empty(), self.empty()
+        pressing.merge(joined, self.root / "joined")
+        pressing.merge(whole, self.root / "whole")
+        for sql in ("SELECT system, qid, label, year FROM catalog ORDER BY qid",
+                    "SELECT qid, label FROM items ORDER BY qid",
+                    "SELECT sha1, name, title IS NOT NULL AS joined FROM dumps ORDER BY sha1",
+                    "SELECT title, revid FROM articles ORDER BY title",
+                    "SELECT system FROM machines", "SELECT source, subject, need FROM needs_found",
+                    "SELECT title FROM gems", "SELECT repo, kind, name, target FROM art_names ORDER BY name"):
+            self.assertEqual([dict(r) for r in joined.all(sql)], [dict(r) for r in whole.all(sql)], sql)
+
+    def test_a_system_no_leg_read_carries_over_as_it_was(self):
+        self.build("first", github=GitHub(self.FOLDERS))
+        self.wiki = Wiki()
+        report, _ = self.join([], previous=self.root / "first")
+        self.assertEqual(report["errors"], [])
+        self.assertEqual((report["carried"], report["from"]), (["gb"], "2027-01"))
+        for kind in ("catalog", "describe", "edited"):
+            self.assertNotIn(kind, self.wiki.asked)
+        before = json.loads((self.root / "first" / "index.json").read_text())
+        after = json.loads((self.root / "joined" / "index.json").read_text())
+        for name in ("gb.jsonl.gz", "gb.articles.jsonl.gz"):
+            was = next(f for f in before["files"] if f["name"] == name)
+            now = next(f for f in after["files"] if f["name"] == name)
+            self.assertEqual((now["rows"], now["read_at"]), (was["rows"], was["read_at"]), name)
+        self.assertEqual(after["sources"]["libretro-database"]["blobs"],
+                         before["sources"]["libretro-database"]["blobs"])
+
+    def test_a_part_that_is_not_a_pressing_is_an_error_and_its_system_carries_over(self):
+        self.build("first")
+        broken = self.root / "legs" / "gb" / "pressing"
+        broken.mkdir(parents=True)
+        (broken / "index.json").write_text("{}")
+        self.wiki = Wiki()
+        report, _ = self.join([broken], previous=self.root / "first")
+        self.assertEqual(report["carried"], ["gb"])
+        self.assertTrue(any(e.startswith("part gb:") for e in report["errors"]))
+
+    def test_with_no_previous_pressing_a_system_no_leg_finished_is_left_out(self):
+        report, _ = self.join([])
+        self.assertEqual((report["carried"], report["left_out"]), ([], ["gb"]))
+        index = json.loads((self.root / "joined" / "index.json").read_text())
+        self.assertEqual([f["name"] for f in index["files"]], ["shared.jsonl.gz"])
+        notes = pressbuild.release_notes(index, report, {})
+        self.assertIn("- Game Boy: not in this pressing, no reading finished", notes)
+
+    def test_the_release_notes_say_what_was_read_and_link_the_credits(self):
+        self.build("first")
+        self.wiki = Wiki()
+        report, _ = self.join([], previous=self.root / "first")
+        index = json.loads((self.root / "joined" / "index.json").read_text())
+        legs = {"gb": {"error": "Today's 0 background requests to Wikimedia are used up", "errors": [],
+                       "requests": {"wikimedia": 0}, "seconds": 3}}
+        notes = pressbuild.release_notes(index, report, legs)
+        self.assertTrue(notes.startswith("Liner Notes' data for January 2027:"))
+        self.assertIn("Read this month: 0 of 1 systems. Carried over as they were from the 2027-01 pressing: "
+                      "Game Boy.", notes)
+        self.assertIn(f"{pressing.HOME}/releases/download/2027-01/CREDITS.md", notes)
+        self.assertIn(f"{pressing.HOME}/releases/download/2027-01/LICENCE.md", notes)
+        self.assertIn(pressing.TAKEDOWN, notes)
+        self.assertIn("## What couldn't be read", notes)
+        self.assertIn("- Game Boy: Today's 0 background requests", notes)
+        self.assertNotIn("\u2014", notes)
+        self.assertNotIn("\u2013", notes)
+        # A leg that left no report is said too, and a long list is cut short.
+        self.assertIn("- Game Boy: no reading finished", pressbuild.release_notes(index, report, {}))
+        many = pressbuild.release_notes(index, {**report, "errors": [f"x{n}" for n in range(60)]}, {})
+        self.assertIn(f"- and {60 + 1 - pressbuild.NOTE_ERRORS} more, in the run's log.", many)
+        clean = pressbuild.release_notes(index, {**report, "carried": []}, {})
+        self.assertNotIn("couldn't", clean)
+        self.assertIn("Read this month: 1 of 1 systems.", clean)
+
+
+class CommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def run_cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["press", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_withdrawn_checks_every_line(self):
+        tsv = self.root / "withdrawn.tsv"
+        tsv.write_text("# kind\tsystem\tkey\tday\tref\narticle\t\tLantern Moth\t2027-01-04\t#3\n", encoding="utf-8")
+        code, out, _ = self.run_cli("withdrawn", str(tsv))
+        self.assertEqual((code, out.strip()), (0, f"{tsv}: 1 withdrawals, every line in order"))
+        tsv.write_text("article\tLantern Moth\n", encoding="utf-8")
+        code, _, err = self.run_cli("withdrawn", str(tsv))
+        self.assertEqual(code, 1)
+        self.assertIn(":1:", err)
+
+    def test_systems_lists_every_system_a_pressing_carries(self):
+        code, out, _ = self.run_cli("systems")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), pressbuild.every_system())
+        self.assertIn("gb", json.loads(out))
+
+    def test_a_build_that_stops_still_reports_what_it_sent(self):
+        report = self.root / "report.json"
+        with mock.patch.dict(os.environ, {"LINER_NOTES_CONTACT": ""}), \
+                mock.patch.object(cli.config, "load", return_value=mock.Mock(contact="")):
+            code, _, err = self.run_cli("build", "--out", str(self.root / "out"), "--systems", "gb",
+                                        "--report", str(report))
+        self.assertEqual(code, 1)
+        got = json.loads(report.read_text())
+        self.assertEqual(got["requests"], {"wikimedia": 0})
+        self.assertTrue(got["error"])
+
+    def test_the_ceiling_is_what_is_left_of_the_budget(self):
+        self.assertEqual(pressbuild.client("you@example.org", ceiling=1234).gate.ceiling, 1234)
+        self.assertEqual(pressbuild.client("you@example.org", ceiling=-5).gate.ceiling, 0)
+
+    def test_legs_are_read_from_their_folders(self):
+        legs = self.root / "legs"
+        (legs / "gb" / "pressing").mkdir(parents=True)
+        (legs / "gb" / "pressing" / "index.json").write_text("{}")
+        (legs / "gb" / "report.json").write_text(json.dumps({"errors": ["x"]}))
+        (legs / "nes").mkdir()
+        (legs / "nes" / "report.json").write_text(json.dumps({"error": "stopped"}))
+        (legs / "snes").mkdir()  # a leg that left nothing
+        parts, reports = cli._legs(legs)
+        self.assertEqual(parts, [legs / "gb" / "pressing"])
+        self.assertEqual(reports, {"gb": {"errors": ["x"]}, "nes": {"error": "stopped"}})
+
+    def test_spent_adds_up_what_the_legs_sent_wikimedia(self):
+        legs = self.root / "spent"
+        for name, report in (("report-gb", {"requests": {"wikimedia": 120, "github": 9}}),
+                             ("report-nes", {"error": "stopped", "requests": {"wikimedia": 30}}),
+                             ("report-snes", {"requests": "garbled"})):
+            (legs / name).mkdir(parents=True)
+            (legs / name / "report.json").write_text(json.dumps(report))
+        self.assertEqual(self.run_cli("spent", str(legs))[1].strip(), "150")
+        self.assertEqual(self.run_cli("spent", str(self.root / "none"))[1].strip(), "0")
 
 
 class ClientTest(unittest.TestCase):

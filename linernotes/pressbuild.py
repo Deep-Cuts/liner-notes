@@ -101,11 +101,12 @@ PICTURE_DISC_IDS = frames.PICTURE_DISC_IDS  # a system Picture Disc names otherw
 
 # -- clients ---------------------------------------------------------------------------------------
 
-def client(contact: str, interval: float = wclient.MIN_INTERVAL_FLOOR) -> wclient.Polite:
-    """The build's Wikimedia client: a gate of its own with the build's ceiling, and a User-Agent
-    naming the pressings build, this repository and `contact`."""
+def client(contact: str, interval: float = wclient.MIN_INTERVAL_FLOOR, ceiling: int | None = None) -> wclient.Polite:
+    """The build's Wikimedia client: a gate of its own with the build's ceiling (or `ceiling`: what
+    is left of a workflow run's budget for this leg), and a User-Agent naming the pressings build,
+    this repository and `contact`."""
     gate = wclient.Gate()
-    gate.ceiling = CEILING
+    gate.ceiling = CEILING if ceiling is None else max(0, int(ceiling))
     return wclient.Polite(contact, min_interval=interval, gate=gate, name=NAME, home=HOME)
 
 
@@ -676,16 +677,82 @@ def every_system() -> list[str]:
             if s.platforms or names.databases(s.id) or s.id in dumps.FROM_MAME or boxart.REPOS.get(s.id)]
 
 
+def _frames_at(index: dict, only) -> list[float]:
+    """When the frames rows of `only`'s data files were read, as the index says."""
+    return [f["read_at"][pressing.FRAMES] for f in index["files"] if f.get("system") in only
+            and pressing._time((f.get("read_at") or {}).get(pressing.FRAMES)) is not pressing.BAD]
+
+
+def _merge_parts(store, parts: list[Path], previous: Path | None, system_ids: list[str], shots: Path,
+                 report: dict, say) -> dict:
+    """The join's start: each leg's pressing in `parts` merged for its own systems (shared always,
+    for the labels its credits read), and `previous` for the systems of `system_ids` no part has,
+    which carry over as they were. A part that isn't a pressing is an error in the report and its
+    systems carry over. Returns what the index needs of them: each system's libretro-database
+    blobs, and the frames' read time and source."""
+    held: list[tuple[Path, dict, list[str]]] = []
+    for p in parts:
+        try:
+            idx = pressing.read_index(Path(p))
+        except pressing.Refused as e:
+            report["errors"].append(f"part {Path(p).parent.name or p}: {e}")
+            continue
+        own = sorted({f["system"] for f in idx["files"] if f["part"] != "shared"} & set(system_ids))
+        own = [s for s in own if not any(s in o for _p, _i, o in held)]  # one part a system
+        held.append((Path(p), idx, own))
+    have = {s for _p, _i, own in held for s in own}
+    carried = [s for s in system_ids if s not in have]
+    report["carried"] = carried
+    blobs: dict[str, dict] = {}
+    frames_at: list[float] = []
+    said = None
+    if previous is not None:
+        say(f"Carrying over from the pressing in {previous}: {', '.join(carried) or 'only its shared file'}")
+        before = pressing.read_index(Path(previous))
+        report["from"] = pressing.merge(store, Path(previous), carried, progress=say, frames_dir=shots)["tag"]
+        old = ((before.get("sources") or {}).get("libretro-database") or {}).get("blobs") or {}
+        blobs.update({s: old[s] for s in carried if isinstance(old.get(s), dict)})
+        frames_at += _frames_at(before, set(carried))
+        said = (before.get("sources") or {}).get("picture-disc")
+    for p, idx, own in held:
+        say(f"Joining {', '.join(own) or 'a part with no system'} from {p}")
+        pressing.merge(store, p, own, progress=say, frames_dir=shots)
+        src = idx.get("sources") or {}
+        got = (src.get("libretro-database") or {}).get("blobs") or {}
+        blobs.update({s: got[s] for s in own if isinstance(got.get(s), dict)})
+        frames_at += _frames_at(idx, set(own))
+        said = src.get("picture-disc") or said
+    return {"blobs": blobs, "frames_read": max(frames_at, default=None), "frames_said": said}
+
+
+def _wants_mame(store, system_ids: list[str]) -> bool:
+    """Whether the join must read MAME's list itself: a system of the build comes from it, and the
+    merged parts left no reading of it (an install's merge marks MAME read only once both its
+    systems' lists came from one release, which no single leg's pressing holds)."""
+    if not any(s in dumps.FROM_MAME for s in system_ids):
+        return False
+    return not pressing._read(store.setting(needs.MAME_STATE))
+
+
 def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Gate | None = None,
           previous: Path | None = None, work: Path | None = None, tag: str | None = None,
-          withdrawn: list[dict] | None = None, progress=None, frames=None) -> dict:
+          withdrawn: list[dict] | None = None, progress=None, frames=None, shared_reads: bool = True,
+          parts: list[Path] | None = None) -> dict:
     """Read the sources for `system_ids` and write a pressing to `out`, starting from `previous`
     (a pressing's folder) when given. `frames` is where Picture Disc's frames release is read
-    (``frames_source``; None reads none, and the previous pressing's frames go on as they were). `work` keeps the build's own store and Retool's lists (a
-    temporary folder, removed after, when not given). A system whose reading fails keeps what the
-    previous pressing had of it, with its older read time, and the failure is in the report; a
-    closed Wikimedia gate (Unavailable) stops the build. Returns a report: the index, the time,
-    the requests and the errors."""
+    (``frames_source``; None reads none, and the previous pressing's frames go on as they were).
+    `work` keeps the build's own store and Retool's lists (a temporary folder, removed after, when
+    not given). A system whose reading fails keeps what the previous pressing had of it, with its
+    older read time, and the failure is in the report; a closed Wikimedia gate (Unavailable) stops
+    the build. Returns a report: the index, the time, the requests and the errors.
+
+    The monthly workflow splits a build in two (section 5, "Phase 4 as built"): one leg a system,
+    each with `shared_reads` off, so the readings every system shares (machines, years, studios,
+    Wikipedia's categories, the gems) and the commits CREDITS.md names are left to the join; then
+    the join, given the legs' pressings as `parts`, reads nothing per system: it merges each part
+    for its own systems and `previous` for the systems no part has (carried over, with their older
+    read times, in the report's ``carried``), makes the shared readings once for every system,
+    and writes the whole pressing."""
     start = time.time()
     fetch = fetch or GitHub(os.environ.get("GITHUB_TOKEN") or None)
     gate = gate or boxart.Gate()
@@ -706,7 +773,14 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
         report: dict = {"systems": {}, "errors": []}
         shots = Path(work) / "frames"
         frames_read, frames_said = None, None
-        if previous is not None:
+        joined: dict | None = None
+        if parts is not None:
+            joined = _merge_parts(store, parts, previous, system_ids, shots, report, say)
+            frames_read, frames_said = joined["frames_read"], joined["frames_said"]
+            if previous is None:  # nothing to carry over: a system no leg finished is left out
+                report["left_out"], report["carried"] = report["carried"], []
+                system_ids = [s for s in system_ids if s not in report["left_out"]]
+        elif previous is not None:
             say(f"Starting from the pressing in {previous}")
             merged = pressing.merge(store, Path(previous), system_ids, progress=say, frames_dir=shots)
             report["from"] = merged["tag"]
@@ -718,11 +792,11 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
         gone = {w["key"] for w in withdrawn if w["kind"] in ("item", "article")}
         clonelists = Path(work) / "clonelists"
         was = {}  # the previous pressing's libretro-database source: the blobs it read
-        if previous is not None:
+        if previous is not None and joined is None:
             was = (before.get("sources") or {}).get("libretro-database") or {}
         listings: dict = {}  # the rdb and Retool folders, listed once a build when a system needs them
-        read_blobs: dict[str, dict] = {}  # each system's inputs as read or confirmed in this build
-        for sid in system_ids:
+        read_blobs: dict[str, dict] = joined["blobs"] if joined else {}  # each system's inputs as read
+        for sid in system_ids if joined is None else ():
             sysdef = systems.get(sid)
             rep: dict = {}
             report["systems"][sid] = rep
@@ -760,7 +834,12 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
             if boxart.REPOS.get(sid):
                 say(f"{sysdef.name}: libretro-thumbnails' picture names")
                 step("pictures", lambda: read_pictures(store, sid, fetch, gate))
-        if frames is not None:
+        if joined is not None and _wants_mame(store, system_ids):
+            say("MAME's machine list")  # the parts' arcade lists without what MAME says games need
+            got = needs.refresh(store, client_, fetch, ["mame"])
+            report["mame"] = got.get("mame") or {}
+            report["errors"] += got.get("errors", [])
+        if frames is not None and joined is None:
             say("Picture Disc's frames")
             try:
                 got = read_frames(store, frames, system_ids, fetch, gate, Path(work) / "frames-read", withdrawn)
@@ -777,22 +856,23 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
                                "tag": got["tag"]}
             report["frames"] = got if got is not None else {"error": True}
         report["frames_withdrawn"] = _frames_withdrawn(shots, withdrawn) if shots.exists() else 0
-        report["shared"] = shared(store, client_, fetch, system_ids, start, gone, say)
-        report["errors"] += report["shared"].pop("errors")
-        sources = {}
-        for key, (repo, ref) in (("libretro-database", DATABASE), ("retool", RETOOL)):
-            sha = _commit(gate, fetch, repo, ref)
-            if sha:
-                sources[key] = {"commit": sha}
+        sources: dict = {}
+        retool_licence = ""
+        if shared_reads:
+            report["shared"] = shared(store, client_, fetch, system_ids, start, gone, say)
+            report["errors"] += report["shared"].pop("errors")
+            for key, (repo, ref) in (("libretro-database", DATABASE), ("retool", RETOOL)):
+                sha = _commit(gate, fetch, repo, ref)
+                if sha:
+                    sources[key] = {"commit": sha}
+            try:
+                retool_licence = gate.get(fetch, RETOOL_LICENCE).decode("utf-8", "replace")
+            except boxart.NotNow:
+                raise
+            except Exception as e:
+                report["errors"].append(f"Retool's licence: {e}")
         if read_blobs:  # for the next build: what each system's names pass read beside its DATs
             sources.setdefault("libretro-database", {})["blobs"] = read_blobs
-        try:
-            retool_licence = gate.get(fetch, RETOOL_LICENCE).decode("utf-8", "replace")
-        except boxart.NotNow:
-            raise
-        except Exception as e:
-            retool_licence = ""
-            report["errors"].append(f"Retool's licence: {e}")
         report["withdrawn"] = withdraw(store, withdrawn)
         say("Writing the pressing")
         if frames_said and frames_read:
@@ -934,3 +1014,75 @@ its title and revision, which lead to its history and authors.
 Liner Notes, the code that builds and reads this pressing, is MIT licensed.
 """
     (Path(out) / "LICENCE.md").write_text(text, encoding="utf-8")
+
+
+# -- release notes ---------------------------------------------------------------------------------
+
+NOTE_ERRORS = 40  # the release notes list this many failures, then count the rest
+NOTE_LINE = 240  # and cut each one to this many characters
+
+
+def _took(seconds: float) -> str:
+    minutes = int(round(seconds / 60))
+    if minutes < 60:
+        return f"{max(minutes, 1)} min"
+    return f"{minutes // 60} h {minutes % 60:02d} min"
+
+
+def release_notes(index: dict, report: dict, legs: dict[str, dict] | None = None) -> str:
+    """The release's notes, from the join's index and report and each leg's report (by system):
+    which month, what was read and what carried over, what the build asked of Wikimedia and GitHub,
+    its size, what couldn't be read, and links to CREDITS.md, LICENCE.md and TAKEDOWN.md."""
+    legs = legs or {}
+    tag = index["tag"]
+    home = pressing.HOME
+    month = pressing.month(tag) or tag
+    ids = sorted({f["system"] for f in index["files"] if f.get("system")})
+    carried = list(report.get("carried") or [])
+    fresh = [s for s in ids if s not in carried]
+    wiki = sum(int((r.get("requests") or {}).get("wikimedia") or 0) for r in [report, *legs.values()])
+    hub = sum(int((r.get("requests") or {}).get("github") or 0) for r in [report, *legs.values()])
+    seconds = sum(float(r.get("seconds") or 0) for r in [report, *legs.values()])
+    size = sum(int(f.get("bytes") or 0) for f in index["files"])
+    lines = [f"Liner Notes' data for {month}: Wikidata's catalogues and credits, Wikipedia's articles, the "
+             "dump lists, libretro-database's names and the picture-name index"
+             + (", with Picture Disc's frames" if any(f["part"] == "frames" for f in index["files"]) else "")
+             + f", for {len(ids)} systems. Liner Notes fetches it by itself; the README of {home} says how to "
+             "use it by hand.", ""]
+    read = f"- Read this month: {len(fresh)} of {len(ids)} systems."
+    if carried:
+        read += (f" Carried over as they were from the {report.get('from') or 'previous'} pressing: "
+                 + ", ".join(systems.display(s) for s in carried) + ".")
+    lines.append(read)
+    lines.append(f"- Asked of Wikimedia: {wiki:,} requests, one at a time. Of GitHub: {hub:,}. "
+                 f"Reading took {_took(seconds)} in all.")
+    lines.append(f"- {size / 1e6:.1f} MB in {len(index['files']) + 3} files.")
+    if index.get("withdrawn"):
+        lines.append(f"- {len(index['withdrawn'])} rows left out on request ([TAKEDOWN.md]({pressing.TAKEDOWN})).")
+    lines += ["", f"Where it comes from: [CREDITS.md]({home}/releases/download/{tag}/CREDITS.md) names every "
+              "source, what was taken, which version and its licence. The pressing as a whole is CC BY-SA 4.0 "
+              f"([LICENCE.md]({home}/releases/download/{tag}/LICENCE.md)). To ask for something to be taken "
+              f"out, see [TAKEDOWN.md]({pressing.TAKEDOWN})."]
+    failed: list[str] = []
+    left_out = list(report.get("left_out") or [])
+    for sid in sorted(set(carried) | set(left_out) | set(legs)):
+        leg = legs.get(sid)
+        if sid in left_out:
+            failed.append(f"{systems.display(sid)}: not in this pressing, " + (leg or {}).get("error", "no reading finished"))
+            continue
+        if leg is None and sid in carried:
+            failed.append(f"{systems.display(sid)}: no reading finished")
+        elif leg and leg.get("error"):
+            failed.append(f"{systems.display(sid)}: {leg['error']}")
+        for e in (leg or {}).get("errors") or []:
+            failed.append(f"{systems.display(sid)}: {e}")
+    failed += [str(e) for e in report.get("errors") or []]
+    if failed:
+        lines += ["", "## What couldn't be read", "",
+                  "Each of these keeps what the previous pressing had, with its older read time, so an "
+                  "install reads it again itself when it is due.", ""]
+        cut = [f"- {e if len(e) <= NOTE_LINE else e[:NOTE_LINE - 3] + '...'}" for e in failed[:NOTE_ERRORS]]
+        lines += [c.replace("\n", " ") for c in cut]
+        if len(failed) > NOTE_ERRORS:
+            lines.append(f"- and {len(failed) - NOTE_ERRORS} more, in the run's log.")
+    return "\n".join(lines) + "\n"
