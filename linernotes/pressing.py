@@ -1383,6 +1383,11 @@ def _pictures(db, system: str, repos: list[dict], rows_: list[dict], read_at: di
         written += len(found)
     if replaced:
         db.execute("UPDATE boxart_state SET fetched_at = 0 WHERE system = ?", (system,))
+        # New names: the system's pictures libretro lacked under the old ones are looked for again
+        # (art.get asks only for those the index has, so this costs no request for the rest).
+        db.execute("DELETE FROM art WHERE file IS NULL AND error = '' AND (key IN (SELECT key FROM games "
+                   "WHERE system = ?) OR key LIKE ? ESCAPE '\\')",
+                   (system, art.item_key(system, "%").replace("_", "\\_")))
         rep["written"]["picture names"] = written
     if kept:
         rep["kept"]["picture names"] = kept

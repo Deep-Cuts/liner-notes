@@ -557,6 +557,21 @@ class PictureNamesTest(unittest.TestCase):
         self.assertEqual(len(self.urls), 1)
         self.assertTrue(self.urls[0].endswith(urllib.parse.quote("Named_Boxarts/Lantern Moth (USA).png")))
 
+    def test_new_names_look_again_for_the_systems_pictures_libretro_lacked(self):
+        for key, kind, file, error in (("lib/gb/a", "snap", None, ""), ("lib/gb/a", "title", "gb/t.png", ""),
+                                       ("lib/gb/b", "snap", None, "timed out"), ("lib/nes/c", "snap", None, ""),
+                                       ("item:gb/Q1", "snap", None, ""), ("item:gbc/Q1", "snap", None, "")):
+            self.dst.run("INSERT INTO art(key, kind, file, via, tried_at, retry_at, tries, error) "
+                         "VALUES(?,?,?,'',0,0,0,?)", (key, kind, file, error))
+        for key, system in (("lib/gb/a", "gb"), ("lib/gb/b", "gb"), ("lib/nes/c", "nes")):
+            self.dst.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                         "VALUES(?, 'lib', ?, ?, 'x', 'x', 'x', 0, 0)", (key, system, system))
+        pressing.merge(self.dst, self.dir)
+        left = {(r["key"], r["kind"]) for r in self.dst.all("SELECT key, kind FROM art")}
+        # The misses go; a picture, a failure still waiting and other systems' misses stay.
+        self.assertEqual(left, {("lib/gb/a", "title"), ("lib/gb/b", "snap"), ("lib/nes/c", "snap"),
+                                ("item:gbc/Q1", "snap")})
+
     def test_a_repository_the_pressing_read_before_the_install_did_stays(self):
         self.dst.run("INSERT INTO art_names_state(repo, read_at, count) VALUES(?, ?, 0)", (self.REPO, READ + 1))
         report = pressing.merge(self.dst, self.dir)
