@@ -363,6 +363,9 @@ CREATE TABLE IF NOT EXISTS written (
     key TEXT PRIMARY KEY,            -- games.key
     sig TEXT NOT NULL,
     wrote TEXT NOT NULL DEFAULT '{}', -- the text it wrote: {tag: {"text", "qid" or "igdb": its source}}
+    -- The pictures it wrote, by name in the system folder: {name: {"from": "igdb", "libretro" or
+    -- "frame", what of it, "hash": the sha1 of the bytes written}}.
+    pictures TEXT NOT NULL DEFAULT '{}',
     at REAL NOT NULL
 );
 
@@ -601,6 +604,9 @@ class Store:
             if "wrote" not in {r[1] for r in db.execute("PRAGMA table_info(written)")}:
                 # What was written before is unknown: gamelists.adopt finds the descriptions it can.
                 db.execute("ALTER TABLE written ADD COLUMN wrote TEXT NOT NULL DEFAULT '{}'")
+            if "pictures" not in {r[1] for r in db.execute("PRAGMA table_info(written)")}:
+                # The pictures written before were not recorded: they stay the library's.
+                db.execute("ALTER TABLE written ADD COLUMN pictures TEXT NOT NULL DEFAULT '{}'")
             if "fixed" not in {r[1] for r in db.execute("PRAGMA table_info(titles)")}:
                 db.execute("ALTER TABLE titles ADD COLUMN fixed TEXT DEFAULT '{}'")
             self.trigram = _trigram(db)

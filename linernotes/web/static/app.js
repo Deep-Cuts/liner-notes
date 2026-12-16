@@ -5469,6 +5469,9 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
   writes.addEventListener("change", () => save({ write_library: writes.checked },
     writes.checked ? "Writing pictures and history into the library" : "The library is left as it is"));
   const anyWritable = Object.values(s.writable || {}).some(Boolean);
+  const takes = h("input", { type: "checkbox", checked: s.write_frames });
+  takes.addEventListener("change", () => save({ write_frames: takes.checked },
+    takes.checked ? "Writing Picture Disc frames into the library" : "No more Picture Disc frames written"));
   const ig = s.igdb || {};
   const igf = igdbFields(ig);
   const igdbPanel = h("div", { class: "panel" },
@@ -5507,6 +5510,10 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
           (s.writable || {})[l.name] ? null : h("span", { class: "muted" }, " (read-only: nothing is written here)"))),
         anyWritable ? h("label", { class: "toggle" }, writes, "Write pictures and history into the library") : null,
         anyWritable ? h("p", { class: "note" }, "For games whose gamelist has none: the box and screenshots (from IGDB when it is set up, else libretro-thumbnails), the lead of the Wikipedia article as the description, and the developer, publisher, genre and release day from Wikidata. A handheld then shows them too, whether the game reaches it by Send to device or on a card. Nothing already there is replaced.") : null,
+        anyWritable && s.frames_here ? h("label", { class: "toggle" }, takes, "Write Picture Disc frames too") : null,
+        anyWritable && s.frames_here ? h("p", { class: "note" }, "A game with no screenshots gets its Picture Disc title screen and gameplay ahead of libretro's.",
+          " A frame you mark wrong later, or one Picture Disc takes down, comes back out of the library, unless the file has changed since.",
+          s.write_library ? "" : " Needs the setting above.") : null,
         s.dats ? h("p", { class: "note" }, "No-Intro DATs: ", h("code", {}, s.dats)) : null,
         h("div", { class: "row", style: "margin-top:12px" },
           h("label", { class: "field" }, "Read it again every (hours, 0 = never)", hours),

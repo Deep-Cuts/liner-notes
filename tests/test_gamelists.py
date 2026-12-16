@@ -1,17 +1,20 @@
 import difflib
+import hashlib
 import json
 import os
 import stat
+import struct
 import tempfile
 import time
 import unittest
 import unittest.mock
 import urllib.error
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import gamelists, igdb, library
+from linernotes import frames, gamelists, igdb, library
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
@@ -523,6 +526,145 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(info["client_id"], "abcd…")
         self.svc.update_settings({"igdb_id": "", "igdb_secret": ""})
         self.assertFalse(self.svc.igdb_info()["on"])
+
+
+def frame(shade: int) -> bytes:
+    """A one-pixel grey PNG standing in for one of Picture Disc's takes."""
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes([0, shade]))) + chunk(b"IEND", b""))
+
+
+class FramesTest(unittest.TestCase):
+    """Picture Disc's frames written into a temporary library, and taken back out."""
+
+    TITLE, SNAP, SNAP2 = "1" * 16, "2" * 16, "3" * 16
+    COMET = "lib/gb/Comet Garden (World).gb"
+    SHOT = "images/Comet Garden (World)-screenshot"
+
+    def setUp(self):
+        WriteTest.setUp(self)
+        body = b"comet garden" * 8
+        (self.gb / "Comet Garden (World).gb").write_bytes(body)
+        library.save(self.svc.store, "lib", self.gb.parent)
+        self.sha = hashlib.sha1(body).hexdigest()
+        g = self.svc.store.one("SELECT size, mtime FROM games WHERE key = ?", (self.COMET,))
+        self.svc.store.run("INSERT INTO cartridge(key, size, mtime, crc32, sha1) VALUES(?,?,?,?,?)",
+                           (self.COMET, g["size"], g["mtime"], "", self.sha))
+        self.folder = self.cfg.data / "frames"
+        self.pngs = {self.TITLE: frame(10), self.SNAP: frame(20), self.SNAP2: frame(30)}
+        self.lay_out([("title", 1, self.TITLE), ("snap", 1, self.SNAP), ("snap", 2, self.SNAP2)])
+
+    tearDown = WriteTest.tearDown
+    entries, run_write = WriteTest.entries, WriteTest.run_write
+
+    def lay_out(self, takes):
+        time.sleep(0.01)  # a new index reads as new
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / "index.tsv").write_text(frames.HEADER + "\n" + "".join(
+            "\t".join(["gb", self.sha, "no-intro", kind, str(rank), take, "160", "144", "90", "600",
+                       "63fc7951dd0c", "owner", "2026-12-15"]) + "\n" for kind, rank, take in takes))
+        for _kind, _rank, take in takes:
+            (self.folder / "gb" / self.sha).mkdir(parents=True, exist_ok=True)
+            (self.folder / "gb" / self.sha / f"{take}.png").write_bytes(self.pngs[take])
+
+    def comet(self):
+        return self.entries()["./Comet Garden (World).gb"]
+
+    def written(self):
+        r = self.svc.store.one("SELECT pictures FROM written WHERE key = ?", (self.COMET,))
+        return json.loads(r["pictures"]) if r else {}
+
+    def mark(self, *marks):
+        return self.svc.correct({"system": "gb", "kind": "picture", "subject": "sha1:" + self.sha,
+                                 "value": " ".join(marks)})
+
+    def test_frames_wait_for_the_setting(self):
+        self.assertFalse(self.svc.settings()["write_frames"])
+        self.assertTrue(self.svc.settings()["frames_here"])
+        self.assertEqual(self.run_write()["state"], "done")
+        self.assertIsNone(self.comet().find("image"))
+        self.assertFalse(list((self.gb / "images").glob("Comet*")))
+        # What libretro gave Arkanoid II is recorded, by the bytes written.
+        ark = json.loads(self.svc.store.one("SELECT pictures FROM written WHERE key = ?",
+                                            ("lib/gb/Arkanoid II (Japan) (En).gb",))["pictures"])
+        self.assertEqual(ark, {"images/Arkanoid II (Japan) (En)-screenshot.png":
+                               {"from": "libretro", "kind": "title", "hash": hashlib.sha1(PNG).hexdigest()}})
+        with self.assertRaises(ValueError):
+            self.svc.update_settings({"write_frames": "yes"})
+        self.svc.update_settings({"write_frames": True})
+        self.assertEqual(self.run_write()["result"]["written"], 1)
+        comet = self.comet()
+        # The gameplay take first, as libretro's snap would be; the title screen last.
+        self.assertEqual(comet.findtext("image"), f"./{self.SHOT}.png")
+        self.assertEqual(comet.findtext("screenshot"), f"./{self.SHOT}.png")
+        self.assertEqual((self.gb / f"{self.SHOT}.png").read_bytes(), self.pngs[self.SNAP])
+        self.assertEqual((self.gb / f"{self.SHOT}2.png").read_bytes(), self.pngs[self.TITLE])
+        self.assertEqual({n: (p["from"], p["take"], p["kind"]) for n, p in self.written().items()},
+                         {f"{self.SHOT}.png": ("frame", self.SNAP, "snap"),
+                          f"{self.SHOT}2.png": ("frame", self.TITLE, "title")})
+        # The page shows the library's copies, not the takes again; the dialog still offers them all.
+        page = self.svc.game(self.COMET)
+        self.assertEqual([f["take"] for f in page["frames"]], [self.SNAP2])
+        self.assertEqual(len(page["frame_fix"]["takes"]), 3)
+        before = (self.gb / "gamelist.xml").read_bytes()
+        self.assertEqual(self.run_write()["result"]["written"], 0)
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+
+    def test_a_wrong_frame_comes_back_out_and_the_next_take_stands_in(self):
+        self.svc.update_settings({"write_frames": True})
+        self.run_write()
+        self.mark(f"snap:{self.SNAP}:story")
+        self.assertEqual(self.run_write()["result"]["written"], 1)
+        self.assertFalse((self.gb / f"{self.SHOT}.png").exists())
+        comet = self.comet()
+        self.assertEqual(comet.findtext("image"), f"./{self.SHOT}3.png")
+        self.assertEqual((self.gb / f"{self.SHOT}3.png").read_bytes(), self.pngs[self.SNAP2])
+        self.assertEqual(sorted(p["take"] for p in self.written().values()), [self.TITLE, self.SNAP2])
+        shots = json.loads(self.svc.store.one("SELECT screenshots FROM games WHERE key = ?", (self.COMET,))["screenshots"])
+        self.assertNotIn(f"gb/{self.SHOT}.png", shots)
+        # None of its gameplay fits: the title screen it keeps takes the tags.
+        self.mark("snap:*:wrong")
+        self.run_write()
+        self.assertFalse((self.gb / f"{self.SHOT}3.png").exists())
+        self.assertEqual(self.comet().findtext("image"), f"./{self.SHOT}2.png")
+        self.assertEqual([p["take"] for p in self.written().values()], [self.TITLE])
+        before = (self.gb / "gamelist.xml").read_bytes()
+        self.assertEqual(self.run_write()["result"]["written"], 0)
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+
+    def test_a_frame_changed_since_is_the_owner_s(self):
+        self.svc.update_settings({"write_frames": True})
+        self.run_write()
+        (self.gb / f"{self.SHOT}.png").write_bytes(PNG)  # the owner's own picture now, under that name
+        self.mark("snap:*:wrong", "title:*:boot")
+        self.run_write()
+        self.assertEqual((self.gb / f"{self.SHOT}.png").read_bytes(), PNG)
+        self.assertEqual(self.comet().findtext("image"), f"./{self.SHOT}.png")
+        self.assertFalse((self.gb / f"{self.SHOT}2.png").exists())  # the title screen was still Liner Notes'
+        self.assertEqual(self.written(), {})
+        before = (self.gb / "gamelist.xml").read_bytes()
+        self.run_write()
+        self.assertEqual((self.gb / "gamelist.xml").read_bytes(), before)
+        self.assertEqual((self.gb / f"{self.SHOT}.png").read_bytes(), PNG)
+
+    def test_a_taken_down_frame_comes_out_but_a_missing_index_takes_nothing(self):
+        self.svc.update_settings({"write_frames": True})
+        self.run_write()
+        (self.folder / "index.tsv").unlink()  # no frames here at all: not a takedown
+        self.run_write()
+        self.assertTrue((self.gb / f"{self.SHOT}.png").exists())
+        self.lay_out([("title", 1, self.TITLE), ("snap", 2, self.SNAP2)])  # the pressing withdrew a take
+        self.run_write()
+        self.assertFalse((self.gb / f"{self.SHOT}.png").exists())
+        self.assertEqual((self.gb / f"{self.SHOT}3.png").read_bytes(), self.pngs[self.SNAP2])
+        self.assertTrue((self.gb / f"{self.SHOT}2.png").exists())
+
+    def test_a_correction_has_the_schedule_look_soon(self):
+        self.svc._last = {"write": time.time()}
+        self.mark(f"snap:{self.SNAP}:story")
+        self.assertEqual(self.svc._last["write"], 0.0)
 
 
 if __name__ == "__main__":

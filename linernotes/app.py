@@ -171,6 +171,8 @@ class Service:
             "follow": self.follow_choices(),
             "picture_kinds": art.kinds_on(self.store),
             "write_library": gamelists.on(self.store),
+            "write_frames": gamelists.frames_on(self.store),
+            "frames_here": bool(frames.systems(self.config.data / "frames")),
             "writable": {l.name: gamelists.writable(l.path) for l in self.config.libraries},
             "igdb": self.igdb_info(),
             "setup_done": welcome.done(self.store),
@@ -247,6 +249,12 @@ class Service:
             if not isinstance(body["write_library"], bool):
                 raise ValueError("write_library takes true or false.")
             self.store.set_setting("write_library", body["write_library"])
+        if "write_frames" in body:  # Picture Disc's frames into the library too: off unless turned on
+            if not isinstance(body["write_frames"], bool):
+                raise ValueError("write_frames takes true or false.")
+            self.store.set_setting("write_frames", body["write_frames"])
+            if body["write_frames"]:
+                self._write_soon()
         if "igdb_id" in body or "igdb_secret" in body:
             self.set_igdb(str(body.get("igdb_id") or ""), str(body.get("igdb_secret") or ""))
         if "setup_done" in body:
@@ -1905,6 +1913,9 @@ class Service:
         found = frames.keep(every, g["system"], corrections.pictures(self.store))
         view = art.view(self.store, {**g, "qid": m["qid"] if m else None})
         view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in found}]
+        if found:  # a take written into the library shows as the library's own, not twice
+            copied = gamelists.held(self.store, g["key"], json.loads(g["screenshots"] or "[]"), g["folder"])
+            found = [t for t in found if t["take"] not in copied]
         return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"]),
                             *[t["take"] for t in found], era=self._era if lacks else 0),
                 **view, "frames": [frames.view(t) for t in found],
@@ -3760,6 +3771,8 @@ class Service:
                                    str(body.get("evidence") or ""))
         if (out.get("correction") or out.get("undone") or {}).get("kind") != "picture":  # a frame ranks nothing
             self.rerank()
+        else:
+            self._write_soon()  # a frame written into the library that you turned down comes out
         self._write_mirror()
         if out.get("rejoin"):
             c = out.get("correction") or out.get("undone") or {}
@@ -4236,6 +4249,11 @@ class Service:
         self.store.set_setting("igdb_refused", cid)
         self.store.log("pictures", f"{e} IGDB is not asked again until the keys change (Settings).")
 
+    def _write_soon(self) -> None:
+        """Have the schedule's next look (within a minute) write into the library."""
+        if getattr(self, "_last", None) is not None:
+            self._last["write"] = 0.0
+
     def writable_libraries(self) -> dict[str, Path]:
         return {l.name: l.path for l in self.config.libraries if gamelists.writable(l.path)}
 
@@ -4250,7 +4268,9 @@ class Service:
             client = self.igdb_client()
             igdb.forget_old_names(self.store)
             gamelists.adopt(self.store)
-            games = gamelists.todo(self.store, client is not None, set(roots))
+            shots = self.config.data / "frames"
+            with_frames = gamelists.frames_on(self.store)
+            games = gamelists.todo(self.store, client is not None, set(roots), shots, with_frames)
             if client is not None:
                 want = gamelists.to_match(self.store, games)
                 try:
@@ -4279,7 +4299,7 @@ class Service:
                 finally:
                     library.borrow_years(self.store)  # IGDB's years for the games with no date of their own
                 if want:
-                    games = gamelists.todo(self.store, client is not None, set(roots))
+                    games = gamelists.todo(self.store, client is not None, set(roots), shots, with_frames)
             report["games"] = len(games)
             pictures = gamelists.Pictures(self.igdb_get, stop=job.stop) if client is not None else None
             groups: dict[tuple[str, str], list[dict]] = {}
@@ -4296,7 +4316,8 @@ class Service:
                     fills, done = [], []
                     try:
                         for g in group[i:i + gamelists.CHUNK]:
-                            fills.append(gamelists.plan(self.store, g, sdir, self.config.data / "art", pictures))
+                            fills.append(gamelists.plan(self.store, g, sdir, self.config.data / "art", pictures,
+                                                         shots))
                             done.append((g, fills[-1]))
                     except igdb.Stopped:
                         report["stopped"] = "stopped"

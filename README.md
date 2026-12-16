@@ -764,6 +764,10 @@ has gaps, Liner Notes fills them in the library itself:
   all, then libretro's title screen if there is room. They go in the system's
   `images/` folder as `<game>-boxart`, `<game>-screenshot`,
   `<game>-screenshot2` and so on, the names front ends look for.
+- **Picture Disc frames**, only once you turn on **Write Picture Disc frames
+  too** (off unless you do; it shows when the data folder has frames): for a
+  game with no screenshots, its gameplay frame in place of libretro's snap
+  and its title screen in place of libretro's.
 
 A field is written only when it is empty, and a picture only under a name no
 file has, so nothing your scraper or you put there is ever replaced. Liner Notes
@@ -773,7 +777,12 @@ gives way to what the right game has, or goes when it has nothing, as long as
 it still reads exactly as written: an edit of yours keeps it. Of the text
 written before Liner Notes kept that record, only descriptions are known as
 its own (word for word the credited article's lead, or IGDB's summary); older
-credits, genres and dates stay. Each
+credits, genres and dates stay. It remembers each picture it writes too:
+where it came from and what its bytes were. A frame you later mark wrong
+under **Something wrong?**, or one Picture Disc takes down, comes back out of
+the library (the file and the tags naming it) as long as the file is still
+the one written, and the game's next frame or libretro's picture takes its
+place; a file you changed since stays. Each
 gamelist is written whole to a temporary file and renamed into place, keeping
 its permissions; one that isn't valid XML is left alone. A game is written once
 for what is known of it, and looked at again only when something new arrives
