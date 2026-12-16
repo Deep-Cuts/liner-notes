@@ -1651,9 +1651,11 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 
 /* Settings' "Where this comes from": a quiet table of sources, what each gives, and its licence. */
 .source-list { list-style: none; margin: 12px 0 10px; padding: 0; }
-.source-list li { display: grid; grid-template-columns: 170px 1fr auto; gap: 14px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--line2); font-size: 13.5px; }
+.source-list li { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 8.5em; gap: 14px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--line2); font-size: 13.5px; line-height: 1.4; }
 .source-list li:first-child { border-top: 0; }
+.source-list a { text-decoration: none; }
+.source-list li > a:first-child { color: var(--text); font-weight: 600; }
 .source-list .gives { color: var(--label); }
-.source-list li > a:last-child { font: 12px/1.3 var(--mono); color: var(--faint); text-align: right; }
-.source-list li > a:last-child:hover { color: var(--accent); }
+.source-list li > a:last-child { font: 12px/1.35 var(--mono); color: var(--faint); text-align: right; }
+.source-list a:hover { color: var(--accent); }
 @media (max-width: 640px) { .source-list li { grid-template-columns: 1fr auto; } .source-list .gives { grid-column: 1 / -1; grid-row: 2; } }

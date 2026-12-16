@@ -1493,7 +1493,7 @@ CREDITS = (
     ("No-Intro", "https://no-intro.org", "the cartridge and disk dump lists",
      "No-Intro's terms", "https://datomatic.no-intro.org/terms.html"),
     ("Redump", "https://redump.info", "the disc dump lists",
-     "public domain, by Redump's statement", "https://redump.info/about"),
+     "public domain", "https://redump.info/about"),
     ("Retool", clones.SOURCE["url"], "which dumps are the same game",
      "BSD 3-Clause", clones.SOURCE["url"] + "/blob/main/LICENSE"),
     ("MAME", "https://www.mamedev.org", "facts about arcade machines, never its code",
