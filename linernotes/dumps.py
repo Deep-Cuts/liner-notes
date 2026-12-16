@@ -74,7 +74,9 @@ READING = 1
 # (names.join). 4: promotional and cheat discs are demos and no game (``named``), their games kept
 # before made so first (``_rekind``). 5: a pirate cart joins the item that is its own game (BOOTLEG).
 # 6: promotional and utility discs are known by their serials too, and by more names (``named``).
-LINKING = 6
+# 7: Japan's magazine discs (Dengeki PlayStation D, Hyper PlayStation Re-mix), PlayStation Picks,
+# and development and boot discs (DTL serials) are known too (``named``).
+LINKING = 7
 
 
 # Discs the lists keep as sold that are no game: a magazine's or a shop's demo disc, a kiosk's, a
@@ -82,25 +84,35 @@ LINKING = 6
 # 12,000 sold games no Wikidata game joined, most on the PlayStations and GameCube. ``_kind`` makes
 # them demos. A magazine's furoku (its free disc), a shop's otameshi (trial) disc and a tentou (in-store)
 # one are too, and so are Sony America's PlayStation Underground and Jampack discs, a promotion disc
-# and the 32X's Mars Sample Programs. Case matters: "Doko Demo Issho" and "Ohitorisama demo Utemasu!"
-# are games, and "Tony Hawk's Underground" is one.
+# and the 32X's Mars Sample Programs. So are Japan's magazine discs, which carry a publisher's retail
+# serial (SLPM-80071): Dengeki PlayStation D and Dengeki PS2's, Hyper PlayStation Re-mix, Tech
+# PlayStation, Famitsu Wave, Weekly the PlayStation and Derby Stallion Magazine's; and Sony America's
+# launch sampler PlayStation Picks (SCUS-94960). Dengeki PlayStation is held to the disc's own name
+# ("Dengeki PlayStation D21"), since the Vita's add-ons carry it after a game's ("Freedom Wars - Decal
+# Dengeki PlayStation Pack"). Case matters: "Doko Demo Issho" and "Ohitorisama demo Utemasu!" are
+# games, and "Tony Hawk's Underground" is one.
 PROMO_RE = re.compile(r"(?<!Doko )\b(Demo|Demos|DemoDemo|Taikenban|Sampler|Kiosk|Furoku|Otameshi|Jampack)\b"
                       r"|\bPreviews?\b|\bTrial (Disc|Edition)\b|\b(Demonstration|Sample) (Disc|Program)\b"
                       r"|\bTentou (Shiyuu|Houei)|\bOfficial\b.*\bMagazine\b|\bMagazine Ufficiale\b"
-                      r"|\bPlayStation Underground\b|\bPromotion Dis[ck]\b")
+                      r"|\bPlayStation Underground\b|\bPromotion Dis[ck]\b"
+                      r"|^Dengeki (PS2|PlayStation D\d*)\b|\bHyper PlayStation Re-?mix\b|\bTech PlayStation\b"
+                      r"|\bFamitsu Wave\b|\bWeekly the PlayStation\b|\bDerby Stallion Magazine\b"
+                      r"|\bPlayStation Picks\b")
 # Cheat discs and cartridges, which the lists keep as sold or unlicensed: "Action Replay Ultimate
 # Codes for Use with The Legend of Zelda - Twilight Princess". ``_kind`` makes them no game.
 CHEATS_RE = re.compile(r"\b(Action Replay|Game ?Shark|Code ?Breaker|Xploder|Ultimate (Cheats|Codes))\b")
 # Discs that set up or test the machine, kept as sold too: the PlayStation 2's Online Start-Up Disc,
-# the Analog Controller Service Disc, factory inspection (kensa) discs. No game either.
-UTILITY_RE = re.compile(r"\bStart-Up Disc\b|\bService Disc\b|\bKensa\b")
+# the Analog Controller Service Disc, factory inspection (kensa) discs, and the boot discs of a
+# development kit or a mod (PSY-Q Debugging Station Boot Disk, Net Yaroze Boot Disc). No game either.
+UTILITY_RE = re.compile(r"\bStart-Up Disc\b|\bService Disc\b|\bKensa\b|\bBoot Dis[ck]\b")
 # What a Redump serial says when the name doesn't ("Compilation 01 (Australia)", SLED-02310). Sony
 # numbered the discs it never sold apart from its games: SCED and SLED are Europe's demo discs (its
 # own and its licensees'), PAPX, PCPX, PCPD and SCPM Japan's trial, promotional and in-store ones.
 # Its pack-ins (PBPX) are left out: some are the game itself (Gran Turismo 3, Final Fantasy XII).
 PROMO_SERIAL_RE = re.compile(r"(SCED|SLED|PAPX|PCPX|PCPD|SCPM)\b")
-# And its service and factory test discs (PUPX, PEPX, PTPX), no game.
-UTILITY_SERIAL_RE = re.compile(r"(PUPX|PEPX|PTPX)\b")
+# And its service and factory test discs (PUPX, PEPX, PTPX) and its development tools (DTL: the
+# PlayStation Programmer Tool's runtime libraries, the Net Yaroze's boot discs), no game.
+UTILITY_SERIAL_RE = re.compile(r"(PUPX|PEPX|PTPX|DTL)\b")
 
 
 def _serial(dump: dict, pattern: re.Pattern) -> bool:
@@ -193,7 +205,7 @@ def settle(store) -> None:
         store.set_setting("dumps_reading", READING)
     linking = int(store.setting("dumps_linking", 1) or 1)
     if linking < LINKING:
-        if linking < 6:
+        if linking < 7:
             _rekind(store)
         store.run("UPDATE dump_state SET linked_at = 0")
         store.set_setting("dumps_linking", LINKING)

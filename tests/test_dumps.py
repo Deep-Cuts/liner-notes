@@ -162,6 +162,20 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(kind(("Mars Sample Program - Pharaoh (Japan, USA)", "")), "demo")
         self.assertEqual(kind(("Online Start-Up Disc v1.0 (Latin America)", "PBPX-95250")), "not_game")
         self.assertEqual(kind(("PSP Seizou Kensa Disc (Japan)", "")), "not_game")
+        # Japan's magazine discs and Sony America's launch sampler, with retail serials.
+        self.assertEqual(kind(("Dengeki PlayStation D21 (Japan)", "SLPM-80457")), "demo")
+        self.assertEqual(kind(("Dengeki PS2 PlayStation D46 (Japan)", "SLPM-61012")), "demo")
+        self.assertEqual(kind(("Hyper PlayStation Re-mix 1999 No. 9 (Japan) (Disc 1)", "SLPM-80470"),
+                              ("Hyper PlayStation Re-mix 1999 No. 9 (Japan) (Disc 2)", "PCPX-96170")), "demo")
+        self.assertEqual(kind(("Tech PlayStation 97-4 (Japan)", "SLPM-80084")), "demo")
+        self.assertEqual(kind(("Famitsu Wave Soukangou Vol. 1 (Japan)", "SLPM-80256")), "demo")
+        self.assertEqual(kind(("PlayStation Picks (USA) (SCUS-94952)", "SPUS-94951"),
+                              ("PlayStation Picks (USA) (SCUS-94960)", "SCUS-94960")), "demo")
+        # Development tools and boot discs: Sony's DTL serials, or a boot disc's name.
+        self.assertEqual(kind(("PlayStation Programmer Tool - Runtime Library Version 3.3 (Japan) (En,Ja)",
+                               "DTL-S2190")), "not_game")
+        self.assertEqual(kind(("Net Yarou ze Kidou Disc - Version 1.0 (Japan)", "DTL-S3030")), "not_game")
+        self.assertEqual(kind(("PSY-Q Debugging Station Boot Disk V2-00 (Europe)", "")), "not_game")
         # Games: a sold dump in the group, a pack-in that is the game, a serial sold beside a demo's.
         self.assertEqual(kind(("Crash Bandicoot (Japan) (Otameshi Disc)", "PAPX-90010"),
                               ("Crash Bandicoot (USA)", "SCUS-94900")), "")
@@ -169,6 +183,8 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(kind(("Ape Escape (Europe)", "SCED-01234, SCES-01564")), "")
         self.assertEqual(kind(("Tony Hawk's Underground (USA)", "SLUS-20731")), "")
         self.assertEqual(kind(("Idol Promotion - Suzuki Yumie (Japan)", "SLPS-02077")), "")
+        self.assertEqual(kind(("Dengeki Construction - Ochigee Yarou ze! (Japan)", "SLPS-01215")), "")
+        self.assertEqual(kind(("Dengeki PlayStation Toho Project Fungame (Japan)", "")), "")
 
     def test_blob_sha_is_gits(self):
         self.assertEqual(dumps.blob_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a")
@@ -566,6 +582,21 @@ class LinkTest(unittest.TestCase):
         kinds = {r["name"]: r["kind"] for r in self.st.all("SELECT name, kind FROM titles")}
         self.assertEqual(kinds, {"Compilation 01": "demo", "Analog Controller Service Disc": "not_game",
                                  "Crash Bandicoot": ""})
+
+    def test_magazine_and_development_discs_are_made_so_once(self):
+        self.lists("psx", {"Dengeki PlayStation D21": {"dumps": [("Dengeki PlayStation D21 (Japan)", "SLPM-80457")]},
+                           "PlayStation Programmer Tool - Runtime Library Version 2.6": {
+                               "dumps": [("PlayStation Programmer Tool - Runtime Library Version 2.6 (Japan) (En,Ja)",
+                                          "DTL-S2170")]},
+                           "Dengeki Construction - Ochigee Yarou ze!": {
+                               "dumps": [("Dengeki Construction - Ochigee Yarou ze! (Japan)", "SLPS-01215")]}})
+        self.st.run("UPDATE titles SET kind = ''")  # as LINKING 6 kept them
+        self.st.set_setting("dumps_linking", 6)
+        dumps.settle(self.st)
+        kinds = {r["name"]: r["kind"] for r in self.st.all("SELECT name, kind FROM titles")}
+        self.assertEqual(kinds, {"Dengeki PlayStation D21": "demo",
+                                 "PlayStation Programmer Tool - Runtime Library Version 2.6": "not_game",
+                                 "Dengeki Construction - Ochigee Yarou ze!": ""})
 
 
 class CatalogueTest(unittest.TestCase):

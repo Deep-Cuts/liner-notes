@@ -556,7 +556,20 @@ kept on disk but the rows: the DAT text is parsed and dropped.
   stays sold, Gran Turismo 4 Online Test Version still joins its own item as a
   demo (its `is` line agrees), and the other eight items each keep a sold game.
   Live after the deploy: PlayStation 2,503 to 2,282, PlayStation 2 2,119 to
-  2,039. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
+  2,039. Japan's magazine discs carry their publishers' retail serials
+  (SLPM-80071), so their names tell them (1364ef17): Dengeki PlayStation D and
+  Dengeki PS2, Hyper PlayStation Re-mix, Tech PlayStation, Famitsu Wave, Weekly
+  the PlayStation and Derby Stallion Magazine, with Sony America's launch
+  sampler PlayStation Picks (`PROMO_RE`). Dengeki PlayStation counts only at
+  the start of a name: the Vita's add-ons carry it after their game's. Sony's
+  development tools are numbered DTL (the Programmer Tool's runtime libraries,
+  the Net Yaroze's boot discs, `UTILITY_SERIAL_RE`) and boot discs are named so
+  (PSY-Q Debugging Station Boot Disk, `UTILITY_RE`), no game. PSone -
+  Wherever, Whenever, Forever., Slim Jim and Vans Warped Tour '01, promotional
+  discs with game serials, are `kind not_game` lines. Each name was checked
+  against every No-Intro and Redump name in libretro-database; over those
+  lists the change makes 115 PlayStation and 47 PlayStation 2 games demos and
+  7 no game, and `dumps.LINKING` 7 makes the games kept before so once. Phase 5 gave them pages, which their cards open. Live on 2026-12-15: NES 387 (327 in a language
   other than English: the Famicom's library), SNES 529, PS2 2,135, PlayStation
   2,514, GameCube 76. Library mode is untouched: rime follows no system beyond
   its shelf.
