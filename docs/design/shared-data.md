@@ -304,8 +304,14 @@ the way `history.refresh_catalog` writes a catalogue:
      stored: the stored form is turned back into the Parsoid form `reduce`
      reads (a Wikipedia link as `rel="mw:WikiLink" href="./Title"`, a link out
      as `mw:ExtLink`, no other attribute), so a stored article reduces to
-     itself (tested on Tennis for Two, about 2 ms) and a forged one keeps only
-     what `reduce` would keep from Wikipedia.
+     itself or a tidier copy and a forged one keeps only what `reduce` would
+     keep from Wikipedia. Measured on rime's store on 2026-12-15 (read only):
+     823 of 840 NES articles came back unchanged; the other 17 lost only
+     empty paragraphs, a doubled space or a heading with nothing under it.
+     Exporting the NES (1,229 games, 897 credits, 815 articles: 145 KB of
+     data and 2.4 MB of articles gzipped, 135 KB shared) took 0.7 s and
+     merging it into an empty store 3.7 s, its catalogue identical to the
+     source's; the SNES was 0.6 s and 3.5 s.
    - `dumps`, `titles`, `title_parts`: through the same path as
      `dumps._keep` (update by `(system, grp)`, `gone_at` for titles gone, the
      local `titles.id` kept, since `known_names.title_id` and requests point
