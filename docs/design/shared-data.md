@@ -1001,6 +1001,23 @@ the data:
      through, and an empty install merged all 6 takes onto disk. uCity joined
      its title (`group:ucity`); Thwaite's release build and Nova aren't in
      Liner Notes' No-Intro copy, so they kept their own takes by sha1.
+
+   **Showing them, as built** (0a5f7752, `frames.of_title`, `of_item`,
+   `of_dump`). A game you don't have finds its takes through its title in
+   the install's dump lists: the takes of its best dump with any
+   (`dumps._best`, as the build chooses), by its dumps' sha1s, then the
+   sha1s whose lines carry its `grp`, for a dump the install's lists don't
+   hold. A Wikidata game's are those of the dump-list titles joined to it
+   (the sold one first). Item pages and dump-only pages show them before
+   libretro's title and snap, which are asked for only for a slot no take
+   fills, with the credit line ("from a dump of it" for an unlisted take);
+   a want card or a dump-only card with no box shows the first take,
+   served by `/media/item?i=pd-<take>` (`qid`, or `ref` for a dump-only
+   game). None of it asks the database anything on a system no take
+   covers. A folder made by hand keeps Picture Disc's `zx`;
+   `frames.systems` and `frames.takes` read it as `zxspectrum`
+   (`frames.PICTURE_DISC_IDS`, which `pressbuild` shares). Gems and the
+   spotlight still show frames only for games you have.
 2. **Small libretro copies** (phase 9, after the owner's lawyer). Only for
    games no frame covers. Box art scaled to about 200 px on its long side;
    titles and snaps are already native size (3 to 12 KB median, research

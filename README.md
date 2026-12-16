@@ -1025,7 +1025,11 @@ first, and libretro-thumbnails is not asked for a slot a frame fills; a card
 with no box shows the title screen. The files of the systems the index covers
 are hashed once in the background, at the lowest priority (a game page hashes
 its own small file at once), and the index is read again when it changes.
-For now the folder is filled by hand; the monthly data pack will fill it.
+Games you don't have show frames too: their pages, dump-only pages and cards
+find a game's takes through its dumps in the dump lists (its best dump with
+any), or through the title the pressing filed them under. The monthly
+pressing fills the folder; takes put there by hand stay, and a hand-made
+folder's `zx` takes are read as the ZX Spectrum's.
 
 Liner Notes is polite to GitHub too. Every request names Liner Notes, its
 version and this page in its User-Agent. The kinds of picture chosen during
@@ -1066,8 +1070,9 @@ Pictures from libretro-thumbnails (volunteers, MobyGames, Fandom) and
 [IGDB](https://www.igdb.com). Game art belongs to its publishers. Frames
 are credited where they show: captured by
 [Picture Disc](https://github.com/Deep-Cuts/picture-disc) from a verified dump
-(or from this same file, for one no dump list names yet); the game and its
-screens belong to their publisher.
+(or from this same file, for one no dump list names yet, or from a dump of it,
+on the page of a game you don't have); the game and its screens belong to
+their publisher.
 
 Liner Notes reads from a few sources, but many more people keep games'
 history, so a game page also sends you to them. **Go further** links
@@ -1153,8 +1158,6 @@ Lantern Moth and Orbit Relay are made up.
   sets right a first-hand read, so a shared dataset no longer hands
   Wikidata's mistakes to every install.
 - More cartridge formats (PC Engine, WonderSwan, Neo Geo Pocket).
-- **Picture Disc's frames from the data pack**, so every install gets them
-  (and games you don't have show them too) without filling `frames/` by hand.
 
 ## Development
 
