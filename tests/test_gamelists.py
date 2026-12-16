@@ -359,6 +359,67 @@ class WriteTest(unittest.TestCase):
         self.assertEqual(self.entries()["./Kept (USA).gb"].findtext("desc"), kept_text)
         self.assertTrue(st.setting("written_adopted"))
 
+    def legacy_then_rematched(self):
+        """Comet Garden written for Q100 before Liner Notes kept a record of what it wrote, then matched
+        to Q200 instead (read, with no credits), Q100 still among its near names."""
+        self.run_write()
+        st = self.svc.store
+        st.run("UPDATE written SET wrote='{}'")
+        self.rematch("Q200")
+        st.run("UPDATE matches SET candidates=?, matched_at=? WHERE key=?",
+               (json.dumps([{"qid": "Q200"}, {"qid": "Q100"}]), time.time() + 1, self.COMET))
+
+    def test_old_credits_from_a_wrong_match_are_listed_not_changed(self):
+        self.legacy_then_rematched()
+        before = self.entries()["./Comet Garden (World).gb"]
+        self.run_write()
+        comet = self.entries()["./Comet Garden (World).gb"]
+        for tag in ("developer", "genre", "releasedate"):
+            self.assertEqual(comet.findtext(tag), before.findtext(tag), tag)  # nothing changes on its own
+        listed = self.svc.old_credits()
+        self.assertEqual([(g["key"], g["label"], g["from"]) for g in listed], [(self.COMET, "Comet Garden", "wikidata")])
+        self.assertEqual(listed[0]["tags"], {"developer": "Lantern Works", "genre": "Puzzle video game",
+                                             "releasedate": "20190602T000000"})
+        self.assertEqual(self.svc.settings()["old_credits"], 1)
+        self.assertEqual(self.svc.game(self.COMET)["old_credits"]["key"], self.COMET)
+        self.assertIsNone(self.svc.game("lib/gb/Kept (USA).gb")["old_credits"])  # one credit alone is not enough
+        # One changed by hand since is the owner's: no longer listed.
+        self.edit("genre", "Puzzle")
+        self.assertEqual(set(self.svc.old_credits()[0]["tags"]), {"developer", "releasedate"})
+        # Taken out: replaced by what Q200 gives (nothing), the owner's genre staying.
+        self.assertEqual(self.svc.settle_old_credits({"keys": [self.COMET], "take": True}), {"settled": 1, "left": 0})
+        self.run_write()
+        comet = self.entries()["./Comet Garden (World).gb"]
+        self.assertIsNone(comet.find("developer"))
+        self.assertIsNone(comet.find("releasedate"))
+        self.assertEqual(comet.findtext("genre"), "Puzzle")
+        self.assertEqual(self.svc.old_credits(), [])
+        self.svc.store.run("UPDATE matches SET matched_at=? WHERE key=?", (time.time() + 2, self.COMET))
+        self.run_write()
+        self.assertEqual(self.svc.old_credits(), [])
+
+    def test_old_credits_kept_are_never_listed_again(self):
+        self.legacy_then_rematched()
+        self.run_write()
+        self.assertEqual(self.svc.settle_old_credits({"keys": [self.COMET], "take": False})["left"], 0)
+        self.svc.store.run("UPDATE matches SET matched_at=? WHERE key=?", (time.time() + 2, self.COMET))
+        self.run_write()
+        self.assertEqual(self.svc.old_credits(), [])
+        self.assertEqual(self.entries()["./Comet Garden (World).gb"].findtext("developer"), "Lantern Works")
+        with self.assertRaises(ValueError):
+            self.svc.settle_old_credits({"keys": "x", "take": True})
+
+    def test_old_credits_another_match_disagrees_with_are_not_listed(self):
+        """A near name whose credits differ on one the gamelist has (a sequel's day) is not the match
+        Liner Notes wrote them for."""
+        self.legacy_then_rematched()
+        st = self.svc.store
+        facts = json.loads(st.one("SELECT facts FROM items WHERE qid='Q100'")["facts"])
+        facts["facts"]["P577"] = [{"date": "2020-01-01", "platform": "Q186437"}]
+        st.run("UPDATE items SET facts=?, fetched_at=? WHERE qid='Q100'", (json.dumps(facts), time.time() + 3))
+        self.run_write()
+        self.assertEqual(self.svc.old_credits(), [])
+
     def test_igdb_brings_box_and_screenshots(self):
         fake = FakeIgdb([
             {"id": 5, "slug": "comet-garden", "name": "Comet Garden", "cover": {"image_id": "c1"},

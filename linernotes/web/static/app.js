@@ -2129,6 +2129,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     if (details.length) side.append(panel("Details", h("dl", { class: "facts" },
       details.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])), sourceLine("From your library's gamelist.")));
   }
+  if (g.old_credits) side.prepend(oldCreditsPanel(g.old_credits));
   if (g.releases.length) side.append(releasesPanel(g.releases, fromWikidata(g.match.qid)));
   side.append(...dumpPanels(g));
   side.append(panel("What it needs", needsPanel(g)));
@@ -2142,6 +2143,58 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, side),
     goFurther(g), gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
+
+// Credits in the gamelist that may be Liner Notes' own, written for a match since found wrong
+// (gamelists.find_old_credits): the owner takes them out or keeps them.
+const OLD_TAGS = { developer: "developer", publisher: "publisher", genre: "genre", releasedate: "release date" };
+const oldText = (tag, text) => tag === "releasedate" ? fmtDate(`${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`) : text;
+const oldWhat = (c) => {
+  const tags = Object.keys(c.tags).map((t) => OLD_TAGS[t] || t);
+  return tags.length > 1 ? `${tags.slice(0, -1).join(", ")} and ${tags[tags.length - 1]}` : tags[0];
+};
+const settleOld = async (keys, take) => {
+  const r = await api("/api/old_credits", { keys, take });
+  toast(take ? "They come out with the next write into the library" : "Kept as they are");
+  return r;
+};
+
+function oldCreditsPanel(c) {
+  const many = Object.keys(c.tags).length > 1;
+  return h("div", { class: "panel old-credits" }, h("h3", {}, "From an earlier match"),
+    h("p", { class: "muted" }, `The ${oldWhat(c)} in your gamelist ${many ? "are" : "is"} what ${c.from === "igdb" ? "IGDB" : "Wikidata"} says of `,
+      h("b", {}, c.label), ", a game this one was once matched to by mistake. Liner Notes probably wrote them then, before it kept a record of what it writes."),
+    h("dl", { class: "facts" }, Object.entries(c.tags).map(([t, v]) => [h("dt", {}, (OLD_TAGS[t] || t).replace(/^./, (x) => x.toUpperCase())), h("dd", {}, oldText(t, v))])),
+    h("div", { class: "row", style: "margin-top:10px" },
+      busyButton({ class: "btn small" }, many ? "Take them out" : "Take it out", async () => { await settleOld([c.key], true); render({ quiet: true }); }),
+      h("span", { class: "spacer" }),
+      busyButton({ class: "btn small ghost" }, many ? "They're right" : "It's right", async () => { await settleOld([c.key], false); render({ quiet: true }); })),
+    h("p", { class: "hint muted" }, "Taken out, they give way to what the game's own match says, if anything."));
+}
+
+async function oldCreditsList() {
+  const list = await api("/api/old_credits");
+  const rows = h("div", { class: "old-list" });
+  const paint = () => rows.replaceChildren(...list.map((c) => h("div", { class: "old-row" },
+    h("div", { class: "old-what" }, h("a", { href: gameHref(c.key), onclick: () => close() }, c.name),
+      h("span", { class: "muted" }, ` ${c.system_name}`),
+      h("div", { class: "hint muted" }, Object.entries(c.tags).map(([t, v]) => oldText(t, v)).join(" · "), `, as ${c.from === "igdb" ? "IGDB" : "Wikidata"} has `, h("i", {}, c.label))),
+    busyButton({ class: "btn small" }, "Take out", async () => { await settleOld([c.key], true); list.splice(list.indexOf(c), 1); paint(); }),
+    busyButton({ class: "btn small ghost" }, "Keep", async () => { await settleOld([c.key], false); list.splice(list.indexOf(c), 1); paint(); }))));
+  paint();
+  const all = busyButton({ class: "btn primary" }, "Take them all out", async () => {
+    await settleOld(list.map((c) => c.key), true);
+    list.length = 0;
+    close();
+    render({ quiet: true });
+  });
+  const close = modal(
+    h("h2", {}, "Credits from earlier matches"),
+    h("p", {}, "Before Liner Notes kept a record of what it writes into the library, it filled these games' credits from a game they were matched to by mistake, or so it seems: they are word for word what that game has. A scraper may have written the same, so nothing changes until you say."),
+    h("p", { class: "note" }, "Taken out, a credit is replaced with what the game's own match gives, or left empty. One you have changed since stays."),
+    rows,
+    h("div", { class: "row", style: "margin-top:16px" }, h("span", { class: "spacer" }),
+      h("button", { class: "btn", onclick: () => { close(); render({ quiet: true }); } }, "Close"), list.length > 1 ? all : null));
+}
 
 // The crest and stamp under the title, with why: "Ranked IV (Essential) for NES: top 12% by Wikimedia
 // coverage and article depth; stamped PORT (earlier 1993 MS-DOS release)".
@@ -5510,6 +5563,10 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
           (s.writable || {})[l.name] ? null : h("span", { class: "muted" }, " (read-only: nothing is written here)"))),
         anyWritable ? h("label", { class: "toggle" }, writes, "Write pictures and history into the library") : null,
         anyWritable ? h("p", { class: "note" }, "For games whose gamelist has none: the box and screenshots (from IGDB when it is set up, else libretro-thumbnails), the lead of the Wikipedia article as the description, and the developer, publisher, genre and release day from Wikidata. A handheld then shows them too, whether the game reaches it by Send to device or on a card. Nothing already there is replaced.") : null,
+        anyWritable && s.old_credits ? h("div", { class: "row", style: "margin-top:8px" },
+          h("span", { class: "muted" }, `${plural(s.old_credits, "game")} may still have credits Liner Notes wrote for a wrong match`),
+          h("span", { class: "spacer" }),
+          busyButton({ class: "btn ghost" }, "Look at them", oldCreditsList)) : null,
         anyWritable && s.frames_here ? h("label", { class: "toggle" }, takes, "Write Picture Disc frames too") : null,
         anyWritable && s.frames_here ? h("p", { class: "note" }, "A game with no screenshots gets its Picture Disc title screen and gameplay ahead of libretro's.",
           " A frame you mark wrong later, or one Picture Disc takes down, comes back out of the library, unless the file has changed since.",

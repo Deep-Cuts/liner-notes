@@ -45,7 +45,9 @@ Wikidata item or IGDB game they came from), the provenance a changed match is
 checked against. Writes from before ``wrote`` was kept left no record: of those
 only descriptions are known to be Liner Notes' own, when they are word for word
 the credited article's lead or the IGDB summary (``adopt``); credits, genres and
-dates written then can't be told from a scraper's and are left alone.
+dates written then can't be told from a scraper's and are left alone. Those that
+are word for word what an earlier, wrong match gives are listed for the owner to
+take out or keep (``find_old_credits``).
 
 ``written.pictures`` keeps each picture written since it was kept, by its name in
 the system folder: where it came from (IGDB's game, libretro's kind, or Picture
@@ -299,6 +301,206 @@ def adopt(store) -> int:
     return len(keep)
 
 
+# -- credits from an earlier wrong match -----------------------------------------------------
+
+CREDIT_TAGS = ("developer", "publisher", "genre", "releasedate")
+OLD_AT_LEAST = 2  # credits an earlier match must give word for word before a game is listed
+OLD_SQL = """SELECT g.key, g.system, g.developer, g.publisher, g.genre, g.released, m.qid, m.candidates,
+                    i.fetched_at AS item_at, w.wrote
+             FROM games g JOIN written w ON w.key = g.key JOIN matches m ON m.key = g.key
+             LEFT JOIN items i ON i.qid = m.qid
+             WHERE g.hidden = 0 AND m.candidates NOT IN ('', '[]')
+                   AND (g.developer != '' OR g.publisher != '' OR g.genre != '' OR g.released != '')"""
+
+
+def _as_written(g: dict) -> dict[str, str]:
+    """A game's credits as the gamelist holds them: {tag: text}, its release date as Liner Notes writes
+    one (a date in another form, or a year alone, was never Liner Notes')."""
+    out = {tag: g[TEXT_TAGS[tag]] for tag in CREDIT_TAGS[:3] if g.get(TEXT_TAGS[tag])}
+    if es_date(g.get("released") or ""):
+        out["releasedate"] = es_date(g["released"])
+    return out
+
+
+def _unrecorded(g: dict) -> dict[str, str]:
+    """Credits in a game's gamelist with no record of who wrote them: Liner Notes' from before it kept
+    one (``written.wrote``), or a scraper's."""
+    had = wrote(g)
+    return {tag: text for tag, text in _as_written(g).items() if tag not in had}
+
+
+def _given(credits: dict, theirs: dict, now: dict) -> dict:
+    """Of a game's unrecorded `credits`, those an earlier match's (`theirs`, {tag: text}) gives word
+    for word and the game's match now doesn't: what Liner Notes would have written for that match.
+    Nothing unless OLD_AT_LEAST of them agree and none that match gives says otherwise (a scraper's
+    credits for a sequel by the same studio rarely agree on the genre and the day too)."""
+    out = {}
+    for tag, text in credits.items():
+        if not theirs.get(tag):
+            continue
+        if theirs[tag] != text:
+            return {}
+        if now.get(tag) != text:
+            out[tag] = text
+    return out if len(out) >= OLD_AT_LEAST else {}
+
+
+def _gamelist_form(fields: dict) -> dict:
+    """wikidata_fields or igdb.facts as the gamelist holds them: {tag: text}."""
+    out = {tag: fields[TEXT_TAGS[tag]] for tag in CREDIT_TAGS[:3] if fields.get(TEXT_TAGS[tag])}
+    if es_date(fields.get("released") or ""):
+        out["releasedate"] = es_date(fields["released"])
+    return out
+
+
+def _old_state(store) -> dict:
+    state = store.setting("old_credits")
+    return state if isinstance(state, dict) and isinstance(state.get("games"), dict) else {"games": {}}
+
+
+def find_old_credits(store) -> int:
+    """The games whose gamelist may still hold credits Liner Notes wrote for an earlier, wrong match,
+    before it kept a record of what it wrote: their developer, publisher, genre or release day, with
+    no record, are word for word what one of the game's near names on Wikidata (the matcher's
+    candidates, among them any item it was matched to by mistake) gives, and its item now doesn't.
+    That can't prove whose they are (a scraper may have written the same), so nothing is changed:
+    the games are listed for the owner (``old_credits``), who takes them out or keeps them
+    (``settle_old_credits``). Looked for again once a match moves or a new item is read (not when one
+    is read again: that is every week). Returns how many are listed."""
+    state = _old_state(store)
+    seen = [store.one("SELECT MAX(matched_at) AS t FROM matches")["t"] or 0,
+            store.one("SELECT COUNT(*) AS n FROM items")["n"]]
+    if state.get("seen") == seen:
+        return 0
+    rows = []
+    for r in store.all(OLD_SQL):
+        if r["qid"] and not r["item_at"]:
+            continue  # its item isn't read yet: what it gives is not known
+        credits = _unrecorded(r)
+        if len(credits) < OLD_AT_LEAST:
+            continue
+        try:
+            others = [c["qid"] for c in json.loads(r["candidates"]) if c.get("qid") and c["qid"] != r["qid"]]
+        except (ValueError, TypeError, KeyError):
+            continue
+        if others:
+            rows.append((r, credits, others))
+    want = sorted({q for _r, _c, others in rows for q in others} | {r["qid"] for r, _c, _o in rows if r["qid"]})
+    raws: dict[str, dict] = {}
+    for i in range(0, len(want), 500):
+        batch = want[i:i + 500]
+        for it in store.all(f"""SELECT qid, label, json_extract(facts, '$.facts') AS f FROM items
+                                WHERE qid IN ({','.join('?' * len(batch))})""", batch):
+            try:
+                raw = json.loads(it["f"] or "{}")
+            except ValueError:
+                continue
+            if isinstance(raw, dict):
+                raws[it["qid"]] = {"label": it["label"] or it["qid"],
+                                   "raw": {p: raw[p] for p in FIELD_PROPS if isinstance(raw.get(p), list)}}
+    labels = _labels(store, [v["raw"] for v in raws.values()])
+    kept = store.setting("old_credits_kept") or {}
+    games = {k: v for k, v in state["games"].items() if "igdb" in v}  # an old IGDB match can't be found again
+    for r, credits, others in rows:
+        now = _gamelist_form(_fields(raws[r["qid"]]["raw"], labels, r["system"])) if r["qid"] in raws else {}
+        best = {}
+        for q in others:
+            if q not in raws or kept.get(r["key"]) == q:
+                continue
+            given = _given(credits, _gamelist_form(_fields(raws[q]["raw"], labels, r["system"])), now)
+            if len(given) > len(best.get("tags", ())):
+                best = {"qid": q, "label": raws[q]["label"], "tags": given}
+        if best:
+            games[r["key"]] = best
+    store.set_setting("old_credits", {"seen": seen, "games": games})
+    return len(games)
+
+
+def note_old_igdb(store, rows: list[dict]) -> int:
+    """Before IGDB matches made through a Wikidata item the game no longer has are made again
+    (igdb.stale_matches), list the games whose unrecorded credits are word for word that IGDB game's,
+    as ``find_old_credits`` lists those of an earlier Wikidata item: once the match is made again,
+    nothing is left to tell. Returns how many were listed."""
+    state = _old_state(store)
+    kept = store.setting("old_credits_kept") or {}
+    listed = 0
+    for r in rows:
+        if r["key"] in state["games"] or kept.get(r["key"]) == f"igdb:{r['game']}":
+            continue
+        try:
+            old = igdb.facts(json.loads(r["data"] or "{}"))
+        except ValueError:
+            continue
+        g = store.one("""SELECT g.key, g.system, g.developer, g.publisher, g.genre, g.released, m.qid, w.wrote
+                         FROM games g JOIN written w ON w.key = g.key LEFT JOIN matches m ON m.key = g.key
+                         WHERE g.key = ?""", (r["key"],))
+        if not g:
+            continue
+        given = _given(_unrecorded(g), _gamelist_form(old), _gamelist_form(wikidata_fields(store, g)))
+        if given:
+            state["games"][r["key"]] = {"igdb": r["game"], "label": r["name"] or f"IGDB game {r['game']}",
+                                        "tags": given}
+            listed += 1
+    if listed:
+        store.set_setting("old_credits", state)
+    return listed
+
+
+def old_credits(store, key: str | None = None) -> list[dict]:
+    """The games listed by ``find_old_credits`` and ``note_old_igdb`` that still hold what was found
+    (the owner may have changed it since): [{key, name, system, label: the earlier match's name,
+    tags: {tag: text}}], or only `key`'s."""
+    listed = _old_state(store)["games"]
+    if key is not None:
+        listed = {key: listed[key]} if key in listed else {}
+    if not listed:
+        return []
+    out = []
+    keys = sorted(listed)
+    for i in range(0, len(keys), 500):
+        batch = keys[i:i + 500]
+        for g in store.all(f"""SELECT g.key, g.name, g.system, g.developer, g.publisher, g.genre, g.released,
+                                      w.wrote, ig.game AS igdb_game
+                               FROM games g JOIN written w ON w.key = g.key LEFT JOIN igdb ig ON ig.key = g.key
+                               WHERE g.hidden = 0 AND g.key IN ({','.join('?' * len(batch))})""", batch):
+            src = listed[g["key"]]
+            if "igdb" in src and g["igdb_game"] == src["igdb"]:
+                continue  # matched to that IGDB game again: by its name, so it is the game's
+            now = _unrecorded(g)
+            tags = {t: text for t, text in (src.get("tags") or {}).items() if now.get(t) == text}
+            if tags:
+                out.append({"key": g["key"], "name": g["name"], "system": g["system"],
+                            "system_name": systems.display(g["system"]), "label": src.get("label") or "",
+                            "from": "igdb" if "igdb" in src else "wikidata", "tags": tags})
+    out.sort(key=lambda g: (g["system_name"].lower(), g["name"].lower()))
+    return out
+
+
+def settle_old_credits(store, keys: list[str], take: bool) -> int:
+    """The owner's word on listed games (``old_credits``): `take`, their credits are Liner Notes' from
+    the earlier match, recorded as written for it so the next write replaces them with what the
+    game's match gives now, or takes them out (``stale``), while the gamelist still says them; else
+    they are the game's own and stay, never listed again for that match. Returns how many."""
+    state = _old_state(store)
+    shown = {g["key"]: g for g in old_credits(store) if g["key"] in set(keys)}
+    kept = store.setting("old_credits_kept") or {}
+    rows = []
+    for key, g in shown.items():
+        src = state["games"].pop(key)
+        if take:
+            had = wrote(store.one("SELECT wrote FROM written WHERE key = ?", (key,)) or {})
+            origin = {"igdb": src["igdb"]} if "igdb" in src else {"qid": src["qid"]}
+            for tag, text in g["tags"].items():
+                had[tag] = {"text": text, **origin}
+            rows.append((json.dumps(had, ensure_ascii=False), key))
+        else:
+            kept[key] = f"igdb:{src['igdb']}" if "igdb" in src else src["qid"]
+    store.many("UPDATE written SET wrote = ? WHERE key = ?", rows)
+    store.set_setting("old_credits", state)
+    store.set_setting("old_credits_kept", kept)
+    return len(shown)
+
+
 def to_match(store, games: list[dict]) -> list[dict]:
     """Of `games`, those lacking pictures that IGDB should be asked about now, with their item's facts."""
     now = time.time()
@@ -347,19 +549,31 @@ def wikidata_fields(store, g: dict) -> dict:
         raw = (json.loads(row["facts"] or "{}") if row else {}).get("facts", {})
     except ValueError:
         return {}
-    ids = {v["id"] for p in ("P178", "P123", "P136") for v in raw.get(p, []) if "id" in v}
-    labels = {}
-    if ids:
-        q = ",".join("?" * len(ids))
-        labels = {r["qid"]: r["label"] for r in store.all(f"SELECT qid, label FROM labels WHERE qid IN ({q})",
-                                                           sorted(ids)) if r["label"]}
+    return _fields(raw, _labels(store, [raw]), g["system"])
 
+
+FIELD_PROPS = ("P178", "P123", "P136", "P577")  # developer, publisher, genre, publication date
+
+
+def _labels(store, raws: list[dict]) -> dict[str, str]:
+    """The labels of the companies and genres `raws` (items' facts) name."""
+    ids = sorted({v["id"] for raw in raws for p in FIELD_PROPS[:3] for v in raw.get(p, []) if "id" in v})
+    out = {}
+    for i in range(0, len(ids), 500):
+        batch = ids[i:i + 500]
+        out.update({r["qid"]: r["label"] for r in store.all(
+            f"SELECT qid, label FROM labels WHERE qid IN ({','.join('?' * len(batch))})", batch) if r["label"]})
+    return out
+
+
+def _fields(raw: dict, labels: dict[str, str], system: str) -> dict:
+    """wikidata_fields, for an item's facts and the labels they name."""
     def named(prop: str) -> str:
         return ", ".join(dict.fromkeys(labels[v["id"]] for v in raw.get(prop, []) if v.get("id") in labels))
     out = {"developer": named("P178"), "publisher": named("P123")}
     genre = named("P136")
     out["genre"] = genre[:1].upper() + genre[1:]
-    sysdef = systems.get(g["system"])
+    sysdef = systems.get(system)
     here = set(sysdef.platforms) if sysdef else set()
     days = [v["date"] for v in raw.get("P577", []) if len(v.get("date") or "") == 10]
     on_system = [v["date"] for v in raw.get("P577", []) if len(v.get("date") or "") == 10 and v.get("platform") in here]

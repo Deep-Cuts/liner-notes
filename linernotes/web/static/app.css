@@ -714,6 +714,12 @@ pre.share-text { max-height: 220px; overflow: auto; }
 /* The side column is the back of a booklet: unboxed blocks, each under its own rule (the h3), credits as a list. */
 .side { display: flex; flex-direction: column; gap: 28px; }
 .side .panel { padding: 0; background: none; border: 0; border-radius: 0; }
+.old-list { max-height: 55vh; overflow: auto; margin: 12px 0 0; border-top: 1px solid var(--line); }
+.old-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.old-row .old-what { flex: 1; min-width: 0; }
+.old-row .old-what a { color: var(--text); text-decoration: none; font-weight: 600; }
+.old-row .hint { margin: 2px 0 0; font-size: 12.5px; }
+.old-credits .facts { margin-top: 10px; }
 .facts { display: grid; grid-template-columns: minmax(0, max-content) 1fr; gap: 10px 16px; margin: 0; align-items: baseline; }
 .facts dt { color: var(--faint); font-size: 11.5px; letter-spacing: .09em; text-transform: uppercase; max-width: 11em; }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font: 16px/1.35 var(--serif); }

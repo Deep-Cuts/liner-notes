@@ -172,6 +172,7 @@ class Service:
             "picture_kinds": art.kinds_on(self.store),
             "write_library": gamelists.on(self.store),
             "write_frames": gamelists.frames_on(self.store),
+            "old_credits": len(gamelists.old_credits(self.store)),
             "frames_here": bool(frames.systems(self.config.data / "frames")),
             "writable": {l.name: gamelists.writable(l.path) for l in self.config.libraries},
             "igdb": self.igdb_info(),
@@ -1586,6 +1587,7 @@ class Service:
             "dumps": self._game_dumps(g, m["qid"] if m else None, (item or {}).get("label") or g["name"]),
             "corrected": corrections.of_game(self.store, g["system"], m["qid"] if m else None),
             "known_dump": self._known_dump(g),
+            "old_credits": next(iter(gamelists.old_credits(self.store, key)), None),
         }
 
     def _known_dump(self, g: dict) -> dict | None:
@@ -3747,6 +3749,24 @@ class Service:
             self.store.run("DELETE FROM not_interested WHERE qid=?", (qid,))
         return {"ok": True}
 
+    # -- credits from an earlier wrong match (gamelists.find_old_credits) -------------------------
+
+    def old_credits(self) -> list[dict]:
+        return gamelists.old_credits(self.store)
+
+    def settle_old_credits(self, body: dict) -> dict:
+        """The owner's word on games listed as holding credits from an earlier wrong match: `take`
+        them out (the next write does it, at once), or keep them as the game's own."""
+        keys = body.get("keys")
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+            raise ValueError("keys takes a list of games.")
+        if not isinstance(body.get("take"), bool):
+            raise ValueError("take takes true or false.")
+        n = gamelists.settle_old_credits(self.store, keys, body["take"])
+        if n and body["take"]:
+            self._write_soon()
+        return {"settled": n, "left": len(gamelists.old_credits(self.store))}
+
     # -- corrections (corrections.py) ------------------------------------------------------------
 
     def correct(self, body: dict) -> dict:
@@ -4268,6 +4288,7 @@ class Service:
             client = self.igdb_client()
             igdb.forget_old_names(self.store)
             gamelists.adopt(self.store)
+            gamelists.find_old_credits(self.store)
             shots = self.config.data / "frames"
             with_frames = gamelists.frames_on(self.store)
             games = gamelists.todo(self.store, client is not None, set(roots), shots, with_frames)

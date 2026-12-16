@@ -300,6 +300,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(g) if g else self._error(404, "No such game in that system's dump lists.")
         if path == "/api/cartridge":
             return self._json(s.cartridge(q.get("key", "")))
+        if path == "/api/old_credits":
+            # Games whose gamelist may hold credits Liner Notes wrote for an earlier wrong match.
+            return self._json(s.old_credits())
         if path == "/api/candidates":
             return self._json(s.candidates(q.get("key", ""), q.get("q", "")[:120]))
         if path == "/api/corrections/export":
@@ -514,6 +517,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/requests":
             return self._json(s.want(b))
+        if path == "/api/old_credits":
+            return self._json(s.settle_old_credits(b))
         if path == "/api/not-interested":
             return self._json(s.not_interested(str(b.get("qid", "") or ""), bool(b.get("on", True)),
                                                str(b.get("system", "") or ""), str(b.get("ref", "") or "")[:44]))

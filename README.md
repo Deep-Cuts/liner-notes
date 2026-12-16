@@ -777,7 +777,11 @@ gives way to what the right game has, or goes when it has nothing, as long as
 it still reads exactly as written: an edit of yours keeps it. Of the text
 written before Liner Notes kept that record, only descriptions are known as
 its own (word for word the credited article's lead, or IGDB's summary); older
-credits, genres and dates stay. It remembers each picture it writes too:
+credits, genres and dates stay. Where they are word for word what Wikidata (or
+IGDB) has for a game this one was once matched to by mistake, at least two of
+them and none saying otherwise, Settings lists the game under Library and its
+page says so: **Take them out** and they give way to what the game's own match
+has, or **They're right** and they stay, never asked about again. It remembers each picture it writes too:
 where it came from and what its bytes were. A frame you later mark wrong
 under **Something wrong?**, or one Picture Disc takes down, comes back out of
 the library (the file and the tags naming it) as long as the file is still
