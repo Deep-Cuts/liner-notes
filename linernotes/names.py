@@ -525,18 +525,24 @@ def _keep(store, system_id: str, rows: list[dict], read: bool = False) -> None:
     Wikidata game), in place of every name it had; `read`, as read from libretro-database now.
     Their chips are board_chip's."""
     with store._write_lock, store.connect() as db:
-        db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
-        db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
-                       "langs, fan_langs, chip, size, qid, title_id, source) "
-                       "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'libretro')",
-                       [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
-                         r["publisher"], r["genre"], r["langs"], r["fan_langs"], board_chip(system_id, r["key"], r["chip"]),
-                         r["size"], r.get("qid"), r.get("title_id")) for r in rows])
-        if read:
-            db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
-                       (system_id, time.time(), len(rows)))
-        else:
-            db.execute("UPDATE known_state SET count = ?, linked_at = 0 WHERE system = ?", (len(rows), system_id))
+        keep_into(db, system_id, rows, time.time() if read else None)
+
+
+def keep_into(db, system_id: str, rows: list[dict], read: float | None = None) -> None:
+    """``_keep`` inside the caller's write (`db`); `read` the time the names were read from
+    libretro-database (a pressing's merge, pressing.py, gives its own), None when they weren't."""
+    db.execute("DELETE FROM known_names WHERE system=?", (system_id,))
+    db.executemany("INSERT INTO known_names(system, key, title, search, year, developer, publisher, genre, "
+                   "langs, fan_langs, chip, size, qid, title_id, source) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'libretro')",
+                   [(system_id, r["key"], r["title"], words(r["title"]), r["year"], r["developer"],
+                     r["publisher"], r["genre"], r["langs"], r["fan_langs"], board_chip(system_id, r["key"], r["chip"]),
+                     r["size"], r.get("qid"), r.get("title_id")) for r in rows])
+    if read is not None:
+        db.execute("INSERT OR REPLACE INTO known_state(system, fetched_at, count, linked_at) VALUES(?,?,?,0)",
+                   (system_id, read, len(rows)))
+    else:
+        db.execute("UPDATE known_state SET count = ?, linked_at = 0 WHERE system = ?", (len(rows), system_id))
 
 
 def rejoin(store, system_id: str) -> bool:

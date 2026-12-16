@@ -443,59 +443,65 @@ def _keep(store, system_id: str, titles: list[dict], shas: dict[str, str]) -> No
     game on a compilation keeps the Wikidata game it was joined to until it is joined again. Each
     dump keeps the group its lists give it (``dumps.grp``), and the corrections are applied after
     (corrections.apply): a game one made apart (corrections.APART) is never another's to take."""
-    now = time.time()
     with store._write_lock, store.connect() as db:
-        old = {r["grp"]: dict(r) for r in db.execute("SELECT * FROM titles WHERE system=?", (system_id,))}
-        was = {r["sha1"]: r["title"] for r in db.execute("SELECT title, sha1 FROM dumps WHERE system=?",
-                                                         (system_id,))}
-        had = collections.Counter(was.values())  # title id -> how many dumps it had
-        by_id = {r["id"]: r for r in old.values()}
-        new_grps = {t["grp"] for t in titles}
-        gone = {r["id"] for g, r in old.items() if g not in new_grps}
-        free = {r["id"] for g, r in old.items() if g not in new_grps  # ids a regrouped game may take
-                and not g.startswith(corrections.APART)}
-        for t in titles:
-            if t["grp"] in old:
-                t["id"], t["seen_at"] = old[t["grp"]]["id"], old[t["grp"]]["seen_at"]
-                continue
-            holds = collections.Counter(was[d["sha1"]] for d in t["dumps"] if was.get(d["sha1"]) in free)
-            took = [(n, i) for i, n in holds.items() if n * 2 > had[i]]
-            if took:
-                i = max(took)[1]
-                free.discard(i)
-                t["id"], t["seen_at"] = i, by_id[i]["seen_at"]
-            else:
-                t["id"], t["seen_at"] = None, now
-        db.execute("DELETE FROM dumps WHERE system=?", (system_id,))
-        db.executemany("UPDATE titles SET gone_at = COALESCE(gone_at, ?) WHERE id = ?",
-                       [(now, i) for i in gone - {t["id"] for t in titles}])
-        for t in titles:
-            vals = (system_id, t["grp"], t["name"], t["sort_name"], t["year"], t["month"], t["developer"],
-                    t["publisher"], t["genre"], t["kind"], t["seen_at"])
-            if t["id"] is None:
-                t["id"] = db.execute("INSERT INTO titles(system, grp, name, sort_name, year, month, developer, "
-                                     "publisher, genre, kind, seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                                     vals).lastrowid
-            else:
-                db.execute("UPDATE titles SET system=?, grp=?, name=?, sort_name=?, year=?, month=?, developer=?, "
-                           "publisher=?, genre=?, kind=?, seen_at=?, gone_at=NULL, fixed='{}' WHERE id=?",
-                           (*vals, t["id"]))
-        joined = {(r["title"], r["name"]): r["qid"] for r in db.execute(
-            "SELECT p.title, p.name, p.qid FROM title_parts p JOIN titles t ON t.id = p.title WHERE t.system = ?",
-            (system_id,))}
-        db.execute("DELETE FROM title_parts WHERE title IN (SELECT id FROM titles WHERE system = ?)", (system_id,))
-        db.executemany("INSERT INTO title_parts(title, name, qid) VALUES(?,?,?)",
-                       [(t["id"], n, joined.get((t["id"], n))) for t in titles for n in t.get("parts", ())])
-        db.executemany("INSERT INTO dumps(system, sha1, name, crc32, size, serial, region, langs, flags, source, "
-                       "title, grp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                       [(system_id, d["sha1"], d["name"], d["crc32"], d["size"], d["serial"], d["region"],
-                         d["langs"], d["flags"], d["source"], t["id"], t["grp"])
-                        for t in titles for d in t["dumps"]])
-        db.execute("INSERT OR REPLACE INTO dump_state(system, fetched_at, files, count, linked_at) "
-                   "VALUES(?,?,?,?,COALESCE((SELECT linked_at FROM dump_state WHERE system=?), 0))",
-                   (system_id, now, json.dumps(shas, sort_keys=True), sum(len(t["dumps"]) for t in titles),
-                    system_id))
-        corrections.apply(db, system_id)
+        keep_into(db, system_id, titles, shas)
+
+
+def keep_into(db, system_id: str, titles: list[dict], shas: dict[str, str], read: float | None = None) -> None:
+    """``_keep`` inside the caller's write (`db`): a pressing's merge (pressing.py) writes the games
+    it carries this way, `read` the time its lists were read (else now)."""
+    now = time.time()
+    old = {r["grp"]: dict(r) for r in db.execute("SELECT * FROM titles WHERE system=?", (system_id,))}
+    was = {r["sha1"]: r["title"] for r in db.execute("SELECT title, sha1 FROM dumps WHERE system=?",
+                                                     (system_id,))}
+    had = collections.Counter(was.values())  # title id -> how many dumps it had
+    by_id = {r["id"]: r for r in old.values()}
+    new_grps = {t["grp"] for t in titles}
+    gone = {r["id"] for g, r in old.items() if g not in new_grps}
+    free = {r["id"] for g, r in old.items() if g not in new_grps  # ids a regrouped game may take
+            and not g.startswith(corrections.APART)}
+    for t in titles:
+        if t["grp"] in old:
+            t["id"], t["seen_at"] = old[t["grp"]]["id"], old[t["grp"]]["seen_at"]
+            continue
+        holds = collections.Counter(was[d["sha1"]] for d in t["dumps"] if was.get(d["sha1"]) in free)
+        took = [(n, i) for i, n in holds.items() if n * 2 > had[i]]
+        if took:
+            i = max(took)[1]
+            free.discard(i)
+            t["id"], t["seen_at"] = i, by_id[i]["seen_at"]
+        else:
+            t["id"], t["seen_at"] = None, now
+    db.execute("DELETE FROM dumps WHERE system=?", (system_id,))
+    db.executemany("UPDATE titles SET gone_at = COALESCE(gone_at, ?) WHERE id = ?",
+                   [(now, i) for i in gone - {t["id"] for t in titles}])
+    for t in titles:
+        vals = (system_id, t["grp"], t["name"], t["sort_name"], t["year"], t["month"], t["developer"],
+                t["publisher"], t["genre"], t["kind"], t["seen_at"])
+        if t["id"] is None:
+            t["id"] = db.execute("INSERT INTO titles(system, grp, name, sort_name, year, month, developer, "
+                                 "publisher, genre, kind, seen_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                                 vals).lastrowid
+        else:
+            db.execute("UPDATE titles SET system=?, grp=?, name=?, sort_name=?, year=?, month=?, developer=?, "
+                       "publisher=?, genre=?, kind=?, seen_at=?, gone_at=NULL, fixed='{}' WHERE id=?",
+                       (*vals, t["id"]))
+    joined = {(r["title"], r["name"]): r["qid"] for r in db.execute(
+        "SELECT p.title, p.name, p.qid FROM title_parts p JOIN titles t ON t.id = p.title WHERE t.system = ?",
+        (system_id,))}
+    db.execute("DELETE FROM title_parts WHERE title IN (SELECT id FROM titles WHERE system = ?)", (system_id,))
+    db.executemany("INSERT INTO title_parts(title, name, qid) VALUES(?,?,?)",
+                   [(t["id"], n, joined.get((t["id"], n))) for t in titles for n in t.get("parts", ())])
+    db.executemany("INSERT INTO dumps(system, sha1, name, crc32, size, serial, region, langs, flags, source, "
+                   "title, grp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                   [(system_id, d["sha1"], d["name"], d["crc32"], d["size"], d["serial"], d["region"],
+                     d["langs"], d["flags"], d["source"], t["id"], t["grp"])
+                    for t in titles for d in t["dumps"]])
+    db.execute("INSERT OR REPLACE INTO dump_state(system, fetched_at, files, count, linked_at) "
+               "VALUES(?,?,?,?,COALESCE((SELECT linked_at FROM dump_state WHERE system=?), 0))",
+               (system_id, now if read is None else read, json.dumps(shas, sort_keys=True),
+                sum(len(t["dumps"]) for t in titles), system_id))
+    corrections.apply(db, system_id)
 
 
 # -- joining to the catalogue ----------------------------------------------------------------------
