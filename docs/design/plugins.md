@@ -115,6 +115,7 @@ effect only when it returns; if it raises, none of them do.
 | `on(event, fn)` | `requests.viewed` (the page asked for requests), `close(timeout)` (the service is stopping; return False if work is still writing) |
 | `requests(states, cancel, fields=None, on=None)` | The request handler: see section 5 |
 | `settings(fn)` | `fn()` returns a JSON summary for the plugin's Settings panel |
+| `needs(program, why)` | A program the plugin runs and what for (`"unpacking ROM sets"`); a tuple names stand-ins, any one of which will do (`("7z", "7zz", "7za")`). One the server lacks is logged at start and shown on Settings |
 | `running()` | The names of the background jobs queued or running, in every lane |
 | `md(text)` | Text made safe for a `notify` message: no Markdown, no links |
 | `rescan(system, folder, library=None)` | Read one system's folder of a library (the first, unless named) again after filing into it, and match its never-matched games |
@@ -246,8 +247,8 @@ dropped or rewritten:
 - **Settings.** They were environment variables (and `config.json` keys),
   never database rows. The plugin reads the same names, so the install's
   `env_file` keeps working unchanged.
-- **The image** keeps its system tools for now, so the plugin's unpacking
-  works without an image change (Left open).
+- **The image** keeps its system tools, so the plugin's unpacking works
+  without an image change (phase 4).
 
 ## 9. Phases
 
@@ -269,14 +270,24 @@ dropped or rewritten:
    imports a few of the core's modules for plain helpers (`systems`,
    `names`, `match`, `library`'s system sets, `history.load_catalog`):
    module functions, not the running core.
-4. **System tools.** Let a plugin say which programs it needs, show a
-   missing one on Settings, and decide whether the image keeps carrying
-   them.
+4. (done 2026-12-16) **System tools.** A plugin says which programs it
+   runs with `host.needs`; `/api/settings` lists them under each plugin's
+   `needs` (`{program, why, found}`), Settings shows a missing one under
+   the plugin's name, and start-up logs it. The image keeps carrying
+   `innoextract` and `7zip` by default, now as the `EXTRAS` build
+   argument: measured on python:3.13-slim (Debian 13), innoextract adds
+   9.2 MB with its Boost libraries and 7zip 10.4 MB, 19.6 MB of a
+   218.8 MB image (4.5 MB of 54 MB compressed). `--build-arg EXTRAS=`
+   leaves them out. They stay by default because the owner's install
+   builds from this Dockerfile and its plugin needs both; dropping them
+   from the default waits until that build passes `EXTRAS` itself.
 
 ## Left open
 
-- **The image's tools.** The image still installs two unpacking tools only
-  the lifted plugin uses. Phase 4 decides whether they stay.
+- **The image's tools.** Two unpacking programs only the lifted plugin
+  uses stay in the default image (phase 4), as the `EXTRAS` build
+  argument. Leaving them out by default is one line, once the owner's
+  build passes `--build-arg EXTRAS="innoextract 7zip"`.
 - **Plugin settings on the page.** Settings come from the environment, as
   the core's operator settings do. A plugin that wants page-editable
   settings can store them itself today; a shared form waits for a second

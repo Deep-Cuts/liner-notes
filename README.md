@@ -685,6 +685,11 @@ The container runs as uid 1000. If another user owns your library (TrueNAS apps 
 build with `--build-arg UID=568` so ssh has a user to run as and filed games get the
 right owner.
 
+The image also carries two unpacking programs Liner Notes itself never runs,
+`innoextract` and `7zip`, for plugins that use them (about 20 MB of its
+219 MB). Build with `--build-arg EXTRAS=` to leave them out; a plugin that
+needs one says so on Settings.
+
 ### Settings
 
 | Variable | Default | |
@@ -848,7 +853,8 @@ A plugin is a Python package in the data folder's `plugins/` folder
 `plugins/` folder nothing is loaded. Since the data folder is the volume an
 install already keeps, adding one is copying its folder there and
 restarting; no image change. Settings lists what loaded, and what didn't and
-why: a broken plugin is logged and skipped, and never stops the app.
+why: a broken plugin is logged and skipped, and never stops the app. A
+plugin that runs a program this server lacks says which one there.
 
 A plugin is code that runs with the app's rights, so install only what you
 trust. **The project lists and ships no plugin that obtains games**, links to
