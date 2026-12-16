@@ -377,9 +377,13 @@ class Handler(BaseHTTPRequestHandler):
             # A cover for a game you don't have, from libretro-thumbnails (boxart.py).
             return self._image(s.boxart_image(q.get("system", ""), q.get("qid", ""), q.get("region", "")), bool(q.get("v")))
         if path == "/media/item":
-            # A box, title screen or snap for a game you don't have (an item page).
-            return self._image(s.item_picture(q.get("system", ""), q.get("qid", ""), q.get("i", "")),
-                               bool(q.get("v")))
+            # A box, title screen or snap for a game you don't have (an item page), or one of Picture
+            # Disc's takes for it ("pd-<take>"), a dump-only game's by its page key (ref).
+            i = q.get("i", "")
+            if i.startswith("pd-"):
+                return self._image(s.item_frame(q.get("system", ""), q.get("qid", ""), q.get("ref", ""), i[3:]),
+                                   bool(q.get("v")))
+            return self._image(s.item_picture(q.get("system", ""), q.get("qid", ""), i), bool(q.get("v")))
         return self._static(path)
 
     def _image(self, p, versioned: bool = False):

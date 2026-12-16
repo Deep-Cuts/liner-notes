@@ -976,6 +976,7 @@ class Service:
                                         "system": sid, "box": where.get(sid)}))
         self._add_request_state(out)
         self._add_languages(out)
+        self._add_frames(out)
         return out
 
     def spotlight(self, now: float | None = None, pool: list[dict] | None = None) -> dict | None:
@@ -1831,18 +1832,49 @@ class Service:
                "further": self._go_further(None, system, name), "contact": bool(self.contact()),
                "not_interested": bool(self.store.one(
                    f"SELECT 1 AS x FROM not_interested WHERE system = ? AND sha1 IN ({marks})", (system, *shas))),
-               "request": self._dump_request(system, t)}
+               "request": self._dump_request(system, t),
+               "frames": [frames.view(x) for x in frames.of_title(self.store, self.config.data / "frames", system,
+                                                                   t["id"])]}
         self._add_languages([out])
         out["language_names"] = [names.LANGUAGE_NAMES.get(x, x) for x in langs]
         return out
 
     def _item_pictures(self, system: str, qid: str) -> dict:
-        """An item page's art tag and the fetched pictures to ask /media/item for: a title screen and a
-        snap, under the name boxart.py found for the item. The tag names the pictures here, so it
-        changes when one arrives, and when pictures are forgotten."""
+        """An item page's art tag, Picture Disc's takes for the game (through its title in the dump
+        lists, frames.of_item) and the fetched pictures to ask /media/item for: a title screen and a
+        snap no take fills, under the name boxart.py found for the item. The tag names the pictures
+        here, so it changes when one arrives, and when pictures are forgotten."""
         ikey = art.item_key(system, qid)
-        return {"art": _art(*art.files(self.store, ikey), era=self._era),
-                **art.item_view(self.store, system, qid)}
+        found = frames.of_item(self.store, self.config.data / "frames", system, qid)
+        view = art.item_view(self.store, system, qid)
+        view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in found}]
+        return {"art": _art(*art.files(self.store, ikey), era=self._era), **view,
+                "frames": [frames.view(t) for t in found]}
+
+    def item_frame(self, system: str, qid: str, ref: str, take: str) -> Path | None:
+        """One of Picture Disc's takes for a game you don't have: a Wikidata game's (`qid`) or a
+        dump-only game's (`ref`, its page key)."""
+        folder = self.config.data / "frames"
+        if re.fullmatch(r"Q\d+", qid or ""):
+            found = frames.of_item(self.store, folder, system, qid)
+        else:
+            t = dumps.resolve(self.store, system, ref)
+            found = frames.of_title(self.store, folder, system, t["id"]) if t else []
+        return next((frames.path(folder, t) for t in found if t["take"] == take), None)
+
+    def _add_frames(self, games: list[dict]) -> None:
+        """A card's stand-in for a box it lacks, for games you don't have: the first of Picture Disc's
+        takes for the game (its title screen, else its gameplay), as `frame`. Only on systems the
+        frames cover, so a library with none asks nothing."""
+        folder = self.config.data / "frames"
+        have = frames.systems(folder)
+        for g in games:
+            if g.get("box") or g.get("system") not in have:
+                continue
+            found = frames.of_item(self.store, folder, g["system"], g["qid"]) if g.get("qid") else \
+                frames.of_dump(self.store, folder, g["system"], g["sha1"]) if g.get("sha1") else []
+            if found:
+                g["frame"] = found[0]["take"]
 
     def _elsewhere(self, qid: str) -> list[dict]:
         """The same Wikidata item in the library on other systems."""
@@ -3514,6 +3546,7 @@ class Service:
         games = [self._want_card(r) for r in rows]
         self._add_request_state(games)
         self._add_languages(games)
+        self._add_frames(games)
         return {"system": {"id": sysdef.id, "name": sysdef.name} if sysdef else None,
                 "total": total, "games": games,
                 "catalog": bool(self.store.one(
@@ -3542,6 +3575,7 @@ class Service:
                   "ref": r["ref"], "sha1": r["sha1"]} for r in page]
         self._add_request_state(games)
         self._add_languages(games)
+        self._add_frames(games)
         return {"system": {"id": sysdef.id, "name": sysdef.name}, "total": len(rows),
                 "foreign": sum(foreign), "games": games}
 
@@ -3578,6 +3612,7 @@ class Service:
         games = [self._known_card(r) for r in page]
         self._add_request_state(games)
         self._add_languages(games)
+        self._add_frames(games)
         return {"total": len(keep), "games": games, "source": names.SOURCE,
                 "read": bool(self.store.one("SELECT 1 AS x FROM known_state LIMIT 1"))}
 
@@ -3924,7 +3959,9 @@ class Service:
         kept for the next request)."""
         out = [{**b, "items": [{**it, "games": [dict(g) for g in it["games"]]} for it in b["items"]]}
                for b in told]
-        self._add_request_state([g for b in out for it in b["items"] for g in it["games"] if "request" in g])
+        wants = [g for b in out for it in b["items"] for g in it["games"] if "request" in g]
+        self._add_request_state(wants)
+        self._add_frames(wants)
         return out
 
     def _band_cards(self, pairs: list) -> list[dict]:

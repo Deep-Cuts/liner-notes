@@ -82,6 +82,11 @@ const itemHref = (system, qid) => `#/item/${encodeURIComponent(system)}/${encode
 const boxSrc = (g) => `/media/box?system=${encodeURIComponent(g.system)}&qid=${encodeURIComponent(g.qid)}&v=${g.box}`;
 // A title screen or snap for a game you don't have; its tag changes when one arrives or pictures are forgotten.
 const itemSrc = (g, i) => `/media/item?system=${encodeURIComponent(g.system)}&qid=${encodeURIComponent(g.qid)}&i=${i}&v=${g.art}`;
+// One of Picture Disc's takes for a game you don't have: a Wikidata game's by its item, a dump-only one's by
+// its page key. A take's id names its picture, so it is the tag.
+const takeSrc = (g, take) => `/media/item?system=${encodeURIComponent(g.system)}&${g.qid ? `qid=${encodeURIComponent(g.qid)}` : `ref=${encodeURIComponent(g.ref)}`}&i=pd-${take}&v=${take}`;
+// A card's picture for a game you don't have: its box, else Picture Disc's title screen (g.frame).
+const wantSrc = (g) => (g.box ? boxSrc(g) : g.frame ? takeSrc(g, g.frame) : "");
 const fmtBytes = (n) => {
   if (!n && n !== 0) return "";
   const u = ["bytes", "KB", "MB", "GB", "TB"];
@@ -238,7 +243,7 @@ async function wantGame(g) {
 // as Seerr offers Request and its blocklist.
 function wantCard(g) {
   const el = h("div", { class: "card want" });
-  const art = cover(el, g.box ? boxSrc(g) : "", g);
+  const art = cover(el, wantSrc(g), g);
   const rs = requestState(g.request);
   let st = null;
   if (rs) {
@@ -279,7 +284,7 @@ function wantCard(g) {
 // offers a request and a look on Wikidata.
 function nameCard(g) {
   const el = h("div", { class: "card want" });
-  const art = cover(el, "", g);
+  const art = cover(el, g.ref ? wantSrc(g) : "", g);
   const rs = requestState(g.request);
   const st = rs ? h("span", { class: `st ${rs.cls}`, role: "img", title: rs.label, "aria-label": rs.label }, rs.icon ? svg(rs.icon) : null) : null;
   if (rs && rs.cls === "dl") st.style.setProperty("--p", `${rs.pct}%`);
@@ -778,7 +783,7 @@ const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eig
 const countWord = (n) => COUNT[n] || n.toLocaleString();
 const cardHref = (g) => (g.key ? gameHref(g.key) : g.bare ? null : itemHref(g.system, g.qid));
 // A game of yours with no box to show has Picture Disc's title screen (g.frame) instead, when there is one.
-const cardCover = (g) => (g.key ? (g.cover || g.fill ? media(g) : g.frame ? media(g, `pd-${g.frame}`) : "") : g.box ? boxSrc(g) : "");
+const cardCover = (g) => (g.key ? (g.cover || g.fill ? media(g) : g.frame ? media(g, `pd-${g.frame}`) : "") : wantSrc(g));
 function storyCard(g, on = false) {
   const el = g.bare
     ? h("div", { class: "card bare" }, h("div", { class: "art" }, h("div", { class: "bare-cover" }, g.name)),
@@ -2651,9 +2656,14 @@ const credit = () => [h("a", { href: "https://github.com/libretro-thumbnails/lib
   " (volunteers, MobyGames, Fandom). Game art belongs to its publishers."];
 
 // Under Picture Disc's takes, as its design asks. A take from a file no dump list names yet is still
-// from this very file (the same sha1), just not a verified one.
-const discCredit = (takes) => [h("a", { href: "https://github.com/Deep-Cuts/picture-disc", target: "_blank", rel: "noopener noreferrer" }, "Captured by Picture Disc"),
-  takes.every((t) => t.list === "unlisted") ? " from this same file" : " from a verified dump", "; the game and its screens belong to their publisher."];
+// from this very file (the same sha1), just not a verified one; on the page of a game you don't have, from
+// a dump of it.
+const discCredit = (takes, yours = true) => [h("a", { href: "https://github.com/Deep-Cuts/picture-disc", target: "_blank", rel: "noopener noreferrer" }, "Captured by Picture Disc"),
+  !takes.every((t) => t.list === "unlisted") ? " from a verified dump" : yours ? " from this same file" : " from a dump of it",
+  "; the game and its screens belong to their publisher."];
+
+// A game you don't have's takes as a page's frames, title screen first.
+const takeFrames = (g) => (g.frames || []).map((f) => ({ src: takeSrc(g, f.take), label: f.kind === "title" ? "Title screen" : "In the game", snap: f.kind === "snap" }));
 
 const wikiUrl = (t) => "https://en.wikipedia.org/wiki/" + encodeURIComponent(t.replace(/ /g, "_"));
 
@@ -3415,10 +3425,11 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   }
   if (g.fetching) pollJobs(true);
   document.title = `${g.name} · Liner Notes`;
-  // Only what libretro may have; one it turns out not to have leaves quietly. Opens on the snap.
-  const frames = [["title", "Title screen"], ["snap", "In the game"]].filter(([kind]) => (g.fill || []).includes(kind))
-    .map(([kind, label]) => ({ src: itemSrc(g, kind), label, fetched: true }));
-  const start = frames.length ? frames.length - 1 : 0;
+  // Picture Disc's takes first (title screen, then gameplay, each by rank), then what libretro may have for
+  // a slot no take fills; one it turns out not to have leaves quietly. Opens on the gameplay.
+  const frames = takeFrames(g).concat([["title", "Title screen"], ["snap", "In the game"]].filter(([kind]) => (g.fill || []).includes(kind))
+    .map(([kind, label]) => ({ src: itemSrc(g, kind), label, fetched: true, snap: kind === "snap" })));
+  const start = Math.max(0, frames.findIndex((f) => f.snap));
 
   const top = h("section", { class: "game-top" });
   const setTint = (img) => { const hue = img ? tint(img) : null; if (hue) top.style.setProperty("--tint", hue); };
@@ -3473,7 +3484,8 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
         wrongLink(g)),
       correctedLine(g),
       readLine(g, { scope: "item", system: g.system, qid: g.qid }),
-      g.box || frames.length ? h("p", { class: "provenance" }, credit()) : null));
+      (g.frames || []).length ? h("p", { class: "provenance" }, discCredit(g.frames, false)) : null,
+      g.box || frames.some((f) => f.fetched) ? h("p", { class: "provenance" }, credit()) : null));
 });
 
 // -- a game only the dump lists know ---------------------------------------------------------------------
@@ -3497,11 +3509,18 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
     regions.length ? h("span", {}, regions.length > 3 ? `${regions.slice(0, 2).join(", ")} and ${regions.length - 2} more` : regions.join(", ")) : null,
     maker ? h("span", {}, maker) : null,
     g.genre ? h("span", {}, g.genre) : null));
-  const top = h("section", { class: "game-top" }, h("div", { class: "game-band" },
+  // Picture Disc's takes, when a dump of it was captured: opens on the gameplay.
+  const frames = takeFrames(g);
+  const start = Math.max(0, frames.findIndex((f) => f.snap));
+  const top = h("section", { class: "game-top" });
+  const setTint = (img) => { const hue = img ? tint(img) : null; if (hue) top.style.setProperty("--tint", hue); };
+  top.append(h("div", { class: "game-band" },
     h("div", { class: "game-title no-mini" },
       h("div", { class: "copy" }, h("h1", {}, fixedTitle(g, "name") ? h("span", { class: "fixed", title: fixedTitle(g, "name") }, g.name) : g.name), meta,
         g.language ? h("div", { class: "also" }, g.language, ".") : null),
-      itemActions(g))));
+      itemActions(g)),
+    spread(g, null, frames, start, setTint, ""),
+    frames.length ? carousel(g, [frames[start], ...frames.filter((f, i) => i !== start)]) : null));
 
   // One sentence of what is known, then what isn't.
   const where = regions.length ? ` in ${regions.length > 1 ? `${regions.slice(0, -1).join(", ")} and ${regions[regions.length - 1]}` : regions[0]}` : "";
@@ -3512,8 +3531,8 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
   const notes = h("div", { class: "notes" }, summary,
     g.kind_note ? h("p", { class: "note history" }, g.kind_note) : null,
     h("p", { class: "note history" }, g.joined
-      ? `Verified dumps of real copies are all Liner Notes shows of it until Wikidata files its item under the ${g.system_name}: there is no article, credits or pictures here yet.`
-      : "Verified dumps of real copies are all Liner Notes knows of it: Wikidata has no entry for it yet, so there is no article, credits or pictures here."));
+      ? `Verified dumps of real copies are all Liner Notes shows of it until Wikidata files its item under the ${g.system_name}: there is no article, credits${frames.length ? "" : " or pictures"} here yet.`
+      : `Verified dumps of real copies are all Liner Notes knows of it: Wikidata has no entry for it yet, so there is no article${frames.length ? " or credits" : ", credits or pictures"} here.`));
   const details = [["Released", g.year], ["Developer", g.developer], ["Publisher", g.publisher], ["Genre", g.genre],
     ["Languages", (g.language_names || []).join(", ")]].filter(([, v]) => v);
   const side = h("aside", { class: "side" }, ...dumpPanels(g),
@@ -3535,7 +3554,8 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
             h("a", { href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(g.name)}`, target: "_blank", rel: "noopener noreferrer" }, "look for it there"), " or ",
             h("a", { href: "#", onclick: (e) => { e.preventDefault(); newItem(`system=${encodeURIComponent(g.system)}&title=${encodeURIComponent(g.name)}`, g.name); } }, "add it"), ". "]),
         wrongLink(g)),
-      correctedLine(g)));
+      correctedLine(g),
+      frames.length ? h("p", { class: "provenance" }, discCredit(g.frames, false)) : null));
 });
 
 // Why a game you don't have has no history on its page yet. The history sync reads only the library, so

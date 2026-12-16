@@ -20,6 +20,10 @@ the cartridge table's (read_cartridges hashes every file of a system the
 index names, once, at the lowest priority; a game page hashes its own file
 at once). A take is shown only when its PNG is here.
 
+A game you don't have finds its takes through its title in the dump lists
+(``of_title``, ``of_item``, ``of_dump``): its dumps' sha1s, best dump first,
+then the sha1s a pressing gave its clone group.
+
 Where they show (Picture Disc's design, section 15): after the library's
 own screenshots and before libretro-thumbnails'. A ``title`` take fills
 the title screen, ``snap`` takes the gameplay; rank 1 first.
@@ -32,6 +36,8 @@ import os
 import re
 import threading
 from pathlib import Path
+
+from . import dumps
 
 COLUMNS = ("system", "sha1", "list", "kind", "rank", "take", "width", "height", "bytes", "frame", "recipe",
            "by", "day")
@@ -195,6 +201,49 @@ def takes(folder: Path, system: str, sha1: str | None) -> list[dict]:
     if system in PICTURE_DISC_IDS:
         found = found + idx.get((PICTURE_DISC_IDS[system], sha1.lower()), [])
     return [t for t in found if path(folder, t).is_file()]
+
+
+def of_title(store, folder: Path, system: str, title_id: int) -> list[dict]:
+    """The takes of a game the dump lists know (a ``titles`` row), whether or not you have it: those of
+    its best dump that has any here (dumps._best: sold first, then World, USA, Europe, the fewest
+    tags), found by its dumps' sha1s, then by the sha1s a pressing gave its clone group (``grp``),
+    for a dump this install's lists don't hold."""
+    if system not in systems(folder):
+        return []
+    t = store.one("SELECT grp FROM titles WHERE id = ?", (title_id,))
+    if not t:
+        return []
+    ds = store.all("SELECT sha1, name, region, flags FROM dumps WHERE title = ? AND system = ?", (title_id, system))
+    order = [d["sha1"] for d in sorted(ds, key=lambda d: (dumps._best({"flags": d["flags"] or "",
+                                                                        "region": d["region"] or "",
+                                                                        "name": d["name"]}), d["sha1"]))]
+    order += sorted(set(_derived(folder)[1].get((system, t["grp"]), [])) - set(order))
+    for sha1 in order:
+        found = takes(folder, system, sha1)
+        if found:
+            return found
+    return []
+
+
+def of_item(store, folder: Path, system: str, qid: str) -> list[dict]:
+    """The takes of a Wikidata game on a system, through the dump lists' games joined to it (the sold
+    one first)."""
+    if system not in systems(folder):
+        return []
+    for t in store.all("SELECT id FROM titles WHERE system = ? AND qid = ? AND gone_at IS NULL "
+                       "ORDER BY kind != '', id", (system, qid)):
+        found = of_title(store, folder, system, t["id"])
+        if found:
+            return found
+    return []
+
+
+def of_dump(store, folder: Path, system: str, sha1: str) -> list[dict]:
+    """The takes of the game one of whose dumps has this sha1 (a dump-only game's page or card)."""
+    if system not in systems(folder):
+        return []
+    d = store.one("SELECT title FROM dumps WHERE system = ? AND sha1 = ?", (system, (sha1 or "").lower()))
+    return of_title(store, folder, system, d["title"]) if d else takes(folder, system, sha1)
 
 
 def sha1_of(store, key: str) -> str | None:

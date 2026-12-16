@@ -156,5 +156,74 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(got["Q1"]["shots"], ["pd-" + self.snap, "pd-" + self.snap2, "pd-" + self.title])
 
 
+class ElsewhereTest(unittest.TestCase):
+    """Games you don't have find their takes through their title in the dump lists."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        (root / "lib" / "c64").mkdir(parents=True)
+        (root / "lib" / "c64" / "Comet Garden.prg").write_bytes(b"\x01\x08a program")
+        self.data = root / "data"
+        self.svc = Service(Config(data=self.data, libraries=[Library("lib", root / "lib")], port=0))
+        library.save(self.svc.store, "lib", root / "lib")
+        st = self.svc.store
+
+        def title(grp, name, qid=None, dumps=()):
+            st.run("INSERT INTO titles(system, grp, name, sort_name, qid, seen_at) VALUES('nes', ?, ?, ?, ?, 0)",
+                   (grp, name, name.lower(), qid))
+            tid = st.one("SELECT id FROM titles WHERE grp = ?", (grp,))["id"]
+            for sha1, dump, region in dumps:
+                st.run("INSERT INTO dumps(system, sha1, name, region, source, title, grp) "
+                       "VALUES('nes', ?, ?, ?, 'no-intro', ?, ?)", (sha1, dump, region, tid, grp))
+            return tid
+        self.usa, self.eur, self.far = "1" * 40, "2" * 40, "3" * 40
+        title("tin knight", "Tin Knight", "Q7", [(self.eur, "Tin Knight (Europe)", "Europe"),
+                                                  (self.usa, "Tin Knight (USA)", "USA")])
+        st.run("INSERT INTO catalog(system, qid, label, aliases, links) VALUES('nes', 'Q7', 'Tin Knight', '[]', 4)")
+        self.moth = title("moth lantern", "Moth Lantern", None, [("4" * 40, "Moth Lantern (Japan)", "Japan")])
+        title("bare cart", "Bare Cart", None, [("5" * 40, "Bare Cart (USA)", "USA")])
+        # Both of Tin Knight's dumps were captured, the USA one best; Moth Lantern's by a dump this install's
+        # lists don't hold, which the pressing filed under its title's group.
+        folder = self.data / "frames"
+        lay_out(folder, [("nes", self.eur, "title", 1, "a" * 16), ("nes", self.usa, "title", 1, "b" * 16),
+                         ("nes", self.usa, "snap", 1, "c" * 16), ("nes", self.far, "snap", 1, "d" * 16)])
+        text = (folder / "index.tsv").read_text().splitlines()
+        text[-1] += "\tmoth lantern\tframes-2026.12"
+        (folder / "index.tsv").write_text("\n".join(text) + "\n")
+
+    def tearDown(self):
+        self.svc.close()
+        self.tmp.cleanup()
+
+    def test_an_item_page_shows_its_best_dump_s_takes_before_libretro(self):
+        g = self.svc.item("nes", "Q7")
+        self.assertEqual([(f["kind"], f["take"]) for f in g["frames"]], [("title", "b" * 16), ("snap", "c" * 16)])
+        self.assertNotIn("title", g["fill"])
+        self.assertNotIn("snap", g["fill"])
+        self.assertEqual(self.svc.item_frame("nes", "Q7", "", "c" * 16).read_bytes()[:4], b"\x89PNG")
+        self.assertIsNone(self.svc.item_frame("nes", "Q7", "", "a" * 16))  # the other dump's
+        self.assertIsNone(self.svc.item_frame("nes", "Q8", "", "c" * 16))
+
+    def test_a_dump_only_page_finds_its_takes_by_its_title_s_group(self):
+        g = self.svc.dump_item("nes", "d-" + "4" * 12)
+        self.assertEqual([f["take"] for f in g["frames"]], ["d" * 16])
+        self.assertEqual(self.svc.item_frame("nes", "", "d-" + "4" * 12, "d" * 16).name, "d" * 16 + ".png")
+        self.assertEqual(self.svc.dump_item("nes", "d-" + "5" * 12)["frames"], [])
+
+    def test_cards_without_a_box_show_the_title_screen(self):
+        cards = {g["name"]: g for g in self.svc.dump_only("nes")["games"]}
+        self.assertEqual(cards["Moth Lantern"]["frame"], "d" * 16)
+        self.assertNotIn("frame", cards["Bare Cart"])
+        cards = self.svc.missing("nes")["games"]
+        self.assertEqual([(g["qid"], g.get("frame")) for g in cards], [("Q7", "b" * 16)])
+
+    def test_no_frames_means_no_lookups(self):
+        for p in sorted((self.data / "frames").rglob("*"), reverse=True):
+            p.unlink() if p.is_file() else p.rmdir()
+        self.assertEqual(self.svc.item("nes", "Q7")["frames"], [])
+        self.assertNotIn("frame", self.svc.dump_only("nes")["games"][0])
+
+
 if __name__ == "__main__":
     unittest.main()
