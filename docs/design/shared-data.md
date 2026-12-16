@@ -180,10 +180,30 @@ LICENCE.md                 the pack's licence (CC BY-SA 4.0) and the freer terms
 ```
 
 A data file is one JSON object a line. The first line is a header (`{"pressing":
-1, "system": "nes", "tag": "2027-01"}`); each row after it names its table in
-`t` and carries the store's column names (`{"t":"catalog","qid":"Q…",…}`). An
-article row carries `title`, `revid`, `lead`, `sections` and `words`, which is
-everything the signature on a game page needs.
+1, "tag": "2027-01", "system": "nes", "part": "data"}`; `shared`'s system is
+null); each row after it names its table in `t` and carries the store's column
+names (`{"t":"catalog","qid":"Q…",…}`). An article row carries `title`,
+`revid`, `lead`, `sections` and `words`, which is everything the signature on a
+game page needs.
+
+As built in phase 1 (`linernotes/pressing.py`, `TABLES` is the one definition
+the writer and the reader share):
+
+- Columns the store keeps as JSON text (`aliases`, `others`, `facts`,
+  `infobox`, `sections`) are plain JSON in the pack, and `catalog.places` is a
+  list of ids, so the pack's fields don't follow the store's encodings.
+- A row read at its own time carries it: `items`, `labels`, `studios` and
+  `machines` their `fetched_at`, `articles` their `fetched_at` and
+  `checked_at`. The merge weighs each row by its own time, since a build that
+  starts from last month's pressing reads only what moved; a row without one
+  takes its file's `read_at` for that source. The catalogue has no time per
+  row: it takes `read_at.wikidata`, the system's catalogue read.
+- `sources.wikidata` names the readings the build used (`catalog_reading`,
+  `identifiers_read`, as `wikidata.py` numbers them), so an install whose
+  reader asks for more reads that again itself (section 4).
+- A catalogue row is written as the source gave it: what corrections replaced
+  (`catalog.fixed`) is put back before it is written, so a pressing exported
+  from a corrected store carries Wikidata's values, never the corrections.
 
 ### One file per system, and a shared one
 
@@ -261,26 +281,45 @@ design), besides its 5,700 Wikimedia requests.
 the way `history.refresh_catalog` writes a catalogue:
 
 1. Check the file's sha256 against the index; refuse it whole on a mismatch.
-2. Read the header; refuse a format newer than this version knows.
+   A file whose sha256 the `pressing` setting already holds was merged and is
+   skipped.
+2. Read the header; refuse a format newer than this version knows, or a header
+   that names another file than the index's entry.
 3. For each source in the file, compare the index's `read_at` with what the
    install holds, and keep the newer:
    - `catalog`: when the pack's read is newer than `catalog_state.fetched_at`,
      replace the system's rows as `refresh_catalog` does (keeping `dumped`,
      resetting `linked_at`), and set `fetched_at` to the pack's read time, not
-     now, so the age of the data stays true.
+     now, so the age of the data stays true. A catalogue read with an older
+     `catalog_reading` than the install's is marked `reread`, so the install
+     reads it again for what that reading lacks.
    - `items`, `labels`, `studios`, `machines`: per row, when the local row is
      missing or its `fetched_at` is older than the pack's read.
    - `articles`: per title, when missing or the pack's `revid` is higher;
-     `checked_at` becomes the pack's read time. The HTML goes through
-     `wikipedia.reduce` again before it is stored.
+     `checked_at` becomes the pack's read time, and `fetched_at` the time of
+     the merge, because `techniques.index` reads the articles fetched since its
+     last pass and would miss an article dated a month back. An article the
+     install holds at the same revision takes the pack's `checked_at` when it
+     is later. The HTML goes through `wikipedia.reduce` again before it is
+     stored: the stored form is turned back into the Parsoid form `reduce`
+     reads (a Wikipedia link as `rel="mw:WikiLink" href="./Title"`, a link out
+     as `mw:ExtLink`, no other attribute), so a stored article reduces to
+     itself (tested on Tennis for Two, about 2 ms) and a forged one keeps only
+     what `reduce` would keep from Wikipedia.
    - `dumps`, `titles`, `title_parts`: through the same path as
      `dumps._keep` (update by `(system, grp)`, `gone_at` for titles gone, the
      local `titles.id` kept, since `known_names.title_id` and requests point
      at it), then `dumps.link`.
    - `known_names`: through `names._keep`; `needs_found` by source.
 4. End in `corrections.apply(db, system)` inside the same transaction, as
-   every source read does since corrections phase 1, then
-   `history.match_system(..., only_new=True)` and a rerank.
+   every source read does since corrections phase 1. Once a pressing's files
+   are merged, each system whose catalogue was replaced has its library games
+   matched again with `history.match_system(store, system)`, as
+   `history._catalogues` does after a first-hand catalogue read (pins are
+   never touched; this note said `only_new=True` before phase 1, but a
+   replaced catalogue can drop or rename the item a game matched), and the
+   caller ranks again (`Service.rerank`; `press merge` calls
+   `ranking.rerank`).
 5. Record what was merged in a `pressing` setting (`{"tag": ..., "files":
    {name: sha256}, "merged_at": ...}`) and one line in the events log.
 
@@ -351,10 +390,13 @@ layers, read by someone else. Concretely:
   signature would need a dependency, and the signing key would live with the
   same GitHub account that publishes. Left open if the threat changes.
 - **Rows are validated, never trusted:** qids match `corrections.QID_RE`,
-  sha1s are 40 hex digits, years fall in range, every value goes into SQL as
-  a parameter, and article HTML is reduced again through the app's own
-  allow-list (`wikipedia.KEEP`), so even a forged pack can't put a script on
-  a page.
+  sha1s are 40 hex digits, years fall in range (1900 to 2100), every value goes
+  into SQL as a parameter, and article HTML is reduced again through the app's
+  own allow-list (`wikipedia.KEEP`), so even a forged pack can't put a script
+  on a page. A row whose key or a required field is bad is skipped; a bad
+  optional field takes its default; a row in a system's file that names
+  another system is skipped; a line over 8 MiB refuses the file. Each merge
+  counts what it skipped in its report and its events line.
 
 ## 5. The monthly build
 
@@ -586,17 +628,25 @@ the data:
      suggested order), rank 1 first;
    - leaves out every subject in that release's `takedowns.tsv` and in
      `withdrawn.tsv`;
-   - writes `<system>.frames.tar` (the chosen PNGs, unchanged) and `frames`
-     rows in the system's data file (system, grp, sha1, kind, rank, take,
-     width, height, bytes, sha256, the frames release's tag), and names
+   - writes `<system>.frames.tar` (the chosen PNGs, unchanged, as
+     `<system>/<sha1>/<take>.png`, the layout of Picture Disc's own
+     `<system>.tar`) and `frames` rows in the system's data file, each one of
+     Picture Disc's index lines as it is (`frames.COLUMNS`: system, sha1,
+     list, kind, rank, take, width, height, bytes, frame, recipe, by, day)
+     with the title's `grp` and the frames release's tag beside it, and names
      Picture Disc in `CREDITS.md`.
 
    Frames get their own file so an install can take the text without them.
    Size: for the NES's 1,429 sold titles at 2 to 6 takes of 1 to 3.3 KB, 3 to
    28 MB (estimate; Picture Disc's section 14 has better numbers once it
-   captures). An install merges the rows into a `frames` table keyed by
-   `(system, grp, kind, rank)`, unpacks the PNGs into the data folder, and
-   shows them by Picture Disc's section 15: the library's own screenshots,
+   captures). An install untars the PNGs into `<data>/frames/` and writes the
+   rows' index lines to `<data>/frames/index.tsv`, which is the layout
+   `frames.py` reads (built 2026-12-15, 6880d0f) and the layout of an
+   unpacked Picture Disc release (`picture-disc publish`). This note first
+   planned a `frames` table keyed by `(system, grp, kind, rank)`; the code
+   keys takes by dump sha1 in that folder instead, so phase 8 fills the folder
+   and needs no table. `grp` is what lets a game you don't have find its
+   frames through its title's dumps. Frames show by Picture Disc's section 15: the library's own screenshots,
    then frames (rank 1 in the title and snap slots, every gameplay take on
    the Gatefold wall), then libretro's. Because they are keyed by title,
    games you don't have get them too. A wrong frame is a `picture`
@@ -622,7 +672,7 @@ written into the library; only Picture Disc's frames are, as above.
 
 - **Schema:** none needed for the data: the pressing fills existing tables.
   One new setting (`pressing`); phase 2 adds a table for the picture-name
-  index (`art_names`); phase 8 one for frames.
+  index (`art_names`); phase 8 fills `<data>/frames/` (section 9), no table.
 - **An install that already read everything** merges its first pressing like
   any other: rows it read more recently than the pressing stay; the rest are
   replaced by the same data or newer. Nothing is deleted except withdrawn
@@ -643,8 +693,13 @@ and leaves the app working. Ids are the tasks filed with this note.
    validation, HTML reduced again), writer and reader, and the merge of the
    Wikimedia sources (catalogue, credits, labels, articles, machines,
    studios, years) with newer-wins, `corrections.apply`, never the user's
-   tables. `press export` writes a pressing from a store for tests. Depends
-   on nothing.
+   tables. `press export` writes a pressing from a store for tests, `press
+   check` reads one through, `press merge` merges one into a stopped
+   install. Depends on nothing. Built 2026-12-15. Left for later phases:
+   Wikipedia's hidden gems and category needs (`gems`, `needs_found`) in
+   `shared` go with phase 2's needs; deleting withdrawn rows and knowing which
+   rows came from a pressing (for the signature's month, phase 7) go with
+   phase 5.
 2. (406ce6bc) **Merge dumps and names from a pressing.** Dumps, titles and
    parts through the `dumps._keep` path, rdb names, MAME machines and needs,
    the picture-name index; then the joins, corrections and a rerank. Depends
