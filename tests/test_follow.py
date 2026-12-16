@@ -473,6 +473,19 @@ class ExploreStoriesTest(unittest.TestCase):
         self.shelf("gb")  # a library fills its own games' pictures only
         self.assertEqual([g["key"] for g in art.order(st)], ["lib/gb/a.bin"])
 
+    def test_a_computer_game_with_no_name_for_its_item_goes_by_its_title(self):
+        from linernotes import boxart
+        st = self.store
+        follow.set_picked(st, ["c64"])
+        self.read("c64", 2)
+        repo = boxart.REPOS["c64"][0]
+        st.run("INSERT INTO art_names(repo, kind, name, target) VALUES(?, 'snap', 'c64 game 1 (1990)(Acme).png', '')",
+               (repo,))  # a pressing's TOSEC names: c64 game 2 has none
+        st.run("INSERT INTO art_names_state(repo, read_at, count) VALUES(?, 1, 1)", (repo,))
+        todo = art.order(st)
+        self.assertEqual([(g["key"], g["via"]) for g in todo],
+                         [(art.item_key("c64", "Qc641"), f"{repo}/c64 game 1 (1990)(Acme).png")])
+
     def test_the_fill_fetches_them_as_an_item_page_would_find_them(self):
         from test_art import PNG, FakeGitHub
         from linernotes import boxart

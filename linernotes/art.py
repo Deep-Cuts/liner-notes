@@ -133,6 +133,21 @@ def via_name(store, game: dict) -> str:
     return f"{row['repo']}/{row['name']}" if row else ""
 
 
+def item_via(store, game: dict, kind: str) -> str:
+    """The name a game you don't have (``item_game``) goes by for this kind, as "repo/name": boxart.py's
+    for its item (``via_name``), else the TOSEC-named picture its item's title and year find on a
+    computer (``titled``), else ''. A library game's is ``via_name``'s alone."""
+    via = via_name(store, game)
+    if via or not game["key"].startswith("item:"):
+        return via
+    return _titled_via(store, game, kind)
+
+
+def _titled_via(store, game: dict, kind: str) -> str:
+    found = titled(store, game, kind)
+    return f"{found[0][0]}/{found[0][1]}" if found else ""
+
+
 def names(game: dict, via: str) -> list[tuple[str, str]]:
     """(repo, file name) to try, in order: the ROM's own name in each repository, then the item's.
     A game you don't have has no ROM: only the item's."""
@@ -338,23 +353,24 @@ def item_game(system: str, qid: str) -> dict:
 
 def item_view(store, system: str, qid: str) -> dict:
     """What an item page should ask /media/item for: the title screen and snap that are here, or
-    may be fetched (libretro has a name for the item, and no recent try says it lacks them)."""
+    may be fetched (libretro has a name for the item or its title, and no recent try says it lacks
+    them)."""
     game = item_game(system, qid)
-    via = via_name(store, game)
     have = rows(store, game["key"])
     now = time.time()
-    return {"fill": [k for k in ITEM_KINDS if fetchable(game, k, have.get(k), via, now, on=bool(via))]}
+    vias = {k: item_via(store, game, k) for k in ITEM_KINDS}
+    return {"fill": [k for k in ITEM_KINDS if fetchable(game, k, have.get(k), vias[k], now, on=bool(vias[k]))]}
 
 
 def item_get(store, root: Path, system: str, qid: str, kind: str, fetch=boxart.fetch_bytes, gate=None,
              timeout: float | None = None, deadline: float | None = None, pace: float = 0.0,
              floor: float = 0.0) -> tuple[Path | None, bool]:
     """A title screen or snap for a game you don't have, fetching it if need be: as ``get``, under
-    the item's own picture name only, whatever ``picture_kinds`` says."""
+    the item's own picture name (or its title's, ``item_via``) only, whatever ``picture_kinds`` says."""
     if kind not in ITEM_KINDS:
         return None, False
     game = item_game(system, qid)
-    if not via_name(store, game):
+    if not item_via(store, game, kind):
         return None, False  # libretro has no name for it: nothing to ask, nothing to remember
     return get(store, root, game, kind, fetch, gate, pace, floor, timeout=timeout, deadline=deadline,
                switched=False)
@@ -363,16 +379,19 @@ def item_get(store, root: Path, system: str, qid: str, kind: str, fetch=boxart.f
 def item_wanted(store, box_root: Path, system: str, qid: str, now: float | None = None) -> list[str]:
     """The pictures still to fetch for a game you don't have on this system, in ITEM_PICTURES order:
     its cover (boxart.py's, kept in `box_root`) and its title screen and snap, less what is here,
-    what libretro has no name for and what a recent try is still remembered for. Whatever
-    ``picture_kinds`` says. Asks nothing of GitHub."""
+    what libretro has no name for and what a recent try is still remembered for. A computer game
+    with no name for its item may still find a title screen and snap by its title (``item_via``),
+    never a cover. Whatever ``picture_kinds`` says. Asks nothing of GitHub."""
     game = item_game(system, qid)
     via = via_name(store, game)
-    if not via:
-        return []
     have = rows(store, game["key"])
     now = time.time() if now is None else now
-    out = [] if boxart.cover_settled(store, box_root, system, qid) else ["box"]
-    return out + [k for k in ITEM_KINDS if not settled(have.get(k), via, now)]
+    out = [] if not via or boxart.cover_settled(store, box_root, system, qid) else ["box"]
+    for k in ITEM_KINDS:
+        v = via or item_via(store, game, k)
+        if v and not settled(have.get(k), v, now):
+            out.append(k)
+    return out
 
 
 def item_fetches(store, root: Path, box_root: Path, system: str, qid: str, fetch=boxart.fetch_bytes,
@@ -421,7 +440,7 @@ def _known(store, root: Path, game: dict, kind: str) -> tuple[dict | None, str, 
     row = store.one("SELECT * FROM art WHERE key=? AND kind=?", (game["key"], kind))
     if row and row["file"] and (root / row["file"]).is_file():
         return row, "", root / row["file"], True
-    via = via_name(store, game)
+    via = item_via(store, game, kind)
     return row, via, None, bool(row and not row["file"] and settled(row, via))
 
 
@@ -589,7 +608,8 @@ def explored(store, kinds) -> list[dict]:
     """``order`` with no library: the games read so far for the systems you follow
     (follow.games_sql) that still want a picture of `kinds` libretro has a name for, as items
     (``item_game``) on the system the explore reading puts them first on, best known first
-    (``history.explore_order``). Only title screens and snaps: a box waits for a view."""
+    (``history.explore_order``). A computer game with no name for its item goes by the TOSEC-named
+    picture its title finds (``item_via``). Only title screens and snaps: a box waits for a view."""
     kinds = [k for k in kinds if k in ITEM_KINDS]
     if not kinds:
         return []
@@ -605,13 +625,18 @@ def explored(store, kinds) -> list[dict]:
         "SELECT key, kind, file, via, retry_at, error FROM art WHERE key LIKE 'item:%'")}
     now = time.time()
     todo = []
+    computers = {s for s in ids if systems.get(s).kind == "computer"}
     for r in history.explore_order(store, ids):
         pair = (r["system"], r["qid"])
-        via = vias.get(pair, "")
-        if pair not in read or not via:
+        if pair not in read:
             continue
-        g = {**item_game(*pair), "via": via}
-        if any(not settled(have.get((g["key"], k)), via, now) for k in kinds):
+        g = item_game(*pair)
+        via = vias.get(pair, "")
+        each = {k: via or (_titled_via(store, g, k) if pair[0] in computers else "") for k in kinds}
+        if not any(each.values()):
+            continue
+        g["via"] = via or next(v for v in each.values() if v)
+        if any(v and not settled(have.get((g["key"], k)), v, now) for k, v in each.items()):
             todo.append(g)
     return todo
 
@@ -641,7 +666,8 @@ def today(store, box_root: Path, games: list[dict] | None = None) -> list[dict]:
     A game in the library (on any system) is that game: the box, title screen and snap it lacks,
     of the kinds ``picture_kinds`` switches on, box included. A game you don't have is an item
     (``item_game``) on the first of its systems that libretro has a name for, in
-    ``history.system_order``: its ``item_wanted``. What is here, or remembered as missing or
+    ``history.system_order``, else on the first computer whose TOSEC names its title finds
+    (``item_via``): its ``item_wanted``. What is here, or remembered as missing or
     failing lately, is left out. Asks nothing of GitHub."""
     games = history.on_this_day(store) if games is None else games
     if not games:
@@ -670,6 +696,10 @@ def today(store, box_root: Path, games: list[dict] | None = None) -> list[dict]:
                 out.append({"qid": g["qid"], "game": game, "kinds": kinds})
             continue
         listed = history.system_order(store, [s for s in named.get(g["qid"], []) if s in g["systems"]])
+        if not listed:  # no name for its item: a computer's may still find pictures by its title
+            listed = [s for s in history.system_order(store, [s for s in g["systems"] if s in boxart.REPOS
+                                                              and systems.get(s).kind == "computer"])
+                      if any(item_via(store, item_game(s, g["qid"]), k) for k in ITEM_KINDS)][:1]
         if not listed:
             continue  # libretro has no name for it on any system it may show on: nothing to ask
         kinds = item_wanted(store, box_root, listed[0], g["qid"], now)

@@ -1550,6 +1550,28 @@ class TitleTest(unittest.TestCase):
         # No index: the ROM's own name, as before, and nothing by title.
         self.assertEqual(self.asked(self.game("Joe the Whizz Kid.t64"))[1], ["Joe the Whizz Kid.png"])
 
+    def test_a_game_you_dont_have_finds_its_pictures_by_its_items_title(self):
+        # No name for the item (boxart.py's): the C64's TOSEC names find its snap by label and year.
+        self.store.run("INSERT INTO catalog(system, qid, label, year) VALUES('c64', 'Q10', 'Joe the Whizz Kid', 1985)")
+        self.store.run("INSERT INTO catalog(system, qid, label, year) VALUES('gb', 'Q11', 'Lantern Moth', 1991)")
+        boxes = self.root / "boxart"
+        self.assertEqual(art.item_view(self.store, "c64", "Q10"), {"fill": ["snap"]})  # no title screens listed
+        self.assertEqual(art.item_wanted(self.store, boxes, "c64", "Q10"), ["snap"])  # no cover without a name
+        self.assertEqual(art.today(self.store, boxes, [{"qid": "Q10", "systems": ["c64"]},
+                                                       {"qid": "Q11", "systems": ["gb"]}]),
+                         [{"qid": "Q10", "game": art.item_game("c64", "Q10"), "kinds": ["snap"]}])
+        self.assertEqual(art.item_get(self.store, self.root / "art", "c64", "Q10", "title", self.fetch,
+                                      boxart.Gate()), (None, False))
+        path, downloaded = art.item_get(self.store, self.root / "art", "c64", "Q10", "snap", self.fetch, boxart.Gate())
+        self.assertTrue(downloaded and path.read_bytes() == PNG)
+        self.assertEqual([urllib.parse.unquote(u.rsplit("/Named_Snaps/", 1)[1]) for u in self.urls],
+                         ["Joe the Whizz Kid (1985)(Fasoulas, Stavros).png"])
+        self.assertEqual(art.item_wanted(self.store, boxes, "c64", "Q10"), [])
+        self.assertEqual(art.item_view(self.store, "c64", "Q10"), {"fill": ["snap"]})  # here now
+        # A console's item still needs boxart.py's name: no title match there.
+        self.assertEqual(art.item_view(self.store, "gb", "Q11"), {"fill": []})
+        self.assertEqual(art.item_wanted(self.store, boxes, "gb", "Q11"), [])
+
     def test_release_reads_tosec_and_no_intro_names(self):
         self.assertEqual(art.release("Joe the Whizz Kid (1985)(Fasoulas, Stavros)[cr Triad]")[:2],
                          ("joethewhizzkid", (1985, "fasoulas, stavros")))

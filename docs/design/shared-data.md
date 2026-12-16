@@ -1072,8 +1072,13 @@ the data:
    after the ROM's own name and the item's, and costs no request for a name
    the index lacks; a lookup takes about a millisecond once a repository's
    names are read into memory (0.8 s and 10 MB for the C64's snaps). Without
-   an index (no pressing merged) it does nothing. Games you don't have
-   still get only the item's name (9bed070c, filed).
+   an index (no pressing merged) it does nothing. A game you don't have
+   (9bed070c) goes by its item's label and year the same way when boxart.py
+   has no name for its item (`art.item_via`): its page's title screen and
+   snap (`item_view`, `item_get`), explore's background fill (`explored`,
+   for computer items only) and the games on this day (`today`, on the first
+   computer whose names find it). It never brings a cover: those stay
+   boxart.py's. A library game's lookups are unchanged.
 
    Measured 2026-12-16 against the public trees (the C64's read whole
    through git), how many games get any picture:
