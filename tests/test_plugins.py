@@ -97,7 +97,8 @@ class PluginsTest(unittest.TestCase):
         self.assertEqual(s["plugins"], [{"name": "example", "title": "Example", "version": "0.1",
                                          "script": "/api/plugins/example/ui.js",
                                          "style": "/api/plugins/example/ui.css",
-                                         "settings": {"seen": 0, "setting": "from the file"}}])
+                                         "settings": {"seen": 0, "setting": "from the file"},
+                                         "needs": []}])
         self.assertEqual(s["plugins_failed"], [])
         self.assertTrue(svc.mode()["request"])
         self.assertIn("Loaded example 0.1", [r["message"] for r in svc.store.all("SELECT message FROM events")])
@@ -252,6 +253,36 @@ class PluginsTest(unittest.TestCase):
         self.assertFalse(bare)
         self.assertEqual((bare.lookup(gb.dat, {"size": 1, "crc32": "00"}), bare.names(gb.dat)), (None, set()))
 
+    def test_a_plugin_says_which_programs_it_needs(self):
+        import os
+        import stat
+        bin_ = self.root / "bin"
+        bin_.mkdir()
+        tool = bin_ / "lnfake7zz"
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        plugin(self.root / "data", "tools", """
+            API = 1
+            def register(host):
+                host.needs("lnfakeinno", "unpacking Windows installers")
+                host.needs(("lnfake7z", "lnfake7zz"), "unpacking   sets")
+            """)
+        plugin(self.root / "data", "wrong", "API = 1\ndef register(host):\n    host.needs('rm -rf /', 'x')\n")
+        was = os.environ.get("PATH", "")
+        os.environ["PATH"] = f"{bin_}{os.pathsep}{was}"
+        try:
+            svc = self.service()
+            needs = svc.settings()["plugins"][0]["needs"]
+        finally:
+            os.environ["PATH"] = was
+        self.assertEqual(needs, [{"program": "lnfakeinno", "why": "unpacking Windows installers", "found": False},
+                                 {"program": "lnfake7zz", "why": "unpacking sets", "found": True}])
+        self.assertIn("wrong", svc.plugins.failed)
+        logged = [r["message"] for r in svc.store.all("SELECT message FROM events WHERE kind='plugins'")]
+        self.assertIn("tools needs lnfakeinno for unpacking Windows installers, and this server doesn't have it",
+                      logged)
+        self.assertFalse(any("lnfake7z" in m for m in logged))
+
     def test_a_plugin_cannot_serve_what_it_did_not_name(self):
         folder = self.good()
         svc = self.service()
@@ -330,7 +361,6 @@ class PageHooksTest(unittest.TestCase):
         return self.src[i:self.src.index("\n}\n", i) + 3]
 
     def test_scripts_load_once_and_broken_hooks_are_skipped(self):
-        import subprocess
         i = self.src.index("let pluginsAsked = false;")
         load = self.src[i:self.src.index("\n}\n", i) + 3]
         code = """
@@ -348,10 +378,31 @@ PLUGINS.set("b", { requestActions: () => "y", requestState: () => ({ label: "b's
 console.log(JSON.stringify({ added: added.map((e) => e.src || e.href), all: pluginAll("requestActions"),
   one: pluginOne("requestState").label, none: pluginAll("settings") }));
 """
+        self.assertEqual(self.node(code), {"added": ["/api/plugins/a/ui.css", "/api/plugins/a/ui.js"],
+                                           "all": ["x", "y"], "one": "b's", "none": []})
+
+    def node(self, code):
+        import subprocess
         out = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(json.loads(out.stdout), {"added": ["/api/plugins/a/ui.css", "/api/plugins/a/ui.js"],
-                                                  "all": ["x", "y"], "one": "b's", "none": []})
+        return json.loads(out.stdout)
+
+    def test_settings_shows_a_missing_program_under_its_plugin(self):
+        code = """
+const h = (tag, attrs, ...kids) => ({ tag, cls: attrs.class || "", kids: kids.flat(9).filter((k) => k != null) });
+const text = (n) => typeof n === "string" ? n : n.kids.map(text).join("");
+const PLUGINS = new Map();
+""" + self.piece("function pluginsPanel(") + """
+const panel = pluginsPanel({ plugins: [{ name: "a", title: "A", needs: [
+  { program: "innoextract", why: "taking DOS games out of their installers", found: false },
+  { program: "7z", why: "unpacking sets", found: true }] }] });
+const notes = [];
+const walk = (n) => { if (typeof n !== "string") { if (n.cls === "note") notes.push(text(n)); n.kids.forEach(walk); } };
+walk(panel);
+console.log(JSON.stringify(notes));
+"""
+        self.assertEqual(self.node(code), ["This server doesn't have innoextract, which it uses for taking DOS "
+                                           "games out of their installers."])
 
 
 if __name__ == "__main__":

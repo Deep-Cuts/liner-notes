@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import mimetypes
 import re
+import shutil
 import sys
 import threading
 import time
@@ -25,6 +26,7 @@ SUPPORTED = {1}  # the interface versions this core offers
 NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 ROUTE = re.compile(r"[a-z0-9][a-z0-9_/-]{0,79}")
 FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}\.(js|css)")
+PROGRAM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,39}")
 EVENTS = {"requests.viewed", "close"}
 CORE_STATES = {"wanted", "done"}
 SAY_AGAIN = 3600  # the same failure of a plugin's hook is logged at most this often
@@ -91,6 +93,7 @@ class Host:
         self._events: dict[str, list] = {}
         self._requests: dict | None = None
         self._settings = None
+        self._needs: list[tuple[tuple[str, ...], str]] = []  # (a program and its stand-ins, what for)
 
     # -- what a plugin uses -------------------------------------------------------------------
 
@@ -236,6 +239,23 @@ class Host:
     def settings(self, fn) -> None:
         self._settings = fn
 
+    def needs(self, program, why: str) -> None:
+        """A program this plugin runs, and what for ("unpacking ROM sets"). Settings says so when this
+        server lacks it. A tuple names stand-ins, any one of which will do: ("7z", "7zz", "7za")."""
+        names = (program,) if isinstance(program, str) else tuple(program)
+        if not names or not all(isinstance(n, str) and PROGRAM.fullmatch(n) for n in names):
+            raise ValueError(f"not a program's name: {program!r}")
+        self._needs.append((names, " ".join(str(why).split())[:120]))
+
+    def _programs(self) -> list[dict]:
+        """The programs it said it needs: each {program, why, found}, `program` being the stand-in
+        found, else the first named."""
+        out = []
+        for names, why in self._needs:
+            found = next((n for n in names if shutil.which(n)), None)
+            out.append({"program": found or names[0], "why": why, "found": bool(found)})
+        return out
+
 
 class Plugins:
     """The loaded plugins and the failed ones, and the core's way into their hooks."""
@@ -291,6 +311,10 @@ class Plugins:
                             "version": str(getattr(mod, "VERSION", "") or "")[:40]}
         self.service.store.log("plugins", f"Loaded {name}" + (
             f" {self.about[name]['version']}" if self.about[name]["version"] else ""))
+        for p in host._programs():
+            if not p["found"]:
+                self.service.store.log("plugins", f"{name} needs {p['program']} for {p['why']}, "
+                                       "and this server doesn't have it")
 
     # -- calling hooks -----------------------------------------------------------------------
 
@@ -393,7 +417,7 @@ class Plugins:
             out.append({"name": name, **self.about[name],
                         "script": base + host._script if host._script else None,
                         "style": base + host._style if host._style else None,
-                        "settings": info})
+                        "settings": info, "needs": host._programs()})
         return {"plugins": out, "plugins_failed": [{"name": n, "why": w} for n, w in self.failed.items()]}
 
     def handle(self, method: str, name: str, path: str, args: dict):

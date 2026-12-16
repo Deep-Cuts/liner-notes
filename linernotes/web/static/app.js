@@ -5829,6 +5829,9 @@ function pluginsPanel(s) {
     h("p", { class: "muted" }, "Installed on this server by its owner, from the data folder's plugins folder."),
     loaded.map((p) => h("div", { class: "plugin" },
       h("p", {}, h("b", {}, p.title || p.name), p.version ? h("span", { class: "muted" }, ` ${p.version}`) : null),
+      // A program it runs that this server lacks: what it does with it won't work until it is installed.
+      (p.needs || []).filter((n) => !n.found).map((n) => h("p", { class: "note" },
+        "This server doesn't have ", h("b", {}, n.program), `, which it uses for ${n.why}.`)),
       ...(PLUGINS.has(p.name) && typeof PLUGINS.get(p.name).settings === "function"
         ? [pluginCall(p.name, PLUGINS.get(p.name), "settings", [p.settings])].flat().filter(Boolean) : []))),
     failed.map((p) => h("p", { class: "note" }, h("b", {}, p.name), ` was not loaded: ${p.why}`)));
