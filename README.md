@@ -620,7 +620,19 @@ a day) and why it is slow on purpose. Every screen can be skipped or
 gone back from, and the answers can be changed later from Settings. **Start
 reading** begins the history sync. Until setup is finished Liner Notes reads
 the library but starts no history sync and fetches no pictures in the
-background. Saving a contact on Settings, or a history sync that runs to its
+background.
+
+Once a [monthly pressing](docs/design/shared-data.md) is published, setup
+reads its index (about 15 KB, nothing else) and the last screen leads with
+it: "About 24 MB from the January 2027 pressing for your 12 systems, ready in
+a minute or two", then what Liner Notes still asks of Wikimedia, which is only
+what the pressing lacks (hundreds of requests, minutes rather than hours). The
+pressing needs no contact: it is merged as soon as setup ends, or when you
+choose **Leave for now**, and the jobs line says how far it has got
+("Merging this month's pressing: NES, 3 of 12"). While none is published, or
+GitHub can't be reached, the screens say so and show the estimate for
+reading everything first hand, as above; a pressing that comes later merges
+over that work without reading anything twice. Saving a contact on Settings, or a history sync that runs to its
 end (**Gather history now**, or `python3 -m linernotes sync`), finishes setup
 too.
 

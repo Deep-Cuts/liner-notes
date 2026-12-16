@@ -129,6 +129,8 @@ class Service:
         self._opened: dict[str, float] = {}  # read_key(qid) -> when opening a page last asked Wikimedia
         self._rank_lock = threading.Lock()
         self._bands_lock = threading.Lock()  # one telling of the story bands at a time (bands)
+        self._pressing_lock = threading.Lock()  # one reading of the pressing at a time (refresh_pressing)
+        self._peeked: tuple = (0.0, None, None)  # setup's look at the pressing's index: (when, source, view)
         # "Stop for now" lives only in memory, so the next start clears it. The lock makes stopping
         # and starting background work one step each, so a stop never misses a job just queued and
         # a resume never loses one to a stop. Reentrant: resume starts jobs while it holds it.
@@ -296,7 +298,9 @@ class Service:
             self._setup_finished()
 
     def _setup_finished(self) -> None:
-        """Setup has just ended: Discover's spotlight is read now (``warm_spotlight``)."""
+        """Setup has just ended: this month's pressing is merged now (``start_pressing``), and
+        Discover's spotlight is read (``warm_spotlight``)."""
+        self.start_pressing()
         try:
             self.warm_spotlight()
         except Exception as e:  # finishing setup must not fail on it
@@ -336,8 +340,48 @@ class Service:
             "active_pace": wclient.ACTIVE_PACE,  # while someone uses the page; the estimate leaves it out
             "active_for": wclient.ACTIVE_FOR,
             "picture_pace": art.PACE,
-            "estimate": welcome.estimate(self.store, interval, self._ceiling()),
+            "pressing": (press := self.pressing_view()),
+            # What the pressing covers is counted at what it lacks; offline, today's estimate.
+            "estimate": welcome.estimate(self.store, interval, self._ceiling(), press.get("covered", ())),
         }
+
+    PEEK_FOR = 600  # setup's screens look at the pressing's index again after ten minutes
+    PEEK_TIMEOUT = 8  # and wait this long for it, so an install with no internet still opens setup
+
+    def pressing_view(self) -> dict:
+        """What setup's screens say of this month's pressing, read from its index alone (nothing is
+        merged before setup ends): "off" (switched off), "none" (nothing published), "away" (the
+        host or the network is down, so today's estimate stands), or "ready", with its month and
+        what it brings the systems followed (pressing.plan). The index is looked at once in ten
+        minutes, so stepping through the screens asks GitHub once."""
+        src = str(self.config.pressings or "")
+        when, was, view = self._peeked
+        if view is None or was != src or time.time() - when > self.PEEK_FOR:
+            try:
+                index = pressing.peek(src, lambda url: self.pressing_fetch(url, timeout=self.PEEK_TIMEOUT), self.github)
+                view = {"state": "off" if pressing.source(src) is None else "none"} if index is None \
+                    else {"state": "ready", "index": index}
+            except Exception as e:  # GitHub down, offline, a closed gate, a newer format
+                view = {"state": "away", "why": str(e) or type(e).__name__}
+            self._peeked = (time.time(), src, view)
+        if view["state"] != "ready":
+            return view
+        plan = pressing.plan(self.store, view["index"],
+                             history.system_order(self.store, history.followed_systems(self.store)))
+        return {"state": "ready", **plan, "says": welcome.rough(plan["seconds"])}
+
+    def start_pressing(self) -> None:
+        """Merge this month's pressing now, in the background, when it is due: setup has ended, or
+        its owner chose Leave for now. It needs no contact and sends Wikimedia nothing."""
+        if self._paused or self.jobs.busy("names") or not self._pressing_due():
+            return
+        try:
+            with self._background:
+                if self._paused:
+                    return
+                self.jobs.submit("names", "pressing", "Merging this month's pressing", self.refresh_pressing)
+        except Exception as e:  # leaving setup must not fail on it
+            self.store.log("pressing", f"Could not start merging the pressing: {type(e).__name__}: {e}")
 
     def _ceiling(self) -> int:
         """The background requests a day the Wikimedia gate allows."""
@@ -389,6 +433,8 @@ class Service:
                 "Add a contact under Settings first: Wikimedia asks every client for one.")
 
         def work(job):
+            # This month's pressing first, when it is due: the sync then asks only for what it lacks.
+            self.refresh_pressing(job)
             job.pause = self.client().gate.pause  # the jobs line says why it waits
             # Requests from this thread give up their turn, unsent, once the job is stopped.
             with wclient.stop_on(job.stop):
@@ -3229,6 +3275,14 @@ class Service:
         the systems followed that changed, each checked and merged; the ranks follow when any
         merged. With nothing published, switched off or any trouble, the install reads every
         source itself as before; trouble is logged once inside and waits there."""
+        if not self._pressing_due():
+            return None
+        if job is not None:
+            job.progress = "Looking for this month's pressing"
+        with self._pressing_lock:  # setup's merge and the history sync's first step never run twice
+            return self._refresh_pressing(job)
+
+    def _refresh_pressing(self, job=None) -> dict | None:
         if not self._pressing_due():
             return None
         followed = history.system_order(self.store, history.followed_systems(self.store))

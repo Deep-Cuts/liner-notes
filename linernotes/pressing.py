@@ -47,7 +47,7 @@ import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import __version__, art, boxart, clones, corrections, dumps, gems, history, library, machines, names, needs, systems
+from . import __version__, art, boxart, clones, corrections, dumps, gems, history, library, machines, names, needs, systems, welcome
 from .wiki import wikidata, wikipedia
 
 FORMAT = 1  # the newest file format this version reads and writes
@@ -618,6 +618,12 @@ def read_index(folder: Path) -> dict:
         index = json.loads((Path(folder) / INDEX).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise Refused(f"No pressing here: {e}") from None
+    return index_of(index)
+
+
+def index_of(index) -> dict:
+    """An index read already (read_index's checks): Refused, or its files of the newest format
+    this version reads, one per system and part."""
     if not isinstance(index, dict) or not isinstance(index.get("pressing"), int) \
             or not isinstance(index.get("files"), list) or not _TAG.fullmatch(str(index.get("tag", ""))):
         raise Refused("Not a pressing's index.")
@@ -1374,6 +1380,17 @@ def _failed_once(store, e: BaseException) -> None:
                   "itself meanwhile and asks for the pressing again later. Said once until it is read.")
 
 
+def merging(entry: dict, order: list[str]) -> str:
+    """The jobs line while a file merges: "Merging this month's pressing: NES, 3 of 12", counted by
+    system, `order` being the systems of the files still to merge."""
+    sid = entry.get("system")
+    if not sid:
+        return "Merging this month's pressing: what every system shares"
+    s = systems.get(sid)
+    name = welcome.tile_name(s) if s else sid
+    return f"Merging this month's pressing: {name}, {order.index(sid) + 1} of {len(order)}"
+
+
 def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_bytes=None, gate=None,
           progress=None, now: float | None = None) -> dict | None:
     """Read the pressing's index from `value`'s source (``source``), then download, check and merge
@@ -1424,10 +1441,11 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
     names.settle(store)
     todo = [(f, lists) for f, lists in wanted(index, followed) if not merged(store, f, lists)]
     reports: list[dict] = []
+    order = list(dict.fromkeys(f.get("system") for f, _ in todo if f.get("system")))
     try:
-        for i, (f, lists) in enumerate(todo, 1):
+        for f, lists in todo:
             if progress:
-                progress(f"Merging the {index['tag']} pressing: {f['name']}, {i} of {len(todo)}")
+                progress(merging(f, order))
             path = base / f["name"]
             if remote:
                 data = gate.get(fetch_bytes, file_url(src, index["tag"], f["name"]))
@@ -1453,3 +1471,60 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
         store.log("pressing", f"The {index['tag']} pressing: merged {len(done)} file{'' if len(done) == 1 else 's'} "
                   f"for {len(followed)} system{'' if len(followed) == 1 else 's'}.")
     return out
+
+
+# -- what the page says of it -------------------------------------------------------------------
+# Setup's Pace and contact screens say what this month's pressing brings before anything is read
+# (peek, plan).
+
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+          "October", "November", "December")
+
+def month(tag: str | None) -> str | None:
+    """A pressing's tag as a person says it: '2026-12' (or '2026-12.1') is 'December 2026'."""
+    m = re.fullmatch(r"(\d{4})-(\d{2})(?:\.\d+)?", str(tag or ""))
+    if not m or not 1 <= int(m[2]) <= 12:
+        return None
+    return f"{MONTHS[int(m[2]) - 1]} {m[1]}"
+
+
+def peek(value: str | None, fetch_bytes, gate=None) -> dict | None:
+    """The pressing's index alone, read for setup's screens and nothing merged: None when switched
+    off or nothing is published (a 404). Raises on any other trouble, for the page to fall back to
+    today's estimate."""
+    src = source(value)
+    if src is None:
+        return None
+    if isinstance(src, Path):
+        return read_index(src)
+    try:
+        data = (gate or boxart.GATE).get(fetch_bytes, src)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    try:
+        return index_of(json.loads(data.decode("utf-8")))
+    except (UnicodeDecodeError, ValueError) as e:
+        raise Refused(f"Not a pressing's index: {e}") from None
+
+
+# A system's files merge in seconds on a home server (3.5 to 3.7 s for the NES and the SNES on the
+# desktop, measured in phase 1; a NAS is slower), and download at about 2 MB a second at the least.
+MERGE_SECONDS = 8
+DOWNLOAD_RATE = 2_000_000
+
+
+def plan(store, index: dict, followed: list[str]) -> dict:
+    """What this pressing brings an install that follows `followed`: the files still to merge,
+    their size, and which of the systems it covers (with a data file), for setup's screens."""
+    todo = [f for f, lists in wanted(index, followed) if not merged(store, f, lists)]
+    covered = [s for s in followed if any(f.get("system") == s and f["part"] == "data" for f in index["files"])]
+    size = sum(f["bytes"] for f in todo if isinstance(f.get("bytes"), int) and f["bytes"] > 0)
+    systems_ = {f.get("system") for f in todo if f.get("system")}
+    by = {s: sum(f["bytes"] for f in todo if f.get("system") == s and isinstance(f.get("bytes"), int) and f["bytes"] > 0)
+          for s in covered}
+    return {"tag": index["tag"], "month": month(index["tag"]), "bytes": size, "files": len(todo),
+            "covered": covered, "missing": [s for s in followed if s not in covered],
+            "systems": [{"id": s, "short": welcome.tile_name(systems.get(s)), "bytes": by[s]} for s in covered],
+            "seconds": round(len(systems_) * MERGE_SECONDS + size / DOWNLOAD_RATE)}

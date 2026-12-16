@@ -4601,7 +4601,10 @@ function welcomeScreen(w, at) {
     h("header", { class: "wf-top" },
       h("div", { class: "wf-brand" }, h("img", { src: "/static/mark.svg", alt: "", width: 28, height: 28 }), h("span", {}, "Liner ", h("em", {}, "Notes"))),
       track,
-      h("a", { class: "wf-leave", href: "#/", title: "Nothing is read from the web on its own until setup is finished. Discover offers to finish it." }, "Leave for now")),
+      // Leaving, this month's pressing is merged all the same: it asks nothing of Wikimedia.
+      h("a", { class: "wf-leave", href: "#/", onclick: () => { if (pressed(w) && !w.setup_done) api("/api/pressing", {}).catch(() => {}); },
+        title: pressed(w) ? "This month's pressing is merged when you leave. Nothing else is read from the web on its own until setup is finished. Discover offers to finish it."
+          : "Nothing is read from the web on its own until setup is finished. Discover offers to finish it." }, "Leave for now")),
     h("div", { class: "wf-body" },
       h("div", { class: "wf-words" },
         step.eyebrow ? h("p", { class: "wf-eyebrow" }, step.eyebrow) : null,
@@ -4616,6 +4619,11 @@ function welcomeScreen(w, at) {
 }
 
 const para = (...kids) => h("p", {}, ...kids);
+
+// This month's pressing, as setup's screens see it (Service.pressing_view): "ready" with its month, size
+// and the systems it covers; "none" while nothing is published, "away" when GitHub can't be reached.
+const pressed = (w) => !!(w.pressing && w.pressing.state === "ready" && w.pressing.covered.length);
+const megabytes = (b) => (b < 1e6 ? "under 1 MB" : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
 
 // The rail's "Finish setting up" line, on every page until setup is done (pollBadges keeps it current).
 function showSetup(on) {
@@ -4871,13 +4879,15 @@ function welcomeContact(w) {
       h("p", { class: "lede" }, "Wikipedia and Wikidata are run by a nonprofit, on donations."),
       h("p", { class: "txt" }, "They ask every program that reads them to say who runs it, so they can write to you rather than block you if something goes wrong. Liner Notes sends your contact with each request to Wikimedia, and nowhere else."),
       h("label", { class: "field" }, "Your contact: an email address, a web page, or your Wikipedia user page (User:Name)", input),
-      // Exploring, there is nothing to show until something is read: no Not now.
-      h("p", { class: "note" }, w.explore ? "Exploring needs one: everything it shows about the systems you follow is read from Wikimedia. You can change it on Settings later."
-        : "Without one, Liner Notes reads no history. Your library and its pictures work either way, and you can add a contact on Settings later."),
+      // With this month's pressing the contact is for what it lacks; exploring without one has nothing to show: no Not now.
+      h("p", { class: "note" }, pressed(w)
+        ? `The contact is for the reading Liner Notes does itself. The ${w.pressing.month} pressing doesn't need one: without a contact it still fills ${w.explore ? "the systems you follow" : "your library's history"}, and you can add one on Settings later.`
+        : w.explore ? "Exploring needs one: everything it shows about the systems you follow is read from Wikimedia. You can change it on Settings later."
+          : "Without one, Liner Notes reads no history. Your library and its pictures work either way, and you can add a contact on Settings later."),
     ],
-    skip: w.explore ? null : "Not now",
+    skip: w.explore && !pressed(w) ? null : "Not now",
     save: async () => {
-      if (!input.value.trim()) { toast(w.explore ? "Type a contact: exploring reads everything from Wikimedia." : "Type a contact, or choose Not now."); input.focus(); return false; }
+      if (!input.value.trim()) { toast(w.explore && !pressed(w) ? "Type a contact: exploring reads everything from Wikimedia." : "Type a contact, or choose Not now."); input.focus(); return false; }
       await api("/api/settings", { contact: input.value, during_setup: true }); // the last screen ends setup
       return true;
     },
@@ -4994,6 +5004,41 @@ function paceRuler(marks, zone) {
     [0, 5, 10, 15, 20].map((t) => h("span", { class: `tk${t === 0 ? " a" : t === 20 ? " z" : ""}`, style: at(t) }, `${t} s`)));
 }
 
+// The Pace screen's lead when this month's pressing covers what you follow: its size, then what is still
+// read from Wikimedia, which is only what the pressing lacks.
+function pressStats(w, e, spread) {
+  const p = w.pressing;
+  const whose = w.explore ? `the ${plural(p.covered.length, "system")} you follow` : `your ${plural(p.covered.length, "system")}`;
+  const box = h("div", { class: "first" }, h("b", {}, p.bytes ? `About ${megabytes(p.bytes)}` : "Merged"),
+    h("span", {}, p.bytes ? `from the ${p.month} pressing for ${whose}, ready in ${p.says === "no time" ? "moments" : p.says}` : `The ${p.month} pressing is in already`));
+  const then = !w.contact ? h("div", {}, h("b", {}, "Then, with a contact"), h("span", {}, "Liner Notes reads what the pressing lacks. Add one on Settings when you're ready."))
+    : !e.requests ? h("div", {}, h("b", {}, "Then, only news"), h("span", {}, "Liner Notes asks Wikimedia only about games that are new and articles that changed."))
+      : h("div", {}, h("b", {}, e.says), h("span", {}, `then for what the pressing lacks, at your pace${spread}`));
+  return h("div", { class: "wf-stats" }, box, then);
+}
+
+// The pressing's lane beside the reading's: one download for every system it covers, drawn as a bar of
+// them; or, with none published or GitHub out of reach, what happens meanwhile. Nothing when switched off.
+function pressLane(w) {
+  const p = w.pressing || {};
+  if (p.state === "none" || p.state === "away") return h("div", { class: "lane press quiet" },
+    h("h3", {}, "This month's pressing", h("small", {}, p.state === "none" ? "Not published yet" : "Out of reach just now")),
+    h("p", {}, p.state === "none"
+      ? "A monthly pack of this history, read once for everyone. None is published yet, so Liner Notes reads it all itself, as below. Once one is, it merges in on its own, and nothing read here is read again."
+      : "GitHub can't be reached just now, so the times here are for reading it all from Wikimedia. The pressing merges in later, on its own, and nothing read here is read again."));
+  if (!pressed(w)) return null;
+  const total = p.systems.reduce((n, sy) => n + sy.bytes, 0);
+  const segs = p.systems.filter((sy) => sy.bytes > 0);
+  return h("div", { class: "lane press" },
+    h("h3", {}, "This month's pressing", h("small", {}, p.month)),
+    h("p", {}, total ? `${megabytes(p.bytes)} for ${plural(p.covered.length, "system")}, read once for everyone and merged here when setup ends. No contact needed, and nothing asked of Wikimedia.`
+      : `In already, for ${plural(p.covered.length, "system")}. Next month's merges in on its own.`,
+      p.missing.length ? ` Not in it: ${andList(p.missing.map((id) => (((w.follow || {}).systems || []).find((s) => s.id === id) || { short: id }).short))}, read here as before.` : ""),
+    total ? h("div", { class: "press-bar", "aria-hidden": "true" }, segs.map((sy) => h("span", { style: `flex:${sy.bytes}`, title: `${sy.short}: ${megabytes(sy.bytes)}` },
+      sy.bytes / total > 0.09 ? h("small", {}, sy.short) : null))) : null,
+    total ? h("div", { class: "key", "aria-hidden": "true" }, h("span", {}, h("i"), "Each system's part, merged as it lands")) : null);
+}
+
 function welcomePace(w) {
   const e = w.estimate || {};
   const every = (s) => (s === 1 ? "1 request a second" : `1 request every ${s} seconds`);
@@ -5030,7 +5075,7 @@ function welcomePace(w) {
             ? h("div", { class: "first" }, h("b", {}, ex.says), h("span", {}, `for ${andList(ex.systems.map(shortOf))}, the best-known games first`)) : null,
           h("div", {}, h("b", {}, e.says), h("span", {}, ex.requests < e.requests ? `for everything you follow${spread}, then only what's new or changed`
             : `for ${andList(ex.systems.map(shortOf))}${spread}, the best-known games first, then only what's new or changed`)))) : null;
-  const history_ = exploring || (!games
+  const history_ = pressed(w) ? pressStats(w, e, spread) : exploring || (!games
     ? para("Nothing is in the library yet, so there is no history to read. Once the library has been read, Liner Notes reads its history at the pace set on Settings.")
     : !e.readable
       ? para("None of the systems in your library are ones Wikidata lists games for, so there is no history to read here. Pictures still come where libretro-thumbnails has them.")
@@ -5054,7 +5099,7 @@ function welcomePace(w) {
   if (slows) for (let t = 9.5 + w.active_pace; t <= 20; t += w.active_pace) marks.push([t, "slow"]);
   else for (let t = 9.5 + w.interval; t <= 20; t += w.interval) marks.push([t, ""]);
   const minutes = Math.round((w.active_for || 120) / 60);
-  const lanes = h("div", { class: "wf-lanes" },
+  const lanes = h("div", { class: "wf-lanes" }, pressLane(w),
     h("div", { class: "lane" },
       h("h3", {}, "History", h("small", {}, "Wikipedia and Wikidata")),
       h("p", {}, `${every(w.interval)} while nobody is using the page. Opening a game asks for it straight away`,
@@ -5066,15 +5111,16 @@ function welcomePace(w) {
       h("p", {}, `1 every ${w.picture_pace} seconds, in the background.`, kinds.includes("box") ? " A box comes when a page first shows the game." : ""),
       paceRuler(Array.from({ length: Math.floor(20 / w.picture_pace) }, (_, i) => [(i + 1) * w.picture_pace, "g"]))) : null);
   return {
-    eyebrow: "Last step", title: "Slow on purpose", art: lanes,
+    eyebrow: "Last step", title: pressed(w) ? "Quick, then slow on purpose" : "Slow on purpose", art: lanes,
     body: [
-      h("p", { class: "lede" }, "Liner Notes reads one page at a time and remembers what it has read."),
+      h("p", { class: "lede" }, pressed(w) ? "Most of it comes at once, in this month's pressing. The rest Liner Notes reads one page at a time, and remembers."
+        : "Liner Notes reads one page at a time and remembers what it has read."),
       history_,
-      h("p", { class: "note" }, reading ? `About ${e.requests.toLocaleString()} requests to Wikimedia, at ${pace}. ` : "",
+      h("p", { class: "note" }, reading ? `${pressed(w) ? "Then about" : "About"} ${e.requests.toLocaleString()} requests to Wikimedia${pressed(w) ? " for what the pressing lacks" : ""}, at ${pace}. ` : "",
         pictures.join(" "), pictures.length ? " " : "", "The times are rough, and the pace is set on Settings, as seconds between requests."),
       h("p", { class: "quote" }, "Wikimedia and GitHub serve everyone. A slow, steady reader is a good guest: one that never has to be asked to slow down."),
     ],
-    say: reading ? "Either way, reading goes on in the background from now on." : null,
+    say: reading ? "Either way, reading goes on in the background from now on." : pressed(w) ? "Either way, the pressing is merged as soon as you finish." : null,
     next: reading ? "Start reading" : "Finish",
     skip: reading ? "Just finish" : null,
     save: async () => { await finish(reading); return true; },

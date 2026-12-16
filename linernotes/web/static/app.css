@@ -380,6 +380,13 @@ body.setup main { padding: 0; }
 .wf-lanes .key { display: flex; gap: 16px; margin-top: 6px; font-size: 12px; color: var(--label); }
 .wf-lanes .key i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: -1px; border-radius: 2px; background: var(--accent); }
 .wf-lanes .key i.o { border-radius: 50%; background: var(--bg); border: 2px solid var(--text); }
+.wf-lanes .lane.quiet { background: transparent; border-style: dashed; }
+.wf-lanes .lane.quiet h3 small { color: var(--faint); }
+.wf-lanes .lane.quiet p { margin-bottom: 4px; }
+.wf-lanes .press-bar { display: flex; gap: 3px; height: 26px; margin: -6px 0 8px; }
+.wf-lanes .press-bar span { min-width: 4px; border-radius: 4px; background: var(--accent); display: flex; align-items: center; padding: 0 7px; overflow: hidden; }
+.wf-lanes .press-bar span:nth-child(even) { opacity: .72; }
+.wf-lanes .press-bar small { font: 600 11px/1 var(--mono); color: #1a1713; white-space: nowrap; }
 
 /* Narrower windows: the picture goes under the words, the eras wrap, and only the current step is named. */
 @media (max-width: 1180px) {

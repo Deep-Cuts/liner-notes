@@ -29,7 +29,7 @@ RELEASE = f"https://github.com/Deep-Cuts/pressings/releases/download/{TAG}/"
 def built() -> Path:
     """The Game Boy's pressing, as press build writes it from test_pressbuild's fake sources."""
     global _BUILT
-    if _BUILT is None:
+    if _BUILT is None or not _BUILT.is_dir():  # another module's teardown may have taken it
         tmp = tempfile.mkdtemp(prefix="pressing-fetch-")
         _BUILT = Path(tmp) / TAG
         wiki = test_pressbuild.Wiki()

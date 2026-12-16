@@ -47,6 +47,10 @@ CATALOGUE_GAMES = {
     "vita": 907,
 }
 CATALOGUE_GUESS = 150  # for a system not counted there
+# What a system the monthly pressing covers still asks of Wikimedia, as a share of a first-hand read:
+# games matched outside its catalogue and articles newer than it. An estimate, from the pressing's
+# design (docs/design/shared-data.md, section 6: about 300 requests where a first sync sent 5,700).
+PRESSED_SHARE = 300 / 5700
 
 
 def used_before(store) -> bool:
@@ -139,12 +143,13 @@ def readable_games(store) -> int:
         if (s := systems.get(r["system"])) and s.platforms)
 
 
-def history_requests(store, only: list[str] | None = None) -> int:
+def history_requests(store, only: list[str] | None = None, pressed=()) -> int:
     """About how many requests to Wikimedia the library still needs before every game is read, or
     every game of the systems in `only`.
 
     A system whose catalogue hasn't been read counts at the measured rate per
-    game. For the rest: one request per article not yet read, and one per 50
+    game, and at ``PRESSED_SHARE`` of it when the pressing covers it (`pressed`,
+    before it is merged). For the rest: one request per article not yet read, and one per 50
     matched items whose credits haven't come.
     """
     if only is not None and not only:
@@ -157,7 +162,7 @@ def history_requests(store, only: list[str] | None = None) -> int:
                        + " GROUP BY system", args):
         s = systems.get(r["system"])
         if s and s.platforms and r["system"] not in catalogued:
-            n += math.ceil(r["games"] * REQUESTS_PER_GAME)
+            n += math.ceil(r["games"] * REQUESTS_PER_GAME * (PRESSED_SHARE if r["system"] in pressed else 1))
     n += store.one("""SELECT COUNT(DISTINCT c.enwiki) AS n FROM games g
                       JOIN matches m ON m.key = g.key
                       JOIN catalog c ON c.system = g.system AND c.qid = m.qid
@@ -171,7 +176,7 @@ def history_requests(store, only: list[str] | None = None) -> int:
     return n + math.ceil(credits / 50)
 
 
-def explore_requests(store, only: list[str] | None = None) -> int:
+def explore_requests(store, only: list[str] | None = None, pressed=()) -> int:
     """About how many requests to Wikimedia the systems picked to explore (follow.picked, or those
     of `only`) still need: their catalogues and, for each game, its credits (50 to a request) and its
     article. A catalogue not read yet counts by its guessed size (``CATALOGUE_GAMES``)."""
@@ -179,7 +184,8 @@ def explore_requests(store, only: list[str] | None = None) -> int:
     if not ids:
         return 0
     catalogued = {r["system"] for r in store.all("SELECT system FROM catalog_state")}
-    n = sum(1 + math.ceil(CATALOGUE_GAMES.get(s, CATALOGUE_GUESS) * REQUESTS_PER_CATALOGUE_GAME)
+    n = sum(math.ceil((1 + CATALOGUE_GAMES.get(s, CATALOGUE_GUESS) * REQUESTS_PER_CATALOGUE_GAME)
+                      * (PRESSED_SHARE if s in pressed else 1))
             for s in ids if s not in catalogued)
     read = [s for s in ids if s in catalogued]
     if read:
@@ -188,7 +194,7 @@ def explore_requests(store, only: list[str] | None = None) -> int:
     return n
 
 
-def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> dict:
+def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING, pressed=()) -> dict:
     """How long the first reading takes at this pace, and the background's pictures at theirs: numbers,
     and the words the page shows.
 
@@ -197,9 +203,11 @@ def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> di
     Past `ceiling` background requests a day the rest wait for the next, so
     ``days`` says over how many days the reading spreads: the more of the
     days its length takes and the days the ceiling allows (1 when it fits);
-    ``ceiling_days`` is the second, so the page can say why."""
-    explore = explore_requests(store)
-    requests = history_requests(store) + explore
+    ``ceiling_days`` is the second, so the page can say why. `pressed` are the systems this month's
+    pressing covers: their reading counts only what the pressing lacks."""
+    pressed = set(pressed)
+    explore = explore_requests(store, pressed=pressed)
+    requests = history_requests(store, pressed=pressed) + explore
     seconds = requests * max(float(interval), 0.0) * SLOW
     ceiling_days = max(1, math.ceil(requests / ceiling)) if ceiling > 0 else 1
     days = max(ceiling_days, math.ceil(seconds / 86400))
@@ -209,7 +217,7 @@ def estimate(store, interval: float, ceiling: int = wclient.DAILY_CEILING) -> di
     # The systems read first, on their own: what the reader gets before the rest begins.
     chosen = [s for s in history.first_systems(store)
               if (sy := systems.get(s)) and sy.platforms]
-    first = history_requests(store, chosen)
+    first = history_requests(store, chosen, pressed)
     first_seconds = first * max(float(interval), 0.0) * SLOW
     return {"requests": requests, "seconds": round(seconds), "says": rough(seconds),
             "first": {"systems": chosen, "requests": first, "says": rough(first_seconds)},

@@ -778,6 +778,47 @@ and this section says how:
   rime's install reads the index once a month, gets a 404 and goes on as
   before.
 
+### Phase 6 as built
+
+Setup's screens (`welcome.py`, the "welcome" section of `app.js`). Where this
+note and the code differ, the code is right and this section says how:
+
+- **The index on the welcome.** `Service.pressing_view` reads the index alone
+  through the GitHub gate (`pressing.peek`) when `/api/welcome` is asked for,
+  and keeps what it found in memory for ten minutes, so stepping through the
+  screens asks GitHub once. Nothing is stored: the fetch's monthly turn
+  (`pressing_fetch`) is left for the merge to set. It says `ready` with what
+  the pressing brings the systems followed (`pressing.plan`: the files not
+  merged yet, their size in all and by system, the systems it covers and
+  those it lacks, a rough time at 8 s a system and 2 MB a second), `none`
+  while nothing is published (a 404), `away` for any other trouble, and
+  `off` when switched off.
+- **The estimate** (`welcome.estimate(pressed=...)`) counts a covered system
+  not yet catalogued at `PRESSED_SHARE` of a first-hand read, 300 / 5,700,
+  the ratio this note's Pace copy gave. It is an estimate until the first
+  real pressing is measured; the systems it doesn't cover count as before.
+- **Pace** is titled "Quick, then slow on purpose" and leads with two boxes:
+  "About 24 MB from the January 2027 pressing for your 12 systems, ready in a
+  minute or two", then what Wikimedia is still asked "for what the pressing
+  lacks, at your pace" (or that it waits for a contact). Beside the reading
+  and picture lanes, a pressing lane draws one bar a system, sized by its
+  download, and names any followed system it lacks. With none published or
+  GitHub out of reach, the lane is dashed and says the reading happens here
+  meanwhile and the pressing merges in later without reading anything twice;
+  the boxes and the times are today's. Switched off, there is no lane.
+- **Your contact** says the contact is for the reading Liner Notes does
+  itself and the pressing doesn't need one. Exploring may skip it then, since
+  the pressing fills what is followed.
+- **When it merges.** Setup ending starts a merge at once
+  (`Service.start_pressing`, a `pressing` job of the names kind), and so does
+  **Leave for now** (`POST /api/pressing`), before setup is done; both only
+  when the pressing is due. The history sync runs `refresh_pressing` as its
+  first step when it is due, so **Start reading** never reads first hand
+  what the pressing is about to bring: the names job waits while a sync runs,
+  and a lock keeps the two from merging at once.
+- **The jobs line** counts systems: "Merging this month's pressing: NES, 3 of
+  12", and "what every system shares" for `shared`.
+
 ## 7. Attribution and licence
 
 **In each release.**
