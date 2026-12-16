@@ -35,12 +35,51 @@ class Upstream(RuntimeError):
     """A program a plugin talks to said no, or could not be reached: the page gets a 502."""
 
 
+class NoIntro:
+    """The No-Intro DATs, by a DAT's name (a system's `systems.get(id).dat`): what a cartridge's
+    dump is named, and Retool's clone groups. Falsy when this install reads no DATs."""
+
+    def __init__(self, service):
+        self._service = service
+
+    @property
+    def _index(self):
+        return self._service.dats
+
+    def __bool__(self) -> bool:
+        return self._index is not None
+
+    def read(self, path: Path, header: str = "") -> dict:
+        """A cartridge file's size and hashes (headerless ones too, given its system's `header`
+        parser, `systems.get(id).header`), as `lookup` wants them. Two reads at a time across the
+        app, as each can take 96 MB."""
+        from . import cartridge
+        with self._service._cartridges:
+            return cartridge.describe(Path(path), header)
+
+    def lookup(self, dat: str, facts: dict) -> str | None:
+        """The No-Intro name of the dump `read` described, or None when the DAT doesn't know it."""
+        return self._index.lookup(dat, facts) if self._index is not None and dat else None
+
+    def names(self, dat: str) -> set[str]:
+        """Every dump name in the DAT."""
+        return set(self._index._for(dat).values()) if self._index is not None and dat else set()
+
+    def clones(self, dat: str):
+        """Retool's clone groups for the DAT (clones.Groups), kept in the data folder a while."""
+        from . import clones
+        svc = self._service
+        return clones.load(dat, Path(svc.config.data) / "clonelists", svc.clones_fetch)
+
+
 class Host:
     """What one plugin is given: the interface, version 1. Registrations take effect only when
     ``register`` returns."""
 
     def __init__(self, service, name: str, folder: Path):
-        self.service = service  # the core itself: not part of the interface (docs/design/plugins.md)
+        # The core itself: not part of the interface (docs/design/plugins.md). Kept for plugins
+        # written before the named methods below; a plugin should use those instead.
+        self.service = service
         self.name = name
         self.folder = folder
         self.store = service.store
@@ -69,6 +108,87 @@ class Host:
 
     def submit(self, job: str, title: str, work, lane: str | None = None):
         return self.service.jobs.submit(lane or f"plugin:{self.name}", job, title, work)
+
+    def running(self) -> set[str]:
+        """The names of the background jobs queued or running now, in every lane."""
+        return {j["name"] for j in self.service.jobs.list() if j["state"] in ("queued", "running")}
+
+    @staticmethod
+    def md(text: str) -> str:
+        """Text safe to drop into a `notify` message: no Markdown, no links."""
+        from .app import _md
+        return _md(text)
+
+    # -- the library: filing a game, matching and pinning it ----------------------------------
+
+    def rescan(self, system: str, folder: str, library: str | None = None) -> None:
+        """Read one system's folder of a library (the first, unless named) again, after a plugin put
+        files in it, and match to Wikidata the games in it never matched."""
+        from . import history
+        from . import library as lib_
+        lib = self.config.library(library) if library else (self.config.libraries or [None])[0]
+        if lib is None:
+            raise KeyError(library or "no library")
+        lib_.save(self.store, lib.name, lib.path, folders=[folder])
+        history.match_system(self.store, system, only_new=True)
+
+    def pin(self, key: str, qid: str | None) -> None:
+        """Hold a library game to this Wikidata item, as the page's "This is the game" does."""
+        from . import history
+        history.pin(self.store, key, qid)
+
+    def rerank(self) -> dict:
+        """Rank every game again (about a second for 30,000), so a new game gets its crest and stamp."""
+        return self.service.rerank()
+
+    def read_history(self, systems: list[str]) -> bool:
+        """Read these systems' history from Wikimedia, when a contact is set and no reading is under
+        way; while background reading is stopped it waits for resume. True when it was started or
+        put off, False when nothing was asked for."""
+        svc = self.service
+        if not svc.contact() or svc.jobs.busy("wiki"):
+            return False
+        from .app import Paused
+        try:
+            svc.sync_history(list(systems))
+        except Paused:
+            svc._restart("history")  # held: its history comes on resume
+        return True
+
+    # -- requests -----------------------------------------------------------------------------
+
+    def open_request(self, system: str, title: str, qid: str | None = None,
+                     states: tuple[str, ...] | None = None) -> dict | None:
+        """The request for this game on this system in one of these states (default: any still
+        open): the same Wikidata item, or for one asked for by name alone, the same name."""
+        return self.service._open_request(system, title, qid, tuple(states) if states else None)
+
+    def requestable(self, system: str, title: str, qid: str | None = None) -> None:
+        """Raise ValueError, with the page's words, when the game can't be asked for on this system:
+        no dump of it is known there, or you said it never came out there."""
+        self.service._need_dump(system, qid, title)
+
+    def settle_wanted(self) -> int:
+        """Close the wanted requests whose games are now in the library, and send each on to its
+        device. Returns how many."""
+        return self.service.settle_wanted()
+
+    # -- devices ------------------------------------------------------------------------------
+
+    def device(self, device_id: int) -> dict:
+        """A device's row. KeyError when there is no such device."""
+        return self.service._device(int(device_id))
+
+    def send(self, key: str, device_id: int) -> dict:
+        """Queue a library game to go to a device. KeyError when either is gone."""
+        return self.service.send(key, int(device_id))
+
+    # -- the No-Intro DATs --------------------------------------------------------------------
+
+    @property
+    def nointro(self) -> "NoIntro":
+        """The No-Intro DATs this install reads (LINER_NOTES_DATS): falsy when there are none."""
+        return NoIntro(self.service)
 
     # -- what a plugin registers --------------------------------------------------------------
 

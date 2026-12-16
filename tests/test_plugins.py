@@ -183,6 +183,75 @@ class PluginsTest(unittest.TestCase):
         self.assertIn("tick", __import__("sys").modules["linernotes_plugins.example"].seen)
         self.assertTrue(svc.close())
 
+    def test_named_host_methods_file_match_and_send(self):
+        """What a plugin that files games reaches for, named on the host, so it never needs the
+        core's Service (host.service) itself."""
+        import zlib
+        from linernotes import library, systems
+        rom = bytes(range(256)) * 4
+        dats = self.root / "dats"
+        dats.mkdir()
+        (dats / "Nintendo - Game Boy.dat").write_text(
+            '<?xml version="1.0"?><datafile><game name="Lantern Moth (World)">'
+            f'<rom name="Lantern Moth (World).gb" size="{len(rom)}" crc="{zlib.crc32(rom):08x}"/>'
+            '</game></datafile>')
+        self.cfg.dats = dats
+        svc = self.service()
+        host = plugins.Host(svc, "x", self.root)
+        library.save(svc.store, "lib", self.root / "lib")
+
+        # The No-Intro DATs: a cartridge read and named, and every name the DAT holds.
+        gb = systems.get("gb")
+        p = self.root / "lib" / "gb" / "Lantern Moth (World).gb"
+        p.write_bytes(rom)
+        self.assertTrue(host.nointro)
+        self.assertEqual(host.nointro.lookup(gb.dat, host.nointro.read(p, gb.header)), "Lantern Moth (World)")
+        self.assertEqual(host.nointro.names(gb.dat), {"Lantern Moth (World)"})
+        self.assertIsNone(host.nointro.lookup(gb.dat, host.nointro.read(self.root / "lib" / "gb" / "notes.txt")))
+
+        def offline(*_a, **_k):
+            raise OSError("offline")
+        svc.clones_fetch = offline  # the core's own fetch, which tests swap, is the one it uses
+        with self.assertRaises(OSError):
+            host.nointro.clones(gb.dat)
+
+        # Filed into the library: its folder read again, then pinned to the item asked for.
+        key = "lib/gb/Lantern Moth (World).gb"
+        self.assertIsNone(svc.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)))
+        host.rescan("gb", "gb")
+        self.assertTrue(svc.store.one("SELECT 1 AS x FROM games WHERE key=?", (key,)))
+        host.pin(key, "Q42")
+        self.assertEqual(svc.store.one("SELECT qid, method FROM matches WHERE key=?", (key,)),
+                         {"qid": "Q42", "method": "pinned"})
+        with self.assertRaises(KeyError):
+            host.rescan("gb", "gb", library="elsewhere")
+        self.assertIsInstance(host.rerank(), dict)
+
+        # Requests: an open one found by name, a game you can ask for, and wanted ones settled.
+        rid = svc.want({"system": "gb", "title": "Tin Knight"})["id"]
+        self.assertEqual(host.open_request("gb", "tin knight")["id"], rid)
+        self.assertIsNone(host.open_request("gb", "Tin Knight", states=("done",)))
+        host.requestable("gb", "Tin Knight")  # asked for by name alone: always
+        self.assertEqual(host.settle_wanted(), 0)
+
+        # Devices, background work and Discord's words.
+        with self.assertRaises(KeyError):
+            host.device(99)
+        with self.assertRaises(KeyError):
+            host.send(key, 99)
+        self.assertFalse(host.read_history(["gb"]))  # no contact set: nothing asked of Wikimedia
+        gate = threading.Event()
+        host.submit("x:hold", "Holding", lambda job: gate.wait(10))
+        self.assertIn("x:hold", host.running())
+        gate.set()
+        self.assertEqual(host.md("*Moth* [x](y)"), r"\*Moth\* \[x\]\(y\)")
+
+        # Without DATs the index is there, and empty.
+        self.cfg.dats = None
+        bare = plugins.Host(self.service(), "x", self.root).nointro
+        self.assertFalse(bare)
+        self.assertEqual((bare.lookup(gb.dat, {"size": 1, "crc32": "00"}), bare.names(gb.dat)), (None, set()))
+
     def test_a_plugin_cannot_serve_what_it_did_not_name(self):
         folder = self.good()
         svc = self.service()
