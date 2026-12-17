@@ -15,6 +15,9 @@ writes nothing. It reads
 and says what is wrong: a file masters doesn't keep, a line that doesn't parse, rows out of order
 or in the wrong file, a PNG the manifest doesn't list or one that differs from its line, a
 withdrawn row, frame or dump still present. Names starting with a dot (.gitkeep) are passed over.
+
+A frame withdrawn by a DOS program (``program:<crc32>:<size>``) is Picture Disc's to keep out, since
+nothing here says which programs start a dump.
 """
 
 from __future__ import annotations

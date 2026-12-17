@@ -146,6 +146,18 @@ class MastersTest(unittest.TestCase):
                      "verdicts/nes.tsv: line 1: not a verdict line"):
             self.assertIn(want, problems)
 
+    def test_a_frame_withdrawn_by_its_dos_program_reads(self):
+        """Picture Disc's DOS games are withdrawn by a program; the line reads here, and keeping the
+        dumps it starts out is Picture Disc's publish's job, since nothing here names their programs."""
+        self.fill()
+        self.withdraw("frame\tdos\tprogram:0a0b0c0d:4096\t2027-01-04\t#6\tthe holder's notice",
+                      "frame\t\tPROGRAM:FFFF0001:512\t2027-01-04\t#6\tthe same, every system")
+        self.assertEqual(self.problems(), [])
+        got = pressbuild.read_withdrawn(self.root / "withdrawn.tsv", why=True)
+        self.assertEqual(pressbuild._frames_gone(got), [])
+        self.withdraw("frame\tdos\tprogram:0a0b0c0d\t2027-01-04\t#6\tno size")
+        self.assertEqual(len(self.problems()), 1)
+
     def test_a_split_articles_file_holds_only_its_letter(self):
         data = self.root / "data"
         w = pressing.TextWriter(data, "nes", "articles")

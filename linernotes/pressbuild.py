@@ -92,7 +92,9 @@ FRAMES_DOWNLOAD = f"https://github.com/{FRAMES_REPO}/releases/download/{{tag}}/"
 FRAMES_HOME = f"https://github.com/{FRAMES_REPO}"
 FRAMES_INDEX = "# Picture Disc index, format "
 FRAMES_OWN = "NOT-FOR-UPLOAD"  # picture-disc publish --own: a folder for one's own install, never shared
-_FRAME_KEY = re.compile(r"[0-9a-f]{40}(/[0-9a-f]{16})?")
+# A frame withdrawal's key: a dump's sha1, sha1/take, or (Picture Disc's DOS games, named by a
+# program, not a dump) program:<crc32>:<size>, which only Picture Disc's publish can match.
+_FRAME_KEY = re.compile(r"[0-9a-f]{40}(/[0-9a-f]{16})?|program:[0-9a-f]{8}:[1-9][0-9]*")
 _SUBJECT = re.compile(r"sha1:([0-9a-f]{40})|take:([0-9a-f]{40}):([0-9a-f]{16})")
 _RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PICTURE_DISC_IDS = frames.PICTURE_DISC_IDS  # a system Picture Disc names otherwise: Liner Notes' id -> its
@@ -510,7 +512,7 @@ def _frames_gone(withdrawn: list[dict]) -> list[tuple[str, str, str]]:
     """withdrawn.tsv's frames: (system or '', sha1, take or '')."""
     out = []
     for w in withdrawn:
-        if w["kind"] == "frame":
+        if w["kind"] == "frame" and not w["key"].lower().startswith("program:"):
             sha1, _, take = w["key"].lower().partition("/")
             out.append((w["system"], sha1, take))
     return out
