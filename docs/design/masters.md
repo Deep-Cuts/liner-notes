@@ -81,6 +81,17 @@ withdrawn.tsv                     the takedown log (section 7)
 README.md                         what this is and how the three workflows fit
 ```
 
+As built (69c567ef): `check.yml` runs `press check-masters` from liner-notes
+(`linernotes/masters.py`, tested in `tests/test_masters.py`). It reads
+`withdrawn.tsv` with its `why` (six fields; a build still takes five),
+every `data/` file through the text reader (`pressing.text_rows`: header,
+rows each in a file of its part, in order, each reading as `TABLES` says),
+`data/state.json`, each `frames/<system>.tsv` line against its PNG (size,
+sha256, the PNG signature) and every PNG against a line, and each
+`verdicts/<system>.tsv` line in Picture Disc's verdict format 1. A withdrawn
+article, item, dump, picture or frame still present fails it, as does any
+file masters doesn't keep. Names starting with a dot are passed over.
+
 It is private because it holds the frames loose and the takedown log's
 notes, not because the data is secret. The data is CC0 and CC BY-SA and goes
 out in every pressing anyway.

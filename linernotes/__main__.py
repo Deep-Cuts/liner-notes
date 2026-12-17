@@ -67,6 +67,9 @@ def main(argv=None) -> int:
     _budget(pj)
     pw = pa.add_parser("withdrawn", help="check that every line of a withdrawn.tsv parses; reads nothing else")
     pw.add_argument("file")
+    pk = pa.add_parser("check-masters", help="check a masters tree (docs/design/masters.md): every file parses "
+                                            "and nothing withdrawn.tsv lists is in it; writes nothing")
+    pk.add_argument("folder")
     pa.add_parser("systems", help="print every system a pressing carries, as a JSON list")
     ps = pa.add_parser("spent", help="print how many requests the legs in a folder sent Wikimedia "
                                      "(<leg>/report.json, from press build --report)")
@@ -142,6 +145,8 @@ def _press(cfg, args) -> int:
         return 0
     if args.action == "withdrawn":
         return _press_withdrawn(args.file)
+    if args.action == "check-masters":
+        return _check_masters(args.folder)
     if args.action == "spent":
         print(_spent(args.folder))
         return 0
@@ -260,6 +265,18 @@ def _press_withdrawn(path) -> int:
         return 1
     print(f"{path}: {len(rows)} withdrawals, every line in order")
     return 0
+
+
+def _check_masters(folder) -> int:
+    from . import masters
+    problems, held = masters.check(folder)
+    for line in problems:
+        print(line, file=sys.stderr)
+    rows = sum(n for f in held["data"].values() for n in f.values())
+    print(f"{folder}: {len(held['data'])} data files ({rows:,} rows), {held['frames']:,} frames, "
+          f"{held['verdicts']:,} verdicts, {held['withdrawn']:,} withdrawals"
+          + (f"; {len(problems)} problems" if problems else ", every file in order"))
+    return 1 if problems else 0
 
 
 def _press_check(pressing, folder) -> int:

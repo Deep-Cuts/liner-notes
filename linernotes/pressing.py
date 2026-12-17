@@ -61,6 +61,7 @@ SHARED = "shared"
 PARTS = ("data", "articles", "shared", "frames")  # "frames" is a tar of PNGs, not JSON lines
 MAX_LINE = 8 * 1024 * 1024  # a longer line refuses the file: no article comes near it
 SETTING = "pressing"  # {"tag", "files": {name: sha256}, "merged_at"}
+WITHDRAWN = ("kind", "system", "key", "day", "ref")  # what the index says of a withdrawal: never its why
 SOURCES = {
     "wikidata": {"licence": "CC0-1.0", "url": "https://www.wikidata.org",
                  "catalog_reading": wikidata.CATALOG_READING, "identifiers_read": wikidata.IDENTIFIERS_READ},
@@ -459,7 +460,7 @@ def write_index(folder: Path, tag: str, files: list[dict], built: float | None =
     index = {"pressing": FORMAT, "tag": tag,
              "built": datetime.datetime.fromtimestamp(built, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "app": f"liner-notes@{_commit()}", "min_app": __version__, "sources": said,
-             "files": files, "withdrawn": withdrawn or []}
+             "files": files, "withdrawn": [{k: w[k] for k in WITHDRAWN if k in w} for w in withdrawn or []]}
     (Path(folder) / INDEX).write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return index
 
@@ -701,6 +702,156 @@ def _in(store, sql: str, keys: list[str]) -> list[dict]:
         batch = keys[i:i + 500]
         out += store.all(sql.format(",".join("?" * len(batch))), batch)
     return out
+
+
+# -- the data as text (masters) -------------------------------------------------------------------
+# docs/design/masters.md section 3: masters keeps a pressing's data files as the same JSON lines,
+# uncompressed, under data/: shared.jsonl, <system>.jsonl, <system>.articles.jsonl. The header has
+# no tag (a commit of masters isn't a pressing yet), and the rows are in a fixed order, by table
+# (TABLES' order), then by the table's key (ROW_KEY), then by the line itself, each row's fields in
+# TABLES' order, so a month's diff is only the rows that changed. An articles file that would near
+# GitHub's 100 MB limit is split by the title's first letter (<system>.articles.<a-z or 0>.jsonl).
+# data/state.json keeps what the index needs and the rows can't carry: each file's read_at, the
+# sources the readings named, Retool's licence for CREDITS.md.
+
+TEXT = "data"
+STATE = "state.json"
+TEXT_SPLIT = 90_000_000  # an articles file larger than this is split by the title's first letter
+TEXT_LIMIT = 100_000_000  # GitHub refuses a larger file
+# The tables each part's file carries.
+PART_TABLES = {"data": ("catalog", "items", "dumps", "titles", "title_parts", "dump_state", "known_names", "art_repos",
+                        "art_names"),
+               "articles": ("articles",),
+               "shared": ("labels", "studios", "machines", "articles", "needs_found", "gems")}
+ROW_KEY = {"catalog": ("qid",), "items": ("qid",), "labels": ("qid",), "studios": ("qid",), "machines": ("system",),
+           "articles": ("title",), "dumps": ("sha1",), "titles": ("grp",), "title_parts": ("grp", "name"),
+           "dump_state": ("system",), "known_names": ("key",), "art_repos": ("repo",),
+           "art_names": ("repo", "kind", "name"), "needs_found": ("source", "subject", "need"), "gems": ("title",),
+           "frames": ("sha1", "kind", "rank", "take")}
+_ORDER = {t: n for n, t in enumerate(TABLES)}
+_TEXT_NAME = re.compile(r"(?:(shared)|([a-z0-9]+)(\.articles(?:\.([a-z0]))?)?)\.jsonl")
+
+
+def text_name(system: str | None, part: str, letter: str | None = None) -> str:
+    if part == "shared":
+        return f"{SHARED}.jsonl"
+    if part == "articles":
+        return f"{system}.articles.{letter}.jsonl" if letter else f"{system}.articles.jsonl"
+    return f"{system}.jsonl"
+
+
+def text_file(name: str) -> tuple[str | None, str, str | None] | None:
+    """A text file's (system, part, letter) by its name, or None for a name masters doesn't keep."""
+    m = _TEXT_NAME.fullmatch(name)
+    if not m:
+        return None
+    if m.group(1):
+        return None, "shared", None
+    if not systems.get(m.group(2)):
+        return None
+    return m.group(2), "articles" if m.group(3) else "data", m.group(4)
+
+
+def letter(title: str) -> str:
+    """The split articles file a title goes in: its first letter, else 0."""
+    c = title[:1].lower()
+    return c if "a" <= c <= "z" else "0"
+
+
+def sort_key(table: str, row: dict) -> tuple:
+    """Where a row goes in a text file: its table, then its key (numbers before text)."""
+    key = []
+    for k in ROW_KEY.get(table, ()):
+        v = row.get(k)
+        key.append((0, v, "") if isinstance(v, (int, float)) and not isinstance(v, bool)
+                   else (1, 0, "" if v is None else str(v)))
+    return _ORDER.get(table, len(_ORDER)), tuple(key)
+
+
+def text_line(table: str, row: dict) -> str:
+    """A row as a text file carries it: ``t``, then its fields in TABLES' order, then any other."""
+    spec = TABLES.get(table, {})
+    out = {"t": table, **{k: row[k] for k in spec if k in row}}
+    out.update({k: row[k] for k in sorted(row) if k not in out})
+    return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
+
+
+class TextWriter:
+    """One text file of masters' data/, as Writer is one of a pressing: rows are held and written
+    in order on ``close``, which returns the file's entry for data/state.json."""
+
+    def __init__(self, folder: Path, system: str | None, part: str):
+        self.folder, self.system, self.part = Path(folder), system, part
+        self.name = text_name(system, part)
+        self.rows: dict[str, int] = {}
+        self.read_at: dict[str, float] = {}
+        self._lines: list[tuple[tuple, str]] = []
+
+    def row(self, table: str, row: dict) -> None:
+        line = text_line(table, row)
+        self._lines.append(((sort_key(table, row), line), line))
+        self.rows[table] = self.rows.get(table, 0) + 1
+
+    def close(self) -> dict:
+        self._lines.sort(key=lambda x: x[0])
+        header = json.dumps({"pressing": FORMAT, "system": self.system, "part": self.part}, separators=(",", ":"))
+        size = sum(len(x[1].encode("utf-8")) + 1 for x in self._lines)
+        groups: dict[str | None, list[str]] = {None: [x[1] for x in self._lines]}
+        if self.part == "articles" and size > TEXT_SPLIT:
+            groups = {}
+            for _, line in self._lines:
+                groups.setdefault(letter(json.loads(line)["title"]), []).append(line)
+        for name in old_texts(self.folder, self.system, self.part):
+            (self.folder / name).unlink()
+        for split, lines in sorted(groups.items(), key=lambda x: x[0] or ""):
+            data = "\n".join([header, *lines]).encode("utf-8") + b"\n"
+            if len(data) > TEXT_LIMIT:
+                raise ValueError(f"{text_name(self.system, self.part, split)} would be {len(data):,} bytes: "
+                                 f"more than GitHub takes in a file")
+            (self.folder / text_name(self.system, self.part, split)).write_bytes(data)
+        return {"name": self.name, "system": self.system, "part": self.part, "rows": self.rows,
+                "read_at": self.read_at}
+
+
+def old_texts(folder: Path, system: str | None, part: str) -> list[str]:
+    """The text files of one file of a pressing that are in `folder` now, split or not."""
+    if not Path(folder).is_dir():
+        return []
+    return sorted(p.name for p in Path(folder).iterdir()
+                  if p.is_file() and text_file(p.name) and text_file(p.name)[:2] == (system, part))
+
+
+def text_rows(path: Path):
+    """A text file's rows, each as (row, its line): Refused for a file whose header doesn't name it,
+    a newer format, a line past MAX_LINE or one that isn't a JSON object naming its table."""
+    path = Path(path)
+    said = text_file(path.name)
+    if said is None:
+        raise Refused(f"{path.name}: not a file of masters' data")
+    with open(path, "rb") as f:
+        try:
+            header = json.loads(f.readline(MAX_LINE))
+        except ValueError as e:
+            raise Refused(f"{path.name}: no header ({e})") from None
+        if not isinstance(header, dict) or not isinstance(header.get("pressing"), int):
+            raise Refused(f"{path.name}: no header")
+        if header["pressing"] > FORMAT:
+            raise Refused(f"{path.name} is format {header['pressing']}; this Liner Notes reads {FORMAT}.")
+        if (header.get("system"), header.get("part")) != said[:2] or "tag" in header:
+            raise Refused(f"{path.name}: its header names another file.")
+        n = 1
+        for line in f:
+            n += 1
+            if len(line) > MAX_LINE:
+                raise Refused(f"{path.name}:{n}: a line longer than {MAX_LINE} bytes.")
+            line = line.rstrip(b"\n")
+            try:
+                row = json.loads(line)
+            except ValueError:
+                raise Refused(f"{path.name}:{n}: a line that isn't JSON.") from None
+            if not isinstance(row, dict) or not isinstance(row.get("t"), str):
+                raise Refused(f"{path.name}:{n}: a line that isn't a row.")
+            yield row, line
 
 
 # -- reading ------------------------------------------------------------------------------------

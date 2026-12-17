@@ -1,0 +1,268 @@
+"""Masters: the private repository a pressing is made from (docs/design/masters.md).
+
+``check`` is masters' own check (its ``check.yml``, on every push, and the first step of a
+pressing): every file it keeps parses and nothing its takedown log lists is in it. Offline, and it
+writes nothing. It reads
+
+    withdrawn.tsv                      the takedown log: kind, system, key, day, ref, why
+    data/state.json                    each file's read_at, the sources, Retool's licence
+    data/<file>.jsonl                  a pressing's data files as sorted text (pressing.text_rows)
+    frames/<system>.tsv                the frames manifest: Picture Disc's index format 1 and the
+                                       PNG's sha256, sorted by sha1, kind (title first), rank, take
+    frames/<system>/<sha1>/<take>.png  each frame the manifest lists, of its size and sha256
+    verdicts/<system>.tsv              the owner's review marks, Picture Disc's verdict format 1
+
+and says what is wrong: a file masters doesn't keep, a line that doesn't parse, rows out of order
+or in the wrong file, a PNG the manifest doesn't list or one that differs from its line, a
+withdrawn row, frame or dump still present. Names starting with a dot (.gitkeep) are passed over.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from . import frames, pressbuild, pressing
+
+MANIFEST = frames.COLUMNS + ("sha256",)
+MANIFEST_HEADER = "# Picture Disc index, format 1: " + ", ".join(MANIFEST)
+VERDICT_COLUMNS = ("system", "sha1", "kind", "take", "verdict", "reason", "ref", "day")
+VERDICTS = ("ok", "best", "bad", "none")
+SAY = 20  # problems told a file; the rest are counted
+_SYSTEM = re.compile(r"[a-z0-9_-]+")  # Picture Disc's ids or Liner Notes': publish keeps one (Waybill 54c190ed)
+_TAKE = re.compile(r"[0-9a-f]{16}")
+_WORD = re.compile(r"[a-z0-9_-]{0,32}")
+
+
+class _Problems:
+    def __init__(self):
+        self.lines: list[str] = []
+        self._told: dict[str, int] = {}
+
+    def add(self, where: str, what: str) -> None:
+        n = self._told.get(where, 0) + 1
+        self._told[where] = n
+        if n <= SAY:
+            self.lines.append(f"{where}: {what}")
+
+    def done(self) -> list[str]:
+        more = [f"{w}: and {n - SAY:,} more" for w, n in sorted(self._told.items()) if n > SAY]
+        return self.lines + more
+
+
+def check(root: Path) -> tuple[list[str], dict]:
+    """What is wrong with the masters tree at `root` (nothing for a good one), and what it holds."""
+    root = Path(root)
+    bad = _Problems()
+    held = {"data": {}, "frames": 0, "verdicts": 0, "withdrawn": 0}
+    withdrawn: list[dict] = []
+    if not (root / "withdrawn.tsv").is_file():
+        bad.add("withdrawn.tsv", "missing")
+    else:
+        try:
+            withdrawn = pressbuild.read_withdrawn(root / "withdrawn.tsv", why=True)
+        except (ValueError, OSError) as e:
+            bad.add("withdrawn.tsv", str(e))
+        held["withdrawn"] = len(withdrawn)
+    gone = _Gone(withdrawn)
+    _check_data(root / pressing.TEXT, bad, held, gone)
+    _check_frames(root / "frames", bad, held, gone)
+    _check_verdicts(root / "verdicts", bad, held)
+    return bad.done(), held
+
+
+def _entries(folder: Path) -> list[Path]:
+    if not folder.is_dir():
+        return []
+    return sorted(p for p in folder.iterdir() if not p.name.startswith("."))
+
+
+class _Gone:
+    """What the takedown log keeps out, by what a row or a frame is checked against."""
+
+    def __init__(self, withdrawn: list[dict]):
+        self.articles: set[str] = set()
+        self.items: set[str] = set()
+        self.catalog: dict[str, set] = {}  # qid -> the systems it is out of ('' for every one)
+        self.dumps: dict[str, set] = {}
+        self.pictures: set[tuple[str, str]] = set()
+        self.frames: dict[str, set] = {}  # sha1 or sha1/take -> systems
+        for w in withdrawn:
+            kind, key, system = w["kind"], w["key"], w["system"]
+            if kind == "article":
+                self.articles.add(key)
+            elif kind == "item":
+                self.items.add(key)
+                self.catalog.setdefault(key, set()).add(system)
+            elif kind == "dump":
+                self.dumps.setdefault(key.lower(), set()).add(system)
+            elif kind == "picture" and "/" in key:
+                self.pictures.add(tuple(key.split("/", 1)))
+            elif kind == "frame":
+                self.frames.setdefault(key.lower(), set()).add(system)
+
+    @staticmethod
+    def _in(systems_: set | None, system: str | None) -> bool:
+        return bool(systems_) and ("" in systems_ or system in systems_)
+
+    def row(self, table: str, row: dict, system: str | None) -> str | None:
+        """Why the row is withdrawn, or None."""
+        if table == "articles" and row.get("title") in self.articles:
+            return f"the article {row['title']!r}"
+        if table == "items" and row.get("qid") in self.items:
+            return f"the item {row['qid']}"
+        if table == "catalog" and self._in(self.catalog.get(row.get("qid")), system):
+            return f"the item {row['qid']}"
+        if table == "dumps" and self._in(self.dumps.get(str(row.get("sha1", "")).lower()), system):
+            return f"the dump {row['sha1']}"
+        if table == "art_names" and ({(row.get("repo"), row.get("name")), (row.get("repo"), row.get("target"))}
+                                     & self.pictures):
+            return f"the picture {row['repo']}/{row['name']}"
+        return None
+
+    def frame(self, system: str, sha1: str, take: str) -> bool:
+        return self._in(self.frames.get(sha1), system) or self._in(self.frames.get(f"{sha1}/{take}"), system)
+
+
+def _check_data(folder: Path, bad: _Problems, held: dict, gone: _Gone) -> None:
+    for p in _entries(folder):
+        where = f"{pressing.TEXT}/{p.name}"
+        if p.name == pressing.STATE:
+            _check_state(p, where, bad)
+            continue
+        said = pressing.text_file(p.name) if p.is_file() else None
+        if said is None:
+            bad.add(where, "not a file masters keeps")
+            continue
+        system, part, split = said
+        if split and (folder / pressing.text_name(system, part)).exists():
+            bad.add(where, f"split, and {pressing.text_name(system, part)} is here too")
+        allowed = pressing.PART_TABLES[part]
+        last, rows = None, {}
+        try:
+            for n, (raw, line) in enumerate(pressing.text_rows(p), 2):
+                t = raw["t"]
+                if t not in allowed:
+                    bad.add(where, f"line {n}: a {t} row, which a {part} file doesn't carry")
+                    continue
+                skipped: dict = {}
+                row = pressing.check_row(t, raw, skipped)
+                if row is None or skipped:
+                    bad.add(where, f"line {n}: a {t} row that doesn't read ({json.dumps(skipped)})")
+                    continue
+                if system and "system" in row and row["system"] != system:
+                    bad.add(where, f"line {n}: a {t} row of {row['system']}")
+                if split and pressing.letter(raw["title"]) != split:
+                    bad.add(where, f"line {n}: {raw['title']!r} belongs in another letter's file")
+                at = (pressing.sort_key(t, raw), line.decode("utf-8", "replace"))
+                if last is not None and at <= last:
+                    bad.add(where, f"line {n}: out of order (by table, then key)")
+                last = at
+                why = gone.row(t, raw, system)
+                if why:
+                    bad.add(where, f"line {n}: {why} is withdrawn")
+                rows[t] = rows.get(t, 0) + 1
+        except pressing.Refused as e:
+            bad.add(where, str(e))
+        held["data"][p.name] = rows
+
+
+def _check_state(p: Path, where: str, bad: _Problems) -> None:
+    try:
+        state = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        bad.add(where, f"not JSON ({e})")
+        return
+    if not isinstance(state, dict) or not isinstance(state.get("files", {}), dict) \
+            or not isinstance(state.get("sources", {}), dict):
+        bad.add(where, "not masters' state (an object, with files and sources objects)")
+        return
+    for name, entry in state.get("files", {}).items():
+        said = pressing.text_file(name)
+        if said is None or said[2] or not isinstance(entry, dict) or not isinstance(entry.get("read_at", {}), dict):
+            bad.add(where, f"files: {name!r} is not a file's entry")
+
+
+def _check_frames(folder: Path, bad: _Problems, held: dict, gone: _Gone) -> None:
+    listed: set[Path] = set()
+    for p in _entries(folder):
+        where = f"frames/{p.name}"
+        if p.is_dir():
+            if not _SYSTEM.fullmatch(p.name):
+                bad.add(where, "not a system's folder")
+            continue
+        if p.suffix != ".tsv" or not _SYSTEM.fullmatch(p.stem):
+            bad.add(where, "not a file masters keeps")
+            continue
+        system, last = p.stem, None
+        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            t = dict(zip(MANIFEST, line.split("\t")))
+            if line.count("\t") != len(MANIFEST) - 1 or not _take_ok(t, system):
+                bad.add(where, f"line {n}: not a manifest line")
+                continue
+            at = (t["sha1"], frames.KINDS.index(t["kind"]), int(t["rank"]), t["take"])
+            if last is not None and at <= last:
+                bad.add(where, f"line {n}: out of order (by sha1, kind, rank, take)")
+            last = at
+            png = folder / system / t["sha1"] / f"{t['take']}.png"
+            listed.add(png)
+            held["frames"] += 1
+            if gone.frame(system, t["sha1"], t["take"]):
+                bad.add(where, f"line {n}: the frame {t['sha1']}/{t['take']} is withdrawn")
+            try:
+                data = png.read_bytes()
+            except OSError:
+                bad.add(where, f"line {n}: no {png.relative_to(folder.parent)}")
+                continue
+            if len(data) != int(t["bytes"]) or hashlib.sha256(data).hexdigest() != t["sha256"] \
+                    or not data.startswith(pressing.PNG_SIGNATURE):
+                bad.add(where, f"line {n}: {png.relative_to(folder.parent)} is not the PNG its line names")
+    for png in sorted(folder.glob("*/**/*")) if folder.is_dir() else ():
+        if png.is_dir() or png in listed or any(x.startswith(".") for x in png.relative_to(folder).parts):
+            continue
+        rel = png.relative_to(folder)
+        bad.add(f"frames/{rel.parts[0]}", f"{rel} is in no manifest line")
+        if len(rel.parts) == 3 and gone.frame(rel.parts[0], rel.parts[1], rel.stem):
+            bad.add(f"frames/{rel.parts[0]}", f"{rel} is withdrawn")
+
+
+def _take_ok(t: dict, system: str) -> bool:
+    return (t["system"] == system and pressing._SHA1.fullmatch(t["sha1"]) is not None
+            and t["kind"] in frames.KINDS and t["rank"].isdigit() and int(t["rank"]) > 0
+            and _TAKE.fullmatch(t["take"]) is not None and t["width"].isdigit() and t["height"].isdigit()
+            and t["bytes"].isdigit() and int(t["bytes"]) <= pressing.PNG_MAX
+            and (t["frame"] == "" or t["frame"].isdigit()) and "\t" not in t["recipe"]
+            and pressing._DAY.fullmatch(t["day"]) is not None and pressing._SHA256.fullmatch(t["sha256"]) is not None)
+
+
+def _check_verdicts(folder: Path, bad: _Problems, held: dict) -> None:
+    for p in _entries(folder):
+        where = f"verdicts/{p.name}"
+        if not p.is_file() or p.suffix != ".tsv" or not _SYSTEM.fullmatch(p.stem):
+            bad.add(where, "not a file masters keeps")
+            continue
+        last, marks = None, {}
+        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            cells = line.split("\t")
+            v = dict(zip(VERDICT_COLUMNS, cells + [""] * (len(VERDICT_COLUMNS) - len(cells))))
+            if len(cells) > len(VERDICT_COLUMNS) or v["system"] != p.stem \
+                    or not pressing._SHA1.fullmatch(v["sha1"]) or v["kind"] not in frames.KINDS \
+                    or v["verdict"] not in VERDICTS or not _WORD.fullmatch(v["reason"]) \
+                    or (v["take"] == "*") != (v["verdict"] == "none") \
+                    or not (v["take"] == "*" or _TAKE.fullmatch(v["take"])) \
+                    or not (v["day"] == "" or pressing._DAY.fullmatch(v["day"])):
+                bad.add(where, f"line {n}: not a verdict line")
+                continue
+            at = (v["system"], v["sha1"], v["kind"], v["take"])
+            if at in marks:
+                bad.add(where, f"line {n}: a second line on {v['sha1']} {v['kind']} {v['take']}")
+            elif last is not None and at < last:
+                bad.add(where, f"line {n}: out of order (by sha1, kind, take)")
+            last, marks[at] = at, v["verdict"]
+            held["verdicts"] += 1

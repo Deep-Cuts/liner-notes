@@ -150,10 +150,11 @@ class GitHub:
 
 # -- withdrawn rows --------------------------------------------------------------------------------
 
-def read_withdrawn(path: Path | None) -> list[dict]:
+def read_withdrawn(path: Path | None, why: bool = False) -> list[dict]:
     """``withdrawn.tsv``: one withdrawal a line, ``kind, system, key, day, ref`` separated by tabs,
-    an empty system for every system; blank lines and ``#`` comments skipped. A line that doesn't
-    parse stops the build: a takedown must never be missed quietly."""
+    an empty system for every system, and in masters' log a sixth field, ``why`` (`why` asks for
+    it); blank lines and ``#`` comments skipped. A line that doesn't parse stops the build: a
+    takedown must never be missed quietly. The why stays out of a pressing's index (write_index)."""
     if path is None:
         return []
     out = []
@@ -161,13 +162,15 @@ def read_withdrawn(path: Path | None) -> list[dict]:
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         parts = line.split("\t")
-        if len(parts) != 5:
-            raise ValueError(f"{path}:{n}: a withdrawal is kind, system, key, day and ref, separated by tabs")
-        kind, system, key, day, ref = (p.strip() for p in parts)
+        if len(parts) not in ((6,) if why else (5, 6)):
+            raise ValueError(f"{path}:{n}: a withdrawal is kind, system, key, day, ref"
+                             f"{' and why' if why else ' (and why)'}, separated by tabs")
+        kind, system, key, day, ref = (p.strip() for p in parts[:5])
         if kind not in WITHDRAWN_KINDS or not key or (system and not systems.get(system)) \
                 or not pressing._DAY.fullmatch(day) or (kind == "frame" and not _FRAME_KEY.fullmatch(key.lower())):
             raise ValueError(f"{path}:{n}: not a withdrawal this build knows: {line!r}")
-        out.append({"kind": kind, "system": system, "key": key, "day": day, "ref": ref})
+        out.append({"kind": kind, "system": system, "key": key, "day": day, "ref": ref,
+                    "why": parts[5].strip() if len(parts) == 6 else ""})
     return out
 
 
