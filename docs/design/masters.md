@@ -124,6 +124,36 @@ to masters, the public files stay as the source of pressings.
 - **Article revisions stay on each row,** as they are now, so the credit
   still names the revision the text came from.
 
+As built (7a6f12e5, `linernotes/pressing.py`, tests in
+`tests/test_pressing_text.py`):
+
+- `press export --systems ... --text DIR` writes an install's store into the
+  masters tree `DIR` as `data/shared.jsonl`, `data/<system>.jsonl` and
+  `data/<system>.articles.jsonl` (`TextWriter`), replacing those systems'
+  files and `shared.jsonl`. The header is `{"pressing": 1, "system", "part"}`
+  with no tag. Rows go by table in `TABLES`' order, then by `ROW_KEY` (a
+  table's key, numbers before text), then by the line; each row's fields in
+  `TABLES`' order, compact JSON, UTF-8 as is. Rows the store gives in another
+  order make the same text.
+- An articles file over 90 MB (`TEXT_SPLIT`) is written as
+  `<system>.articles.<a-z or 0>.jsonl` by the title's first letter; a file
+  over 100 MB stops the export. Exporting it again unsplit removes the split
+  files.
+- `data/state.json` keeps what the index needs and rows can't carry: each
+  file's `read_at`, the sources as the index says them (`sources_said`), and
+  `retool_licence` for CREDITS.md. Other keys (the update's slices, to come)
+  are kept. Written sorted, so it diffs too.
+- `press pack DIR OUT --tag YYYY-MM` refuses a tree `press check-masters`
+  finds anything wrong in, then gzips each file into the pressing's file of
+  the same name (a split file joined again in order, so it packs to the same
+  bytes as an unsplit one), and writes `index.json` (state.json's read times
+  and sources, withdrawn.tsv's lines without their why), `CREDITS.md` and
+  `LICENCE.md`. The index's `built` is the newest read time the tree holds,
+  so the same tree and tag make the same bytes. A packed pressing merges
+  into an install exactly as one written by `press export` or `press build`
+  from the same rows. Frames are not packed yet (section 5 step 3, Waybill
+  28faeeeb).
+
 ## 4. The monthly update (masters' `update.yml`)
 
 Runs on the 25th at 03:00 UTC and by hand. Reads with Liner Notes' own

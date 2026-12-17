@@ -440,6 +440,11 @@ class Writer:
         self._line({"t": table, **row})
         self.rows[table] = self.rows.get(table, 0) + 1
 
+    def raw(self, table: str, line: bytes) -> None:
+        """A row as a text file of masters carries it, written as it is (``pack``)."""
+        self._gz.write(line + b"\n")
+        self.rows[table] = self.rows.get(table, 0) + 1
+
     def close(self) -> dict:
         self._gz.close()
         self._raw.close()
@@ -449,14 +454,20 @@ class Writer:
                 "read_at": self.read_at}
 
 
-def write_index(folder: Path, tag: str, files: list[dict], built: float | None = None,
-                withdrawn: list[dict] | None = None, sources: dict | None = None) -> dict:
-    """index.json for the files written: the pressing's table of contents. `sources` adds to
-    SOURCES what this build read (MAME's release), and the sources a build carries only when it
-    read them (Picture Disc's frames release)."""
-    built = time.time() if built is None else built
+def sources_said(sources: dict | None) -> dict:
+    """What an index says of its sources: SOURCES, with what this build read added (MAME's
+    release), and the sources a build carries only when it read them (Picture Disc's frames)."""
     said = {k: {**v, **((sources or {}).get(k) or {})} for k, v in SOURCES.items()}
     said.update({k: v for k, v in (sources or {}).items() if k not in SOURCES and isinstance(v, dict)})
+    return said
+
+
+def write_index(folder: Path, tag: str, files: list[dict], built: float | None = None,
+                withdrawn: list[dict] | None = None, sources: dict | None = None, said: dict | None = None) -> dict:
+    """index.json for the files written: the pressing's table of contents, its sources as
+    ``sources_said`` gives them, or exactly `said` (what masters' state.json kept)."""
+    built = time.time() if built is None else built
+    said = sources_said(sources) if said is None else said
     index = {"pressing": FORMAT, "tag": tag,
              "built": datetime.datetime.fromtimestamp(built, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "app": f"liner-notes@{_commit()}", "min_app": __version__, "sources": said,
@@ -508,16 +519,29 @@ def _refs(raw: str | None) -> set[str]:
 
 def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
            withdrawn: list[dict] | None = None, sources: dict | None = None,
-           frames_from: Path | None = None, frames_read: float | None = None) -> dict:
+           frames_from: Path | None = None, frames_read: float | None = None, text: bool = False,
+           retool_licence: str | None = None) -> dict:
     """Write a pressing of `system_ids` from what `store` holds, as the sources gave it (before any
     correction). The build (pressbuild.py) reads the sources into a store of its own, then writes
     it out here with the rows `withdrawn` names left out of that store, the list in the index, and
     `sources` adding what it read (commits, MAME's release). With `frames_from`, a frames folder as
     frames.py reads it holding the takes chosen for each title (pressbuild.read_frames), each
     system's takes go in as `frames` rows of its data file, read at `frames_read`, and its pictures
-    in `<system>.frames.tar`. Returns the index."""
+    in `<system>.frames.tar`. Returns the index.
+
+    With `text`, `folder` is a masters tree and the same rows go into its data/ as sorted text
+    (TextWriter), each system's files and shared.jsonl replaced, and what the rows can't carry into
+    data/state.json (``write_state``, with `retool_licence` when given): returns the state. Frames
+    are never exported as text: masters' frames/ is Picture Disc's."""
     folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
+    if text and frames_from is not None:
+        raise ValueError("Frames go into masters through picture-disc publish, not press export --text.")
+    out = folder / TEXT if text else folder
+    out.mkdir(parents=True, exist_ok=True)
+
+    def writer(sid, part):
+        return TextWriter(out, sid, part) if text else Writer(out, tag, sid, part)
+
     now = time.time()
     tag = tag or datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m")
     files, named, titles_shared, years = [], set(), set(), set()
@@ -528,7 +552,7 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
         cat = store.all("SELECT * FROM catalog WHERE system = ? ORDER BY qid", (sid,))
         qids = [r["qid"] for r in cat]
         items = _in(store, "SELECT * FROM items WHERE label IS NOT NULL AND qid IN ({}) ORDER BY qid", qids)
-        w = Writer(folder, tag, sid, "data")
+        w = writer(sid, "data")
         if state and state["fetched_at"]:
             w.read_at["wikidata"] = state["fetched_at"]
             for r in cat:
@@ -545,7 +569,7 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
             tar = _export_frames(w, folder, sid, Path(frames_from), frames_read)
         files.append(w.close())
         wanted = sorted({r["enwiki"] for r in cat if r["enwiki"]} | {r["enwiki"] for r in items if r["enwiki"]})
-        w = Writer(folder, tag, sid, "articles")
+        w = writer(sid, "articles")
         for r in _in(store, "SELECT * FROM articles WHERE title IN ({}) ORDER BY title", wanted):
             w.row("articles", _article(r))
             w.read_at["wikipedia"] = max(w.read_at.get("wikipedia", 0), r["checked_at"])
@@ -554,7 +578,7 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
             files.append(tar)
     # shared: the machines and their articles, the engineers', the years', the studios the credits
     # name, and the labels of everything named.
-    w = Writer(folder, tag, None, "shared")
+    w = writer(None, "shared")
     for r in _in(store, "SELECT * FROM machines WHERE system IN ({}) ORDER BY system", list(system_ids)):
         w.row("machines", {"system": r["system"], "qid": r["qid"], "enwiki": r["enwiki"],
                            "facts": _loads(r["facts"], {}), "infobox": _loads(r["infobox"], []),
@@ -579,6 +603,8 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
     said = {k: dict(v) for k, v in (sources or {}).items()}
     if mame:
         said["mame"] = {**said.get("mame", {}), **mame}
+    if text:
+        return write_state(folder, files, sources_said(said or None), retool_licence)
     return write_index(folder, tag, files, built=now, withdrawn=withdrawn, sources=said or None)
 
 
@@ -852,6 +878,88 @@ def text_rows(path: Path):
             if not isinstance(row, dict) or not isinstance(row.get("t"), str):
                 raise Refused(f"{path.name}:{n}: a line that isn't a row.")
             yield row, line
+
+
+def read_state(root: Path) -> dict:
+    """Masters' data/state.json, or {} when there is none."""
+    try:
+        state = json.loads((Path(root) / TEXT / STATE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise Refused(f"{TEXT}/{STATE}: {e}") from None
+    return state if isinstance(state, dict) else {}
+
+
+def write_state(root: Path, files: list[dict], said: dict, retool_licence: str | None = None) -> dict:
+    """data/state.json after a text export: each file's read_at (the files written replace theirs,
+    a file no longer here loses its own), the sources as the index will say them, and Retool's
+    licence when given. Any other key (the update's slices) is kept. Sorted, so it diffs."""
+    root = Path(root)
+    state = read_state(root)
+    held = state.get("files") if isinstance(state.get("files"), dict) else {}
+    held.update({f["name"]: {"read_at": f["read_at"]} for f in files})
+    here = {text_name(*text_file(p.name)[:2]) for p in (root / TEXT).iterdir() if text_file(p.name)}
+    state.update(pressing=FORMAT, sources=said, files={k: v for k, v in held.items() if k in here})
+    if retool_licence is not None:
+        state["retool_licence"] = retool_licence
+    (root / TEXT / STATE).write_text(json.dumps(state, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
+                                     encoding="utf-8")
+    return state
+
+
+def text_tree(root: Path) -> list[tuple[str | None, str, list[Path]]]:
+    """The pressing files masters' data/ makes, in a pressing's order (shared, then each system's
+    data and articles): (system, part, its text files: one, or a split file's, by letter)."""
+    got: dict[tuple, list[Path]] = {}
+    folder = Path(root) / TEXT
+    for p in sorted(folder.iterdir()) if folder.is_dir() else ():
+        said = text_file(p.name)
+        if said:
+            got.setdefault(said[:2], []).append(p)
+    order = sorted(got, key=lambda k: (k[0] is not None, k[0] or "", PARTS.index(k[1])))
+    return [(k[0], k[1], got[k]) for k in order]
+
+
+def pack(root: Path, out: Path, tag: str) -> dict:
+    """A pressing from a masters tree (docs/design/masters.md section 5, step 2): refused unless
+    masters' check finds nothing wrong; then each text file gzipped into the pressing's file of the
+    same name (a split articles file joined again in order), index.json with every file's sha256,
+    data/state.json's read times and sources and withdrawn.tsv's list (without its why), CREDITS.md
+    and LICENCE.md. Nothing is read but the tree, and the same tree and tag make the same bytes:
+    the index's ``built`` is the newest read time the tree holds. Returns the index."""
+    import heapq
+
+    from . import masters, pressbuild
+    root, out = Path(root), Path(out)
+    if not _TAG.fullmatch(tag or ""):
+        raise ValueError(f"A pressing's tag is YYYY-MM or YYYY-MM.N, not {tag!r}.")
+    problems, _ = masters.check(root)
+    if problems:
+        raise Refused(f"{root} is not in order ({len(problems)} problems), first: {problems[0]}")
+    if out.exists() and any(out.iterdir()):
+        raise ValueError(f"{out} is not empty")
+    out.mkdir(parents=True, exist_ok=True)
+    state = read_state(root)
+    held = state.get("files") if isinstance(state.get("files"), dict) else {}
+    files = []
+    for system, part, paths in text_tree(root):
+        w = Writer(out, tag, system, part)
+        entry = held.get(text_name(system, part))
+        w.read_at = {k: v for k, v in ((entry or {}).get("read_at") or {}).items() if _time(v) is not BAD}
+        streams = [text_rows(p) for p in paths]
+        rows_ = streams[0] if len(streams) == 1 else \
+            heapq.merge(*streams, key=lambda x: (sort_key(x[0]["t"], x[0]), x[1]))
+        for row, line in rows_:
+            w.raw(row["t"], line)
+        files.append(w.close())
+    built = max((v for f in files for v in f["read_at"].values()), default=0)
+    said = state.get("sources") if isinstance(state.get("sources"), dict) else None
+    index = write_index(out, tag, files, built=built, said=said,
+                        withdrawn=pressbuild.read_withdrawn(root / "withdrawn.tsv", why=True))
+    pressbuild.write_credits(out, index, str(state.get("retool_licence") or ""))
+    pressbuild.write_licence(out, index)
+    return index
 
 
 # -- reading ------------------------------------------------------------------------------------

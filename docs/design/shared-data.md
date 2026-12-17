@@ -264,6 +264,12 @@ As built in phase 2 (the same `TABLES`):
 - About 120 assets a release, 180 once frames come: well under GitHub's
   1,000, and each far under its 2 GiB a file.
 
+Masters (docs/design/masters.md section 3) keeps these same rows as text:
+uncompressed, the header without its tag, rows sorted by table and key, the
+read times and sources in `data/state.json`. `press export --text` writes
+that tree and `press pack` makes a pressing of it, byte for byte the same
+each time; an install can't tell a packed pressing from a built one.
+
 ### JSON lines, gzip
 
 Measured on the NES (2026-12-15), the same rows written both ways, in bytes:

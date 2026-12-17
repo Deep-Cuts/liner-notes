@@ -32,8 +32,16 @@ def main(argv=None) -> int:
     pa = press.add_subparsers(dest="action", required=True)
     pe = pa.add_parser("export", help="write a pressing from this install's store, as the sources gave it")
     pe.add_argument("--systems", required=True, help="system ids, separated by commas")
-    pe.add_argument("--out", required=True, help="the folder to write it to")
+    where = pe.add_mutually_exclusive_group(required=True)
+    where.add_argument("--out", help="the folder to write it to")
+    where.add_argument("--text", metavar="DIR", help="a masters tree: write the rows as sorted text into its data/ "
+                                                    "(docs/design/masters.md section 3)")
     pe.add_argument("--tag", help="its tag, YYYY-MM (default: this month)")
+    pp = pa.add_parser("pack", help="pack a masters tree into a pressing: gzip its data, index.json, CREDITS.md, "
+                                    "LICENCE.md; the same tree makes the same bytes")
+    pp.add_argument("folder", help="the masters tree")
+    pp.add_argument("out", help="the empty folder to write the pressing to")
+    pp.add_argument("--tag", help="its tag, YYYY-MM or YYYY-MM.N (default: this month)")
     pc = pa.add_parser("check", help="read a pressing in a folder through and say what it holds; writes nothing")
     pc.add_argument("folder")
     pb = pa.add_parser("build", help="read the sources and write a pressing, starting from the previous one; "
@@ -147,6 +155,8 @@ def _press(cfg, args) -> int:
         return _press_withdrawn(args.file)
     if args.action == "check-masters":
         return _check_masters(args.folder)
+    if args.action == "pack":
+        return _press_pack(pressing, args)
     if args.action == "spent":
         print(_spent(args.folder))
         return 0
@@ -155,10 +165,14 @@ def _press(cfg, args) -> int:
         return _press_build(cfg, args, ids)
     if args.action == "export":
         try:
-            index = pressing.export(Store(cfg.db), args.out, ids, args.tag)
+            index = pressing.export(Store(cfg.db), args.text or args.out, ids, args.tag, text=bool(args.text))
         except ValueError as e:
             print(e, file=sys.stderr)
             return 2
+        if args.text:
+            for name, f in sorted(index["files"].items()):
+                print(f"{pressing.TEXT}/{name}: {json.dumps(f['read_at'])}", file=sys.stderr)
+            return 0
         for f in index["files"]:
             print(f"{f['name']}: {f['bytes']:,} bytes, {json.dumps(f['rows'])}", file=sys.stderr)
         return 0
@@ -264,6 +278,19 @@ def _press_withdrawn(path) -> int:
         print(e, file=sys.stderr)
         return 1
     print(f"{path}: {len(rows)} withdrawals, every line in order")
+    return 0
+
+
+def _press_pack(pressing, args) -> int:
+    import datetime
+    tag = args.tag or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+    try:
+        index = pressing.pack(args.folder, args.out, tag)
+    except (ValueError, OSError, pressing.Refused) as e:
+        print(e, file=sys.stderr)
+        return 1
+    for f in index["files"]:
+        print(f"{f['name']}: {f['bytes']:,} bytes, {json.dumps(f['rows'])}", file=sys.stderr)
     return 0
 
 
