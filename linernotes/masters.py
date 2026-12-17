@@ -17,7 +17,8 @@ or in the wrong file, a PNG the manifest doesn't list or one that differs from i
 withdrawn row, frame or dump still present. Names starting with a dot (.gitkeep) are passed over.
 
 A frame withdrawn by a DOS program (``program:<crc32>:<size>``) is Picture Disc's to keep out, since
-nothing here says which programs start a dump.
+nothing here says which programs start a dump. Frames and verdicts are named by Liner Notes' system
+ids, as Picture Disc's ``publish`` writes them (its ``zx`` is ``zxspectrum`` here).
 """
 
 from __future__ import annotations
@@ -27,14 +28,13 @@ import json
 import re
 from pathlib import Path
 
-from . import frames, pressbuild, pressing
+from . import frames, pressbuild, pressing, systems
 
 MANIFEST = frames.COLUMNS + ("sha256",)
 MANIFEST_HEADER = "# Picture Disc index, format 1: " + ", ".join(MANIFEST)
 VERDICT_COLUMNS = ("system", "sha1", "kind", "take", "verdict", "reason", "ref", "day")
 VERDICTS = ("ok", "best", "bad", "none")
 SAY = 20  # problems told a file; the rest are counted
-_SYSTEM = re.compile(r"[a-z0-9_-]+")  # Picture Disc's ids or Liner Notes': publish keeps one (Waybill 54c190ed)
 _TAKE = re.compile(r"[0-9a-f]{16}")
 _WORD = re.compile(r"[a-z0-9_-]{0,32}")
 
@@ -193,10 +193,10 @@ def _check_frames(folder: Path, bad: _Problems, held: dict, gone: _Gone) -> None
     for p in _entries(folder):
         where = f"frames/{p.name}"
         if p.is_dir():
-            if not _SYSTEM.fullmatch(p.name):
-                bad.add(where, "not a system's folder")
+            if not systems.get(p.name):
+                bad.add(where, "not a system's folder (by Liner Notes' id)")
             continue
-        if p.suffix != ".tsv" or not _SYSTEM.fullmatch(p.stem):
+        if p.suffix != ".tsv" or not systems.get(p.stem):
             bad.add(where, "not a file masters keeps")
             continue
         system, last = p.stem, None
@@ -245,7 +245,7 @@ def _take_ok(t: dict, system: str) -> bool:
 def _check_verdicts(folder: Path, bad: _Problems, held: dict) -> None:
     for p in _entries(folder):
         where = f"verdicts/{p.name}"
-        if not p.is_file() or p.suffix != ".tsv" or not _SYSTEM.fullmatch(p.stem):
+        if not p.is_file() or p.suffix != ".tsv" or not systems.get(p.stem):
             bad.add(where, "not a file masters keeps")
             continue
         last, marks = None, {}

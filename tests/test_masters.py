@@ -146,6 +146,24 @@ class MastersTest(unittest.TestCase):
                      "verdicts/nes.tsv: line 1: not a verdict line"):
             self.assertIn(want, problems)
 
+    def test_frames_and_verdicts_by_liner_notes_ids(self):
+        """Picture Disc's publish writes Liner Notes' ids: its own zx is zxspectrum here."""
+        sha = "c" * 40
+        (self.root / "frames" / "zxspectrum" / sha).mkdir(parents=True)
+        (self.root / "frames" / "zxspectrum" / sha / f"{TAKE}.png").write_bytes(PNG)
+        (self.root / "frames" / "zxspectrum.tsv").write_text(
+            masters.MANIFEST_HEADER + "\n" + manifest_line(sha1=sha, system="zxspectrum") + "\n")
+        (self.root / "verdicts" / "zxspectrum.tsv").write_text(
+            "\t".join(["zxspectrum", sha, "title", TAKE, "ok", "", "", "2026-12-16"]) + "\n")
+        self.assertEqual(self.problems(), [])
+        for folder in ("frames", "verdicts"):
+            (self.root / folder / "zxspectrum.tsv").rename(self.root / folder / "zx.tsv")
+        (self.root / "frames" / "zxspectrum").rename(self.root / "frames" / "zx")
+        problems = self.problems()
+        for want in ("frames/zx: not a system's folder (by Liner Notes' id)", "frames/zx.tsv: not a file masters keeps",
+                     "verdicts/zx.tsv: not a file masters keeps"):
+            self.assertIn(want, problems)
+
     def test_a_frame_withdrawn_by_its_dos_program_reads(self):
         """Picture Disc's DOS games are withdrawn by a program; the line reads here, and keeping the
         dumps it starts out is Picture Disc's publish's job, since nothing here names their programs."""
