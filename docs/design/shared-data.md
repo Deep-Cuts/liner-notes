@@ -13,6 +13,13 @@ merges it without losing its own pins and corrections, where it is built, what
 the first run looks like, how every source is credited, and how to build it in
 small steps.
 
+**Revised 2026-12-16:** [masters.md](masters.md) supersedes this note's
+monthly build (section 5, where it runs, publishing), takedowns' home
+(section 8) and where frames come from (section 9). The data now lives as
+text in the private `Deep-Cuts/masters`, is kept current by a yearly
+rotation, and a pressing is packed from it. The format and the merge are
+unchanged.
+
 Read against `main` at 9be77e8. Numbers marked "measured" come from NES data
 read on 2026-12-15 with the repo's own code (`history.refresh_catalog`,
 `history.refresh_facts`, `history.refresh_articles`, `dumps.read`) into a
