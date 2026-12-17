@@ -225,7 +225,9 @@ A takedown that can't wait is `YYYY-MM.N`, made the same way at once.
   pushes.
 - **The manifest** is Picture Disc's index format 1 (system, sha1, list,
   kind, rank, take, width, height, bytes, frame, recipe, by, day) with the
-  PNG's sha256 added, sorted by system, sha1, kind and rank.
+  PNG's sha256 added, sorted by system, sha1, kind and rank. Frames and
+  verdicts are named by Liner Notes' system ids (Picture Disc's `zx` is
+  `zxspectrum`), which `press check-masters` requires.
 - **Every take is reviewed** good or bad by a person; `unreviewed` stays a
   reason to leave a take out. The contact sheet gets a quick mode for this:
   one game at a time, G for good and B for bad, frames loaded as they come.
@@ -237,18 +239,24 @@ A takedown that can't wait is `YYYY-MM.N`, made the same way at once.
 
 ## 7. Takedowns
 
-- **Requests** come as an issue on Deep-Cuts/pressings or to the address in
-  its `TAKEDOWN.md` (still to be picked, Waybill 43da9f4a).
+- **Requests** come as an issue on Deep-Cuts/pressings (its "Take
+  something out" form) or to the address shown on the Deep-Cuts organization
+  page (https://github.com/Deep-Cuts), which `TAKEDOWN.md` points to rather
+  than spelling out (the owner, 2026-12-15, 43da9f4a).
 - **One log, `withdrawn.tsv` in masters,** for text and frames alike, kept by
   hand: `kind, system, key, day, ref, why`, the format drafted in
   `liner-notes/pressings/withdrawn.tsv` with `why` added. Picture Disc's
   separate `takedowns.tsv` is folded in: its `sha1:`, `take:` and `program:`
-  subjects become `frame` lines with a sha1, a `sha1/take` or a DOS program.
+  subjects become `frame` lines with a sha1, a `sha1/take` or a DOS program
+  (`program:<crc32>:<size>`). The system is Liner Notes' id or empty for
+  every system.
   The ref is an issue number or a short note; the notice's sender and
   details stay in masters, which is private.
 - **A line is a marker for good.** Picture Disc's `publish` refuses to copy
   in a frame it covers, the update refuses to write a row it covers, and
-  `check.yml` fails a push that has one. That is what keeps a frame out when
+  `check.yml` fails a push that has one (a `program:` line only reads there:
+  masters doesn't say which programs start a dump, so that one is
+  `publish`'s alone). That is what keeps a frame out when
   the same dump is captured again and makes the same picture.
 - **Removing it.** The same commit deletes the PNG or rows; git history and
   the commit message are the changelog. The private history keeps the old
@@ -324,4 +332,3 @@ Each step is a Waybill task, filed with this note.
   verdicts and the reviewed frames, is in masters.
 - **Older pressings.** Section 5 deletes older releases' frames tars; whether
   to keep older releases' data files at all is the owner's call.
-- **The takedown address** (43da9f4a).
