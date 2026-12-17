@@ -1,0 +1,57 @@
+name: Take something out
+description: Something in a pressing is yours and you want it out
+title: "Takedown: "
+labels: ["takedown"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        It goes on the one takedown list the pressings are made from and
+        stays out of every pressing after that; an urgent one gets a release
+        the same day (TAKEDOWN.md). A game's frames stay out even when it is
+        captured again. You can also write to the address shown on the
+        [Deep-Cuts organization page](https://github.com/Deep-Cuts).
+  - type: dropdown
+    id: what
+    attributes:
+      label: What it is
+      options:
+        - a game's captured frames (Picture Disc)
+        - an article's text
+        - an item or its credits
+        - a dump's entry
+        - a picture's name
+        - other
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Its title, as it was sold
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: The machine it ran on
+    validations:
+      required: true
+  - type: input
+    id: ids
+    attributes:
+      label: Ids, if you have them
+      description: The Wikidata id, the dump's sha1, the picture's file name or the frame's take
+  - type: input
+    id: holder
+    attributes:
+      label: Who holds the rights
+      description: The company or person, and how you act for them
+    validations:
+      required: true
+  - type: textarea
+    id: words
+    attributes:
+      label: Anything else
+      description: Other titles or versions it was sold under, or where you saw it

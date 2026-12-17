@@ -1057,10 +1057,12 @@ replaces it whole; with nothing marked the dialog undoes it.
   system page's list names a file no dump list holds by the library's name.
   A dump-only page lists it through `frame_fix` only (`of_dump` leaves the
   kind out), so it shows once.
-- **Share** (`_share_picture`, `frames.wrong_frame`) opens Picture Disc's
-  form (`Deep-Cuts/picture-disc-frames`, `wrong-frame.yml`) filled in by
-  field id, one issue a mark since the form takes one take: `system` in
-  Picture Disc's ids (`zx` for the ZX Spectrum), `sha1`, `take` (or `*`),
+- **Share** (`_share_picture`, `frames.wrong_frame`) opens the wrong-frame
+  form on Deep-Cuts/pressings (`pressings/.github/ISSUE_TEMPLATE/
+  wrong-frame.yml`; it was Picture Disc's frames repository's until masters,
+  2026-12-16) filled in by field id, one issue a mark since the form takes
+  one take: `system` in Liner Notes' ids, as masters' verdicts name it,
+  `sha1`, `take` (or `*`),
   `reason` as the dropdown's label word for word, and `words` saying what is
   wrong, Anything else? and the app's version. The title names the game by
   the dump lists' name only, else "a nes dump": a library game's name can be

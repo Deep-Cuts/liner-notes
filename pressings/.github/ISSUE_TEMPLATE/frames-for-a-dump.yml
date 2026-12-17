@@ -1,0 +1,52 @@
+# Field ids are fixed: `picture-disc verify` reads the submission from the issue's text as
+# the owner saves it, and the system and sha1 fields say which dump at a glance.
+name: Frames for a dump
+description: Takes you captured from your own copy of a dump, as recipes and frame numbers
+title: "Frames for a dump: "
+labels: ["frames for a dump"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Run `picture-disc capture --share FILE` on your copy of the dump. It
+        writes a submission into its work folder's `submissions/`: the
+        dump's sha1, and for each take its frame number, take id and the
+        recipe that makes it. Paste that file here.
+
+        No pictures, please: the frames are made again here, from the
+        owner's own copy of the same dump, with your recipe. When every take
+        id matches, the takes are credited to you, looked at like every
+        other take, and go out in a later pressing. When one doesn't, you'll
+        hear what differed. A dump nobody here has a copy of waits until
+        someone does.
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: The system id in the submission (gb, gbc, nes, c64, zx, dos)
+    validations:
+      required: true
+  - type: input
+    id: sha1
+    attributes:
+      label: Dump sha1
+      description: The 40 hex digits in the submission
+    validations:
+      required: true
+  - type: textarea
+    id: submission
+    attributes:
+      label: Submission
+      description: The JSON `capture --share` wrote, as it is
+      render: json
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I captured it from my own copy of the dump, with cores built at their pins (`scripts/build-cores`)
+          required: true
+        - label: The submission holds no picture, file name or path
+          required: true

@@ -1,0 +1,47 @@
+# Field ids are fixed: Liner Notes' Report button fills them in from the address
+# (?template=wrong-frame.yml&system=nes&sha1=...&take=...&reason=...).
+name: A frame is wrong
+description: A title screen or gameplay frame that shows the wrong thing
+title: "Wrong frame: "
+labels: ["wrong frame"]
+body:
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Liner Notes' system id (gb, gbc, nes, c64, zxspectrum, dos, ...)
+    validations:
+      required: true
+  - type: input
+    id: sha1
+    attributes:
+      label: Dump sha1
+      description: The 40 hex digits in the frame's credit line
+    validations:
+      required: true
+  - type: input
+    id: take
+    attributes:
+      label: Take
+      description: The 16 hex digits of the take (the PNG's name), or * when no take of its kind fits
+    validations:
+      required: true
+  - type: dropdown
+    id: reason
+    attributes:
+      label: What's wrong
+      options:
+        - wrong (another game, a compilation's menu, a crack intro)
+        - boot (the machine's or emulator's own screen)
+        - text (a loader, a listing, an error)
+        - story (a page of story, not play)
+        - blank or fading
+        - title (gameplay still showing the title)
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: words
+    attributes:
+      label: Anything else
+      description: What you expected to see, and where you saw the frame

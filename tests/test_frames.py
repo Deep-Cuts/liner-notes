@@ -1,4 +1,5 @@
 import hashlib
+import re
 import struct
 import tempfile
 import time
@@ -372,6 +373,19 @@ class ElsewhereTest(unittest.TestCase):
         self.assertEqual(self.svc.item("nes", "Q7")["frames"], [])
         self.assertNotIn("frame", self.svc.dump_only("nes")["games"][0])
 
+
+
+class WrongFrameFormTest(unittest.TestCase):
+    """pressings/.github/ISSUE_TEMPLATE/wrong-frame.yml, the form WRONG_FRAME opens, fills in from
+    the address: its field ids are the query's, and each reason's words are one of its options."""
+
+    def test_the_form_has_the_ids_and_reasons_liner_notes_fills(self):
+        text = (Path(__file__).resolve().parent.parent / "pressings" / ".github" / "ISSUE_TEMPLATE"
+                / "wrong-frame.yml").read_text()
+        self.assertEqual(re.findall(r"^\s+id: (\w+)$", text, re.M), ["system", "sha1", "take", "reason", "words"])
+        for words in frames.FORM_REASONS.values():
+            self.assertIn(f"        - {words}\n", text)
+        self.assertTrue(frames.WRONG_FRAME.startswith("https://github.com/Deep-Cuts/pressings/"))
 
 if __name__ == "__main__":
     unittest.main()

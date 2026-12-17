@@ -52,7 +52,7 @@ EXTRA = ("grp", "tag")  # what a pressing adds to each line: the title's clone g
 HEADER = "# Picture Disc index, format 1: " + ", ".join(COLUMNS) + " (a pressing's lines add " + ", ".join(EXTRA) + ")"
 KINDS = ("title", "snap")
 URL = "https://github.com/Deep-Cuts/picture-disc"
-WRONG_FRAME = "https://github.com/Deep-Cuts/picture-disc-frames/issues/new"  # the frames repo's issue form
+WRONG_FRAME = "https://github.com/Deep-Cuts/pressings/issues/new"  # pressings' wrong-frame issue form
 # What the form's reason dropdown says for each of corrections.FRAME_REASONS, word for word: GitHub
 # fills a dropdown in only from an option's own label.
 FORM_REASONS = {"wrong": "wrong (another game, a compilation's menu, a crack intro)",
@@ -322,15 +322,16 @@ def fix(store, system: str, found: list[dict]) -> dict | None:
 
 def wrong_frame(system: str, sha1: str, kind: str, take: str, reason: str, name: str = "", words: str = "",
                 version: str = "") -> dict:
-    """Picture Disc's wrong-frame issue form, filled in by its field ids, for one take (or '*', no
-    take of its kind fits): {kind, take, reason, title, words, url}. It names the game only by
+    """The wrong-frame issue form on Deep-Cuts/pressings, filled in by its field ids, for one take
+    (or '*', no take of its kind fits): {kind, take, reason, title, words, url}. The system is
+    Liner Notes' id, as masters' verdicts name it. It names the game only by
     `name` (the dump lists' name for it) and the dump by its sha1, never a file's name or path."""
     lead = {("title", "*"): "None of its title screens is right.", ("snap", "*"): "None of its gameplay pictures is right."}
     said = [lead.get((kind, take)) or ("This title screen is wrong." if kind == "title" else "This gameplay picture is wrong."),
             " ".join(str(words or "").split()), f"Seen in Liner Notes {version}." if version else "Seen in Liner Notes."]
-    title = f"Wrong frame: {name}" if name else f"Wrong frame: a {PICTURE_DISC_IDS.get(system, system)} dump"
+    title = f"Wrong frame: {name}" if name else f"Wrong frame: a {system} dump"
     text = "\n\n".join(x for x in said if x)
-    query = {"template": "wrong-frame.yml", "title": title[:200], "system": PICTURE_DISC_IDS.get(system, system),
+    query = {"template": "wrong-frame.yml", "title": title[:200], "system": system,
              "sha1": sha1, "take": take, "reason": FORM_REASONS.get(reason, FORM_REASONS["other"]), "words": text}
     return {"kind": kind, "take": take, "reason": reason, "title": title[:200], "words": text,
             "url": f"{WRONG_FRAME}?{urllib.parse.urlencode(query, quote_via=urllib.parse.quote)}"}
