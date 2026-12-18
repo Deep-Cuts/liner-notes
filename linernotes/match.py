@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 ROMAN = {"i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7",
          "viii": "8", "ix": "9", "x": "10", "xi": "11", "xii": "12", "xiii": "13"}
@@ -63,6 +64,21 @@ def tokens(name: str) -> list[str]:
 
 def key(name: str) -> str:
     return "".join(tokens(name))
+
+
+@lru_cache(maxsize=200_000)
+def searchable(text: str | None) -> str:
+    """What a search looks in: the text in lower case without its accents, then its words as ``tokens``
+    gives them, so "pokemon" finds Pokémon and "final fantasy 7" finds Final Fantasy VII. SQL calls it
+    ``searchable`` (store.py). Kept, since a search asks for every game's."""
+    return f" {fold(text or '').lower()} | {' '.join(tokens(text or ''))} "
+
+
+def looks_for(word: str) -> list[str]:
+    """The LIKE patterns that find one word of a search in ``searchable``: the word anywhere, and, when it
+    is written another way there (VII and 7, & and and), that at the start of a word."""
+    plain, words = fold(word).lower(), " ".join(tokens(word))
+    return [f"%{plain}%"] + ([f"% {words}%"] if words and words != plain else [])
 
 
 def numbers(toks: list[str]) -> set[str]:

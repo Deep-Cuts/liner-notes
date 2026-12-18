@@ -45,6 +45,11 @@ CARD_BODY = 48 * 1024 * 1024
 BIG_BODIES = {"/api/cards/read", "/api/cards/filled", "/api/corrections/import"}
 
 
+def _number(text: str | None) -> int:
+    """A number from the address, 0 for none or for anything else."""
+    return int(text) if text and text.isdigit() else 0
+
+
 class Handler(BaseHTTPRequestHandler):
     service: Service = None  # set by serve()
     server_version = "LinerNotes"
@@ -279,12 +284,13 @@ class Handler(BaseHTTPRequestHandler):
                 matched=q.get("matched") == "1", letter=q.get("letter", ""),
                 letters=q.get("letters") == "1", device=q.get("device", "")[:12],
                 stamp=q.get("stamp", "")[:12], tier=int(q.get("tier", "0") or 0)
-                if q.get("tier", "0").isdigit() else 0, collection=q.get("collection", "")[:200]))
+                if q.get("tier", "0").isdigit() else 0, collection=q.get("collection", "")[:200],
+                year=_number(q.get("year")), to=_number(q.get("to"))))
         if path == "/api/timeline":
             return self._json(s.timeline())
         if path == "/api/year":
             to = q.get("to", "")
-            return self._json(s.year(int(q.get("year", "0")), int(to) if to.isdigit() else None))
+            return self._json(s.year(int(q.get("year", "0")), int(to) if to.isdigit() else None, _number(q.get("best"))))
         if path == "/api/game":
             g = s.game(q.get("key", ""))
             return self._json(g) if g else self._error(404, "No such game.")

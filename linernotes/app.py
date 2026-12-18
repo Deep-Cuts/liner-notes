@@ -5,8 +5,10 @@ from __future__ import annotations
 import calendar
 import collections
 import datetime as dt
+import difflib
 import functools
 import hashlib
+import itertools
 import json
 import os
 import random
@@ -126,6 +128,7 @@ class Service:
         self.igdb_post = igdb.post  # IGDB's API and Twitch's tokens (igdb.py); tests swap in fakes
         self.igdb_get = igdb.get  # and IGDB's pictures
         self._owned_keys_cache: tuple = (None, set())
+        self._search_lines_cache: tuple = (None, ([], collections.Counter()))  # _search_lines
         self._owned_titles_cache: dict[str, tuple] = {}  # system -> (what it was worked out from, title ids)
         self.github = boxart.Gate(on_close=self._github_paused, on_trouble=self._github_trouble,
                                   on_change=lambda state: self.store.set_setting("github_gate", state))
@@ -1349,7 +1352,7 @@ class Service:
     # Wikidata items that credit someone (a person or company) whose name contains the text.
     CREDITED_SQL = """SELECT i.qid FROM items i, json_each(i.facts, '$.facts') p, json_each(p.value) v
                       WHERE p.key IN ({props})
-                        AND json_extract(v.value, '$.id') IN (SELECT qid FROM labels WHERE label LIKE ?)"""
+                        AND json_extract(v.value, '$.id') IN (SELECT qid FROM labels WHERE searchable(label) LIKE ?)"""
     CREDIT_PROPS = sorted(PEOPLE | COMPANIES)
     HAS_CREDITS_SQL = "EXISTS (SELECT 1 FROM json_each(i.facts, '$.facts') p WHERE p.key IN ({props}))"
 
@@ -1357,11 +1360,14 @@ class Service:
               notes: bool = False, sort: str = "", offset: int = 0, limit: int = 120,
               shots: bool = False, credits: bool = False, matched: bool = False,
               letter: str = "", letters: bool = False, device: str = "",
-              stamp: str = "", tier: int = 0, collection: str = "") -> dict:
+              stamp: str = "", tier: int = 0, collection: str = "", year: int = 0, to: int = 0,
+              suggest: bool = True) -> dict:
         """One page of cards. Without a sort, text is ranked by relevance and the rest by name.
 
         q matches every word in the name, developer or publisher, or the whole text in the
-        name of anyone Wikidata credits. letter (A-Z, or # for the rest) keeps names that
+        name of anyone Wikidata credits, with or without accents and with 7 for VII (match.searchable).
+        When nothing matches, ``meant`` is the nearest text that finds something here, if any.
+        year and to keep the games first released in those years, both included. letter (A-Z, or # for the rest) keeps names that
         start with it; letters=1 also lists the initials there are, ignoring letter.
         device ("all" or a device id) keeps games that are on a device.
         Copies of one game are one card, while hide_copies is on (copies.py), and so are a collection's
@@ -1384,19 +1390,28 @@ class Service:
         if q:
             words = q.split()[:6]
             # A disk of many programs is shown by its collection's name; its file's may list what is on it.
-            by_name = " AND ".join("(g.name LIKE ? OR g.developer LIKE ? OR g.publisher LIKE ? OR (g.path LIKE ? "
-                                   "AND EXISTS (SELECT 1 FROM file_names fn WHERE fn.system = g.system AND "
-                                   "fn.sha1 = cf.sha1 AND fn.kind != '')))" for _ in words)
+            by_name = []
             for word in words:
-                args += [f"%{word}%"] * 4
+                asked = match.looks_for(word)
+                named = [f"{self.SEARCHED} LIKE ?"] * len(asked)
+                if len(word) > 2 or not word.isdigit():  # any path has a 7 in it
+                    named.append("(g.path LIKE ? AND EXISTS (SELECT 1 FROM file_names fn WHERE fn.system = g.system AND "
+                                 "fn.sha1 = cf.sha1 AND fn.kind != ''))")
+                    asked = asked + [f"%{match.fold(word)}%"]
+                by_name.append(f"({' OR '.join(named)})")
+                args += asked
+            by_name = " AND ".join(by_name)
             if len(q) >= 3:
                 sql += f" AND (({by_name}) OR m.qid IN ({self.CREDITED_SQL.format(props=props)}))"
-                args += self.CREDIT_PROPS + [f"%{q}%"]
+                args += self.CREDIT_PROPS + [f"%{match.fold(q).lower()}%"]
             else:
                 sql += f" AND {by_name}"
         if decade:
             sql += " AND g.year >= ? AND g.year < ?"
             args += [decade, decade + 10]
+        if year:
+            sql += " AND g.year BETWEEN ? AND ?"
+            args += [year, max(year, to)]
         if notes:
             sql += " AND a.title IS NOT NULL"
         if shots:
@@ -1449,22 +1464,84 @@ class Service:
         if sort == "relevance" and q:
             # The exact title, then titles that start with it, then games with a history.
             key = library.sort_key(q)
-            order = ("CASE WHEN g.sort_name = ? OR lower(g.name) = lower(?) THEN 0 "
-                     "WHEN g.sort_name LIKE ? THEN 1 ELSE 2 END, "
+            same = " ".join(match.tokens(q)) or q.lower()
+            order = ("CASE WHEN g.sort_name = ? OR lower(g.name) = lower(?) OR searchable(g.name) LIKE ? THEN 0 "
+                     "WHEN g.sort_name LIKE ? OR searchable(g.name) LIKE ? THEN 1 ELSE 2 END, "
                      "a.title IS NULL, i.enwiki IS NULL, m.qid IS NULL, "
                      "g.screenshots IN ('', '[]'), g.cover = '', g.sort_name, g.system")
-            order_args = [key, q, key + "%"]
+            order_args = [key, q, f"%| {same} ", key + "%", f"%| {same}%"]
         else:
             order = {"name": "g.sort_name", "year": "g.year IS NULL, g.year, g.sort_name",
                      "added": "g.added_at DESC",
                      "rank": "rk.score IS NULL, rk.score DESC, g.sort_name",
+                     "known": f"{self.FAME} DESC, g.sort_name",
                      "notes": "a.words IS NULL, a.words DESC"}.get(sort, "g.sort_name")
         rows = self.store.all(sql + f" ORDER BY {order} LIMIT ? OFFSET ?",
                               args + order_args + [max(1, min(limit, 500)), max(0, offset)])
         out = {"total": total, "games": self._cards(self._gather(rows, words) if gather else rows)}
         if index is not None:
             out["letters"] = index
+        if not total and q and suggest:
+            near = self._meant(q)
+            if near and self.games(system, near, decade, notes, sort, 0, 1, shots, credits, matched, letter, False,
+                                   device, stamp, tier, collection, year, to, suggest=False)["total"]:
+                out["meant"] = near
         return out
+
+    # How many Wikipedias write about a game.
+    FAME = "COALESCE((SELECT kn.links FROM catalog kn WHERE kn.system = g.system AND kn.qid = m.qid), 0)"
+    SEARCHED = "searchable(g.name || ' ' || COALESCE(g.developer, '') || ' ' || COALESCE(g.publisher, ''))"
+
+    def _search_lines(self) -> tuple[list[tuple[str, str]], collections.Counter]:
+        """What a search can find, to look for a near miss in: (what is searched, its name) for every game
+        and every person or company credited, and how often each word is among them. Read again when the
+        library or the credits change."""
+        mark = (tuple(self.store.one("SELECT COUNT(*) AS n, MAX(seen_at) AS s, MAX(added_at) AS a "
+                                     "FROM games WHERE hidden = 0").values()),
+                self.store.one("SELECT COUNT(*) AS n FROM labels")["n"])
+        seen, kept = self._search_lines_cache
+        if seen == mark:
+            return kept
+        lines = [(" ".join(match.tokens(" ".join(filter(None, (r["name"], r["developer"], r["publisher"]))))), r["name"])
+                 for r in self.store.all("SELECT DISTINCT name, developer, publisher FROM games WHERE hidden = 0")]
+        lines += [(" ".join(match.tokens(r["label"])), r["label"]) for r in self.store.all(
+            "SELECT DISTINCT label FROM labels WHERE COALESCE(label, '') != ''")]
+        words = collections.Counter(w for line, _ in lines for w in line.split() if len(w) >= 3 and not w.isdigit())
+        self._search_lines_cache = (mark, (lines, words))
+        return lines, words
+
+    def _meant(self, q: str) -> str:
+        """The text nearest to a search that found nothing: its words with the fewest of them changed for one
+        spelled like it, such that a game, a person or a company here has them all. '' when none is near."""
+        asked = match.tokens(q)[:6]
+        if not asked:
+            return ""
+        lines, words = self._search_lines()
+        options = []
+        for w in asked:
+            near = [(w, 1.0)]
+            if len(w) >= 3 and not w.isdigit():
+                pool = [v for v in words if abs(len(v) - len(w)) <= 2 and v != w and (v[0] == w[0] or v[-2:] == w[-2:])]
+                near += [(v, difflib.SequenceMatcher(None, w, v).ratio())
+                         for v in difflib.get_close_matches(w, pool, n=5, cutoff=.74)]
+            options.append(near)
+        have = {v: {n for n, (line, _) in enumerate(lines) if f" {v}" in f" {line}"}
+                for v in {v for near in options for v, _ in near}}
+        best = None
+        for combo in itertools.product(*options):
+            text = " ".join(v for v, _ in combo)
+            if text == " ".join(asked):
+                continue
+            found = set.intersection(*(have[v] for v, _ in combo))
+            if found:
+                rank = (sum(v != w for (v, _), w in zip(combo, asked)), -sum(r for _, r in combo), -len(found))
+                if best is None or rank < best[0]:
+                    best = (rank, text, found)
+        if not best:
+            return ""
+        # Its name as the library writes it when the words are one's whole name: Super Mario Bros., not "super mario bros".
+        whole = [name for line, name in (lines[n] for n in best[2]) if match.tokens(name) == best[1].split()]
+        return min(whole, key=len) if whole else best[1]
 
     def timeline(self) -> dict:
         rows = self.store.all(
@@ -1602,21 +1679,30 @@ class Service:
                                   LEFT JOIN articles a ON a.title = COALESCE(i.enwiki, c.enwiki)
                                   GROUP BY c.year ORDER BY c.year""", args)
 
-    def year(self, year: int, to: int | None = None) -> dict:
-        """The games first released in a year, or in year..to (both included) for a run of quiet years.
+    def year(self, year: int, to: int | None = None, best: int = 0) -> dict:
+        """The games first released in a year, or in year..to (both included) for a run of quiet years, and
+        how many there are. `best` keeps that many, the best known first and each once, for the Timeline.
         With no library, the followed systems' games of those years, best known first, as want cards."""
         to = max(int(year), int(to)) if to else int(year)
         if not follow.has_library(self.store):
             sql, args = self._explored()
             rows = self.store.all(f"SELECT * FROM ({sql}) c WHERE c.year BETWEEN ? AND ? "
                                   "ORDER BY c.links DESC, c.label LIMIT 200", (*args, int(year), to))
-            out = {"year": year, "games": self._want_cards([{**r, "systems": [r["system"]]} for r in rows])}
+            out = {"year": year, "total": len(rows),
+                   "games": self._want_cards([{**r, "systems": [r["system"]]} for r in (rows[:best] if best else rows)])}
             if to != year:
                 out["to"] = to
             return out
-        rows = self.store.all(self.CARD_SQL + copies.shown_sql(self.store)
-                              + " AND g.year BETWEEN ? AND ? ORDER BY g.year, g.released, g.sort_name", (int(year), to))
-        out = {"year": year, "games": self._cards(self._gather(rows))}
+        once = copies.shown_sql(self.store) + " AND g.year BETWEEN ? AND ?"
+        if best:
+            found = self.store.all(f"{self.CARD_SQL}{once} ORDER BY {self.FAME} DESC, g.cover = '', g.sort_name LIMIT ?",
+                                   (int(year), to, best * 8))
+            rows = list({r["rank_qid"] or r["key"]: r for r in reversed(found)}.values())[::-1]  # the first of each
+            out = {"year": year, "games": self._shelf_cards(self._gather(rows))[:best], "total": self.store.one(
+                f"SELECT COUNT(*) AS n FROM games g WHERE g.hidden = 0{once}", (int(year), to))["n"]}
+        else:
+            rows = self.store.all(f"{self.CARD_SQL}{once} ORDER BY g.year, g.released, g.sort_name", (int(year), to))
+            out = {"year": year, "games": self._cards(self._gather(rows)), "total": len(rows)}
         if to != year:
             out["to"] = to
         return out
@@ -3663,8 +3749,9 @@ class Service:
                 where.append(f"c.system NOT IN ({','.join('?' * len(quiet))})")
                 args += quiet
         if q.strip():
-            where.append("(c.label LIKE ? OR c.aliases LIKE ?)")
-            args += [f"%{q.strip()}%"] * 2
+            asked = match.looks_for(q.strip())
+            where.append("(" + " OR ".join(["searchable(c.label) LIKE ?"] * len(asked)) + " OR c.aliases LIKE ?)")
+            args += asked + [f"%{q.strip()}%"]
         if not nodump:
             return " AND ".join(where + ["c.dumped IS NOT 0"]), args
         base = " AND ".join(where)

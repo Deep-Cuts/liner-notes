@@ -1099,6 +1099,41 @@ class AppTest(unittest.TestCase):
         # A platform is not a credit.
         self.assertEqual(self.names(q="Super Nintendo"), [])
 
+    def test_search_reads_past_accents_and_numerals(self):
+        self.add_game("Pokémon Blue Version", system="gb")
+        self.add_game("Pokemon Yellow", system="gb")
+        self.add_game("Final Fantasy VII", system="psx")
+        self.add_game("Final Fantasy VIII", system="psx")
+        for q in ("pokemon", "pokémon", "POKÉMON"):
+            self.assertEqual(len(self.names(q=q)), 2, q)
+        self.assertEqual(self.names(q="final fantasy 7"), [("Final Fantasy VII", "psx")])
+        self.assertEqual(self.names(q="final fantasy vii")[0], ("Final Fantasy VII", "psx"))
+
+    def test_a_search_that_finds_nothing_says_what_was_meant(self):
+        self.add_game("Super Mario Bros.", system="nes")
+        self.add_game("Super Mario Bros. 3", system="nes")
+        self.add_game("Commando", qid="Q10", facts={"P86": [{"id": "Q20"}]})
+        self.svc.store.run("INSERT INTO labels(qid, label, fetched_at) VALUES('Q20', 'Rob Hubbard', 0)")
+        self.assertEqual(self.svc.games(q="super maro bros")["meant"], "Super Mario Bros.")
+        self.assertEqual(self.svc.games(q="rob hubard")["meant"], "Rob Hubbard")
+        self.assertNotIn("meant", self.svc.games(q="super mario bros"))
+        self.assertNotIn("meant", self.svc.games(q="qqzzxy"))
+        # Only what this list holds: the Spectrum has no Mario to suggest.
+        self.assertNotIn("meant", self.svc.games(q="super maro bros", system="zxspectrum"))
+
+    def test_a_years_games_are_filtered_and_lead_with_the_best_known(self):
+        self.add_game("Aardvark", year=1987)
+        self.add_game("Zelda II", system="nes", year=1987, qid="Q1")
+        self.add_game("Zelda II: The Adventure of Link", system="nes", year=1987, qid="Q1")
+        self.add_game("Later", year=1989)
+        self.svc.store.run("INSERT INTO catalog(system, qid, label, links) VALUES('nes', 'Q1', 'Zelda II', 40)")
+        self.assertEqual(self.svc.games(year=1987, sort="known")["games"][0]["system"], "nes")
+        self.assertEqual(self.svc.games(year=1987)["total"], 3)
+        self.assertEqual(self.svc.games(year=1987, to=1989)["total"], 4)
+        best = self.svc.year(1987, best=1)
+        self.assertEqual(([g["system"] for g in best["games"]], best["total"]), (["nes"], 3))
+        self.assertEqual(len(self.svc.year(1987, best=9)["games"]), 2)  # a game once
+
     def test_filters_and_the_letter_index(self):
         self.add_game("Alpha", shots='["a.png"]')
         self.add_game("Beta", qid="Q2")

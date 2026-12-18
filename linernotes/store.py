@@ -14,6 +14,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import match
+
 # Search over known_names by trigram, kept in step by triggers. Left out where SQLite has no
 # FTS5 trigram tokenizer (before 3.34): search then matches whole words only.
 TRIGRAM = """
@@ -591,6 +593,7 @@ class Store:
         if self.path == ":memory:":
             self._memory = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory.row_factory = sqlite3.Row
+            self._memory.create_function("searchable", 1, match.searchable, deterministic=True)
         with self.connect() as db:
             regions = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'boxart_regions'").fetchone()
             db.executescript(SCHEMA)
@@ -684,6 +687,7 @@ class Store:
             return
         db = sqlite3.connect(self.path, timeout=30)
         db.row_factory = sqlite3.Row
+        db.create_function("searchable", 1, match.searchable, deterministic=True)
         try:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA foreign_keys=ON")
