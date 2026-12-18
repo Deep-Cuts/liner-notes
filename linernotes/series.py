@@ -8,7 +8,8 @@ shelf shows one card for them all, which opens a list of its disks (``games(seri
 A collection is FEWEST or more files TOSEC lists as collections or compilations, whose names differ in a
 number after "Disk", "Volume" or "#" and nothing else (``of``). ``lead`` is the disk whose place on the
 shelf the collection takes. A disk that holds one game only is that game's copy (copies.py): it stays
-in the collection's list, but its shelf card is the game's, so its lead is ''.
+in the collection's list, but its shelf card is the game's, so its lead is ''. So is that of a disk
+matched to a game because its file is named for it: it may be the only one here with that game.
 """
 
 from __future__ import annotations
@@ -33,19 +34,19 @@ def refresh(store) -> int:
     cards stand for."""
     found: dict[tuple[str, str], list[tuple]] = {}
     for r in store.all(
-            f"""SELECT g.key, g.system, g.path, n.name, n.part, cp.grp, cp.rank FROM games g
+            f"""SELECT g.key, g.system, g.path, n.name, n.part, cp.grp, cp.rank, m.qid FROM games g
                 JOIN cartridge c ON c.key = g.key AND c.size IS g.size AND c.mtime IS g.mtime
                 JOIN file_names n ON n.system = g.system AND n.sha1 = c.sha1 AND n.kind IN ({",".join("?" * len(KINDS))})
-                LEFT JOIN copies cp ON cp.key = g.key WHERE g.hidden = 0""", KINDS):
+                LEFT JOIN matches m ON m.key = g.key LEFT JOIN copies cp ON cp.key = g.key WHERE g.hidden = 0""", KINDS):
         if got := of(r["name"]):
-            found.setdefault((r["system"], got[0]), []).append((got[1], r["part"], r["path"], r["key"], r["grp"], r["rank"]))
+            found.setdefault((r["system"], got[0]), []).append((got[1], r["part"], r["path"], r["key"], r["grp"], r["rank"], r["qid"]))
     rows = []
     for (system, name), disks in found.items():
         if len({d[0] for d in disks}) < FEWEST:
             continue
         here = {d[3] for d in disks}
-        disks.sort()
-        own = [d for d in disks if d[4] is None or d[4] in here]
+        disks.sort(key=lambda d: d[:4])
+        own = [d for d in disks if not d[6] and (d[4] is None or d[4] in here)]
         lead = next((d[3] for d in own if not d[5]), "")
         kept = {d[3] for d in own}
         rows += [(d[3], system, name, i, lead if d[3] in kept else "") for i, d in enumerate(disks)]

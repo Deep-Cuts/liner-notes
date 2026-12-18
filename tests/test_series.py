@@ -98,6 +98,20 @@ class SeriesTest(unittest.TestCase):
         self.assertEqual(len(cards), len(self.LISTED))
         self.assertEqual(cards["s1.d64"]["name"], "Swap Box Disk 0001")
 
+    def test_a_disk_named_for_a_game_is_not_lost(self):
+        """Its file is named for a game, so it is matched to it: that game's only card, or one of its copies."""
+        self.st.many("INSERT OR REPLACE INTO matches(key, qid, method, matched_at) VALUES(?,?,'title',0)",
+                     [("lib/c64/taxi.d64", "Q1"), ("lib/c64/s2.d64", "Q1"), ("lib/c64/s5.d64", "Q5")])
+        self.st.run("UPDATE games SET name = 'Cab' WHERE key = 'lib/c64/s2.d64'")
+        self.st.run("UPDATE games SET name = 'Rampage' WHERE key = 'lib/c64/s5.d64'")
+        self.svc.rerank()
+        cards = self.cards()
+        self.assertEqual(cards["s5.d64"]["name"], "Rampage")
+        self.assertNotIn("collection", cards["s5.d64"])
+        self.assertNotIn("s2.d64", cards)
+        self.assertEqual(cards["taxi.d64"]["copies"], 3)
+        self.assertEqual(len(self.svc.games(system="c64", collection="Swap Box")["games"]), 4)  # s2 and s3 are one game
+
     def test_its_list_has_every_disk(self):
         got = self.svc.games(system="c64", collection="Swap Box")
         self.assertEqual([g["name"] for g in got["games"]], [f"Swap Box Disk {n:04}" for n in range(1, 6)])

@@ -19,6 +19,8 @@ the like), and nothing says they are two games:
   is another disk or side. The next disk of a collection is no copy of the last (series.py).
 - a disk nothing says is a game, or lists as a collection's, when all it holds is one game's files
   (pieces.twins); never one whose other sides hold something else.
+- a collection's disk that is matched to a game, as its file is named for it, with that game here
+  whatever its title ("Elvira"): what TOSEC says of the collection says nothing of the game.
 
 A title that differs keeps its own card whatever it is matched to: Robopon 2's Cross and Ring
 versions are one Wikidata item and two games. A later disk or side goes with its first
@@ -44,7 +46,7 @@ from pathlib import Path
 from . import dumps, match, pieces, series, tosec
 
 PROGRAM_MIN = 1024  # bytes: a shorter program two files share may be a loader that many games have
-VERSION = 3  # raised when the rules change, so a new version groups again at its start
+VERSION = 4  # raised when the rules change, so a new version groups again at its start
 PART = re.compile(r"\s*[(\[](?:disk|disc|side|tape|part|file)\b[^)\]]*[)\]]", re.I)
 _FLAGS = re.compile(r"\[(?:a|b|cr|f|h|k|m|o|p|t|tr|u|v|!)\d*(?: [^\]]*)?\]|\.[A-Za-z0-9]{1,4}$")  # TOSEC's dump flags
 _NUMBERED = re.compile(r"\[(\d+)\]$")  # 'Alien [1]', 'Alien [2]': a library's mark for two games of a name
@@ -91,6 +93,9 @@ def _read(store, system: str) -> list[dict]:
                LEFT JOIN image_files im ON im.key = g.key AND length(im.sha) > 0
                WHERE g.system = ? AND g.hidden = 0""", (PROGRAM_MIN, system)):
         g = dict(r)
+        g["filed"] = bool(g["kind"] and g["qid"])  # a collection's disk its file calls by a game's name
+        if g["filed"]:
+            g.update(dict.fromkeys(("kind", "listed", "t_name", "t_year", "t_publisher", "part")))
         g["title"] = match.key(PART.sub("", g["name"])) or g["name"].casefold()
         if g["kind"]:
             g["title"] = "listed: " + (_listed(g) or g["key"])
@@ -108,6 +113,10 @@ def _read(store, system: str) -> list[dict]:
         g["number"] = n.group(1) if n else None
         g["later"] = not g["whole"] and bool(g["part"] or not told and PART.search(g["name"]) and not _first(g["name"]))
         out.append(g)
+    real = {g["qid"]: g["key"] for g in sorted(out, key=lambda g: g["path"], reverse=True) if g["qid"] and not g["filed"] and not g["piece"]}
+    for g in out:
+        if g["filed"]:
+            g["twin"] = real.get(g["qid"])
     return out
 
 
@@ -156,7 +165,7 @@ def _order(g: dict) -> tuple:
     """The best copy to show for them all comes first."""
     art = 0 if g["cover"] and not _doubtful(g) else 1 if g["box_file"] or g["box_name"] else 2 if g["cover"] else 3
     stuck = g["load"] is not None and not pieces.starts(g["load"])
-    return (bool(g["twin"]), g["later"], stuck, art, g["bare"], bool(_BAD_DUMP.search(g["listed"] or "")), g["part"] or "",
+    return (bool(g["twin"] or g["filed"]), g["later"], stuck, art, g["bare"], bool(_BAD_DUMP.search(g["listed"] or "")), g["part"] or "",
             g["path"].count("/"), len(g["path"]), g["path"])
 
 
