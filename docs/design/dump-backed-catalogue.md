@@ -852,6 +852,19 @@ themselves, and are mostly whole games on a collection's disk or filling another
 game's: the load address tells them apart. 29 files called `MAP1B` to `MAP6E` are
 on no disk here and stay.
 
+**Collections (2026-12-18).** After that, 4,250 of the 10,093 cards were still the
+numbered disks of 13 collections, 3,082 of them one 1996 CD's. Three rules, all
+under the same setting, bring the C64 to about 5,850 cards:
+
+- The sides and disks of one set are copies (copies.py): 20 Games, six files.
+- A disk nothing calls a game, nine tenths of whose bytes are one game's files, is
+  that game's copy (`pieces.twins`): C64CD'96 Disk 0575 is Space Taxi. It goes by
+  bytes, as by number of files a disk with a second, one-file game passes too.
+  Three of the files must be no other game's: Infocom's games share an interpreter.
+- The rest of a collection is one card (`series.py`) that opens its list. They are
+  not hidden outright: 2,670 of 4,205 such disks share no file with a game here,
+  so a game may be on them alone.
+
 To come: an install without the pack still shows file names. The pressing should
 carry the names (sha1, name, category), with credit to TOSEC (decided 2026-12-18).
 

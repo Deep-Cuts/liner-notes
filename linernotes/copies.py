@@ -14,8 +14,11 @@ the like), and nothing says they are two games:
 - with a file that isn't matched: only when the year or the publisher agrees, and neither differs.
 - never when the lists that know files by hash call them different games: the dump lists' titles
   (dumps.identify), or TOSEC's (tosec.py). A scraper gives two games one name often enough.
-- files TOSEC lists as something other than a game only when its name for them, with a year or a
-  maker, is the same but for its dump flags: the next disk of a collection is not a copy of the last.
+- files TOSEC lists as something other than a game only when its name for them is the same but for its
+  dump flags and which disk or side it is; with no year or maker in it ("Compilation"), only when each
+  is another disk or side. The next disk of a collection is no copy of the last (series.py).
+- a disk nothing says is a game, or lists as a collection's, when all it holds is one game's files
+  (pieces.twins); never one whose other sides hold something else.
 
 A title that differs keeps its own card whatever it is matched to: Robopon 2's Cross and Ring
 versions are one Wikidata item and two games. A later disk or side goes with its first
@@ -38,10 +41,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import dumps, match, pieces
+from . import dumps, match, pieces, series, tosec
 
 PROGRAM_MIN = 1024  # bytes: a shorter program two files share may be a loader that many games have
-VERSION = 2  # raised when the rules change, so a new version groups again at its start
+VERSION = 3  # raised when the rules change, so a new version groups again at its start
 PART = re.compile(r"\s*[(\[](?:disk|disc|side|tape|part|file)\b[^)\]]*[)\]]", re.I)
 _FLAGS = re.compile(r"\[(?:a|b|cr|f|h|k|m|o|p|t|tr|u|v|!)\d*(?: [^\]]*)?\]|\.[A-Za-z0-9]{1,4}$")  # TOSEC's dump flags
 _NUMBERED = re.compile(r"\[(\d+)\]$")  # 'Alien [1]', 'Alien [2]': a library's mark for two games of a name
@@ -71,6 +74,7 @@ def _read(store, system: str) -> list[dict]:
     """The system's games with what tells copies apart: title, qid, year, who, number, part, dump."""
     out = []
     known = dumps.identify(store, system)
+    twins = pieces.twins(store, system)
     groups = {r["id"]: r["grp"] or r["id"] for r in store.all("SELECT id, grp FROM titles WHERE system = ?", (system,))} \
         if known else {}
     for r in store.all(
@@ -89,8 +93,8 @@ def _read(store, system: str) -> list[dict]:
         g = dict(r)
         g["title"] = match.key(PART.sub("", g["name"])) or g["name"].casefold()
         if g["kind"]:
-            g["title"] = "listed: " + (_FLAGS.sub("", g["listed"]).strip().casefold()
-                                       if g["t_year"] or g["t_publisher"] else g["key"])
+            g["title"] = "listed: " + (_listed(g) or g["key"])
+        g["twin"] = twins.get(g["key"])
         g["t_title"] = match.key(g["t_name"]) if g["t_name"] and not g["kind"] else None
         dump = known.get(g["key"])
         g["dump"] = groups.get(dump["title"]) if dump else None
@@ -107,6 +111,18 @@ def _read(store, system: str) -> list[dict]:
     return out
 
 
+def _listed(g: dict) -> str:
+    """TOSEC's name for a collection, a demo or a tool, less its dump flags and which disk or side it is;
+    '' when that says too little to go by: no year, no maker and no disk or side."""
+    marks = [m for m in tosec._PART.finditer(g["listed"]) if any(m.groups())]
+    told = g["t_year"] or g["t_publisher"]
+    if not told and not marks:
+        return ""
+    name = tosec._PART.sub(lambda m: "" if any(m.groups()) else m.group(0), _FLAGS.sub("", g["listed"]))
+    many = "" if told else "".join(re.findall(r" of \w+", marks[0].group(0)))
+    return " ".join(name.split()).casefold() + many
+
+
 def _first(name: str) -> bool:
     """Whether a name's "(Disk 1, Side A)" is a game's first."""
     marks = re.findall(r"\b(?:disk|disc|side|tape|part|file)\s+(\w+)", " ".join(PART.findall(name)), re.I)
@@ -120,7 +136,7 @@ def same(a: dict, b: dict) -> bool:
     if a["number"] and b["number"] and a["number"] != b["number"]:
         return False
     if a["kind"] or b["kind"]:
-        return a["kind"] == b["kind"]
+        return a["kind"] == b["kind"] and bool(a["t_year"] or a["t_publisher"] or a["part"] != b["part"])
     if any(a[k] and b[k] and a[k] != b[k] for k in ("t_title", "dump")):
         return False
     other_who = bool(a["who"] and b["who"] and not a["who"] & b["who"])
@@ -140,8 +156,8 @@ def _order(g: dict) -> tuple:
     """The best copy to show for them all comes first."""
     art = 0 if g["cover"] and not _doubtful(g) else 1 if g["box_file"] or g["box_name"] else 2 if g["cover"] else 3
     stuck = g["load"] is not None and not pieces.starts(g["load"])
-    return (g["later"], stuck, art, g["bare"], bool(_BAD_DUMP.search(g["listed"] or "")), g["path"].count("/"),
-            len(g["path"]), g["path"])
+    return (bool(g["twin"]), g["later"], stuck, art, g["bare"], bool(_BAD_DUMP.search(g["listed"] or "")), g["part"] or "",
+            g["path"].count("/"), len(g["path"]), g["path"])
 
 
 def group(games: list[dict]) -> list[list[dict]]:
@@ -168,6 +184,14 @@ def group(games: list[dict]) -> list[list[dict]]:
         if g["program"]:
             programs.setdefault(g["program"], got)
         of[g["key"]] = got
+    for cs in by_title.values():  # a disk that holds one game, with all its sides, joins the game
+        for c in cs:
+            homes = [of.get(g["twin"] or "") for g in c]
+            if homes[0] is not None and homes[0] is not c and all(h is homes[0] for h in homes):
+                homes[0] += c
+                for g in c:
+                    of[g["key"]] = homes[0]
+                c.clear()
     return [sorted(c, key=_order) for cs in by_title.values() for c in cs if len(c) > 1]
 
 
@@ -199,5 +223,6 @@ def refresh(store, system: str | None = None) -> int:
 
 
 def shown_sql(store) -> str:
-    """SQL after a WHERE on ``games g`` that keeps one of each game's copies and no pieces; '' when they all show."""
-    return " AND g.key NOT IN (SELECT key FROM copies WHERE rank > 0)" + PIECES if on(store) else ""
+    """SQL after a WHERE on ``games g`` that keeps one of each game's copies, no pieces and one disk of each
+    collection; '' when they all show."""
+    return " AND g.key NOT IN (SELECT key FROM copies WHERE rank > 0)" + PIECES + series.HIDDEN if on(store) else ""

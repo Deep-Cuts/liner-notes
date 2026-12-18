@@ -1029,6 +1029,13 @@ cover, and its page links to the others. **Hide duplicates** on Settings, on by
 default, shows them all when turned off; a copy with no cover then shows the
 one its twin has.
 
+Collections of disks, as people who traded games kept them, are tidied the same
+way. The sides and disks of one set are one card. A collection's numbered disks
+(`C64CD'96 Disk 0001` to `4689`) are one card too, which opens the list of them;
+a search for what a disk holds still finds the disk. And a disk with nothing on
+it but a game you have on another disk is that game's copy, whatever it is
+called. Telling a collection's disks needs TOSEC's lists in the DAT folder.
+
 An old Commodore 64 collection often has files somebody copied off a disk one
 by one: `1a.p00`, `Taximoda.p00`. Each is a level, a picture or some music of a
 game, and few start by themselves. Liner Notes reads the directory of every disk

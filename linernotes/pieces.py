@@ -24,6 +24,9 @@ Of several games whose disks hold it, it goes to the one with the most pieces he
 that game's disk, whose page lists it; ``hide_copies`` (copies.py) keeps it off the shelves, and a
 match its name alone gave it is dropped, unless it is the home's own. Nothing is moved or deleted. A
 piece with no disk here stays on the shelf: nothing says what it is.
+
+The same reading tells a disk that is another copy of a game, whatever it is called (``twins``): C64CD'96
+Disk 0575 holds Space Taxi and nothing else.
 """
 
 from __future__ import annotations
@@ -33,12 +36,14 @@ from pathlib import Path
 
 from . import cartridge, cbmdisk, match
 
-VERSION = 1  # raised when what is read of a file changes, so each is read again
+VERSION = 2  # raised when what is read of a file changes, so each is read again
 SYSTEMS = ("c64",)  # those whose files cbmdisk reads
 SET = 3  # pieces on one disk that make a set
 BASIC = {0x0401, 0x0800, 0x0801, 0x1001, 0x1201, 0x1C01}  # where Commodore BASICs load a program to RUN
 AUTOSTART = range(0x73, 0x400)  # loaded over the machine's own vectors or keyboard queue, it starts itself
 HASH = 8  # bytes of a sha1 kept for each file
+RECORD = HASH + 3  # and of its size, for one in an image
+TWIN = 0.9  # of a disk's bytes that are one game's, for the disk to be a copy of it
 SHARE = 0.2  # of the time, at most, spent reading
 
 
@@ -77,7 +82,7 @@ def look(path: Path) -> tuple[str, int | None, bytes, bytes]:
     ext = Path(name).suffix.lower()
     inside = cbmdisk.files(data, ext) if ext in cbmdisk.IMAGES and not one else []
     return (one.name if one else "", one.load if one else None, bytes.fromhex(one.sha1)[:HASH] if one else b"",
-            b"".join(bytes.fromhex(f.sha1)[:HASH] for f in inside))
+            b"".join(bytes.fromhex(f.sha1)[:HASH] + f.size.to_bytes(3, "big") for f in inside))
 
 
 def read(store, config, stop=None, progress=None) -> int:
@@ -131,14 +136,19 @@ def _read(store, system: str) -> list[dict]:
     return out
 
 
+def _inside(g: dict) -> dict[bytes, int]:
+    """{hash: size} of the files in an image."""
+    b = g["inside"] or b""
+    return {b[i:i + HASH]: int.from_bytes(b[i + HASH:i + RECORD], "big") for i in range(0, len(b), RECORD)}
+
+
 def settle(files: list[dict]) -> dict[str, str]:
     """{a piece's key: the key of the disk it is from}, by the rules above."""
     loose = {g["key"]: g for g in files if g["sha"] and not g["sure"]}
     wanted = {g["sha"] for g in loose.values()}
     on: dict[bytes, list[dict]] = {}
     for g in files:
-        inside = g["inside"] or b""
-        for sha in {inside[i:i + HASH] for i in range(0, len(inside), HASH)} & wanted:
+        for sha in _inside(g).keys() & wanted:
             on.setdefault(sha, []).append(g)
 
     def whose(disk: dict) -> str:  # a disk nothing names is a game of its own
@@ -162,6 +172,42 @@ def settle(files: list[dict]) -> dict[str, str]:
         if a_set and (not starts(g["load"]) or best["game"] and not another) \
                 or best["game"] and not another and not starts(g["load"]):
             out[k] = best["key"]
+    return out
+
+
+def twins(store, system: str) -> dict[str, str]:
+    """{a disk nothing says is a game: the disk of the game it holds}: nine tenths of its bytes are in files
+    on that game's disks, SET of which no other game has (an adventure's interpreter, a fast loader), or
+    three times that many if its other releases are here under another title."""
+    if system not in SYSTEMS:
+        return {}
+    files = _read(store, system)
+    disks = {g["key"]: _inside(g) for g in files}
+    on: dict[bytes, dict[str, list[str]]] = {}  # {a file: {game: its disks here that hold it}}
+    paths = {g["key"]: g["path"] for g in files}
+    for g in files:
+        if g["game"]:
+            for sha in [*disks[g["key"]], *([g["sha"]] if g["sha"] else [])]:
+                on.setdefault(sha, {}).setdefault(g["game"], []).append(g["key"])
+    out = {}
+    for g in files:
+        inside = disks[g["key"]]
+        if g["game"] or g["sure"] or len(inside) < SET:
+            continue
+        held: dict[str, list[bytes]] = {}
+        for sha in inside:
+            for game in on.get(sha, ()):
+                held.setdefault(game, []).append(sha)
+        whole = sum(inside.values())
+        best = min((game for game, shas in held.items() if sum(inside[s] for s in shas) >= TWIN * whole), default=None,
+                   key=lambda game: (-sum(len(on[s]) == 1 for s in held[game]), -len(held[game]), game))
+        if best is None or sum(len(on[s]) == 1 for s in held[best]) < SET and len(held[best]) <= 3 * SET:
+            continue
+        most: dict[str, int] = {}
+        for s in held[best]:
+            for k in on[s][best]:
+                most[k] = most.get(k, 0) + 1
+        out[g["key"]] = min(most, key=lambda k: (-most[k], len(paths[k]), k))
     return out
 
 

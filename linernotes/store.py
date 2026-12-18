@@ -464,6 +464,15 @@ CREATE TABLE IF NOT EXISTS copies (
     box TEXT DEFAULT ''              -- the copy whose library cover the ones without show
 );
 CREATE INDEX IF NOT EXISTS copies_grp ON copies(grp, rank);
+-- The numbered disks of a collection (series.py), by TOSEC's names.
+CREATE TABLE IF NOT EXISTS series (
+    key TEXT PRIMARY KEY,            -- games.key
+    system TEXT NOT NULL,
+    name TEXT NOT NULL,              -- the collection: 'C64CD''96'
+    place INTEGER NOT NULL,          -- in order of its disks
+    lead TEXT NOT NULL               -- the disk whose card stands for them all; '' for one a game's card has
+);
+CREATE INDEX IF NOT EXISTS series_name ON series(system, name);
 -- The files of a computer game that is a folder of them (a tape, a disk, a snapshot of it), each by
 -- its hash (app._folder_facts). The cartridge table's sha1 is one of these.
 CREATE TABLE IF NOT EXISTS folder_files (
@@ -482,7 +491,7 @@ CREATE TABLE IF NOT EXISTS image_files (
     name TEXT DEFAULT '',            -- a loose file's Commodore name: 'SPRITES/K'
     load INTEGER,                    -- and the address it loads at
     sha BLOB,                        -- and the first 8 bytes of its sha1, its container's header left out
-    inside BLOB                      -- for an image: the same of each file in it, end to end
+    inside BLOB                      -- for an image: of each file in it, the same and its size in 3 bytes, end to end
 );
 -- Loose files that are pieces of a game whose disk is here (pieces.py).
 CREATE TABLE IF NOT EXISTS pieces (

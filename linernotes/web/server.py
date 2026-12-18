@@ -279,7 +279,7 @@ class Handler(BaseHTTPRequestHandler):
                 matched=q.get("matched") == "1", letter=q.get("letter", ""),
                 letters=q.get("letters") == "1", device=q.get("device", "")[:12],
                 stamp=q.get("stamp", "")[:12], tier=int(q.get("tier", "0") or 0)
-                if q.get("tier", "0").isdigit() else 0))
+                if q.get("tier", "0").isdigit() else 0, collection=q.get("collection", "")[:200]))
         if path == "/api/timeline":
             return self._json(s.timeline())
         if path == "/api/year":

@@ -21,7 +21,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, copies, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
-               engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pieces, pressing, ranking, spotlight, storage, studios, systems,
+               engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pieces, pressing, ranking, series, spotlight, storage, studios, systems,
                tosec, welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -181,6 +181,7 @@ class Service:
             "hide_copies": copies.on(self.store),
             "copies": self.store.one("SELECT COUNT(*) AS n FROM copies WHERE rank > 0")["n"],
             "pieces": self.store.one("SELECT COUNT(*) AS n FROM pieces")["n"],
+            "collected": series.hidden(self.store),
             "write_library": gamelists.on(self.store),
             "write_frames": gamelists.frames_on(self.store),
             "old_credits": len(gamelists.old_credits(self.store)),
@@ -801,12 +802,14 @@ class Service:
     def rerank(self) -> dict:
         """Rank every game again from what is stored; quick (about two seconds for 30,000 games). The
         games with no date of their own take their year again first, as the matches now say, and which
-        files are pieces of a game (pieces.py) and which copies of one (copies.py) is worked out again."""
+        files are pieces of a game (pieces.py), copies of one (copies.py) or a collection's disks
+        (series.py) is worked out again."""
         with self._rank_lock:
             try:
                 pieces.refresh(self.store)
                 library.borrow_years(self.store)
                 copies.refresh(self.store)
+                series.refresh(self.store)
                 return ranking.rerank(self.store)
             except Exception as e:  # a bad rank must never stop a sync or a scan
                 self.store.log("history", f"Ranking failed: {type(e).__name__}: {e}")
@@ -847,6 +850,28 @@ class Service:
         self.rerank()
         return {"ok": True}
 
+    def _gather(self, rows: list[dict], words: tuple[str, ...] | list[str] = ()) -> list[dict]:
+        """Mark the rows that stand for a whole collection of disks (series.py), for ``_cards`` to say so:
+        its lead on a shelf (copies.shown_sql), or the first that was found when every word searched for
+        is in the collection's own name. Returns the rows."""
+        if copies.on(self.store):
+            for r in rows:
+                r["gathered"] = bool(r.get("series_name")) and (
+                    all(w.lower() in r["series_name"].lower() for w in words) if words else r["series_lead"] == r["key"])
+        return rows
+
+    def _collection(self, r: dict) -> dict:
+        """What a collection's card says in place of its disk's: its name, how many disks, and the disk whose
+        captured picture it shows, the first of them with one."""
+        some = [k["key"] for k in self.store.all(
+            "SELECT key FROM series WHERE system = ? AND name = ? ORDER BY key != ?, place LIMIT 24",
+            (r["system"], r["series_name"], r["key"]))]
+        found = frames.of_games(self.store, self.config.data / "frames", some)
+        key, take = next(((k, found[k][0]["take"]) for k in some if found.get(k)), (r["key"], ""))
+        return {"key": key, "name": r["series_name"], "cover": False, "fill": False, "frame": take, "shot": False,
+                "art": _art("", take, era=self._era), "copies": 0, "on": 0, "on_names": "",
+                "collection": {"name": r["series_name"], "disks": series.disks(self.store, r["system"], r["series_name"])}}
+
     def _cards(self, rows: list[dict]) -> list[dict]:
         out = []
         box_on = "box" in art.kinds_on(self.store)
@@ -880,6 +905,7 @@ class Service:
                 "developer": r.get("developer") or "",
                 "blurb": _blurb(r.get("lead"), r.get("description")),
                 **self._rank_fields(r),
+                **(self._collection(r) if r.get("gathered") else {}),
             })
         return out
 
@@ -909,12 +935,13 @@ class Service:
         return cards
 
     # on_count/on_names: the devices a game is on, for the tag on its card.
-    # art_*: a fetched box for games the library has none for (art.card_box); grp, copy_*: its copies (copies.py).
+    # art_*: a fetched box for games the library has none for (art.card_box); grp, copy_*: its copies (copies.py); series_*: the collection it is a disk of (series.py).
     CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.screenshots, g.developer, g.description,
                   a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
                   rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                   ab.file AS art_file, ab.retry_at AS art_retry, ab.error AS art_error, ab.via AS art_via,
                   bx.repo || '/' || bx.name AS art_now_via, cp.grp, cp.rank AS copy_rank,
+                  sr.name AS series_name, sr.lead AS series_lead, sr.place AS series_place,
                   (SELECT b.cover FROM games b WHERE b.key = cp.box) AS copy_cover,
                   (SELECT COUNT(*) FROM copies cn WHERE cn.grp = cp.grp) AS copy_count,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
@@ -930,6 +957,7 @@ class Service:
                   LEFT JOIN boxart bx ON bx.system = g.system AND bx.qid = m.qid
                   LEFT JOIN cartridge cf ON cf.key = g.key AND cf.size = g.size AND cf.mtime = g.mtime
                   LEFT JOIN copies cp ON cp.key = g.key
+                  LEFT JOIN series sr ON sr.key = g.key
                   WHERE g.hidden = 0"""
 
     def home(self, now: float | None = None) -> dict:
@@ -952,14 +980,14 @@ class Service:
         od = self.on_devices_summary()
         holders = [d for d in od["devices"] if d["games"]]
         shelves = [
-            {"id": "recent", "title": "Recently added", "games": self._shelf_cards(recent),
+            {"id": "recent", "title": "Recently added", "games": self._shelf_cards(self._gather(recent)),
              "link": "#/all?sort=added"},
             {"id": "devices", "title": f"On {holders[0]['name']}" if len(holders) == 1 else "On your devices",
              "games": self._shelf_cards(on_dev), "link": "#/on-devices"},
             self._day_shelf(today, pool, also=bool(spot and spot["kind"] == "today")),
-            {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(rich),
+            {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(self._gather(rich)),
              "link": "#/all?sort=notes"},
-            {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(random_)},
+            {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(self._gather(random_))},
         ]
         tiles = sorted(self.systems_list(), key=lambda t: -t["games"])
         want = self.missing(sort="mixed", limit=30, covers_only=True)
@@ -1329,14 +1357,16 @@ class Service:
               notes: bool = False, sort: str = "", offset: int = 0, limit: int = 120,
               shots: bool = False, credits: bool = False, matched: bool = False,
               letter: str = "", letters: bool = False, device: str = "",
-              stamp: str = "", tier: int = 0) -> dict:
+              stamp: str = "", tier: int = 0, collection: str = "") -> dict:
         """One page of cards. Without a sort, text is ranked by relevance and the rest by name.
 
         q matches every word in the name, developer or publisher, or the whole text in the
         name of anyone Wikidata credits. letter (A-Z, or # for the rest) keeps names that
         start with it; letters=1 also lists the initials there are, ignoring letter.
         device ("all" or a device id) keeps games that are on a device.
-        Copies of one game are one card, while hide_copies is on (copies.py).
+        Copies of one game are one card, while hide_copies is on (copies.py), and so are a collection's
+        disks (series.py), unless one is searched for by more than the collection's name. collection
+        lists the disks of one.
         stamp keeps games with that stamp ("none" for unstamped); tier keeps rank tier or above.
         """
         sql = self.CARD_SQL
@@ -1384,10 +1414,21 @@ class Service:
         if credits:
             sql += " AND " + self.HAS_CREDITS_SQL.format(props=props)
             args += self.CREDIT_PROPS
-        if copies.on(self.store):  # of a game's copies, the best that passed what was asked for
-            sql += " AND (cp.grp IS NULL OR g.key IN (SELECT key FROM (SELECT key, ROW_NUMBER() OVER " \
-                   f"(PARTITION BY grp ORDER BY copy_rank) AS nth FROM ({sql})) WHERE nth = 1))"
-            args = args * 2
+        if collection:
+            sql += " AND sr.name = ?"
+            args.append(collection)
+        words = q.split()[:6]
+        gather = not collection and not device
+        if copies.on(self.store):  # of a game's copies, or a collection's disks, the first that passed what was asked for
+            lead, named = "NULL", []
+            if gather:
+                asked = " AND ".join(["series_name LIKE ?"] * len(words)) or "series_lead != ''"
+                lead = f"CASE WHEN {asked} THEN system || ' ' || series_name END"
+                named = [f"%{w}%" for w in words]
+            sql += " AND (cp.grp IS NULL AND sr.key IS NULL OR g.key IN (SELECT key FROM (SELECT key, ROW_NUMBER() OVER " \
+                   f"(PARTITION BY COALESCE({lead}, grp, key) ORDER BY COALESCE(copy_rank, 0), series_place) AS nth FROM ({sql})) " \
+                   "WHERE nth = 1))"
+            args = args + named + args
             if not device:  # a card for a piece only where it is asked what a device holds
                 sql += copies.PIECES
         initial = "CASE WHEN substr(g.sort_name, 1, 1) BETWEEN 'a' AND 'z' " \
@@ -1420,7 +1461,7 @@ class Service:
                      "notes": "a.words IS NULL, a.words DESC"}.get(sort, "g.sort_name")
         rows = self.store.all(sql + f" ORDER BY {order} LIMIT ? OFFSET ?",
                               args + order_args + [max(1, min(limit, 500)), max(0, offset)])
-        out = {"total": total, "games": self._cards(rows)}
+        out = {"total": total, "games": self._cards(self._gather(rows, words) if gather else rows)}
         if index is not None:
             out["letters"] = index
         return out
@@ -1575,7 +1616,7 @@ class Service:
             return out
         rows = self.store.all(self.CARD_SQL + copies.shown_sql(self.store)
                               + " AND g.year BETWEEN ? AND ? ORDER BY g.year, g.released, g.sort_name", (int(year), to))
-        out = {"year": year, "games": self._cards(rows)}
+        out = {"year": year, "games": self._cards(self._gather(rows))}
         if to != year:
             out["to"] = to
         return out
@@ -1629,6 +1670,7 @@ class Service:
             "fetching": self._read_on_open(m, item, article, key),
             "also": self._also(g, m["qid"] if m else None),
             "pieces": pieces.of_game(self.store, key), "piece_of": pieces.home(self.store, key),
+            "collection": series.of_game(self.store, key),
             "facts": facts, "releases": releases, "article": art, "links": links,
             "further": self._go_further(item, g["system"], (item or {}).get("label") or g["name"]),
             "pictures_from": self._pictures_from(g),
@@ -2128,8 +2170,13 @@ class Service:
                 if g.get("year") and r["year"] and abs(int(g["year"]) - int(r["year"])) > 3:
                     continue
                 rows.append(r)
+        # What was found to be a copy of it, whatever its name (copies.py): first, so the limit spares them.
+        twins = self.store.all("""SELECT o.key, o.name, o.system, o.year, o.cover FROM copies m JOIN copies c ON c.grp = m.grp
+                                  JOIN games o ON o.key = c.key WHERE m.key = ? AND o.key != m.key""", (g["key"],))
+        rows += twins
         out, seen = [], {p["key"] for p in pieces.of_game(self.store, g["key"])}  # those are listed by themselves
-        for r in sorted(rows, key=lambda r: (systems.display(r["system"]), r["key"])):
+        first = {r["key"] for r in twins}
+        for r in sorted(rows, key=lambda r: (r["key"] not in first, systems.display(r["system"]), r["key"])):
             if r["key"] in seen:
                 continue
             seen.add(r["key"])

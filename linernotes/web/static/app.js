@@ -76,6 +76,8 @@ async function api(path, body, { poll = false } = {}) {
 const media = (g, i = "cover") => `/media?key=${encodeURIComponent(g.key)}&i=${i}${g.art ? `&v=${g.art}` : ""}`;
 
 const gameHref = (key) => `#/game/${encodeURIComponent(key)}`;
+// A collection of numbered disks (C64CD'96), which a shelf shows as one card.
+const collectionHref = (system, name) => `#/collection/${encodeURIComponent(system)}/${encodeURIComponent(name)}`;
 // The page for a game you don't have, from a system's Wikidata catalogue.
 const itemHref = (system, qid) => `#/item/${encodeURIComponent(system)}/${encodeURIComponent(qid)}`;
 // The cover libretro-thumbnails has for a game you don't have, through the server's cache.
@@ -160,11 +162,13 @@ function card(g) {
   const el = h("div", { class: "card" });
   const art = cover(el, cardCover(g), g);
   const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
-  el.append(h("a", { href: gameHref(g.key) }, art,
+  const of = g.collection;
+  el.append(h("a", { href: of ? collectionHref(g.system, of.name) : gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
     h("div", { class: "s", title: also ? `Also on ${also.join(", ")}` : null },
       [g.year, g.system_name].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : ""),
-      g.copies > 1 ? h("span", { class: "copies", title: `${g.copies} copies of it in your library, listed on its page` }, ` ×${g.copies}`) : null)),
+      g.copies > 1 ? h("span", { class: "copies", title: `${g.copies} copies of it in your library, listed on its page` }, ` ×${g.copies}`) : null,
+      of ? h("span", { class: "copies" }, ` · ${plural(of.disks, "disk")}`) : null)),
     h("div", { class: "over" }, h("div", { class: "box" },
       h("span", { class: "pill" }, g.short || g.system_name),
       g.on ? h("span", { class: "st dev", role: "img", title: `On ${g.on_names}`, "aria-label": `On ${g.on_names}` }, svg(ICON.handheld))
@@ -175,7 +179,7 @@ function card(g) {
         h("span", { class: "ht" }, g.name),
         rankLine(g),
         g.blurb ? h("p", {}, g.blurb) : null,
-        cardAction(g)))));
+        of ? null : cardAction(g)))));
   return el;
 }
 
@@ -1582,6 +1586,10 @@ route(/^\/all$/, async (_m, params) => {
     notes: all.reduce((n, s) => n + s.notes, 0), params });
 });
 
+// The disks of one collection, which the shelf shows as one card.
+route(/^\/collection\/([^/]+)\/(.+)$/, async ([system, name], params) => browse({ title: name, system, collection: name, params,
+  sub: "A collection of disks, each with several programs on it. A disk that holds one game only is also listed on that game's page." }));
+
 route(/^\/on-devices$/, async (_m, params) => {
   const devices = await api("/api/devices");
   return browse({ title: devices.length === 1 ? `On ${devices[0].name}` : "On your devices",
@@ -1613,7 +1621,7 @@ const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
 
 // A grid of games with filters: one system (with an A to Z index), or the results of a search.
 // The filters are kept in the address, so going back to the list finds it as it was.
-function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null, every = false, heading = "h1" }) {
+function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null, every = false, collection = "", heading = "h1" }) {
   const own = !!(system || devices || every); // a list with its own filter box, not search results
   const searching = !own;
   const withNotes = noteCount > 0; // notes-based controls only once some game has them
@@ -1640,7 +1648,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   const stampSel = stampSelect(params.get("stamp") || "");
   const devSel = devices && devices.length > 1 ? h("select", { "aria-label": "Device" }, h("option", { value: "all" }, "Any device"),
     devices.map((d) => h("option", { value: d.id, selected: String(d.id) === params.get("device") }, d.name))) : null;
-  const letters = system ? h("nav", { class: "letters", "aria-label": "Games by first letter" }) : null;
+  const letters = system && !collection ? h("nav", { class: "letters", "aria-label": "Games by first letter" }) : null;
   const paintLetters = (have) => {
     const on = new Set(have);
     letters.replaceChildren(...["", ...LETTERS].map((l) => h("button", {
@@ -1669,6 +1677,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     more.disabled = true;
     const p = query();
     if (system) p.set("system", system);
+    if (collection) p.set("collection", collection);
     if (devices && !p.has("device")) p.set("device", "all");
     p.set("sort", sort.value);
     p.set("offset", state.offset);
@@ -1682,7 +1691,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     if (d.letters) paintLetters(d.letters);
     grid.append(...d.games.map(card));
     state.offset += d.games.length;
-    count.textContent = plural(d.total, "game");
+    count.textContent = plural(d.total, collection ? "disk" : "game");
     more.style.display = state.offset < d.total ? "flex" : "none";
     if (!d.total) grid.replaceChildren(nothing());
   }
@@ -1712,7 +1721,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   }
   function changed() {
     const p = query();
-    const path = system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : every ? "/all" : "/search";
+    const path = collection ? collectionHref(system, collection).slice(1) : system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : every ? "/all" : "/search";
     history.replaceState(history.state, "", `#${path}${p.toString() ? "?" + p : ""}`);
     load(true).catch((e) => grid.replaceChildren(failed(e)));
   }
@@ -1724,7 +1733,8 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   return h("div", {},
     h(heading, { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
-    system ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
+    collection ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: sysHref(system) }, "Back to the system")) : null,
+    system && !collection ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
     h("div", { class: "filters" }, search, devSel, decade, stampSel, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
     letters, grid, more, searching && q.trim() ? knownSection(q) : null);
 }
@@ -2100,7 +2110,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const onChips = deviceChips(g);
   const mini = shown && !wide ? h("img", { class: "mini", src: media(g), alt: "" }) : null;
   const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-    h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), piecesLine(g), compilationLine(g), standing(g)),
+    h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), collectionLine(g), piecesLine(g), compilationLine(g), standing(g)),
     h("div", { class: "actions" }, sendMenu(g), ...onChips));
   if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
@@ -2442,6 +2452,10 @@ function alsoLine(g) {
   return h("div", { class: "also" }, "Also in your library: ",
     g.also.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, label(a))]));
 }
+
+// The collection this is a disk of, with the rest of its disks.
+const collectionLine = (g) => (g.collection ? h("div", { class: "also" }, "One of the disks of ",
+  h("a", { class: "local", href: collectionHref(g.system, g.collection.name) }, g.collection.name), ` (${plural(g.collection.disks, "disk")})`) : null);
 
 // The loose files that belong to this game's disk, or, on such a file's own page, the game it belongs to.
 function piecesLine(g) {
@@ -5581,8 +5595,8 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path),
           (s.writable || {})[l.name] ? null : h("span", { class: "muted" }, " (read-only: nothing is written here)"))),
         h("label", { class: "toggle" }, once, "Hide duplicates"),
-        h("p", { class: "note" }, "Several copies of one game on a system (another release, a tape and a disk, its second side) show as one card, the one with the best cover. So do loose files copied off a disk that is here too: its levels, pictures and music. The game's page links to the rest.",
-          s.copies || s.pieces ? ` ${s.hide_copies ? "Hidden now" : "Would hide"}: ${s.copies.toLocaleString()} copies and ${plural(s.pieces, "loose file")}.` : ""),
+        h("p", { class: "note" }, "Several copies of one game on a system (another release, a tape and a disk, its second side) show as one card, the one with the best cover. So do loose files copied off a disk that is here too: its levels, pictures and music. The game's page links to the rest. A collection's numbered disks (C64CD'96 Disk 0001) are one card, which opens the list of them.",
+          s.copies || s.pieces || s.collected ? ` ${s.hide_copies ? "Hidden now" : "Would hide"}: ${s.copies.toLocaleString()} copies, ${plural(s.pieces, "loose file")} and ${plural(s.collected, "disk")} of collections.` : ""),
         anyWritable ? h("label", { class: "toggle" }, writes, "Write pictures and history into the library") : null,
         anyWritable ? h("p", { class: "note" }, "For games whose gamelist has none: the box and screenshots (from IGDB when it is set up, else libretro-thumbnails), the lead of the Wikipedia article as the description, and the developer, publisher, genre and release day from Wikidata. A handheld then shows them too, whether the game reaches it by Send to device or on a card. Nothing already there is replaced.") : null,
         anyWritable && s.old_credits ? h("div", { class: "row", style: "margin-top:8px" },
