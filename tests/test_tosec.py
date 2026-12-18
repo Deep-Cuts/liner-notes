@@ -30,7 +30,7 @@ class ParseTest(unittest.TestCase):
                 ("Tin Crown (1989)(Acme)(Disk 2 of 4 Side A)(Master A).d64", "Tin Crown (Disk 2, Side A)", "Disk 2, Side A", 1989),
                 ("Tin Crown (1989)(Acme)(Disk 1 of 4 Side A).d64", "Tin Crown", "", 1989),
                 ("Voice (demo) (199x)(-).t64", "Voice", "", None),
-                ("Harbour v1.2 (19xx)(-).prg", "Harbour v1.2", "", None)):
+                ("Harbour v1.2 (19xx)(-).prg", "Harbour", "", None)):
             with self.subTest(listed):
                 p = tosec.parse(listed, "games")
                 self.assertEqual((tosec.shown(p), p["part"], p["year"]), (name, part, year))

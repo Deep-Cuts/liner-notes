@@ -21,6 +21,10 @@ category ("Games - Adventure - [D64]"). From it come:
 - ``part``: "Side B", "Disk 2, Side A". The first is '', so a game's first disk has its plain name.
 - ``front``: for a later disk or side of a game, the sha1 of the first one here. A second side
   seldom starts by itself, so the game's captured title screen is its first disk's (``face_sql``).
+
+A game that is a folder of files (``Jigsaw/`` with its tape and two snapshots of it) is known by them
+all: each is hashed into ``folder_files``, and the one that stands for the game in the cartridge table
+is the first TOSEC lists as a game, the first disk before the second (``settle_folders``).
 """
 
 from __future__ import annotations
@@ -42,10 +46,14 @@ PREFIXES = {
     "dragon32": ("Dragon Data Dragon",), "samcoupe": ("MGT Sam Coupe",),
 }
 GAMES = ("games", "educational")  # the categories whose files are each a game
-READING = 1  # raised when what is made of a name changes, so every file's is made again once
+READING = 2  # raised when what is made of a name changes, so every file's is made again once
+UNKNOWN = "ZZZ-UNK-"  # how TOSEC files what it has not identified: no better a name than the file's own
+DOCS = {".txt", ".nfo", ".diz", ".doc", ".pdf", ".htm", ".html", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".dat",
+        ".info", ".xml", ".url"}  # what lies beside a game's tapes and disks in its folder
 MAX_DAT = 200 * 1024 * 1024  # a list larger than this, unpacked, is not one
 _ROM = re.compile(r'<rom\b[^>]*?\bname="([^"]*)"[^>]*?\bsha1="([0-9a-fA-F]{40})"')
 _YEAR = re.compile(r"\((\d{4}|\d{2}xx|\d{3}x)(?:-\d\d|-xx){0,2}\)")
+_VERSION = re.compile(r"\s+v\d+\.[\w.]*$", re.I)  # "Goblins 3 v1.00": which printing, not the title
 _PART = re.compile(r"\((?:(Disk|Disc|Tape|File|Part) (\w+)(?: of \w+)?)?(?: ?Side (\w+))?\)")
 
 
@@ -115,7 +123,7 @@ def parse(listed: str, category: str) -> dict:
     stem = re.sub(r"\.[A-Za-z0-9]{1,4}$", "", listed)
     m = _YEAR.search(stem)
     title = (stem[:m.start()] if m else re.split(r"[(\[]", stem, maxsplit=1)[0]).strip()
-    title = re.sub(r"\s*\(demo[^)]*\)$", "", title, flags=re.I)
+    title = _VERSION.sub("", re.sub(r"\s*\(demo[^)]*\)$", "", title, flags=re.I))
     rest = stem[m.end():] if m else ""
     pub = re.match(r"\(([^)]*)\)", rest)
     publisher = pub.group(1) if pub and pub.group(1) != "-" else ""
@@ -156,8 +164,9 @@ def refresh(store, folder: Path | None, stop=None) -> set[str]:
             break
         files = lists.get(sid, []) + lists.get("", [])
         want = {r["sha1"] for r in store.all(
-            "SELECT DISTINCT c.sha1 FROM cartridge c JOIN games g ON g.key = c.key "
-            "WHERE g.system = ? AND c.sha1 IS NOT NULL", (sid,))} if files else set()
+            "SELECT c.sha1 FROM cartridge c JOIN games g ON g.key = c.key WHERE g.system = ? AND c.sha1 IS NOT NULL "
+            "UNION SELECT f.sha1 FROM folder_files f JOIN games g ON g.key = f.key WHERE g.system = ?",
+            (sid, sid))} if files else set()
         if not want:
             continue
         stats = [(p.name, p.stat().st_size, int(p.stat().st_mtime)) for p in files]
@@ -173,9 +182,38 @@ def refresh(store, folder: Path | None, stop=None) -> set[str]:
                 db.executemany("INSERT INTO file_names(system, sha1, name, kind, listed, year, publisher, part, front) "
                                "VALUES(?,?,?,?,?,?,?,?,?)", [(sid, *r) for r in rows])
             changed.add(sid)
+        if settle_folders(store, sid):
+            changed.add(sid)
         state[sid] = sig
         store.set_setting("tosec_read", state)
     return changed
+
+
+def folder_order(path: str) -> tuple:
+    """Where a file stands among those of its game's folder: its first disk or side, then by name."""
+    p = parse(path.rsplit("/", 1)[-1], "games")
+    return p["rank"], path.count("/"), path.casefold()
+
+
+def settle_folders(store, system: str) -> int:
+    """Let each folder game of the system go by one of its files: the first TOSEC lists as a game of
+    the folder's own title (or the gamelist's name for it), since a folder may hold its sequel too;
+    else the first it lists as a game, the first it lists at all, or its first. Returns how many
+    changed."""
+    best: dict[str, tuple] = {}
+    now = {}
+    for r in store.all("""SELECT f.key, f.sha1, f.place, g.name, g.path, c.sha1 AS now, n.name AS title, n.kind, n.part
+                          FROM folder_files f JOIN games g ON g.key = f.key JOIN cartridge c ON c.key = f.key
+                          LEFT JOIN file_names n ON n.system = g.system AND n.sha1 = f.sha1
+                          WHERE g.system = ?""", (system,)):
+        own = {matching.key(n) for n in (r["name"], library.name_from_file(Path(r["path"]).name))}
+        order = (r["title"] is None, bool(r["kind"]), not r["title"] or matching.key(r["title"]) not in own,
+                 bool(r["part"]), r["place"], r["sha1"])
+        now[r["key"]] = r["now"]
+        best[r["key"]] = min(best.get(r["key"], order), order)
+    todo = [(o[-1], k) for k, o in best.items() if o[-1] != now[k]]
+    store.many("UPDATE cartridge SET sha1 = ? WHERE key = ?", todo)
+    return len(todo)
 
 
 def _find(system: str, lists: dict, want: set[str]) -> dict[str, tuple[str, str]]:
@@ -185,7 +223,7 @@ def _find(system: str, lists: dict, want: set[str]) -> dict[str, tuple[str, str]
     for category, text in _texts(system, lists):
         for m in _ROM.finditer(text):
             sha1 = m.group(2).lower()
-            if sha1 not in want:
+            if sha1 not in want or m.group(1).startswith(UNKNOWN):
                 continue
             new = (html.unescape(m.group(1)), category)
 
@@ -230,7 +268,9 @@ def match(index, game: dict, row: dict) -> tuple[dict | None, list[dict]]:
     with its year, then without, since the two often date a game a year apart. A title found no way
     ("Mercenary - Escape from Targ") leaves the game its file's name finds, when that name is in the
     title ("Mercenary"): not one that says another ("Cyber-1" for Cyborg). A disk of a collection, a
-    demo or a tool is no one game, unless its file is named exactly for one."""
+    demo or a tool is no one game, unless its file is named exactly for one. The name a gamelist gives
+    comes after TOSEC's title, so "Asterix y el Caldero Magico" is still the game its owner's list
+    calls Asterix and the Magic Cauldron."""
     own = {**game, "name": library.name_from_file(Path(game["path"]).stem)}
     if row["kind"]:
         if ", " in Path(game["path"]).stem:  # named from its directory: it holds several
@@ -241,6 +281,8 @@ def match(index, game: dict, row: dict) -> tuple[dict | None, list[dict]]:
     best, cands = index.match(said)
     if not best:
         best, _ = index.match({**said, "year": None})
+    if not best and not from_file(game["name"], game["path"]):  # its gamelist's name, in other words than TOSEC's
+        best, _ = index.match(game)
     if not best:
         other, _ = index.match(own)
         if other and set(matching.tokens(other["label"])) <= set(matching.tokens(row["name"])):
@@ -259,10 +301,11 @@ def apply(store, system: str | None = None, library_: str | None = None, folder:
             args.append(v)
     rows = []
     for r in store.all("SELECT g.key, g.path, g.name AS now, n.name, n.part, n.kind, "
+                       "EXISTS (SELECT 1 FROM folder_files ff WHERE ff.key = g.key) AS whole, "
                        f"(SELECT m.qid FROM matches m WHERE m.key = g.key) AS qid {_KNOWN} WHERE 1{where}", args):
         if r["kind"] and r["qid"]:
             continue
-        name = shown(r)
+        name = r["name"] if r["whole"] else shown(r)  # a folder holds all the game's disks
         if r["now"] != name and from_file(r["now"], r["path"]):
             rows.append((name, library.sort_key(name), r["key"]))
     store.many("UPDATE games SET name = ?, sort_name = ? WHERE key = ?", rows)
@@ -270,9 +313,9 @@ def apply(store, system: str | None = None, library_: str | None = None, folder:
 
 
 def from_file(name: str, path: str) -> bool:
-    """Whether a game's name is just its file's, so nobody chose it."""
-    stem = Path(path).stem
-    return name.casefold() in (stem.casefold(), library.name_from_file(stem).casefold())
+    """Whether a game's name is just its file's, or its folder's, so nobody chose it."""
+    return name.casefold() in {n.casefold() for s in (Path(path).stem, Path(path).name)
+                               for n in (s, library.name_from_file(s))}
 
 
 def face_sql(system: str, sha1: str) -> str:

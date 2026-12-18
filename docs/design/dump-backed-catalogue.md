@@ -820,8 +820,29 @@ and music. What no list names is mostly pieces of programs (`01.p00`, `Map5b.p00
 GameBase64 was turned down: gb64.com allows its data's use elsewhere only with
 written permission.
 
+**Folders (2026-12-18).** The Spectrum's 8,508 games, most of the Amiga's and
+some of the others' are folders of files (a tape, a disk, snapshots), which were
+passed over as having nothing to hash. Now every file in one is hashed
+(`folder_files`), and the folder goes by the one TOSEC lists under its own title.
+On the owner's library, 33,248 files in 9,441 folders:
+
+| | Named by TOSEC | Matched before | After |
+|---|---|---|---|
+| Amiga | 552 of 582 | 306 | 407 |
+| ZX Spectrum | 7,283 of 8,508 | 1,746 | 1,797 |
+| Commodore 64 | 11,797 of 13,027 | 4,192 | 4,279 |
+| Apple II | 1,227 of 1,360 | 148 | 150 |
+
+**Copies (2026-12-18).** Naming showed how many files are one game: 1985: The Day
+After seven times, 1942 three times. `copies.py` groups them (its docstring has
+the rules) and a shelf shows one card, with a setting to show all. A Wikidata
+match alone is not enough to call two files copies: Robopon 2's Cross and Ring
+are one item, and seven Spectrum games called Alien match the one Wikidata
+knows. The title must agree too, and no list or publisher may say otherwise. On
+the same library 3,130 of 33,311 files are copies, 2,790 of them on the C64.
+
 To come: an install without the pack still shows file names. The pressing should
-carry the names (sha1, name, category), once TOSEC's terms are checked.
+carry the names (sha1, name, category), with credit to TOSEC (decided 2026-12-18).
 
 ## Left open
 

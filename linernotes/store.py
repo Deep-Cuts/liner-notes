@@ -454,6 +454,25 @@ CREATE TABLE IF NOT EXISTS title_parts (
     PRIMARY KEY (title, name)
 );
 CREATE INDEX IF NOT EXISTS title_parts_qid ON title_parts(qid);
+-- Library files that are copies of one game (copies.py), worked out again whenever names or matches
+-- change; a game with no copy has no row.
+CREATE TABLE IF NOT EXISTS copies (
+    key TEXT PRIMARY KEY,            -- games.key
+    system TEXT NOT NULL,
+    grp TEXT NOT NULL,               -- the key of the copy shown for them all
+    rank INTEGER NOT NULL,           -- 0 the one shown
+    box TEXT DEFAULT ''              -- the copy whose library cover the ones without show
+);
+CREATE INDEX IF NOT EXISTS copies_grp ON copies(grp, rank);
+-- The files of a computer game that is a folder of them (a tape, a disk, a snapshot of it), each by
+-- its hash (app._folder_facts). The cartridge table's sha1 is one of these.
+CREATE TABLE IF NOT EXISTS folder_files (
+    key TEXT NOT NULL,               -- games.key
+    place INTEGER NOT NULL,          -- in order of which stands for the game, 0 first
+    path TEXT NOT NULL,              -- inside the game's folder
+    sha1 TEXT NOT NULL,
+    PRIMARY KEY (key, place)
+);
 -- What TOSEC's lists call the library's files, by their hash (tosec.py): only files that are here.
 CREATE TABLE IF NOT EXISTS file_names (
     system TEXT NOT NULL,

@@ -6,6 +6,7 @@ import calendar
 import collections
 import datetime as dt
 import functools
+import hashlib
 import json
 import os
 import random
@@ -65,8 +66,11 @@ CARTRIDGE_ROUND = 300  # cartridge headers read per background round
 CARTRIDGE_REST = 0.05
 CARTRIDGE_SHARE = 0.25
 CARTRIDGE_REST_ACTIVE = 1.0  # ... and this long while someone uses the page (wclient.ACTIVE_FOR)
+FOLDER_FILE_MAX = 16 * 1024 * 1024  # the files hashed in a game's folder (_folder_facts): each at most this,
+FOLDER_MAX = 64 * 1024 * 1024  # this in all,
+FOLDER_FILES = 64  # and this many
 FRAMES_HASH_NOW = 16 * 1024 * 1024  # a game page hashes a file this size or smaller itself (_frames)
-CARTRIDGE_READING = 2  # raised when what is read of a file changes, to read the files it left out again
+CARTRIDGE_READING = 3  # raised when what is read of a file changes, to read the files it left out again
 BANDS_CARDS_FOR = 300  # seconds the story bands' cards are kept while nothing they show changes  # regions in the wide spotlight's release dates
 WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is ready for the spotlight
 # The background work "Stop for now" holds, by lane: the history sync, the daily read of the games
@@ -92,9 +96,13 @@ class Service:
         names.settle(self.store)  # names read by an older reading of their tags are read again
         history.settle_catalogues(self.store)  # catalogues read by an older query are read again
         self._refilled = self._settle_mirror()  # before the page can save one: a new database's corrections
-        if int(self.store.setting("cartridge_reading", 1) or 1) < CARTRIDGE_READING:
-            # Files too large to read whole were left unhashed: read_cartridges hashes them now.
-            self.store.run("DELETE FROM cartridge WHERE crc32 IS NULL AND size IS NOT NULL")
+        was = int(self.store.setting("cartridge_reading", 1) or 1)
+        if was < CARTRIDGE_READING:
+            if was < 2:  # files too large to read whole were left unhashed: read_cartridges hashes them now
+                self.store.run("DELETE FROM cartridge WHERE crc32 IS NULL AND size IS NOT NULL")
+            # And so were the computers' games that are folders of files (_folder_facts).
+            self.store.run(f"""DELETE FROM cartridge WHERE size IS NULL AND key IN (SELECT key FROM games
+                               WHERE system IN ({",".join("?" * len(tosec.PREFIXES))}))""", tuple(tosec.PREFIXES))
             self.store.set_setting("cartridge_reading", CARTRIDGE_READING)
         self.jobs = Runner(self.store)
         self.keys = devices.Keys(config.data)
@@ -2122,7 +2130,8 @@ class Service:
 
     def _cartridge_facts(self, g: dict) -> dict | None:
         """A game's cartridge.describe, kept in the cartridge table while the file is unchanged; None
-        for a game that is a folder of files (remembered as read, with no facts)."""
+        for a game that is a folder of files (remembered as read, with no facts; a computer's game goes by
+        the files in it, ``_folder_facts``)."""
         lib = self.config.library(g["library"])
         sysdef = systems.get(g["system"])
         path = cartridge.file_for(lib.path, g["folder"], g["path"]) if lib else None
@@ -2168,6 +2177,8 @@ class Service:
                         self._cartridge_facts(g)
                     except OSError as e:
                         self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, ?)",
+            if lib and g["system"] in tosec.PREFIXES and (lib.path / g["folder"] / g["path"]).is_dir():
+                return self._folder_facts(g, lib.path / g["folder"] / g["path"])
                                        (g["key"], json.dumps({"facts": [], "note": str(e)})))
                     done += 1
                     took = time.monotonic() - began
@@ -2181,6 +2192,31 @@ class Service:
             named = [] if job.stop.is_set() else self.name_files(job.stop)
             if matched or named:
                 self.rerank()
+    def _folder_facts(self, g: dict, folder: Path) -> None:
+        """Hash the files of a computer game that is a folder of them (``Jigsaw/`` with its tape and two
+        snapshots) into folder_files, and let the first stand for the game in the cartridge table until
+        TOSEC's lists say which should (tosec.settle_folders). Nothing is hashed while the folder is as
+        the library last read it."""
+        cached = self.store.one("SELECT size, mtime, facts FROM cartridge WHERE key = ?", (g["key"],))
+        if cached and cached["facts"] != "{}" and (cached["size"], cached["mtime"]) == (g["size"], g["mtime"]):
+            return
+        found, read = [], 0
+        for p in sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
+                        and p.suffix.lower() not in tosec.DOCS):
+            size = p.stat().st_size
+            if size > FOLDER_FILE_MAX or read + size > FOLDER_MAX or len(found) >= FOLDER_FILES:
+                continue
+            read += size
+            with self._cartridges:
+                found.append((p.relative_to(folder).as_posix(), hashlib.sha1(p.read_bytes()).hexdigest()))
+        found.sort(key=lambda f: tosec.folder_order(f[0]))
+        with self.store.connect() as db:
+            db.execute("DELETE FROM folder_files WHERE key = ?", (g["key"],))
+            db.executemany("INSERT INTO folder_files(key, place, path, sha1) VALUES(?,?,?,?)",
+                           [(g["key"], i, *f) for i, f in enumerate(found)])
+            db.execute("INSERT OR REPLACE INTO cartridge(key, size, mtime, sha1, facts) VALUES(?,?,?,?,?)",
+                       (g["key"], g["size"], g["mtime"], found[0][1] if found else None, '{"facts": [], "folder": true}'))
+
             return {"read": done, **({"by_dump": matched} if matched else {}), **({"named": named} if named else {})}
         with self._background:
             if self._paused:
