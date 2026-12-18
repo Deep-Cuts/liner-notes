@@ -10,7 +10,8 @@ and its next copy only when that one didn't show it all.
 A line a file to play, in the order to try them: ``kind``, ``game``, ``sha1s``, ``name``.
 
 - ``kind``: ``game``, or ``other`` for a file that may hold one (a collection's disk, a file nothing
-  names), to be played after every game. Tools, demos, magazines and loose pieces are left out.
+  names, a cover tape), to be played after every game. Tools, demos, magazines and loose pieces are
+  left out.
 - ``game``: the same for every copy of a game.
 - ``sha1s``: the file's own, then those of its later disks or sides in order, separated by commas.
 """
@@ -21,6 +22,8 @@ import re
 
 from . import series
 
+# TOSEC's lists whose files may hold a game, beside its games': a cover tape is often one or two.
+MAY_HOLD = (*series.KINDS, "covertapes")
 HEADER = "# Picture Disc games, format 1: kind, game, sha1s, name\n"
 
 
@@ -50,10 +53,11 @@ def games(store, system: str) -> list[tuple[str, str, str, str]]:
     for r in rows:
         game = r["grp"] or r["key"]
         order.setdefault(game, len(order))
-        if r["front"] or r["kind"] and r["kind"] not in series.KINDS and game not in known:
+        if r["front"] or r["kind"] and r["kind"] not in MAY_HOLD and game not in known:
             continue
-        # A collection's disk is one game's only when its card is (series.lead '').
-        one = game in known and not r["lead"] and not (r["part"] and not r["front"])
+        # A folder is a game its library names. A collection's disk is one game's only when its card is
+        # (series.lead '').
+        one = (game in known or r["key"] in folders and not r["kind"]) and not r["lead"] and not (r["part"] and not r["front"])
         for place, sha1 in enumerate(folders.get(r["key"]) or [r["sha1"]]):
             if sha1 in seen:
                 continue

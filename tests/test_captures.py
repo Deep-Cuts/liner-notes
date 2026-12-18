@@ -60,7 +60,11 @@ class CapturesTest(unittest.TestCase):
         self.file("rex", "r2", qid="Q4", system="zx")
         self.st.many("INSERT INTO folder_files(key, place, path, sha1) VALUES('lib/zx/rex',?,?,?)",
                      [(0, "rex.z80", "r2"), (1, "rex.tap", "r1")])
-        self.assertEqual(self.lines("zx"), [("game", "rex", "r2"), ("game", "rex", "r1")])
+        self.file("tape 4", "t1", named="Tape 4", kind="covertapes", system="zx")
+        self.file("my game", "m1", system="zx")  # nothing knows it, but a folder is a game
+        self.st.run("INSERT INTO folder_files(key, place, path, sha1) VALUES('lib/zx/my game',0,'a.tap','m1')")
+        self.assertEqual(self.lines("zx"), [("game", "my game", "m1"), ("game", "rex", "r2"), ("game", "rex", "r1"),
+                                            ("other", "tape 4", "t1")])
 
     def test_a_line_is_four_cells_whatever_the_names(self):
         self.file("a\todd  name.d64", "a1", qid="Q1")
