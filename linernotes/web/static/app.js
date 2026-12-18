@@ -1409,7 +1409,7 @@ function machineCarts(m) {
   const title = listed ? `${Cap(numberWord(chips))} of the best-known ${m.short} carts ${chips === 1 ? "carries" : "carry"} a second processor`
     : chips ? `${Cap(numberWord(chips))} of your ${m.short} carts carry a second processor`
     : `${Cap(numberWord(c.games))} of your ${m.short} carts carry more than their game`;
-  return h("section", { class: "story-band machine-panel", "aria-label": "What the carts carried" },
+  return h("section", { class: "story-band machine-panel carts-band", "aria-label": "What the carts carried" },
     h("div", { class: "feature-text" },
       h("div", { class: "feature-kicker" }, h("span", {}, "What the carts carried"), " ", m.short),
       h("h2", { class: "feature-title" }, title),
@@ -1507,7 +1507,10 @@ function paletteCanvas(d) {
     if (dd) hue = mx === v[0] ? ((v[1] - v[2]) / dd) % 6 : mx === v[1] ? (v[2] - v[0]) / dd + 2 : (v[0] - v[1]) / dd + 4;
     return { c: hex, grey: dd < 0.08, hue: Math.round(((hue * 60 + 360) % 360) / 30), l };
   }).sort((a, b) => (b.grey - a.grey) || (a.hue - b.hue) || (a.l - b.l));
-  const n = hsl.length, across = Math.min(64, Math.max(4, Math.ceil(Math.sqrt(n * 2.4)))), down = Math.ceil(n / across);
+  // About twice as wide as it is tall, and in even rows where the count allows: 16 colours are two rows of eight.
+  const n = hsl.length, wide = Math.min(64, Math.max(4, Math.ceil(Math.sqrt(n * 2.4))));
+  const even = Array.from({ length: 64 }, (_, i) => i + 1).filter((a) => n % a === 0 && a >= wide * 0.7 && a <= wide * 1.5);
+  const across = even.sort((a, b) => Math.abs(a - wide) - Math.abs(b - wide))[0] || wide, down = Math.ceil(n / across);
   const size = Math.max(6, Math.min(44, Math.floor(560 / across)));
   const cv = h("canvas", { class: "palette", width: across * size, height: down * size, role: "img", "aria-label": `${n} colours` });
   const ctx = cv.getContext("2d");
@@ -1525,7 +1528,10 @@ function machineScreen(m) {
       h("h2", { class: "feature-title" }, s.colours === s.palette ? `${bigCount(s.colours)} colours` : `${bigCount(s.colours)} colours at once, from ${bigCount(s.palette)}`),
       h("h3", { class: "screen-trick" }, s.trick),
       h("p", { class: "feature-story" }, s.text),
-      h("dl", { class: "story-spec" }, [["Resolution", s.res], ["On screen", `${bigCount(s.colours)} colours`], ["Palette", `${bigCount(s.palette)} colours`], ["Sprites", s.sprites]]
+      h("dl", { class: "story-spec" }, [["Resolution", s.res],
+        // With every colour on screen at once, the heading has said it.
+        ...(s.colours === s.palette ? [] : [["On screen", `${bigCount(s.colours)} colours`], ["Palette", `${bigCount(s.palette)} colours`]]),
+        ["Sprites", s.sprites]]
         .map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v))))),
     h("figure", { class: "screen-palette" }, paletteCanvas(s.draw),
       h("figcaption", {}, s.draw.ntsc ? "Made from a TV signal, so these shades are approximate" : sample ? `A sample of the ${bigCount(s.palette)}` : `All ${bigCount(s.palette)}`)));
@@ -1567,18 +1573,19 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
   const sys = all.find((s) => s.id === id);
   if (!sys) return notFollowed(id);
   // A system you follow with no games here: its best-known games in place of your shelf's.
-  const games = async () => (sys.games ? browse({ title: "On your shelf", sub: plural(sys.games, "game"), system: id, notes: sys.notes, params, heading: "h2" })
+  const games = async () => (sys.games ? browse({ title: "On your shelf", system: id, notes: sys.notes, params, heading: "h2" })
     : [await bestKnown(sys), await dumpOnlyShelf(sys)]);
   if (!m || !m.name) {
     if (sys.games) return h("div", {}, browse({ title: sys.name, sub: [sys.maker, sys.year].filter(Boolean).join(", "), system: id, notes: sys.notes, params }), systemFixes(sys));
     return h("div", {}, h("div", { class: "row system-head" }, h("h1", { class: "page-title" }, sys.name), h("span", { class: "spacer" }), followButton(sys)),
       h("p", { class: "lede" }, [sys.maker, sys.year].filter(Boolean).join(", ")), await games(), systemFixes(sys));
   }
-  // The machine's sleeve on top, then the games it is known for, its board and its carts side by side, then the games.
-  const panels = [machineHood(m), machineCarts(m)].filter(Boolean);
+  // The machine's sleeve on top, then the games it is known for, its sound, screen and board (side by side
+  // on a wide window), what its carts carried, then the games.
+  const facts = [machineSound(m), machineScreen(m), machineHood(m)].filter(Boolean);
   const [known, shelved] = await Promise.all([sys.games > KNOWN_ROW ? yourBest(sys) : null, games()]);
-  return h("div", {}, machineSleeve(sys, m), known, machineSound(m), machineScreen(m),
-    panels.length ? h("div", { class: `machine-pair${panels.length === 1 ? " one" : ""}` }, panels) : null,
+  return h("div", {}, machineSleeve(sys, m), known,
+    facts.length ? h("div", { class: `machine-facts facts-${facts.length}` }, facts) : null, machineCarts(m),
     sys.games ? h("div", { id: "shelf", tabindex: "-1", role: "region", "aria-label": "On your shelf" }, shelved) : shelved, systemFixes(sys));
 });
 
@@ -1853,7 +1860,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     h(heading, { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
     collection ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: sysHref(system) }, "Back to the system")) : null,
-    system && !collection ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
+    system && !collection ? h("p", { style: `margin:${sub ? "-6px" : "12px"} 0 16px` }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
     h("div", { class: "filters" }, search, devSel, sysSel, decade, stampSel, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
     letters, grid, more, searching && q.trim() ? knownSection(q) : null);
 }
