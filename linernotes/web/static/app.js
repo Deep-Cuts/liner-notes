@@ -2727,7 +2727,7 @@ async function loadCartridge(g, el) {
     const c = await api(`/api/cartridge?key=${encodeURIComponent(g.key)}`);
     const rows = (c.facts || []).map(([k, v]) => [k, v]);
     if (c.dat) rows.unshift(["No-Intro", c.dat]);
-    else if (c.dump) rows.unshift([c.dump.source === "redump" ? "Redump" : "No-Intro", c.dump.name]);
+    else if (c.dump) rows.unshift([{ redump: "Redump", tosec: "TOSEC" }[c.dump.source] || "No-Intro", c.dump.name]);
     if (c.size) rows.push(["File size", fmtBytes(c.size)]);
     if (c.crc32) rows.push(["CRC32", c.crc32]);
     if (c.sha1) rows.push(["SHA-1", c.sha1]);

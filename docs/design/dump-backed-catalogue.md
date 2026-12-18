@@ -797,6 +797,32 @@ GoodTools' `[h]` and `[p]` tags were not skipped by `names.parse_name` (fixed),
 and an "unreleased" Wikidata item could take a retail game's dumps (fixed);
 6f3225a5 and ad3bbb59.
 
+### Computers' files named by TOSEC, as built (2026-12-17)
+
+Computers' lists are still not read as dumps: they are partial, and say nothing
+of which games exist. They do say what a file is. `tosec.py` reads TOSEC's DATs
+from the DAT folder (loose, or the pack's `.zip`), keeps the rows whose sha1 a
+library file has (`file_names`), and from them names the file, matches it and
+says which disk or side it is. Its docstring has the rules.
+
+Measured on the owner's Commodore 64 library (13,027 files, TOSEC 2025-03-13,
+560,032 C64 sha1s; the pack is 100 MB, read in 1.2 s on the desktop):
+
+| | Before | After |
+|---|---|---|
+| Files named by a list | 0 | 11,738 (90%) |
+| Matched to a Wikidata game | 1,658 | about 4,200 |
+
+Of the 11,738, 7,090 are games (4,364 titles) and 4,648 are something else:
+3,638 disks of collections (most of one 1996 CD), 657 compilations, demos, tools
+and music. What no list names is mostly pieces of programs (`01.p00`, `Map5b.p00`).
+
+GameBase64 was turned down: gb64.com allows its data's use elsewhere only with
+written permission.
+
+To come: an install without the pack still shows file names. The pressing should
+carry the names (sha1, name, category), once TOSEC's terms are checked.
+
 ## Left open
 
 - **Redump's terms.** Its downloads page states no licence. Each install

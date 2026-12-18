@@ -454,6 +454,19 @@ CREATE TABLE IF NOT EXISTS title_parts (
     PRIMARY KEY (title, name)
 );
 CREATE INDEX IF NOT EXISTS title_parts_qid ON title_parts(qid);
+-- What TOSEC's lists call the library's files, by their hash (tosec.py): only files that are here.
+CREATE TABLE IF NOT EXISTS file_names (
+    system TEXT NOT NULL,
+    sha1 TEXT NOT NULL,
+    name TEXT NOT NULL,              -- the title: 'The Last Ninja Remix'
+    kind TEXT DEFAULT '',            -- '' a game; else its list: collections, compilations, demos, applications...
+    listed TEXT NOT NULL,            -- TOSEC's own file name, whole
+    year INTEGER,
+    publisher TEXT DEFAULT '',
+    part TEXT DEFAULT '',            -- 'Side B'; '' for the first disk or the only one
+    front TEXT DEFAULT '',           -- a later disk's first one here: the sha1 its title screen comes from
+    PRIMARY KEY (system, sha1)
+);
 CREATE TABLE IF NOT EXISTS dump_state (
     system TEXT PRIMARY KEY,
     fetched_at REAL NOT NULL,        -- when its lists were last read (fetched, or grouped again)

@@ -44,7 +44,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 
-from . import corrections, dumps
+from . import corrections, dumps, tosec
 
 COLUMNS = ("system", "sha1", "list", "kind", "rank", "take", "width", "height", "bytes", "frame", "recipe",
            "by", "day")
@@ -276,9 +276,9 @@ def of_dump(store, folder: Path, system: str, sha1: str, every: bool = False) ->
 
 
 def sha1_of(store, key: str) -> str | None:
-    """The sha1 the cartridge table holds for a library game's file, while the file is as the library
-    last read it."""
-    r = store.one("SELECT c.sha1 FROM games g JOIN cartridge c ON c.key = g.key AND c.size = g.size "
+    """The sha1 whose takes a library game's file shows: its own, as the cartridge table holds it while
+    the file is as the library last read it, or for a later disk of a game its first one's (tosec.py)."""
+    r = store.one(f"SELECT {tosec.face_sql('g.system', 'c.sha1')} AS sha1 FROM games g JOIN cartridge c ON c.key = g.key AND c.size = g.size "
                   "AND c.mtime = g.mtime WHERE g.key = ?", (key,))
     return r["sha1"] if r else None
 

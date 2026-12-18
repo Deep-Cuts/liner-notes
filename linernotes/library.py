@@ -464,6 +464,7 @@ def scan_library(library: str, root: Path):
 def save(store, library: str, root: Path, progress=None, folders: list[str] | None = None) -> dict:
     """Scan `root` into the store, or only the system `folders` named.
     Returns counts."""
+    from . import tosec  # it names by this module's rules
     started = time.time()
     added = updated = 0
     present: list[str] = []
@@ -513,6 +514,7 @@ def save(store, library: str, root: Path, progress=None, folders: list[str] | No
                    screenshots=excluded.screenshots, size=excluded.size,
                    mtime=excluded.mtime, hidden=excluded.hidden, seen_at=excluded.seen_at""",
             rows)
+        tosec.apply(store, library_=library, folder=folder)
         borrow_years(store, library, folder)
         keys = {r[0] for r in rows}
         added += len(keys - before)
@@ -529,12 +531,16 @@ def save(store, library: str, root: Path, progress=None, folders: list[str] | No
 
 
 # The year a game with no date of its own is given: its Wikidata game's on its system, else the year
-# of IGDB's first release (which IGDB may know only to the year, dated 31 December).
+# of IGDB's first release (which IGDB may know only to the year, dated 31 December), else the year
+# TOSEC gives the very file (tosec.py), when that is a game: a collection's disk has the collection's year.
 BORROWED_YEAR = """COALESCE(
     (SELECT c.year FROM matches m JOIN catalog c ON c.system = games.system AND c.qid = m.qid
      WHERE m.key = games.key),
     (SELECT CAST(strftime('%Y', json_extract(i.data, '$.first_release_date'), 'unixepoch') AS INTEGER)
-     FROM igdb i WHERE i.key = games.key AND i.game IS NOT NULL))"""
+     FROM igdb i WHERE i.key = games.key AND i.game IS NOT NULL),
+    (SELECT n.year FROM cartridge k JOIN file_names n ON n.sha1 = k.sha1
+     WHERE k.key = games.key AND k.size = games.size AND k.mtime = games.mtime AND n.system = games.system
+       AND n.kind = ''))"""
 
 
 def borrow_years(store, library: str | None = None, folder: str | None = None) -> int:

@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
                engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pressing, ranking, spotlight, storage, studios, systems,
-               welcome, years)
+               tosec, welcome, years)
 from .config import Config
 from .jobs import Runner
 from .store import Store
@@ -441,6 +441,7 @@ class Service:
                                                 progress=lambda m: setattr(job, "progress", m))
             total = self.store.one("SELECT COUNT(*) n FROM games")["n"]
             self.store.log("library", f"Library read: {total} games")
+            self.name_files(job.stop)
             if self.contact():
                 for sid in history.library_systems(self.store):
                     history.match_system(self.store, sid, only_new=True)
@@ -873,11 +874,11 @@ class Service:
 
     # on_count/on_names: the devices a game is on, for the tag on its card.
     # art_*: a fetched box for games the library has none for (art.card_box); file_sha1: for its frames.
-    CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
+    CARD_SQL = f"""SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
                   a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
                   rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                   ab.file AS art_file, ab.retry_at AS art_retry, ab.error AS art_error, ab.via AS art_via,
-                  bx.repo || '/' || bx.name AS art_now_via, cf.sha1 AS file_sha1,
+                  bx.repo || '/' || bx.name AS art_now_via, {tosec.face_sql('g.system', 'cf.sha1')} AS file_sha1,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
                   (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
@@ -1311,10 +1312,12 @@ class Service:
         q = " ".join(q.split())
         if q:
             words = q.split()[:6]
-            by_name = " AND ".join("(g.name LIKE ? OR g.developer LIKE ? OR g.publisher LIKE ?)"
-                                   for _ in words)
+            # A disk of many programs is shown by its collection's name; its file's may list what is on it.
+            by_name = " AND ".join("(g.name LIKE ? OR g.developer LIKE ? OR g.publisher LIKE ? OR (g.path LIKE ? "
+                                   "AND EXISTS (SELECT 1 FROM file_names fn WHERE fn.system = g.system AND "
+                                   "fn.sha1 = cf.sha1 AND fn.kind != '')))" for _ in words)
             for word in words:
-                args += [f"%{word}%"] * 3
+                args += [f"%{word}%"] * 4
             if len(q) >= 3:
                 sql += f" AND (({by_name}) OR m.qid IN ({self.CREDITED_SQL.format(props=props)}))"
                 args += self.CREDIT_PROPS + [f"%{q}%"]
@@ -2112,6 +2115,9 @@ class Service:
             d = dumps.find(self.store, g["system"], out)  # the verified lists the names pass read
             if d:
                 out["dump"] = {"name": d["name"], "source": d["source"]}
+            elif t := self.store.one("SELECT listed FROM file_names WHERE system = ? AND sha1 = ?",
+                                     (g["system"], out.get("sha1") or "")):
+                out["dump"] = {"name": t["listed"], "source": "tosec"}
         return {**out, "evidence": corrections.evidence(out)}  # for Something wrong?'s How do you know?
 
     def _cartridge_facts(self, g: dict) -> dict | None:
@@ -2141,7 +2147,7 @@ class Service:
         matched by again. One job in its own lane, at the lowest CPU priority and resting between
         files (CARTRIDGE_REST): the library's own use comes first. It only reads the library. A file
         that won't read is remembered as read, with no facts."""
-        heads = _hashed_systems(self.config.data)
+        heads = _hashed_systems(self.config.data, self.config.dats)
 
         def work(job):
             _lowest_priority()
@@ -2172,13 +2178,26 @@ class Service:
             if not job.stop.is_set():  # and the files read before, once their dumps are read
                 for sid in [s for s in history.library_systems(self.store) if s in heads]:
                     matched += history.match_system(self.store, sid, only_new=True).get("dumps", 0)
-            if matched:
+            named = [] if job.stop.is_set() else self.name_files(job.stop)
+            if matched or named:
                 self.rerank()
-            return {"read": done, **({"by_dump": matched} if matched else {})}
+            return {"read": done, **({"by_dump": matched} if matched else {}), **({"named": named} if named else {})}
         with self._background:
             if self._paused:
                 raise Paused()
             return self.jobs.submit("cartridges", "cartridges", "Reading cartridge headers", work)
+
+    def name_files(self, stop=None) -> list[str]:
+        """Name the computers' files by TOSEC's lists in the DAT folder (tosec.py) and match the systems
+        whose names changed again. Cheap when neither the lists nor the files did. Returns them."""
+        changed = sorted(tosec.refresh(self.store, self.config.dats, stop))
+        for sid in changed:
+            history.match_system(self.store, sid)
+            n = tosec.apply(self.store, system=sid)
+            self.store.log("library", f"{systems.display(sid)}: {n} files named by TOSEC's lists")
+        if changed:
+            library.borrow_years(self.store)
+        return changed
 
     def _someone_here(self) -> bool:
         """Whether someone used the page in the last couple of minutes (wclient.ACTIVE_FOR)."""
@@ -2341,7 +2360,7 @@ class Service:
         """Start ``read_cartridges`` when some cartridge is unread and background work may run."""
         if self.paused or self.jobs.busy("cartridges") or not welcome.done(self.store):
             return
-        heads = _hashed_systems(self.config.data)
+        heads = _hashed_systems(self.config.data, self.config.dats)
         marks = ",".join("?" * len(heads))
         if self.store.one(f"""SELECT 1 AS x FROM games g LEFT JOIN cartridge c ON c.key = g.key
                               WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks}) LIMIT 1""", heads):
@@ -4525,11 +4544,12 @@ class Service:
         return drained
 
 
-def _hashed_systems(data: Path | None = None) -> list[str]:
+def _hashed_systems(data: Path | None = None, dats: Path | None = None) -> list[str]:
     """The systems whose library files are read in the background (read_cartridges): those with a
-    header to read (cartridge.py), the cartridges whose verified dump lists are read (dumps.py), and
-    those Picture Disc's frames in `data` cover (frames.py), whose files are known by their sha1."""
-    shot = frames.systems(data / "frames") if data else set()
+    header to read (cartridge.py), the cartridges whose verified dump lists are read (dumps.py), those
+    Picture Disc's frames in `data` cover (frames.py), whose files are known by their sha1, and the
+    computers the DAT folder has TOSEC's lists for (tosec.py), which name their files by it."""
+    shot = (frames.systems(data / "frames") if data else set()) | tosec.systems(dats)
     return [s.id for s in systems.SYSTEMS if s.header or (s.dat and dumps.trusted(s.id)) or s.id in shot]
 
 

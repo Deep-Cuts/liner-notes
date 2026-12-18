@@ -700,7 +700,7 @@ needs one says so on Settings.
 | `LINER_NOTES_HOST` | `127.0.0.1` | address to listen on |
 | `LINER_NOTES_PORT` | `8460` | |
 | `LINER_NOTES_PASSWORD` | | ask for this password (HTTP Basic, any user name) |
-| `LINER_NOTES_DATS` | | folder of No-Intro DAT files |
+| `LINER_NOTES_DATS` | | folder of No-Intro DAT files. With [TOSEC](https://www.tosecdev.org/downloads)'s DAT pack in it too (the `.zip` as downloaded), files from the C64, Amiga, ZX Spectrum and other home computers are named and matched by what they hold, whatever they are called |
 | `LINER_NOTES_HOSTNAMES` | | names you reach the page by, comma separated, besides an IP address or `localhost` (a `.local` name, or a reverse proxy's) |
 | `LINER_NOTES_OPEN` | | `1` to listen beyond this computer without a password |
 | `LINER_NOTES_IGDB_ID` | | a Twitch developer app's client id, for pictures from IGDB (or give it during setup or on Settings) |
