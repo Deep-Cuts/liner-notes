@@ -4065,7 +4065,7 @@ route(/^\/requests$/, async (_m, params) => {
     h("p", { class: "lede" }, "The games you want. A request waits here until the game turns up in your library, however it gets there, and then goes on to a device if you picked one."),
     h("div", { class: "panel" }, form,
       h("p", { class: "note", style: "margin-top:10px" }, "Or open a system and choose ", h("b", {}, "Games you don't have"), " to pick from everything Wikidata lists for it.")),
-    h("div", { class: "panel", style: "margin-top:22px" },
+    h("div", { class: "panel requests", style: "margin-top:22px" },
       h("h3", { style: "font:600 20px var(--serif);margin-bottom:10px" }, "Wanted, on the way and done"),
       listBox),
     panelsBox);
@@ -5555,6 +5555,7 @@ function followPanel(s) {
 
 // Reading and pictures: what Wikimedia and libretro-thumbnails have given so far, what goes first,
 // which pictures to fetch, and a way to pause the background or take back the room pictures use.
+let refreshOpen = false; // kept while the panel is drawn again
 function readingPanel(s, r, save) {
   const contact = h("input", { class: "text", value: s.contact, placeholder: "you@example.org or https://example.org/about", style: "width:100%" });
   const interval = h("input", { class: "text", type: "number", min: "0.5", step: "0.5", value: s.interval, style: "width:100px" });
@@ -5640,10 +5641,14 @@ function readingPanel(s, r, save) {
     btn.disabled = !!st.running || r.stopped;
     return h("tr", {}, h("td", {}, label), h("td", { class: "muted" }, status), h("td", { style: "text-align:right" }, btn));
   };
-  const refreshes = h("table", { class: "list" }, h("tbody", {},
+  // The systems wait behind a click, open while one of them is part way.
+  const partWay = r.systems.some((sy) => { const st = rf.systems[sy.id] || {}; return st.running || st.began; });
+  const refreshes = [h("table", { class: "list" }, h("tbody", {},
     refreshRow("Everything", rf.all, { scope: "all" }),
-    refreshRow("Your library", rf.library, { scope: "library" }),
-    r.systems.map((sy) => refreshRow(sy.name, rf.systems[sy.id], { scope: "system", system: sy.id }))));
+    refreshRow("Your library", rf.library, { scope: "library" }))),
+  r.systems.length ? h("details", { class: "refresh-systems", open: partWay || refreshOpen, ontoggle: (e) => { refreshOpen = e.currentTarget.open; } },
+    h("summary", {}, "One system at a time"),
+    h("table", { class: "list" }, h("tbody", {}, r.systems.map((sy) => refreshRow(sy.name, rf.systems[sy.id], { scope: "system", system: sy.id }))))) : null];
 
   return h("div", { class: "panel" },
     h("h2", {}, "Reading and pictures"),
