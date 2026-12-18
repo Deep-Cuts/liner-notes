@@ -528,6 +528,7 @@ img.fade.in { opacity: 1; }
 .card .s.lang { color: var(--accent); margin-top: -6px; }
 
 .card[hidden], .shelf[hidden] { display: none; }
+#shelf { scroll-margin-top: 84px; outline: none; }  /* clear of the top bar */
 
 /* -- systems ------------------------------------------------------------------------- */
 .systems { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
