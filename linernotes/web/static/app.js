@@ -53,6 +53,7 @@ const ICON = {
 // server counts only the rest as someone using the page, and slows the history sync while they do;
 // an open tab polling away must not keep it slow for good.
 let polling = null; // the self-started load under way, if any
+let asking = 0; // the page's own requests under way, which a restored page waits for (draw)
 async function unasked(fn) {
   const me = {};
   polling = me;
@@ -64,11 +65,15 @@ async function api(path, body, { poll = false } = {}) {
   const opts = body === undefined ? { headers } : {
     method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
   };
-  const res = await fetch(path, opts);
-  let data = null;
-  try { data = await res.json(); } catch (e) { /* not JSON */ }
-  if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
-  return data;
+  const counts = poll ? 0 : 1;
+  asking += counts;
+  try {
+    const res = await fetch(path, opts);
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
+    return data;
+  } finally { asking -= counts; }
 }
 
 // The art tag changes when the scraper changes a game's pictures, or a fetched one arrives, so cached
@@ -336,6 +341,7 @@ function knownSection(q) {
   const sec = h("section", { class: "shelf known", style: "display:none" },
     h("div", { class: "shelf-head" }, h("h2", {}, "Not on your shelf"), count), grid, more, credit);
   let offset = 0;
+  const before = drawnBefore("known");
   async function load(reset) {
     more.disabled = true;
     let d;
@@ -344,6 +350,7 @@ function knownSection(q) {
     if (reset) { grid.replaceChildren(); offset = 0; }
     grid.append(...d.games.map((g) => (g.qid ? wantCard(g) : nameCard(g))));
     offset += d.games.length;
+    keepDrawn("known", offset, grid);
     count.textContent = plural(d.total, "game");
     more.style.display = offset < d.total ? "flex" : "none";
     sec.style.display = d.total ? "" : "none";
@@ -355,7 +362,8 @@ function knownSection(q) {
       out(src.license_url, src.license), ") and Wikidata.");
   }
   more.addEventListener("click", () => { if (!more.disabled) load(false).catch((e) => toast(e.message)); });
-  load(true).catch((e) => toast(e.message));
+  (async () => { await load(true); while (offset < before && more.style.display !== "none") await load(false); })()
+    .catch((e) => toast(e.message));
   return sec;
 }
 
@@ -395,6 +403,13 @@ function failed(err) {
   return h("div", { class: "empty" }, h("h2", {}, "That did not load"), h("p", {}, String(err.message || err)));
 }
 
+// A page that isn't there, or didn't load, with the ways on from it.
+function lost(title, text) {
+  return h("div", { class: "empty" }, h("h1", {}, title), text ? h("p", {}, text) : null,
+    h("div", { class: "row next" }, h("a", { class: "btn primary", href: "#/" }, "Go to Discover"),
+      h("button", { class: "btn", type: "button", onclick: () => $("#q").focus() }, "Search the library")));
+}
+
 // Overlays (lightbox, modal, menus) close when the page changes.
 const overlays = new Set();
 function closeOverlays() { for (const close of [...overlays]) close(); }
@@ -404,6 +419,44 @@ const smooth = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "
 function setRail(open) {
   $("#rail").classList.toggle("open", open);
   $("#menu").setAttribute("aria-expanded", String(open));
+  if (open) ($(".rail nav a.on") || $(".rail nav a")).focus();
+}
+
+// Where the reader was on a page, kept in its history entry: how far down, and how many cards each of its
+// lists had drawn. Going back finds both again; a page opened by a link starts at the top.
+history.scrollRestoration = "manual";
+let drawing = false;
+let placeTimer = 0;
+const place = () => (history.state && history.state.place) || {};
+const keepPlace = (now) => history.replaceState({ ...history.state, place: { ...place(), ...now } }, "");
+const keepScroll = () => { clearTimeout(placeTimer); placeTimer = 0; if (!drawing) keepPlace({ y: Math.round(window.scrollY) }); };
+window.addEventListener("scroll", () => { if (!placeTimer) placeTimer = setTimeout(keepScroll, 400); }, { passive: true });
+document.addEventListener("click", keepScroll, true); // before a link is followed
+window.addEventListener("pagehide", keepScroll);
+window.addEventListener("popstate", () => { clearTimeout(placeTimer); placeTimer = 0; });
+
+// How many cards a list had when the reader left it, and a note of how many it has now. `list` tells
+// apart the lists of one page.
+const drawnBefore = (list) => (drawing && (place().drawn || {})[list]) || 0;
+const keepDrawn = (list, n, grid) => { if (grid.isConnected) keepPlace({ drawn: { ...place().drawn, [list]: n } }); };
+
+// Scrolls to where the reader was, and again as the page grows to that height, until they scroll themselves.
+function goBackTo(y) {
+  window.scrollTo(0, y);
+  if (Math.abs(window.scrollY - y) < 2) return;
+  const stop = () => { grows.disconnect(); clearTimeout(limit); for (const e of ["wheel", "touchstart", "keydown"]) window.removeEventListener(e, stop); };
+  const grows = new ResizeObserver(() => { window.scrollTo(0, y); if (Math.abs(window.scrollY - y) < 2) stop(); });
+  const limit = setTimeout(stop, 4000);
+  for (const e of ["wheel", "touchstart", "keydown"]) window.addEventListener(e, stop, { passive: true });
+  grows.observe($("#main"));
+}
+
+// Until the page has asked for nothing for a moment, or `ms` have passed.
+async function settled(ms) {
+  for (let quiet = 0, t = performance.now(); quiet < 2 && performance.now() - t < ms;) {
+    await new Promise((ok) => setTimeout(ok, 30));
+    quiet = asking ? 0 : quiet + 1;
+  }
 }
 
 // Any action that fails without its own handler still says so.
@@ -439,6 +492,7 @@ async function draw(quiet) {
   await devicesReady;
   await modeReady;
   const asked = location.hash;
+  const back = quiet ? 0 : place().y || 0; // read before anything here can move the page
   const hash = location.hash.slice(1) || "/";
   const [path, query] = hash.split("?");
   const params = new URLSearchParams(query || "");
@@ -455,23 +509,36 @@ async function draw(quiet) {
     const m = path.match(re);
     if (m) {
       // The welcome's column stays empty while its next screen loads: no shelf of skeletons there.
+      const mine = drawing = {};
       main.replaceChildren(path.startsWith("/game/") || path.startsWith("/item/") ? gameSkeleton() : path.startsWith("/welcome") ? h("div", { class: "welcome-flow" }) : loading());
       try {
-        const view = await fn(m.slice(1).map(decodeURIComponent), params);
+        const view = await fn(m.slice(1).map((x) => x && decodeURIComponent(x)), params);
+        if (back) await settled(3000); // its lists and late parts are in before the page shows, so nothing moves under the reader
         if (location.hash !== asked) return; // the reader moved on while this loaded
         main.replaceChildren(view);
       } catch (e) {
         if (location.hash !== asked) return;
-        main.replaceChildren(failed(e));
+        main.replaceChildren(lost("That did not load", String(e.message || e)));
+      } finally {
+        if (drawing === mine) drawing = false;
       }
+      nameTab(path);
       if (!quiet) {
-        window.scrollTo(0, 0);
+        goBackTo(back);
         main.focus({ preventScroll: true }); // tells a screen reader the page changed
       }
       return;
     }
   }
-  main.replaceChildren(h("div", { class: "empty" }, h("h2", {}, "Nothing here")));
+  main.replaceChildren(lost("Nothing here", "No page has this address."));
+  nameTab(path);
+  if (!quiet) window.scrollTo(0, 0);
+}
+
+// The tab takes the page's heading, unless the page has named it already.
+function nameTab(path) {
+  const title = path !== "/" && document.title === "Liner Notes" && $("#main h1");
+  if (title) document.title = `${title.textContent} · Liner Notes`;
 }
 
 // -- home ---------------------------------------------------------------------------------------
@@ -1513,7 +1580,7 @@ function followButton(sys) {
 async function notFollowed(id) {
   const f = await api("/api/follow").catch(() => ({ systems: [] }));
   const s = (f.systems || []).find((x) => x.id === id);
-  if (!s) return h("div", { class: "empty" }, h("h2", {}, "No such system"), h("p", {}, h("a", { href: "#/systems" }, "See every system")));
+  if (!s) return lost("No such system", h("a", { href: "#/systems" }, "See every system"));
   return h("div", { class: "empty" }, h("h2", {}, `You don't follow the ${s.name} yet`),
     h("p", {}, `Follow it and Liner Notes reads its games from Wikidata in the background, the best known first, then their articles and credits.`),
     h("p", {}, busyButton({ class: "btn primary", type: "button" }, "Follow", async () => {
@@ -1569,6 +1636,7 @@ route(/^\/system\/([^/]+)\/dumps$/, async ([id]) => {
     if (reset) grid.replaceChildren();
     grid.append(...d.games.map(nameCard));
     offset += d.games.length;
+    keepDrawn("dumps", offset, grid);
     count.textContent = plural(d.total, "game");
     more.style.display = offset < d.total ? "flex" : "none";
     if (!d.total) grid.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : "The dump lists know no game here that Wikidata doesn't."));
@@ -1576,7 +1644,9 @@ route(/^\/system\/([^/]+)\/dumps$/, async ([id]) => {
   let t;
   search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
   more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
+  const before = drawnBefore("dumps");
   await load(true);
+  while (offset < before && more.style.display !== "none") await load(false);
   return h("div", {}, title, lede, h("div", { class: "filters" }, search, h("span", { class: "spacer" }), count), grid, more);
 });
 
@@ -1619,10 +1689,11 @@ function stampSelect(value) {
 
 const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
 
-// A grid of games with filters: one system (with an A to Z index), or the results of a search.
+// A grid of games with filters: one system (with an A to Z index), the results of a search, what is on your
+// devices (`held`, the systems there), or the games of some `years`, [first, last].
 // The filters are kept in the address, so going back to the list finds it as it was.
-function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null, every = false, collection = "", heading = "h1" }) {
-  const own = !!(system || devices || every); // a list with its own filter box, not search results
+function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params, devices = null, held = [], every = false, collection = "", years = null, heading = "h1" }) {
+  const own = !!(system || devices || every || years); // a list with its own filter box, not search results
   const searching = !own;
   const withNotes = noteCount > 0; // notes-based controls only once some game has them
   const state = { offset: 0, letter: system ? (params.get("letter") || "").toUpperCase().slice(0, 1) : "" };
@@ -1630,9 +1701,10 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   const more = h("button", { class: "btn", style: "margin:26px auto 0;display:none" }, "Show more");
   const count = h("span", { class: "muted" });
   const search = own ? h("input", { class: "text", type: "search", placeholder: "Filter by name, maker or credit", "aria-label": "Filter by name, maker or credit", value: params.get("q") || "" }) : null;
-  const decade = h("select", { "aria-label": "Decade" }, h("option", { value: "" }, "Any decade"),
+  const decade = h("select", { "aria-label": "Decade", hidden: !!years }, h("option", { value: "" }, "Any decade"),
     [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020].map((d) => h("option", { value: d, selected: String(d) === params.get("decade") }, `${d}s`)));
-  const sorts = [searching ? ["relevance", "Best match"] : null, ["name", "By name"], ["year", "By year"],
+  const sorts = [searching ? ["relevance", "Best match"] : null, years ? ["known", "Best known first"] : null,
+    ["name", "By name"], years && years[0] === years[1] ? null : ["year", "By year"],
     ["added", "Recently added"], ["rank", "By rank"], withNotes ? ["notes", "Longest notes"] : null].filter(Boolean);
   const defaultSort = sorts[0][0];
   const asked = sorts.some(([v]) => v === params.get("sort")) ? params.get("sort") : defaultSort;
@@ -1648,6 +1720,8 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   const stampSel = stampSelect(params.get("stamp") || "");
   const devSel = devices && devices.length > 1 ? h("select", { "aria-label": "Device" }, h("option", { value: "all" }, "Any device"),
     devices.map((d) => h("option", { value: d.id, selected: String(d.id) === params.get("device") }, d.name))) : null;
+  const sysSel = held.length > 1 ? h("select", { "aria-label": "System" }, h("option", { value: "" }, "Any system"),
+    held.map(([id, name]) => h("option", { value: id, selected: id === params.get("system") }, name))) : null;
   const letters = system && !collection ? h("nav", { class: "letters", "aria-label": "Games by first letter" }) : null;
   const paintLetters = (have) => {
     const on = new Set(have);
@@ -1658,7 +1732,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     }, l || "All")));
   };
   const text = () => (own ? search.value.trim() : q);
-  const filtered = () => !!(decade.value || stampSel.value || state.letter || (devSel && devSel.value !== "all") || flags.some((f) => f.box.checked));
+  const filtered = () => !!(decade.value || stampSel.value || state.letter || (devSel && devSel.value !== "all") || (sysSel && sysSel.value) || flags.some((f) => f.box.checked));
   const query = () => {
     const p = new URLSearchParams();
     if (text()) p.set("q", text());
@@ -1668,9 +1742,11 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     for (const f of flags) if (f.box.checked) p.set(f.name, "1");
     if (state.letter) p.set("letter", state.letter);
     if (devSel && devSel.value !== "all") p.set("device", devSel.value);
+    if (sysSel && sysSel.value) p.set("system", sysSel.value);
     return p;
   };
-  let seq = 0;
+  let seq = 0, meant = "";
+  const before = drawnBefore("games"); // going back to a list draws it as long as it was
   async function load(reset) {
     const mine = ++seq; // only the latest request may touch the grid
     if (reset) state.offset = 0;
@@ -1681,7 +1757,8 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     if (devices && !p.has("device")) p.set("device", "all");
     p.set("sort", sort.value);
     p.set("offset", state.offset);
-    p.set("limit", 120);
+    p.set("limit", Math.min(500, Math.max(120, drawing ? before - state.offset : 0)));
+    if (years) { p.set("year", years[0]); p.set("to", years[1]); }
     if (reset && letters) p.set("letters", "1");
     let d;
     try { d = await api("/api/games?" + p); }
@@ -1691,6 +1768,8 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     if (d.letters) paintLetters(d.letters);
     grid.append(...d.games.map(card));
     state.offset += d.games.length;
+    meant = d.meant || "";
+    keepDrawn("games", state.offset, grid);
     count.textContent = plural(d.total, collection ? "disk" : "game");
     more.style.display = state.offset < d.total ? "flex" : "none";
     if (!d.total) grid.replaceChildren(nothing());
@@ -1699,14 +1778,17 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
   function nothing() {
     const t = text();
     const steps = [];
+    if (meant) steps.push(own ? h("button", { class: "btn primary", onclick: () => { search.value = meant; changed(); } }, `Did you mean ${meant}?`)
+      : h("a", { class: "btn primary", href: searchHref(meant) }, `Did you mean ${meant}?`));
     if (filtered()) steps.push(h("button", { class: "btn", onclick: () => {
       decade.value = ""; stampSel.value = ""; state.letter = "";
       if (devSel) devSel.value = "all";
+      if (sysSel) sysSel.value = "";
       for (const f of flags) f.box.checked = false;
       changed();
     } }, "Clear the filters"));
     if (system && t) steps.push(h("a", { class: "btn", href: `#/search?q=${encodeURIComponent(t)}` }, "Search every system"));
-    if (t) steps.push(h("a", { class: "btn primary", href: `#/requests?${new URLSearchParams(system ? { title: t, system } : { title: t })}` }, `Request ${t}`));
+    if (t) steps.push(h("a", { class: meant ? "btn" : "btn primary", href: `#/requests?${new URLSearchParams(system ? { title: t, system } : { title: t })}` }, `Request ${t}`));
     if (t) steps.push(h("a", { class: "btn ghost", href: `https://www.wikidata.org/w/index.php?search=${encodeURIComponent(t)}`, target: "_blank", rel: "noopener noreferrer" }, "Find it on Wikidata", svg(ICON.ext)));
     if (devices && !t && !filtered()) {
       return h("div", { class: "empty", style: "grid-column:1/-1" },
@@ -1716,30 +1798,33 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     }
     return h("div", { class: "empty", style: "grid-column:1/-1" },
       h("h2", {}, t ? `Nothing in the library matches “${t}”` : "No games match"),
-      h("p", {}, filtered() ? "The filters may be hiding it." : t ? "It may be under another name, or not in the library yet." : "Try fewer filters."),
+      h("p", {}, filtered() ? "The filters may be hiding it." : meant ? "Nothing here is spelled that way." : t ? "It may be under another name, or not in the library yet." : "Try fewer filters."),
       steps.length ? h("div", { class: "row next" }, steps) : null);
   }
   function changed() {
     const p = query();
-    const path = collection ? collectionHref(system, collection).slice(1) : system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : every ? "/all" : "/search";
+    const path = collection ? collectionHref(system, collection).slice(1) : system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : every ? "/all" : years ? `/year/${yearSpan(...years)}` : "/search";
     history.replaceState(history.state, "", `#${path}${p.toString() ? "?" + p : ""}`);
     load(true).catch((e) => grid.replaceChildren(failed(e)));
   }
   let t;
   if (search) search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(changed, 250); });
-  for (const el of [decade, stampSel, sort, devSel, ...flags.map((f) => f.box)].filter(Boolean)) el.addEventListener("change", changed);
+  for (const el of [decade, stampSel, sort, devSel, sysSel, ...flags.map((f) => f.box)].filter(Boolean)) el.addEventListener("change", changed);
   more.addEventListener("click", () => { if (!more.disabled) load(false).catch((e) => toast(e.message)); });
-  load(true).catch((e) => grid.replaceChildren(failed(e)));
+  (async () => { await load(true); while (drawing && state.offset < before && more.style.display !== "none") await load(false); })()
+    .catch((e) => grid.replaceChildren(failed(e)));
   return h("div", {},
     h(heading, { class: "page-title" }, title),
     sub ? h("p", { class: "lede" }, sub) : null,
     collection ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: sysHref(system) }, "Back to the system")) : null,
     system && !collection ? h("p", { style: "margin:-6px 0 16px" }, h("a", { class: "chip", href: `#/system/${encodeURIComponent(system)}/missing` }, "Games you don't have")) : null,
-    h("div", { class: "filters" }, search, devSel, decade, stampSel, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
+    h("div", { class: "filters" }, search, devSel, sysSel, decade, stampSel, sort, flags.map((f) => f.el), h("span", { class: "spacer" }), count),
     letters, grid, more, searching && q.trim() ? knownSection(q) : null);
 }
 
 // -- timeline -------------------------------------------------------------------------------------
+const yearSpan = (from, to) => (from === to ? String(from) : `${from}-${to}`);
+
 route(/^\/timeline$/, async () => {
   const d = await api("/api/timeline");
   // A run of quiet years (fewer than 4 games each) shares one row, so the early and late
@@ -1750,7 +1835,6 @@ route(/^\/timeline$/, async () => {
     if (y.games < 4 && last && last.quiet) Object.assign(last, { to: y.year, games: last.games + y.games, notes: last.notes + y.notes });
     else rows.push({ from: y.year, to: y.year, games: y.games, notes: y.notes, quiet: y.games < 4 });
   }
-  const span = (r) => (r.from === r.to ? String(r.from) : `${r.from}-${r.to}`);
   const decades = [...new Set(d.years.map((y) => Math.floor(y.year / 10) * 10))];
   const list = h("div", {});
   const observer = new IntersectionObserver((entries) => {
@@ -1760,12 +1844,17 @@ route(/^\/timeline$/, async () => {
       const { from, to } = e.target.dataset;
       const y = from === to ? from : `${from}-${to}`;
       const strip = $(".strip", e.target);
-      api(`/api/year?year=${from}${to !== from ? `&to=${to}` : ""}`).then((r) => {
-        strip.replaceChildren(...r.games.slice(0, 18).map((g) => (g.key ? card(g) : wantCard(g))));
-        if (r.games.length > 18) strip.append(h("a", { class: "btn small more", href: `#/year/${y}` }, `All ${r.games.length}`));
+      api(`/api/year?year=${from}&best=18${to !== from ? `&to=${to}` : ""}`).then((r) => {
+        strip.replaceChildren(...r.games.map((g) => (g.key ? card(g) : wantCard(g))));
+        if (r.total > r.games.length) strip.append(h("a", { class: "btn small more", href: `#/year/${y}` }, `All ${r.total.toLocaleString()}`));
       }).catch((err) => strip.replaceChildren(h("p", { class: "muted" }, `Could not load ${y}: ${err.message}`)));
     }
   }, { rootMargin: "400px" });
+  // A year comes to rest under the top bar and the decades, which stay in sight.
+  const jump = (el) => {
+    const bars = $(".topbar").offsetHeight + $(".decades").offsetHeight;
+    window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - bars, behavior: smooth() });
+  };
   for (const r of rows) {
     const launched = d.launches.filter((l) => l.year >= r.from && l.year <= r.to)
       .map((l) => (r.from === r.to ? `${l.name} launches` : `${l.name} launches in ${l.year}`));
@@ -1774,7 +1863,7 @@ route(/^\/timeline$/, async () => {
     const ribbon = r.from === r.to ? machineRibbon((d.machines || []).filter((m) => m.start <= r.from && r.from <= m.end), r.from) : null;
     const row = h("section", { class: `year${told ? " told" : ""}`, id: `y${r.from}`, "data-from": r.from, "data-to": r.to },
       h("div", {},
-        h("a", { class: r.from === r.to ? "n" : "n range", href: `#/year/${span(r)}`, style: "text-decoration:none" }, span(r)),
+        h("a", { class: r.from === r.to ? "n" : "n range", href: `#/year/${yearSpan(r.from, r.to)}`, style: "text-decoration:none" }, yearSpan(r.from, r.to)),
         h("div", { class: "c" }, `${plural(r.games, "game")}${r.notes ? `, ${r.notes} with notes` : ""}`),
         told ? h("div", { class: "year-told" }, h("h3", {}, h("a", { href: `#/year/${r.from}` }, told.headline)),
           told.story ? h("p", {}, told.story) : null) : null,
@@ -1786,31 +1875,27 @@ route(/^\/timeline$/, async () => {
   }
   return h("div", {},
     h("h1", { class: "page-title" }, "Timeline"),
-    h("p", { class: "lede" }, MODE.library ? "The library year by year, by first release: what happened, the machines on sale (lit the year they launched) and your games."
+    h("p", { class: "lede" }, MODE.library ? "The library year by year, by first release: what happened, the machines on sale (lit the year they launched) and your best-known games."
       : "The systems you follow year by year, by first release: what happened, the machines on sale (lit the year they launched) and the best-known games."),
     h("div", { class: "decades" }, decades.map((dd) => h("button", { class: "chip", onclick: () => {
       const first = rows.find((r) => r.to >= dd);
-      if (first) document.getElementById(`y${first.from}`).scrollIntoView({ behavior: smooth(), block: "start" });
+      if (first) jump(document.getElementById(`y${first.from}`));
     } }, `${dd}s`))),
     d.years.length ? list : h("div", { class: "empty" }, "No release years yet. They come from gamelist.xml files and from Wikidata."));
 });
 
-route(/^\/year\/(\d{4})(?:-(\d{4}))?$/, async ([y, to]) => {
-  if (!/^\d{4}$/.test(to)) to = ""; // the router hands over a missing group as "undefined"
-  const one = !to || to === y;
-  const [d, r] = await Promise.all([api(`/api/year?year=${y}${to ? `&to=${to}` : ""}`),
-    one ? api(`/api/year_review?year=${y}`).catch(() => null) : null]);
-  const span = to && to !== y ? `${y}-${to}` : String(y);
-  if (r && (r.headline || r.calendar.length || r.best.length)) {
-    return h("div", { class: "year-page" }, yearReview(r, d.games.length),
-      h("section", { class: "shelf" }, h("div", { class: "shelf-head" }, h("h2", {}, `All ${d.games.length.toLocaleString()}`),
-        h("span", { class: "sub" }, MODE.library ? `First released in ${y}, by name` : `First released in ${y}, best known first`)),
-        h("div", { class: "grid" }, d.games.map((g) => (g.key ? card(g) : wantCard(g))))));
-  }
-  return h("div", {},
-    h("h1", { class: "page-title" }, span),
-    h("p", { class: "lede" }, `${plural(d.games.length, "game")} first released ${to && to !== y ? `from ${y} to ${to}` : `in ${y}`}.`),
-    h("div", { class: "grid" }, d.games.map((g) => (g.key ? card(g) : wantCard(g)))));
+route(/^\/year\/(\d{4})(?:-(\d{4}))?$/, async ([y, to], params) => {
+  const from = +y, last = Math.max(from, +(to || y)), span = yearSpan(from, last);
+  // With a library, a list to filter; while exploring, the best-known games of the systems you follow.
+  const [d, r] = await Promise.all([api(`/api/year?year=${from}&to=${last}${MODE.library ? "&best=1" : ""}`),
+    from === last ? api(`/api/year_review?year=${y}`).catch(() => null) : null]);
+  const told = r && (r.headline || r.calendar.length || r.best.length) ? yearReview(r, d.total) : null;
+  const sub = `${plural(d.total, "game")} first released ${from === last ? `in ${y}` : `from ${from} to ${last}`}.`;
+  if (!d.total) return h("div", { class: "year-page" }, told, told ? null : h("h1", { class: "page-title" }, span), h("p", { class: "lede" }, sub));
+  const games = MODE.library ? browse({ title: told ? `All ${d.total.toLocaleString()}` : span, sub, years: [from, last], params, heading: told ? "h2" : "h1" })
+    : [told ? h("h2", { class: "page-title" }, `All ${d.total.toLocaleString()}`) : h("h1", { class: "page-title" }, span), h("p", { class: "lede" }, sub),
+      h("div", { class: "grid" }, d.games.map((g) => (g.key ? card(g) : wantCard(g))))];
+  return h("div", { class: "year-page" }, told, games);
 });
 
 // -- history on more pages --------------------------------------------------------------------------
@@ -3932,19 +4017,17 @@ function requestRow(r, reload) {
 }
 
 // Games you don't have, as covers, best known first: for one system or for every system at once.
-route(/^\/system\/([^/]+)\/missing$/, async ([id]) => wantPage(id));
-route(/^\/missing$/, async () => wantPage(""));
+route(/^\/system\/([^/]+)\/missing$/, async ([id], params) => wantPage(id, params));
+route(/^\/missing$/, async (_m, params) => wantPage("", params));
 
-async function wantPage(system) {
+async function wantPage(system, params) {
   const grid = h("div", { class: system ? "grid one-system" : "grid" });
   const count = h("span", { class: "muted" });
   const more = h("button", { class: "btn", style: "margin:20px auto 0;display:none" }, "Show more");
-  const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
-  const sort = h("select", { "aria-label": "Order" },
-    system ? null : h("option", { value: "mixed" }, "Each system in turn"),
-    h("option", { value: "rank" }, "By rank"), h("option", { value: "known" }, "Best known first"),
-    h("option", { value: "name" }, "By name"));
-  const stampSel = stampSelect("");
+  const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name", value: params.get("q") || "" });
+  const orders = [system ? null : ["mixed", "Each system in turn"], ["rank", "By rank"], ["known", "Best known first"], ["name", "By name"]].filter(Boolean);
+  const sort = h("select", { "aria-label": "Order" }, orders.map(([v, l]) => h("option", { value: v, selected: v === params.get("sort") }, l)));
+  const stampSel = stampSelect(params.get("stamp") || "");
   const title = h("h1", { class: "page-title" }, MODE.library ? "Missing from your shelf" : "The best-known games");
   const lede = h("p", { class: "lede" });
   // The games no dump list has for their system: after the rest, in a group of their own, never requested.
@@ -3956,6 +4039,16 @@ async function wantPage(system) {
     h("div", { class: "shelf-head" }, h("h2", {}, "No known dump"), noCount), noLede, noGrid, noMore);
   const query = (offset) => `/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`;
   let offset = 0, seq = 0, noOffset = 0, noSeq = 0, igdbOn = false;
+  const before = drawnBefore("missing"), noBefore = drawnBefore("nodump");
+  // The filters are kept in the address, as a shelf's are.
+  function changed() {
+    const p = new URLSearchParams();
+    if (search.value.trim()) p.set("q", search.value.trim());
+    if (stampSel.value) p.set("stamp", stampSel.value);
+    if (sort.value !== orders[0][0]) p.set("sort", sort.value);
+    history.replaceState(history.state, "", `#${system ? `/system/${encodeURIComponent(system)}` : ""}/missing${p.toString() ? `?${p}` : ""}`);
+    load(true).catch((e) => toast(e.message));
+  }
   async function loadNo(reset) {
     const mine = ++noSeq;
     if (reset) noOffset = 0;
@@ -3973,6 +4066,7 @@ async function wantPage(system) {
       noLede.append(igdbLede(d.system));
     });
     noOffset += d.games.length;
+    keepDrawn("nodump", noOffset, noGrid);
     noCount.textContent = plural(d.total, "game");
     noMore.style.display = noOffset < d.total ? "flex" : "none";
     noBox.style.display = d.total ? "" : "none";
@@ -4010,17 +4104,20 @@ async function wantPage(system) {
     }
     grid.append(...d.games.map(wantCard));
     offset += d.games.length;
+    keepDrawn("missing", offset, grid);
     count.textContent = plural(d.total, "game");
     more.style.display = offset < d.total ? "flex" : "none";
     if (!d.total) grid.replaceChildren(h("p", { class: "muted" }, search.value ? "No games match." : MODE.library ? "You have every game Wikidata lists." : "Wikidata lists no games here."));
     if (offset >= d.total && (reset || d.games.length)) await loadNo(true);  // the list is done: the group under it
   }
   let t;
-  search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => load(true).catch((e) => toast(e.message)), 250); });
-  for (const el of [sort, stampSel]) el.addEventListener("change", () => load(true).catch((e) => toast(e.message)));
+  search.addEventListener("input", () => { clearTimeout(t); t = setTimeout(changed, 250); });
+  for (const el of [sort, stampSel]) el.addEventListener("change", changed);
   more.addEventListener("click", () => load(false).catch((e) => toast(e.message)));
   noMore.addEventListener("click", () => loadNo(false).catch((e) => toast(e.message)));
   await load(true);
+  while (offset < before && more.style.display !== "none") await load(false);
+  while (noOffset && noOffset < noBefore && noMore.style.display !== "none") await loadNo(false);
   return h("div", {}, title, lede, h("div", { class: "filters" }, search, stampSel, sort, h("span", { class: "spacer" }), count), grid, more, noBox);
 }
 
@@ -5820,7 +5917,9 @@ $("#menu").addEventListener("click", (e) => {
   setRail(!$("#rail").classList.contains("open"));
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && $("#rail").classList.contains("open")) { setRail(false); $("#menu").focus(); }
+  if (!$("#rail").classList.contains("open")) return;
+  if (e.key === "Escape") { setRail(false); $("#menu").focus(); }
+  if (e.key === "Tab") trapFocus(e, $("#rail"));
 });
 document.addEventListener("click", (e) => {
   if ($("#rail").classList.contains("open") && !e.target.closest("#rail")) setRail(false);

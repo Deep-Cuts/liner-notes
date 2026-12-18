@@ -107,7 +107,7 @@ a.job:hover { border-color: var(--line2); }
 .menu { display: none; background: none; border: 0; padding: 6px; border-radius: 8px; cursor: pointer; }
 .search { flex: 1; max-width: 560px; display: flex; align-items: center; gap: 10px; padding: 0 14px;
           background: var(--panel); border: 1px solid var(--line); border-radius: 999px; color: var(--faint); }
-.search:focus-within { border-color: var(--line2); color: var(--dim); }
+.search:focus-within { border-color: var(--accent); outline: 1px solid var(--accent); color: var(--dim); }
 .search input { flex: 1; min-width: 0; background: none; border: 0; padding: 10px 0; outline: none; color: var(--text); }
 main { padding: 6px 28px 60px; }
 /* main takes focus on every route change (for screen readers); it is not a control, so it never shows a ring. */
@@ -141,7 +141,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--label); }
 /* A panel is a section of the booklet: a rule above, no box. */
 .panel { background: none; border: 0; border-top: 1px solid var(--line2); border-radius: 0; padding: 18px 0 0; }
 .empty { padding: 40px 20px; text-align: center; color: var(--dim); }
-.empty h2 { font: 600 22px var(--serif); color: var(--text); margin-bottom: 8px; }
+.empty h1, .empty h2 { font: 600 22px var(--serif); color: var(--text); margin-bottom: 8px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .spacer { flex: 1; }
 label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--dim); }
@@ -743,15 +743,15 @@ pre.share-text { max-height: 220px; overflow: auto; }
 .panel .parts a:hover { color: var(--text); text-decoration: underline; }
 
 /* -- timeline ------------------------------------------------------------------------- */
-.decades { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 24px; position: sticky; top: 64px; z-index: 5;
-           padding: 8px 0; background: var(--bg); }
+.decades { display: flex; gap: 8px; margin: 0 -12px 24px; position: sticky; top: 73px; z-index: 5; overflow-x: auto; scrollbar-width: none;
+           padding: 8px 12px; background: var(--bg); }
 .year { display: grid; grid-template-columns: 100px 1fr; gap: 22px; padding: 14px 0; border-top: 1px solid var(--line); }
 .year .n { font: 600 40px/1 var(--serif); }
 .year .n.range { display: block; font-size: 20px; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .year .c { color: var(--faint); font-size: 13px; margin-top: 6px; }
 .year .launch { color: var(--teal); font-size: 12.5px; margin-top: 8px; }
 .year .strip { display: grid; grid-auto-flow: column; grid-auto-columns: 112px; gap: 14px; overflow-x: auto;
-               padding: 0 8px 12px; margin: 0 -8px; min-height: 120px; }
+               padding: 0 8px 12px; margin: 0 -8px; min-height: 252px; }  /* as tall as its cards, so nothing moves when they come */
 .year .strip .card .t { font-size: 12.5px; }
 .year .strip .card .pill { display: none; }
 .year .more { align-self: center; }
@@ -1470,7 +1470,13 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 /* A year's page: its story beside its calendar, then the year's best-known games. */
 .year-band { grid-template-columns: minmax(280px, 460px) minmax(0, 1fr); align-items: start; --story-lines: 6; }
 .year-band .feature-title { text-wrap: balance; }
-.year-media { display: grid; gap: 18px; }
+.year-media { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+.year-media > * { min-width: 0; }
+/* The calendar needs its full width for twelve months: below this the story stands over it. */
+@media (max-width: 1560px) {
+  .year-band { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .year-band .feature-text { max-width: 76ch; }
+}
 .cal { min-width: 720px; }
 .cal-months { display: grid; grid-template-columns: repeat(12, 1fr); border-bottom: 1px solid rgba(255,255,255,.25); padding-bottom: 6px; }
 .cal-months span { font-size: 12.5px; color: var(--faint); text-align: center; border-left: 1px solid rgba(255,255,255,.08); }
