@@ -148,6 +148,15 @@ class MachinesTest(unittest.TestCase):
         self.assertEqual(gb["followed"], ["gbc"])
         self.assertEqual(t["games"], 2 + 1 + 1 + 3 + 2 + 1 + 1)
 
+    def test_a_machine_counts_the_games_its_shelf_shows(self):
+        keys = [self.add("c64") for _ in range(3)]
+        self.st.run("INSERT INTO copies(key, system, grp, rank) VALUES(?,?,?,?)", (keys[0], "c64", keys[0], 0))
+        self.st.run("INSERT INTO copies(key, system, grp, rank) VALUES(?,?,?,?)", (keys[1], "c64", keys[0], 1))
+        self.assertEqual(machines._shelf_counts(self.st)["c64"], 2)
+        self.assertEqual(self.svc.welcome()["counts"]["games"], sum(s["games"] for s in self.svc.systems_list()))
+        self.svc.update_settings({"hide_copies": False})
+        self.assertEqual(machines._shelf_counts(self.st)["c64"], 3)
+
     def test_engineers_and_chips_come_from_your_shelf(self):
         self.add("nes", 5)
         self.add("c64", 2)

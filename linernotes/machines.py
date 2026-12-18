@@ -19,7 +19,7 @@ import json
 import re
 import time
 
-from . import bands, follow, history, spotlight, systems
+from . import bands, copies, follow, history, spotlight, systems
 from .wiki import client as wclient
 
 REFRESH = 30 * 86400  # a machine's item and article are read again after this long
@@ -300,10 +300,11 @@ def _labels(store, qids) -> dict[str, str]:
 
 
 def _shelf_counts(store) -> dict[str, int]:
-    """Your games per system: the shelf's, or with no library the games read so far for each system
+    """Your games per system: those the shelf shows (copies.shown_sql), or with no library the games read so far for each system
     you follow (follow.games_sql), so the stories have something to count."""
     if follow.has_library(store):
-        return {r["system"]: r["n"] for r in store.all("SELECT system, COUNT(*) AS n FROM games WHERE hidden = 0 GROUP BY system")}
+        return {r["system"]: r["n"] for r in store.all("SELECT g.system, COUNT(*) AS n FROM games g WHERE g.hidden = 0"
+                                                           + copies.shown_sql(store) + " GROUP BY g.system")}
     sql, args = follow.games_sql(store)
     return {r["system"]: r["n"] for r in store.all(
         f"SELECT system, COUNT(DISTINCT qid) AS n FROM ({sql}) GROUP BY system", args)}

@@ -4250,7 +4250,7 @@ route(/^\/storage$/, async () => {
       h("h2", {}, "The library"),
       h("p", { class: "muted", style: "margin:6px 0 0" }, "The home copy every card holds a part of, chosen by what the card is for."),
       h("div", { class: "stats" },
-        h("div", {}, h("b", {}, lib.games.toLocaleString()), h("span", {}, "games")),
+        h("div", {}, h("b", {}, lib.games.toLocaleString()), h("span", {}, "files")),
         h("div", {}, h("b", {}, fmtSize(lib.bytes)), h("span", {}, "in all")),
         h("div", {}, h("b", {}, lib.systems.length), h("span", {}, "systems")),
         lib.disk ? h("div", {}, h("b", {}, fmtSize(lib.free)), h("span", {}, "free where it sits")) : null)),

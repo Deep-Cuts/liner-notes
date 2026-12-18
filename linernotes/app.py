@@ -343,8 +343,8 @@ class Service:
     def welcome(self) -> dict:
         """What the first-run screens (#/welcome) show: the library, the choices so far, and how long
         the first reading will take at the configured pace (welcome.py)."""
-        counts = self.store.one("SELECT COUNT(*) AS games, COUNT(DISTINCT system) AS systems "
-                                "FROM games WHERE hidden = 0")
+        counts = self.store.one("SELECT COUNT(*) AS games, COUNT(DISTINCT g.system) AS systems "
+                                "FROM games g WHERE g.hidden = 0" + copies.shown_sql(self.store))
         interval = float(self.store.setting("interval", 1.0))
         return {
             "setup_done": welcome.done(self.store),

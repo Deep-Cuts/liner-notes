@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import math
 
-from . import art, follow, history, systems
+from . import art, copies, follow, history, systems
 from .wiki import client as wclient
 
 # A first sync, measured: about 5,700 requests for a library of 15,000 games (catalogues, credits 50
@@ -93,10 +93,10 @@ def library_systems(store) -> list[dict]:
     every system has none, and the one with the most games comes first.
     """
     chosen = history.first_systems(store)
-    rows = store.all("""SELECT g.system, COUNT(*) AS games, COALESCE(SUM(c.links), 0) AS fame
+    rows = store.all(f"""SELECT g.system, COUNT(*) AS games, COALESCE(SUM(c.links), 0) AS fame
                         FROM games g LEFT JOIN matches m ON m.key = g.key
                         LEFT JOIN catalog c ON c.system = g.system AND c.qid = m.qid
-                        WHERE g.hidden = 0 GROUP BY g.system""")
+                        WHERE g.hidden = 0{copies.shown_sql(store)} GROUP BY g.system""")
     out = []
     for r in rows:
         s = systems.get(r["system"])
