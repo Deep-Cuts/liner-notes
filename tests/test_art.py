@@ -196,7 +196,7 @@ class ArtTest(unittest.TestCase):
         self.assertIsNone(self.svc.picture(orbit, "snap"))  # and a screenshot
         self.assertIsNone(self.svc.picture(orbit, "title"))
         self.assertEqual(self.github.urls, [])
-        self.assertEqual(self.svc.game(orbit)["fill"], [])  # its snap doubles as its cover
+        self.assertEqual(self.svc.game(orbit)["fill"], ["box"])  # a screenshot is no box: one is still looked for
         self.assertEqual(self.svc.game(comet)["fill"], ["title", "snap"])
         cards = {c["key"]: c for c in self.svc.games(system="gb")["games"]}
         self.assertFalse(cards[comet]["fill"])

@@ -725,8 +725,8 @@ def contents(game: dict, root: Path) -> tuple[str, str, list, list, object]:
         members = _members(root / game["folder"], rel)
     art: list[tuple[Path, str]] = []
     shots = json.loads(game.get("screenshots") or "[]")
-    if game.get("cover"):
-        p = root / game["cover"]
+    if game.get("cover") or shots:  # with no box, its first screen: a front end's list wants a picture
+        p = root / (game.get("cover") or shots[0])
         art.append((p, f"images/{stem}-thumb{p.suffix.lower()}"))
     if shots:
         p = root / shots[0]

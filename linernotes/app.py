@@ -20,7 +20,7 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
+from . import (art, bands, boxart, cartridge, clones, copies, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
                engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pressing, ranking, spotlight, storage, studios, systems,
                tosec, welcome, years)
 from .config import Config
@@ -178,6 +178,8 @@ class Service:
             "explore": follow.exploring(self.store),
             "follow": self.follow_choices(),
             "picture_kinds": art.kinds_on(self.store),
+            "hide_copies": copies.on(self.store),
+            "copies": self.store.one("SELECT COUNT(*) AS n FROM copies WHERE rank > 0")["n"],
             "write_library": gamelists.on(self.store),
             "write_frames": gamelists.frames_on(self.store),
             "old_credits": len(gamelists.old_credits(self.store)),
@@ -254,6 +256,10 @@ class Service:
                 self._explore_soon()
         if "picture_kinds" in body:  # which pictures art.py may fetch: "box", "title", "snap"
             self.store.set_setting("picture_kinds", art.check_kinds(body["picture_kinds"]))
+        if "hide_copies" in body:  # one card for a game's copies (copies.py), or one each
+            if not isinstance(body["hide_copies"], bool):
+                raise ValueError("hide_copies takes true or false.")
+            self.store.set_setting("hide_copies", body["hide_copies"])
         if "write_library" in body:
             if not isinstance(body["write_library"], bool):
                 raise ValueError("write_library takes true or false.")
@@ -792,18 +798,21 @@ class Service:
     # -- ranks and stamps (ranking.py) ---------------------------------------------------
 
     def rerank(self) -> dict:
-        """Rank every game again from what is stored; quick (about a second for 30,000 games). The
-        games with no date of their own take their year again first, as the matches now say."""
+        """Rank every game again from what is stored; quick (about two seconds for 30,000 games). The
+        games with no date of their own take their year again first, as the matches now say, and which
+        files are copies of one game is worked out again (copies.py)."""
         with self._rank_lock:
             try:
                 library.borrow_years(self.store)
+                copies.refresh(self.store)
                 return ranking.rerank(self.store)
             except Exception as e:  # a bad rank must never stop a sync or a scan
                 self.store.log("history", f"Ranking failed: {type(e).__name__}: {e}")
                 return {}
 
     def rerank_if_stale(self) -> None:
-        if self.store.setting("rank_version") != ranking.VERSION:
+        if self.store.setting("rank_version") != ranking.VERSION \
+                or self.store.setting("copies_version") != copies.VERSION:
             self.rerank()
 
     @staticmethod
@@ -840,29 +849,46 @@ class Service:
         out = []
         box_on = "box" in art.kinds_on(self.store)
         shot = self.config.data / "frames"
-        wrong = corrections.pictures(self.store) if frames.systems(shot) else None
+        bare = [r["key"] for r in rows if not r.get("cover") and not r.get("copy_cover")]
+        found = frames.of_games(self.store, shot, bare)
+        together = copies.on(self.store)
+        held = self._copies_on([r["grp"] for r in rows if r.get("grp")]) if together else {}
         for r in rows:
-            fill = art.card_box(r, box_on)
-            # With no box of its own, Picture Disc's title screen (else its gameplay) stands in, and while
-            # a box may still be fetched (`fill`) it is what the page shows when none comes.
-            take = "" if r.get("cover") else next(
-                (t["take"] for t in frames.takes(shot, r["system"], r.get("file_sha1"), wrong)), "")
+            # A copy with no box of its own shows the box of one that has (copies.py).
+            cover = r.get("cover") or r.get("copy_cover")
+            fill = not cover and art.card_box(r, box_on)
+            # With no box at all, Picture Disc's title screen (else its gameplay) stands in, then the
+            # library's first screenshot; while a box may still be fetched (`fill`) they are what the
+            # page shows when none comes.
+            take = next((t["take"] for t in found.get(r["key"], ())), "")
+            shots = "" if cover else next(iter(json.loads(r.get("screenshots") or "[]")), "")
+            on = held.get(r.get("grp")) or {"n": r.get("on_count") or 0, "names": r.get("on_names") or ""}
             out.append({
                 "key": r["key"], "name": r["name"], "system": r["system"],
                 "system_name": systems.display(r["system"]), "year": r.get("year"),
-                "cover": bool(r.get("cover")), "fill": fill, "frame": take,
-                "art": _art(r.get("cover"), *([r["art_file"]] if r.get("art_file") and not r.get("cover") else []),
-                            *([take] if take else []), era=0 if r.get("cover") else self._era),
+                "cover": bool(cover), "fill": fill, "frame": take, "shot": bool(shots),
+                "copies": r.get("copy_count") or 0 if together else 0,
+                "art": _art(cover, *([r["art_file"]] if r.get("art_file") and not cover else []),
+                            *[x for x in (take, shots) if x], era=0 if cover else self._era),
                 "notes": bool(r.get("article_title")),
                 "words": r.get("words") or 0,
-                "on": r.get("on_count") or 0,
-                "on_names": r.get("on_names") or "",
+                "on": on["n"],
+                "on_names": on["names"],
                 "short": systems.short(r["system"]),
                 "developer": r.get("developer") or "",
                 "blurb": _blurb(r.get("lead"), r.get("description")),
                 **self._rank_fields(r),
             })
         return out
+
+    def _copies_on(self, groups: list[str]) -> dict[str, dict]:
+        """The devices any copy of each game is on: {the copy shown for it: {n, names}}."""
+        if not groups:
+            return {}
+        rows = self.store.all(f"""SELECT c.grp, COUNT(DISTINCT d.id) AS n, group_concat(DISTINCT d.name) AS names
+                                  FROM copies c JOIN device_files f ON f.game_key = c.key JOIN devices d ON d.id = f.device_id
+                                  WHERE c.grp IN ({",".join("?" * len(groups))}) GROUP BY c.grp""", groups)
+        return {r["grp"]: {"n": r["n"], "names": (r["names"] or "").replace(",", ", ")} for r in rows}
 
     def _shelf_cards(self, rows: list[dict]) -> list[dict]:
         """One card per game on a shelf: the same name on several systems (TaleSpin on Game Boy and NES)
@@ -881,12 +907,14 @@ class Service:
         return cards
 
     # on_count/on_names: the devices a game is on, for the tag on its card.
-    # art_*: a fetched box for games the library has none for (art.card_box); file_sha1: for its frames.
-    CARD_SQL = f"""SELECT g.key, g.name, g.system, g.year, g.cover, g.developer, g.description,
+    # art_*: a fetched box for games the library has none for (art.card_box); grp, copy_*: its copies (copies.py).
+    CARD_SQL = """SELECT g.key, g.name, g.system, g.year, g.cover, g.screenshots, g.developer, g.description,
                   a.title AS article_title, a.words, a.lead, m.qid AS rank_qid,
                   rk.rank, rk.score AS rank_score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                   ab.file AS art_file, ab.retry_at AS art_retry, ab.error AS art_error, ab.via AS art_via,
-                  bx.repo || '/' || bx.name AS art_now_via, {tosec.face_sql('g.system', 'cf.sha1')} AS file_sha1,
+                  bx.repo || '/' || bx.name AS art_now_via, cp.grp, cp.rank AS copy_rank,
+                  (SELECT b.cover FROM games b WHERE b.key = cp.box) AS copy_cover,
+                  (SELECT COUNT(*) FROM copies cn WHERE cn.grp = cp.grp) AS copy_count,
                   (SELECT COUNT(*) FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
                   (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
@@ -899,6 +927,7 @@ class Service:
                   LEFT JOIN art ab ON ab.key = g.key AND ab.kind = 'box'
                   LEFT JOIN boxart bx ON bx.system = g.system AND bx.qid = m.qid
                   LEFT JOIN cartridge cf ON cf.key = g.key AND cf.size = g.size AND cf.mtime = g.mtime
+                  LEFT JOIN copies cp ON cp.key = g.key
                   WHERE g.hidden = 0"""
 
     def home(self, now: float | None = None) -> dict:
@@ -907,16 +936,17 @@ class Service:
         today = history.today_window(now)[0]
         pool = spotlight.day_games(self.store, today)  # read once, for the spotlight and its shelf
         spot = self.spotlight(now, pool)
-        recent = self.store.all(self.CARD_SQL + " ORDER BY g.added_at DESC LIMIT 30")
-        rich = self.store.all(self.CARD_SQL + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
-        random_ = self.store.all(self.CARD_SQL + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
+        once = copies.shown_sql(self.store)
+        recent = self.store.all(self.CARD_SQL + once + " ORDER BY g.added_at DESC LIMIT 30")
+        rich = self.store.all(self.CARD_SQL + once + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
+        random_ = self.store.all(self.CARD_SQL + once + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
         on_dev = self.store.all(self.CARD_SQL + " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
                                 " ORDER BY g.sort_name LIMIT 30")
         counts = self.store.one(
-            """SELECT COUNT(*) AS games, COUNT(DISTINCT g.system) AS systems,
+            f"""SELECT COUNT(*) AS games, COUNT(DISTINCT g.system) AS systems,
                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
-               LEFT JOIN articles a ON a.title=i.enwiki WHERE g.hidden=0""")
+               LEFT JOIN articles a ON a.title=i.enwiki WHERE g.hidden=0{once}""")
         od = self.on_devices_summary()
         holders = [d for d in od["devices"] if d["games"]]
         shelves = [
@@ -1248,12 +1278,12 @@ class Service:
 
     def systems_list(self) -> list[dict]:
         rows = self.store.all(
-            """SELECT g.system, COUNT(*) AS games,
+            f"""SELECT g.system, COUNT(*) AS games,
                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes,
                       MIN(CASE WHEN g.cover != '' THEN g.key END) AS sample
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki
-               WHERE g.hidden=0 GROUP BY g.system""")
+               WHERE g.hidden=0{copies.shown_sql(self.store)} GROUP BY g.system""")
         # The systems you follow with no games here have a tile too: the catalogue's count.
         have = {r["system"] for r in rows}
         picked = follow.picked(self.store)
@@ -1304,6 +1334,7 @@ class Service:
         name of anyone Wikidata credits. letter (A-Z, or # for the rest) keeps names that
         start with it; letters=1 also lists the initials there are, ignoring letter.
         device ("all" or a device id) keeps games that are on a device.
+        Copies of one game are one card, while hide_copies is on (copies.py).
         stamp keeps games with that stamp ("none" for unstamped); tier keeps rank tier or above.
         """
         sql = self.CARD_SQL
@@ -1351,6 +1382,10 @@ class Service:
         if credits:
             sql += " AND " + self.HAS_CREDITS_SQL.format(props=props)
             args += self.CREDIT_PROPS
+        if copies.on(self.store):  # of a game's copies, the best that passed what was asked for
+            sql += " AND (cp.grp IS NULL OR g.key IN (SELECT key FROM (SELECT key, ROW_NUMBER() OVER " \
+                   f"(PARTITION BY grp ORDER BY copy_rank) AS nth FROM ({sql})) WHERE nth = 1))"
+            args = args * 2
         initial = "CASE WHEN substr(g.sort_name, 1, 1) BETWEEN 'a' AND 'z' " \
                   "THEN upper(substr(g.sort_name, 1, 1)) ELSE '#' END"
         index = None
@@ -1388,11 +1423,12 @@ class Service:
 
     def timeline(self) -> dict:
         rows = self.store.all(
-            """SELECT g.year, COUNT(*) AS games,
+            f"""SELECT g.year, COUNT(*) AS games,
                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki
-               WHERE g.hidden=0 AND g.year IS NOT NULL GROUP BY g.year ORDER BY g.year""")
+               WHERE g.hidden=0 AND g.year IS NOT NULL{copies.shown_sql(self.store)}
+               GROUP BY g.year ORDER BY g.year""")
         if not rows and not follow.has_library(self.store):
             rows = self._explored_years()
         firsts = {}
@@ -1533,8 +1569,8 @@ class Service:
             if to != year:
                 out["to"] = to
             return out
-        rows = self.store.all(self.CARD_SQL + " AND g.year BETWEEN ? AND ? ORDER BY g.year, g.released, g.sort_name",
-                              (int(year), to))
+        rows = self.store.all(self.CARD_SQL + copies.shown_sql(self.store)
+                              + " AND g.year BETWEEN ? AND ? ORDER BY g.year, g.released, g.sort_name", (int(year), to))
         out = {"year": year, "games": self._cards(rows)}
         if to != year:
             out["to"] = to
@@ -1578,7 +1614,7 @@ class Service:
             "year": g["year"], "released": g["released"], "developer": g["developer"],
             "publisher": g["publisher"], "genre": g["genre"], "players": g["players"],
             "description": g["description"], "size": g["size"],
-            "cover": bool(g["cover"]), "shots": len(json.loads(g["screenshots"] or "[]")),
+            "cover": bool(g["cover"] or self._copy_cover(key)), "shots": len(json.loads(g["screenshots"] or "[]")),
             **self._pictures(g, m),
             "match": {"qid": m["qid"] if m else None, "method": m["method"] if m else None,
                       "score": m["score"] if m else None, "candidates": cands,
@@ -1926,29 +1962,34 @@ class Service:
         every = self._frames(g)
         found = frames.keep(every, g["system"], corrections.pictures(self.store))
         view = art.view(self.store, {**g, "qid": m["qid"] if m else None})
-        view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in found}]
+        borrowed = "" if g["cover"] else self._copy_cover(g["key"])
+        view["fill"] = [k for k in view["fill"] if k not in {t["kind"] for t in found} and not (borrowed and k == "box")]
         if found:  # a take written into the library shows as the library's own, not twice
             copied = gamelists.held(self.store, g["key"], json.loads(g["screenshots"] or "[]"), g["folder"])
             found = [t for t in found if t["take"] not in copied]
-        return {"art": _art(g["cover"], g["screenshots"], *art.files(self.store, g["key"]),
+        return {"art": _art(g["cover"] or borrowed, g["screenshots"], *art.files(self.store, g["key"]),
                             *[t["take"] for t in found], era=self._era if lacks else 0),
                 **view, "frames": [frames.view(t) for t in found],
                 "frame_fix": frames.fix(self.store, g["system"], every)}
 
+    def _copy_cover(self, key: str) -> str:
+        """The library cover of the copy that lends this game its own ('' for none): copies.box."""
+        r = self.store.one("SELECT b.cover FROM copies c JOIN games b ON b.key = c.box WHERE c.key = ? AND b.key != c.key", (key,))
+        return r["cover"] if r else ""
+
     def _frames(self, g: dict) -> list[dict]:
-        """A library game's Picture Disc takes (frames.py), every one, those you said are wrong too. A
+        """A library game's Picture Disc takes (frames.of_game), every one, those you said are wrong too. A
         file of a system the frames cover that no one has hashed yet is hashed now, while the page
         waits, when it is small (FRAMES_HASH_NOW); a larger one waits for read_cartridges."""
         folder = self.config.data / "frames"
         if g["system"] not in frames.systems(folder):
             return []
-        sha = frames.sha1_of(self.store, g["key"])
-        if sha is None and (g.get("size") or 0) <= FRAMES_HASH_NOW and g.get("library"):
+        if frames.sha1_of(self.store, g["key"]) is None and (g.get("size") or 0) <= FRAMES_HASH_NOW and g.get("library"):
             try:
-                sha = (self._cartridge_facts(g) or {}).get("sha1")
+                self._cartridge_facts(g)
             except OSError:
-                sha = None
-        return frames.takes(folder, g["system"], sha)
+                pass
+        return frames.of_game(self.store, folder, g["key"], every=True)
 
     def _pictures_from(self, g: dict) -> list[str]:
         """Where a library game's own pictures came from, for the line under the page: the library
@@ -2136,6 +2177,8 @@ class Service:
         sysdef = systems.get(g["system"])
         path = cartridge.file_for(lib.path, g["folder"], g["path"]) if lib else None
         if not path:
+            if lib and g["system"] in tosec.PREFIXES and (lib.path / g["folder"] / g["path"]).is_dir():
+                return self._folder_facts(g, lib.path / g["folder"] / g["path"])
             self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, '{}')", (g["key"],))
             return None
         size, mtime = cartridge.stat_key(path)
@@ -2148,6 +2191,31 @@ class Service:
                        "VALUES(?,?,?,?,?,?)", (g["key"], size, mtime, out.get("crc32"),
                                                out.get("sha1"), json.dumps(out)))
         return out
+
+    def _folder_facts(self, g: dict, folder: Path) -> None:
+        """Hash the files of a computer game that is a folder of them (``Jigsaw/`` with its tape and two
+        snapshots) into folder_files, and let the first stand for the game in the cartridge table until
+        TOSEC's lists say which should (tosec.settle_folders). Nothing is hashed while the folder is as
+        the library last read it."""
+        cached = self.store.one("SELECT size, mtime, facts FROM cartridge WHERE key = ?", (g["key"],))
+        if cached and cached["facts"] != "{}" and (cached["size"], cached["mtime"]) == (g["size"], g["mtime"]):
+            return
+        found, read = [], 0
+        for p in sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
+                        and p.suffix.lower() not in tosec.DOCS):
+            size = p.stat().st_size
+            if size > FOLDER_FILE_MAX or read + size > FOLDER_MAX or len(found) >= FOLDER_FILES:
+                continue
+            read += size
+            with self._cartridges:
+                found.append((p.relative_to(folder).as_posix(), hashlib.sha1(p.read_bytes()).hexdigest()))
+        found.sort(key=lambda f: tosec.folder_order(f[0]))
+        with self.store.connect() as db:
+            db.execute("DELETE FROM folder_files WHERE key = ?", (g["key"],))
+            db.executemany("INSERT INTO folder_files(key, place, path, sha1) VALUES(?,?,?,?)",
+                           [(g["key"], i, *f) for i, f in enumerate(found)])
+            db.execute("INSERT OR REPLACE INTO cartridge(key, size, mtime, sha1, facts) VALUES(?,?,?,?,?)",
+                       (g["key"], g["size"], g["mtime"], found[0][1] if found else None, '{"facts": [], "folder": true}'))
 
     def read_cartridges(self, limit: int = CARTRIDGE_ROUND):
         """Read the headers of the cartridges no one has opened yet, and hash them, `limit` at a time
@@ -2177,8 +2245,6 @@ class Service:
                         self._cartridge_facts(g)
                     except OSError as e:
                         self.store.run("INSERT OR REPLACE INTO cartridge(key, size, mtime, facts) VALUES(?, NULL, NULL, ?)",
-            if lib and g["system"] in tosec.PREFIXES and (lib.path / g["folder"] / g["path"]).is_dir():
-                return self._folder_facts(g, lib.path / g["folder"] / g["path"])
                                        (g["key"], json.dumps({"facts": [], "note": str(e)})))
                     done += 1
                     took = time.monotonic() - began
@@ -2192,31 +2258,6 @@ class Service:
             named = [] if job.stop.is_set() else self.name_files(job.stop)
             if matched or named:
                 self.rerank()
-    def _folder_facts(self, g: dict, folder: Path) -> None:
-        """Hash the files of a computer game that is a folder of them (``Jigsaw/`` with its tape and two
-        snapshots) into folder_files, and let the first stand for the game in the cartridge table until
-        TOSEC's lists say which should (tosec.settle_folders). Nothing is hashed while the folder is as
-        the library last read it."""
-        cached = self.store.one("SELECT size, mtime, facts FROM cartridge WHERE key = ?", (g["key"],))
-        if cached and cached["facts"] != "{}" and (cached["size"], cached["mtime"]) == (g["size"], g["mtime"]):
-            return
-        found, read = [], 0
-        for p in sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
-                        and p.suffix.lower() not in tosec.DOCS):
-            size = p.stat().st_size
-            if size > FOLDER_FILE_MAX or read + size > FOLDER_MAX or len(found) >= FOLDER_FILES:
-                continue
-            read += size
-            with self._cartridges:
-                found.append((p.relative_to(folder).as_posix(), hashlib.sha1(p.read_bytes()).hexdigest()))
-        found.sort(key=lambda f: tosec.folder_order(f[0]))
-        with self.store.connect() as db:
-            db.execute("DELETE FROM folder_files WHERE key = ?", (g["key"],))
-            db.executemany("INSERT INTO folder_files(key, place, path, sha1) VALUES(?,?,?,?)",
-                           [(g["key"], i, *f) for i, f in enumerate(found)])
-            db.execute("INSERT OR REPLACE INTO cartridge(key, size, mtime, sha1, facts) VALUES(?,?,?,?,?)",
-                       (g["key"], g["size"], g["mtime"], found[0][1] if found else None, '{"facts": [], "folder": true}'))
-
             return {"read": done, **({"by_dump": matched} if matched else {}), **({"named": named} if named else {})}
         with self._background:
             if self._paused:
@@ -2407,7 +2448,7 @@ class Service:
 
     def media(self, key: str, which: str) -> Path | None:
         """A library picture: "cover" or a screenshot's number. Where the library has no cover,
-        "cover" is the fetched box; "box", "title" and "snap" are only ever fetched ones, and
+        "cover" is its copy's (copies.py), else the fetched box; "box", "title" and "snap" are only ever fetched ones, and
         "pd-<take>" one of Picture Disc's takes for the game's file (frames.py)."""
         if which in art.KINDS:
             return self.picture(key, which)
@@ -2424,7 +2465,8 @@ class Service:
         if which == "cover":
             rel = g["cover"]
             if not rel:
-                return self.picture(key, "box")
+                lent = self.store.one("SELECT box FROM copies WHERE key = ? AND box NOT IN ('', key)", (key,))
+                return (self.media(lent["box"], "cover") if lent else None) or self.picture(key, "box")
         else:
             shots = json.loads(g["screenshots"] or "[]")
             try:

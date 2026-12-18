@@ -158,14 +158,13 @@ const rankLine = (g) => (g.rank ? h("span", { class: "hrank" }, [g.rank_label, g
 // what can be done with it here.
 function card(g) {
   const el = h("div", { class: "card" });
-  // Without a cover of its own, "cover" is the box fetched from libretro-thumbnails, if it has one;
-  // with neither, Picture Disc's title screen (g.frame).
-  const art = cover(el, g.cover || g.fill ? media(g) : g.frame ? media(g, `pd-${g.frame}`) : "", g);
+  const art = cover(el, cardCover(g), g);
   const also = g.also && g.also.length ? g.also : null; // a shelf shows a game on several systems once
   el.append(h("a", { href: gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
     h("div", { class: "s", title: also ? `Also on ${also.join(", ")}` : null },
-      [g.year, g.system_name].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : ""))),
+      [g.year, g.system_name].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : ""),
+      g.copies > 1 ? h("span", { class: "copies", title: `${g.copies} copies of it in your library, listed on its page` }, ` ×${g.copies}`) : null)),
     h("div", { class: "over" }, h("div", { class: "box" },
       h("span", { class: "pill" }, g.short || g.system_name),
       g.on ? h("span", { class: "st dev", role: "img", title: `On ${g.on_names}`, "aria-label": `On ${g.on_names}` }, svg(ICON.handheld))
@@ -200,10 +199,11 @@ function overSleeve(src, sl, { lazy = true, onload = null, onerror = null } = {}
 function cover(el, src, g) {
   const sl = sleeve(g);
   const art = h("div", { class: "art" }, sl);
-  // A box that may still be fetched often isn't there: Picture Disc's title screen then takes its place.
-  const spare = g.key && !g.cover && g.fill && g.frame ? media(g, `pd-${g.frame}`) : "";
+  // A picture that doesn't come (a box that may still be fetched often isn't there) gives way to the next.
+  const all = g.key ? cardPictures(g) : [];
+  const spare = all[all.indexOf(src) + 1];
   if (src) art.append(overSleeve(src, sl, {
-    onerror: () => { if (spare && spare !== src) art.replaceWith(cover(el, spare, g)); else el.style.removeProperty("--r"); },
+    onerror: () => { if (spare) art.replaceWith(cover(el, spare, g)); else el.style.removeProperty("--r"); },
     // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
     // so the screens don't stand under an empty band.
     onload: (img) => {
@@ -784,8 +784,10 @@ const ORDINAL = ["", "first", "second", "third", "fourth", "fifth", "sixth", "se
 const COUNT = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const countWord = (n) => COUNT[n] || n.toLocaleString();
 const cardHref = (g) => (g.key ? gameHref(g.key) : g.bare ? null : itemHref(g.system, g.qid));
-// A game of yours with no box to show has Picture Disc's title screen (g.frame) instead, when there is one.
-const cardCover = (g) => (g.key ? (g.cover || g.fill ? media(g) : g.frame ? media(g, `pd-${g.frame}`) : "") : wantSrc(g));
+// What a game of yours shows, best first: its box (its own, a copy's, or one libretro-thumbnails may have:
+// g.fill), else Picture Disc's title screen (g.frame), else the library's first screenshot (g.shot).
+const cardPictures = (g) => [g.cover || g.fill ? media(g) : "", g.frame ? media(g, `pd-${g.frame}`) : "", g.shot ? media(g, 0) : ""].filter(Boolean);
+const cardCover = (g) => (g.key ? cardPictures(g)[0] || "" : wantSrc(g));
 function storyCard(g, on = false) {
   const el = g.bare
     ? h("div", { class: "card bare" }, h("div", { class: "art" }, h("div", { class: "bare-cover" }, g.name)),
@@ -5520,6 +5522,9 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
     return h("label", { class: "toggle" }, box, sy.name);
   });
   const save = async (body, msg) => { try { await api("/api/settings", body); toast(msg || "Saved"); } catch (e) { toast(e.message); } };
+  const once = h("input", { type: "checkbox", checked: s.hide_copies });
+  once.addEventListener("change", () => save({ hide_copies: once.checked },
+    once.checked ? "One card for each game" : "Every copy has its own card").then(() => render({ quiet: true })));
   const writes = h("input", { type: "checkbox", checked: s.write_library });
   writes.addEventListener("change", () => save({ write_library: writes.checked },
     writes.checked ? "Writing pictures and history into the library" : "The library is left as it is"));
@@ -5563,6 +5568,9 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
         h("p", { class: "muted" }, "Liner Notes adds to the library only what it lacks, and never replaces a file or a field that is there."),
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path),
           (s.writable || {})[l.name] ? null : h("span", { class: "muted" }, " (read-only: nothing is written here)"))),
+        h("label", { class: "toggle" }, once, "Hide duplicates"),
+        h("p", { class: "note" }, "Several copies of one game on a system (another release, a tape and a disk, its second side) show as one card, the one with the best cover. The game's page links to the rest.",
+          s.copies ? ` ${s.hide_copies ? "Hidden now" : "Would hide"}: ${s.copies.toLocaleString()}.` : ""),
         anyWritable ? h("label", { class: "toggle" }, writes, "Write pictures and history into the library") : null,
         anyWritable ? h("p", { class: "note" }, "For games whose gamelist has none: the box and screenshots (from IGDB when it is set up, else libretro-thumbnails), the lead of the Wikipedia article as the description, and the developer, publisher, genre and release day from Wikidata. A handheld then shows them too, whether the game reaches it by Send to device or on a card. Nothing already there is replaced.") : null,
         anyWritable && s.old_credits ? h("div", { class: "row", style: "margin-top:8px" },

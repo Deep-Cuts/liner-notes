@@ -1023,6 +1023,12 @@ credits and the page for asking that something be taken down. An article
 that came in a pressing is still signed with its title, revision and
 licence, and adds "from the January 2027 pressing".
 
+Several copies of one game on a system (another release, a tape and a disk,
+the disk's second side) are one card on the shelf, the copy with the best
+cover, and its page links to the others. **Hide duplicates** on Settings, on by
+default, shows them all when turned off; a copy with no cover then shows the
+one its twin has.
+
 Box art and screenshots are first of all whatever your scraper saved; they
 stay in your library and are never replaced. Where the library has none, Liner
 Notes fills the gap from IGDB (when it is set up) and from

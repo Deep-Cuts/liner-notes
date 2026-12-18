@@ -58,7 +58,7 @@ class Game:
     publisher: str = ""
     genre: str = ""
     players: str = ""
-    cover: str = ""
+    cover: str = ""  # its box art; '' with none, whatever screenshots it has: those stand in where it is shown
     screenshots: list[str] = field(default_factory=list)
     size: int = 0
     mtime: float = 0.0
@@ -368,8 +368,6 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
                 for s in extra_shots:
                     if s not in shots and s != cover:
                         shots.append(s)
-                if not cover and shots:
-                    cover = shots[0]
                 size, mtime = size_of(rel)
                 games[rel] = Game(
                     key=f"{library}/{folder}/{rel}", library=library, folder=folder,
@@ -423,8 +421,6 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
             if base.lower().endswith(".bin") and (p.parent / (stem + ".cue")).exists():
                 return
         cover, shots = _classify(images.get(stem, []))
-        if not cover and shots:
-            cover = shots[0]
         name = name_from_file(stem)
         size, mtime = size_of(rel)
         games[rel] = Game(

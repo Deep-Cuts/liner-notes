@@ -15,7 +15,8 @@ Whatever is put there by hand (``picture-disc publish --own``) is read the
 same way and stays when a pressing's takes come and go (``press``). The index
 is read again whenever its size or time changes.
 
-A library game has frames when its file's sha1 is in the index. The sha1 is
+A library game has frames when its file's sha1 is in the index, or that of another file in its folder
+or of a copy of it (``of_games``). The sha1 is
 the cartridge table's (read_cartridges hashes every file of a system the
 index names, once, at the lowest priority; a game page hashes its own file
 at once). A take is shown only when its PNG is here.
@@ -284,14 +285,52 @@ def sha1_of(store, key: str) -> str | None:
 
 
 def of_game(store, folder: Path, key: str, every: bool = False) -> list[dict]:
-    """A library game's takes, from its file's sha1 as already read; none while it is unread. Less
-    those you said are wrong, unless `every`."""
-    if not index(folder):
-        return []  # no frames here: not even a query
-    g = store.one("SELECT system FROM games WHERE key = ?", (key,))
-    if not g:
-        return []
-    return takes(folder, g["system"], sha1_of(store, key), None if every else corrections.pictures(store))
+    """A library game's takes (``of_games``). Less those you said are wrong, unless `every`."""
+    return of_games(store, folder, [key], every).get(key, [])
+
+
+def of_games(store, folder: Path, keys: list[str], every: bool = False) -> dict[str, list[dict]]:
+    """{key: its takes} for the library games of `keys` that have any: all of one dump, so a title
+    screen goes with play of the same file. That is the game's own file (``sha1_of``) when it has both;
+    else the first with both among the other files of its folder (``folder_files``) and its copies
+    (copies.py), best first; else its own with either, else the first of those with any. Files as
+    already read: none while unread. Less those you said are wrong, unless `every`: the dump picked
+    stays the one picked, as in ``of_title``."""
+    idx = index(folder)
+    if not idx or not keys:
+        return {}  # no frames here: not even a query
+    files: dict[str, tuple[str, list[str]]] = {}
+    known = "JOIN cartridge c ON c.key = {0}.key AND c.size = {0}.size AND c.mtime = {0}.mtime"
+    for at in range(0, len(keys), 400):
+        batch = keys[at:at + 400]
+        marks = ",".join("?" * len(batch))
+        for r in store.all(f"""
+                SELECT g.key, g.system, 0 AS far, 0 AS place, {tosec.face_sql('g.system', 'c.sha1')} AS sha1
+                  FROM games g {known.format('g')} WHERE g.key IN ({marks})
+                UNION ALL SELECT g.key, g.system, 1, f.place, {tosec.face_sql('g.system', 'f.sha1')}
+                  FROM games g JOIN folder_files f ON f.key = g.key WHERE g.key IN ({marks})
+                UNION ALL SELECT m.key, g.system, 2 + o.rank, 0, {tosec.face_sql('g.system', 'c.sha1')}
+                  FROM copies m JOIN copies o ON o.grp = m.grp AND o.key != m.key JOIN games g ON g.key = o.key
+                  {known.format('g')} WHERE m.key IN ({marks})
+                UNION ALL SELECT m.key, g.system, 2 + o.rank, 1 + f.place, {tosec.face_sql('g.system', 'f.sha1')}
+                  FROM copies m JOIN copies o ON o.grp = m.grp AND o.key != m.key JOIN games g ON g.key = o.key
+                  JOIN folder_files f ON f.key = g.key WHERE m.key IN ({marks})
+                ORDER BY 3, 4""", batch * 4):
+            if r["sha1"]:
+                files.setdefault(r["key"], (r["system"], []))[1].append(r["sha1"].lower())
+    wrong = None if every else corrections.pictures(store)
+    out = {}
+    for key, (system, shas) in files.items():
+        some = None
+        for sha1 in dict.fromkeys(shas):
+            found = takes(folder, system, sha1)
+            if len({t["kind"] for t in found}) == len(KINDS):
+                some = found
+                break
+            some = some or found
+        if some and (some := keep(some, system, wrong)):
+            out[key] = some
+    return out
 
 
 def shots(found: list[dict]) -> list[str]:
