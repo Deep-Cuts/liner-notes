@@ -670,6 +670,7 @@ From the command line:
 python3 -m linernotes scan          # read the library and exit
 python3 -m linernotes sync gb nes   # gather history for some systems and exit
 python3 -m linernotes key           # print the SSH key to put on devices
+python3 -m linernotes games c64     # which files are one game, for Picture Disc's `batch --by-game`
 ```
 
 There's a `Dockerfile` and an example [deploy/compose.yaml](deploy/compose.yaml).

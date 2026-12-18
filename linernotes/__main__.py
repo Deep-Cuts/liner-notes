@@ -1,4 +1,4 @@
-"""Command line: `python -m linernotes [serve|scan|sync|key|card|press]`."""
+"""Command line: `python -m linernotes [serve|scan|sync|key|card|games|press]`."""
 
 from __future__ import annotations
 
@@ -27,6 +27,9 @@ def main(argv=None) -> int:
     card.add_argument("--plan", action="store_true", help="only say what would go on it, as JSON")
     card.add_argument("--lists-only", action="store_true",
                       help="only the gamelists and BIOS, for a card whose games are on it already")
+    games = sub.add_parser("games", help="write a system's library game by game, for Picture Disc's batch --by-game "
+                                         "(linernotes/captures.py)")
+    games.add_argument("system", help="the system's id")
     press = sub.add_parser("press", help="write, check or merge a pressing, the monthly data pack "
                                          "(docs/design/shared-data.md)")
     pa = press.add_subparsers(dest="action", required=True)
@@ -91,6 +94,11 @@ def main(argv=None) -> int:
     cfg = config.load()
     if args.cmd == "press":
         return _press(cfg, args)
+    if args.cmd == "games":
+        from . import captures
+        from .store import Store
+        sys.stdout.write(captures.text(Store(cfg.db), args.system))
+        return 0
     if args.cmd in (None, "serve", "sync", "scan") and not _only_one(cfg):
         print("Another Liner Notes is already running on this data folder. While the server "
               "runs, use Read now and Gather history on its Settings page: two at once would "
