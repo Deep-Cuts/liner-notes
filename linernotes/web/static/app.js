@@ -1381,10 +1381,14 @@ function machineSleeve(sys, m) {
       h("h1", { class: "feature-title" }, m.name),
       m.lead ? h("p", { class: "feature-story" }, m.lead) : null,
       specs.length ? h("dl", { class: "story-spec sleeve-spec" }, specs.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))) : null,
-      (typeof sys.missing === "number" && sys.missing) || !sys.games ? h("div", { class: "feature-actions" },
+      h("div", { class: "feature-actions" },
+        sys.games ? h("button", { class: "btn primary", type: "button", onclick: () => {
+          const shelf = $("#shelf");
+          if (shelf) { shelf.scrollIntoView({ behavior: smooth() }); shelf.focus({ preventScroll: true }); }
+        } }, `Browse ${plural(sys.games, "game")}`) : null,
         typeof sys.missing === "number" && sys.missing ? h("a", { class: "btn", href: `${sysHref(sys.id)}/missing` },
           sys.games ? `${sys.missing.toLocaleString()} missing from your shelf` : `All ${plural(sys.missing, "game")}`) : null,
-        followButton(sys)) : null),
+        followButton(sys))),
     life.length > 1 ? h("div", { class: "story-media life-wrap" },
       h("p", { class: "life-note" }, sys.games ? [h("b", {}, "Your shelf"), " against the catalogue, by year"]
         : !MODE.library && life.some((y) => y.mine) ? [h("b", {}, "The best-known games"), " against the catalogue, by year"] : "The catalogue, by year"),
@@ -1570,12 +1574,23 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
     return h("div", {}, h("div", { class: "row system-head" }, h("h1", { class: "page-title" }, sys.name), h("span", { class: "spacer" }), followButton(sys)),
       h("p", { class: "lede" }, [sys.maker, sys.year].filter(Boolean).join(", ")), await games(), systemFixes(sys));
   }
-  // The machine's sleeve on top, then its board and its carts side by side, then the games.
+  // The machine's sleeve on top, then the games it is known for, its board and its carts side by side, then the games.
   const panels = [machineHood(m), machineCarts(m)].filter(Boolean);
-  return h("div", {}, machineSleeve(sys, m), machineSound(m), machineScreen(m),
+  const [known, shelved] = await Promise.all([sys.games > KNOWN_ROW ? yourBest(sys) : null, games()]);
+  return h("div", {}, machineSleeve(sys, m), known, machineSound(m), machineScreen(m),
     panels.length ? h("div", { class: `machine-pair${panels.length === 1 ? " one" : ""}` }, panels) : null,
-    await games(), systemFixes(sys));
+    sys.games ? h("div", { id: "shelf", tabindex: "-1", role: "region", "aria-label": "On your shelf" }, shelved) : shelved, systemFixes(sys));
 });
+
+// A row of the best-known games you have on a system, above its history; the whole shelf is further down.
+const KNOWN_ROW = 18;
+async function yourBest(sys) {
+  const d = await api(`/api/games?system=${encodeURIComponent(sys.id)}&matched=1&sort=known&limit=${KNOWN_ROW}`).catch(() => null);
+  if (!d || d.games.length < 6) return null;
+  const row = shelf("Best known on your shelf", d.games, { sub: "By how many Wikipedias write about each game" });
+  row.classList.add("one-system");
+  return row;
+}
 
 // Follow on a system's page: its games are read in the background, the best known first. A system with
 // games on your shelf is followed already.
