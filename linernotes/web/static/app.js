@@ -592,7 +592,6 @@ route(/^\/$/, async () => {
   const by = Object.fromEntries(d.shelves.map((x) => [x.id, x]));
   const put = (x) => { if (x) wrap.append(shelf(x.title, x.games, { link: x.link })); };
   const requested = h("div", {});
-  put(by.recent);
   // One game's story, then the rest of the games first released on this day, yours and not. The shelf
   // leaves out the game the spotlight shows.
   const day = by.today ? shelf(by.today.title, by.today.games, { sub: by.today.sub, make: dayCard }) : null;
@@ -603,15 +602,21 @@ route(/^\/$/, async () => {
     day.hidden = cards.every((c) => c.hidden);
   }));
   if (day) wrap.append(day);
+  put(by.recent);
   wrap.append(requested);
   put(by.devices);
   // The story bands, each in its place between the shelves once /api/bands answers.
   const slot = (id) => { const box = h("div", { "data-band": id }); wrap.append(box); return box; };
   slot("lineage");
-  if (d.missing && d.missing.games.length) wrap.append(shelf(library ? "Missing from your shelf" : "The best-known games", d.missing.games,
-    { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}`, sub: library ? "Each system's best-known games that you don't have yet, in turn"
-      : "Each system you follow, by how many Wikipedias write about each game, in turn", make: wantCard }));
-  slot("canon");
+  // What you don't have: one system's canon at a time (the canon band), or where there is none to tell, a
+  // shelf of every system's best-known games. With no library there is nothing to miss: both, as two things.
+  const all = d.missing && d.missing.games.length ? { link: "#/missing", all: `All ${d.missing.total.toLocaleString()}` } : {};
+  const missing = !all.link ? null : shelf(library ? "Missing from your shelf" : "The best-known games", d.missing.games,
+    { ...all, sub: library ? "Each system's best-known games that you don't have yet, in turn"
+      : "Each system you follow, by how many Wikipedias write about each game, in turn", make: wantCard });
+  if (missing && !library) wrap.append(missing);
+  const canon = slot("canon");
+  const noCanon = () => { if (missing && library) canon.replaceChildren(missing); };
   if (d.systems.length) wrap.append(shelf("Systems", d.systems, { link: "#/systems", all: `All ${d.systems.length}`, make: tile, row: "tiles" }));
   slot("launch");
   // Hidden gems come after the systems once some are ready; until then there is nothing here at all.
@@ -627,7 +632,13 @@ route(/^\/$/, async () => {
   slot("engines");
   slot("studios");
   slot("flops");
-  api("/api/bands").then((r) => { for (const b of r.bands) { const box = $(`[data-band="${b.id}"]`, wrap); if (box && STORY[b.id]) box.replaceChildren(storyBand(b)); } }).catch(() => {});
+  api("/api/bands").then((r) => {
+    for (const b of r.bands) {
+      const box = $(`[data-band="${b.id}"]`, wrap);
+      if (box && STORY[b.id]) box.replaceChildren(storyBand(b, STORY, b.id === "canon" && library ? all : {}));
+    }
+    if (!canon.children.length) noCanon();
+  }).catch(noCanon);
   const show = async () => {
     const rows = (await api("/api/requests")).filter((r) => r.state !== "cancelled").slice(0, 12);
     requested.replaceChildren(...(rows.length ? [shelf("Recent requests", rows, { link: "#/requests", all: "All requests", make: reqCard, row: "reqs" })] : []));
@@ -875,7 +886,7 @@ function storyCard(g, on = false) {
   return el;
 }
 
-function storyBand(b, told = STORY) {
+function storyBand(b, told = STORY, { link = "", all = "" } = {}) {
   const STORY = told; // Discover's bands, or the Systems page's (MACHINE_STORY)
   const band = h("div", { class: `story-band story-${b.id}` });
   let at = 0;
@@ -902,7 +913,8 @@ function storyBand(b, told = STORY) {
   };
   show(false);
   return h("section", { class: "shelf story", "aria-label": STORY[b.id].name },
-    h("div", { class: "shelf-head" }, h("h2", {}, STORY[b.id].name), h("span", { class: "sub" }, STORY[b.id].sub)), band);
+    h("div", { class: "shelf-head" }, h("h2", {}, STORY[b.id].name), h("span", { class: "sub" }, STORY[b.id].sub),
+      link ? h("a", { class: "all", href: link }, all, svg(ICON.next)) : null), band);
 }
 
 const span = (a, b) => (a && b && a !== b ? `${a} to ${b}` : a || b || "");
@@ -984,7 +996,7 @@ const aWord = (t) => (/^(?:8|11|18)\b|^8\d/.test(t) ? "an" : /^[A-Z0-9]{2,}|^[A-
 const yours = (mine, theirs) => (MODE.library ? mine : theirs);
 const STORY = {
   canon: {
-    get name() { return yours("Canon you're missing", "The canon"); },
+    get name() { return yours("Missing from your shelf", "The canon"); },
     get sub() { return yours("Each system's best-known games that aren't on your shelf", "Each system's best-known games"); },
     again: "Another system",
     tell: (it) => {
@@ -993,7 +1005,7 @@ const STORY = {
         kicker: ["Canon you're missing", name], href: `#/system/${encodeURIComponent(it.system)}/missing`, action: "See what's missing",
         title: `${Cap(countWord(n))} of the ${name}'s canon ${n === 1 ? "is" : "are"} not on your shelf`,
         text: `Rank V on the ${name}, by how many Wikipedias write about each game: ${countWord(it.canon)} games, `
-          + `${have ? `${countWord(have)} of them yours` : "none of them yours yet"}.${MODE.request ? " Request one and it goes to your handheld when it arrives." : ""}`,
+          + `${have ? `${countWord(have)} of them yours, here or on another system` : "none of them yours yet"}.${MODE.request ? " Request one and it goes to your handheld when it arrives." : ""}`,
         media: h("div", { class: "story-row" }, it.games.map((g) => storyCard(g))),
       } : {
         kicker: ["The canon", name], href: `#/system/${encodeURIComponent(it.system)}/missing`, action: "See them all",
