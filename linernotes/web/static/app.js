@@ -200,8 +200,10 @@ function overSleeve(src, sl, { lazy = true, onload = null, onerror = null } = {}
 function cover(el, src, g) {
   const sl = sleeve(g);
   const art = h("div", { class: "art" }, sl);
+  // A box that may still be fetched often isn't there: Picture Disc's title screen then takes its place.
+  const spare = g.key && !g.cover && g.fill && g.frame ? media(g, `pd-${g.frame}`) : "";
   if (src) art.append(overSleeve(src, sl, {
-    onerror: () => el.style.removeProperty("--r"),
+    onerror: () => { if (spare && spare !== src) art.replaceWith(cover(el, spare, g)); else el.style.removeProperty("--r"); },
     // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
     // so the screens don't stand under an empty band.
     onload: (img) => {

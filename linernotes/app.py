@@ -834,8 +834,9 @@ class Service:
         wrong = corrections.pictures(self.store) if frames.systems(shot) else None
         for r in rows:
             fill = art.card_box(r, box_on)
-            # With no box of its own or to fetch, Picture Disc's title screen (else its gameplay) stands in.
-            take = "" if r.get("cover") or fill else next(
+            # With no box of its own, Picture Disc's title screen (else its gameplay) stands in, and while
+            # a box may still be fetched (`fill`) it is what the page shows when none comes.
+            take = "" if r.get("cover") else next(
                 (t["take"] for t in frames.takes(shot, r["system"], r.get("file_sha1"), wrong)), "")
             out.append({
                 "key": r["key"], "name": r["name"], "system": r["system"],
