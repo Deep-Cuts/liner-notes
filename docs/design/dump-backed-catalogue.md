@@ -841,6 +841,17 @@ are one item, and seven Spectrum games called Alien match the one Wikidata
 knows. The title must agree too, and no list or publisher may say otherwise. On
 the same library 3,130 of 33,311 files are copies, 2,790 of them on the C64.
 
+**Pieces (2026-12-18).** Those pieces of programs are files somebody copied off
+disks one by one. TOSEC lists whole disks, so no list will ever name them, but the
+disks are here too: `cbmdisk.py` reads each image's directory and `pieces.py` finds
+which disk holds the very bytes of a loose file. On the same library (8,844 disk
+images, 3,719 loose files that hold one program) 124 are pieces: 60 of Defender of
+the Crown, 51 of Space Taxi, 13 of five others. Being on a disk is not enough. Of
+the 242 loose files no list names that are on one, 114 can be started by
+themselves, and are mostly whole games on a collection's disk or filling another
+game's: the load address tells them apart. 29 files called `MAP1B` to `MAP6E` are
+on no disk here and stay.
+
 To come: an install without the pack still shows file names. The pressing should
 carry the names (sha1, name, category), with credit to TOSEC (decided 2026-12-18).
 

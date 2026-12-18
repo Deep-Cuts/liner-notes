@@ -372,16 +372,18 @@ def match_system(store, system_id: str, only_new: bool = False) -> dict:
     """Match the system's library games to its Wikidata catalogue, a pinned game never. A cartridge
     whose hashes are a verified dump's takes the Wikidata game the dump's joined (dumps.chosen;
     method "dump"); every other game, the item its names find (match.Index; "title", or "none").
-    A file TOSEC's lists name (tosec.py) goes by that name, not its own.
+    A file TOSEC's lists name (tosec.py) goes by that name, not its own; a piece of a game whose disk
+    is here (pieces.py) is that game or none.
     `only_new` matches only the games never matched, and those whose dump says otherwise than their
     match (dumps.settled): a cartridge hashed or a dump joined since. Returns the counts."""
-    from . import dumps, tosec
+    from . import dumps, pieces, tosec
     games = store.all("SELECT key, name, path, year FROM games WHERE system=?", (system_id,))
     listed = tosec.of_system(store, system_id)
     now_ = {r["key"]: r for r in store.all(
         "SELECT m.key, m.qid, m.method FROM matches m JOIN games g ON g.key=m.key WHERE g.system=?",
         (system_id,))}
     known = dumps.identify(store, system_id)
+    homes = pieces.homes(store, system_id)
     todo = []
     for g in games:
         m = now_.get(g["key"])
@@ -400,6 +402,8 @@ def match_system(store, system_id: str, only_new: bool = False) -> dict:
     for g in todo:
         n = listed.get(g["key"])
         best, cands = tosec.match(index, g, n) if n else index.match(g)
+        if best and g["key"] in homes and best["qid"] != homes[g["key"]]:
+            best = None  # a piece of another game, which its name says nothing of
         qid = dumps.chosen(known.get(g["key"]), best["qid"] if best else None)
         if qid:
             matched += 1

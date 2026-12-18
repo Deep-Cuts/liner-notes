@@ -565,6 +565,7 @@ img.fade.in { opacity: 1; }
 .game-meta a { color: inherit; text-decoration: none; }
 .game-meta a:hover { color: var(--text); text-decoration: underline; }
 .game-title .wd, .game-title .also { color: var(--faint); font-size: 13.5px; margin-top: 6px; }
+.game-title .also summary { cursor: pointer; width: max-content; }
 .standing { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
 .standing .crest { width: 56px; height: 56px; flex: none; object-fit: contain;
                    filter: drop-shadow(0 4px 7px rgba(0,0,0,.85)); }

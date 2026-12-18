@@ -21,7 +21,7 @@ import zlib
 from pathlib import Path, PurePosixPath
 
 from . import (art, bands, boxart, cartridge, clones, copies, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
-               engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pressing, ranking, spotlight, storage, studios, systems,
+               engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pieces, pressing, ranking, spotlight, storage, studios, systems,
                tosec, welcome, years)
 from .config import Config
 from .jobs import Runner
@@ -180,6 +180,7 @@ class Service:
             "picture_kinds": art.kinds_on(self.store),
             "hide_copies": copies.on(self.store),
             "copies": self.store.one("SELECT COUNT(*) AS n FROM copies WHERE rank > 0")["n"],
+            "pieces": self.store.one("SELECT COUNT(*) AS n FROM pieces")["n"],
             "write_library": gamelists.on(self.store),
             "write_frames": gamelists.frames_on(self.store),
             "old_credits": len(gamelists.old_credits(self.store)),
@@ -800,9 +801,10 @@ class Service:
     def rerank(self) -> dict:
         """Rank every game again from what is stored; quick (about two seconds for 30,000 games). The
         games with no date of their own take their year again first, as the matches now say, and which
-        files are copies of one game is worked out again (copies.py)."""
+        files are pieces of a game (pieces.py) and which copies of one (copies.py) is worked out again."""
         with self._rank_lock:
             try:
+                pieces.refresh(self.store)
                 library.borrow_years(self.store)
                 copies.refresh(self.store)
                 return ranking.rerank(self.store)
@@ -1386,6 +1388,8 @@ class Service:
             sql += " AND (cp.grp IS NULL OR g.key IN (SELECT key FROM (SELECT key, ROW_NUMBER() OVER " \
                    f"(PARTITION BY grp ORDER BY copy_rank) AS nth FROM ({sql})) WHERE nth = 1))"
             args = args * 2
+            if not device:  # a card for a piece only where it is asked what a device holds
+                sql += copies.PIECES
         initial = "CASE WHEN substr(g.sort_name, 1, 1) BETWEEN 'a' AND 'z' " \
                   "THEN upper(substr(g.sort_name, 1, 1)) ELSE '#' END"
         index = None
@@ -1624,6 +1628,7 @@ class Service:
             "history": self._history_state(m, item, article),
             "fetching": self._read_on_open(m, item, article, key),
             "also": self._also(g, m["qid"] if m else None),
+            "pieces": pieces.of_game(self.store, key), "piece_of": pieces.home(self.store, key),
             "facts": facts, "releases": releases, "article": art, "links": links,
             "further": self._go_further(item, g["system"], (item or {}).get("label") or g["name"]),
             "pictures_from": self._pictures_from(g),
@@ -2123,7 +2128,7 @@ class Service:
                 if g.get("year") and r["year"] and abs(int(g["year"]) - int(r["year"])) > 3:
                     continue
                 rows.append(r)
-        out, seen = [], set()
+        out, seen = [], {p["key"] for p in pieces.of_game(self.store, g["key"])}  # those are listed by themselves
         for r in sorted(rows, key=lambda r: (systems.display(r["system"]), r["key"])):
             if r["key"] in seen:
                 continue
@@ -2223,13 +2228,16 @@ class Service:
         and for knowing a cartridge by its verified dump (dumps.identify), which a round's systems are
         matched by again. One job in its own lane, at the lowest CPU priority and resting between
         files (CARTRIDGE_REST): the library's own use comes first. It only reads the library. A file
-        that won't read is remembered as read, with no facts."""
+        that won't read is remembered as read, with no facts. The insides of disk images come first
+        (pieces.read), as they take minutes where the hashing may take hours."""
         heads = _hashed_systems(self.config.data, self.config.dats)
 
         def work(job):
             _lowest_priority()
             marks = ",".join("?" * len(heads))
             done = matched = 0
+            if pieces.read(self.store, self.config, job.stop, lambda m: setattr(job, "progress", m)):
+                self.rerank()
             while not job.stop.is_set():  # a round at a time until every header is read
                 rows = self.store.all(f"""SELECT g.* FROM games g LEFT JOIN cartridge c ON c.key = g.key
                                           WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks})
@@ -2439,7 +2447,7 @@ class Service:
             return
         heads = _hashed_systems(self.config.data, self.config.dats)
         marks = ",".join("?" * len(heads))
-        if self.store.one(f"""SELECT 1 AS x FROM games g LEFT JOIN cartridge c ON c.key = g.key
+        if pieces.due(self.store) or self.store.one(f"""SELECT 1 AS x FROM games g LEFT JOIN cartridge c ON c.key = g.key
                               WHERE g.hidden = 0 AND c.key IS NULL AND g.system IN ({marks}) LIMIT 1""", heads):
             try:
                 self.read_cartridges()

@@ -2100,7 +2100,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const onChips = deviceChips(g);
   const mini = shown && !wide ? h("img", { class: "mini", src: media(g), alt: "" }) : null;
   const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
-    h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), compilationLine(g), standing(g)),
+    h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), piecesLine(g), compilationLine(g), standing(g)),
     h("div", { class: "actions" }, sendMenu(g), ...onChips));
   if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
@@ -2441,6 +2441,18 @@ function alsoLine(g) {
     : per[a.system_name] > 1 ? `${a.system_name} (${a.key.split("/").pop()})` : a.system_name;
   return h("div", { class: "also" }, "Also in your library: ",
     g.also.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, label(a))]));
+}
+
+// The loose files that belong to this game's disk, or, on such a file's own page, the game it belongs to.
+function piecesLine(g) {
+  if (g.piece_of) {
+    return h("div", { class: "also" }, "Not a game by itself: a file copied off the disk of ",
+      h("a", { class: "local", href: gameHref(g.piece_of.key) }, g.piece_of.name), ", which is in your library.");
+  }
+  if (!g.pieces || !g.pieces.length) return null;
+  return h("details", { class: "also" },
+    h("summary", {}, `${plural(g.pieces.length, "loose file")} from its disk also in your library`),
+    g.pieces.map((p, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(p.key) }, p.name)]));
 }
 
 const searchHref = (q) => `#/search?q=${encodeURIComponent(q)}`;
@@ -5569,8 +5581,8 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
         s.libraries.map((l) => h("p", {}, h("b", {}, l.name), " ", h("code", {}, l.path),
           (s.writable || {})[l.name] ? null : h("span", { class: "muted" }, " (read-only: nothing is written here)"))),
         h("label", { class: "toggle" }, once, "Hide duplicates"),
-        h("p", { class: "note" }, "Several copies of one game on a system (another release, a tape and a disk, its second side) show as one card, the one with the best cover. The game's page links to the rest.",
-          s.copies ? ` ${s.hide_copies ? "Hidden now" : "Would hide"}: ${s.copies.toLocaleString()}.` : ""),
+        h("p", { class: "note" }, "Several copies of one game on a system (another release, a tape and a disk, its second side) show as one card, the one with the best cover. So do loose files copied off a disk that is here too: its levels, pictures and music. The game's page links to the rest.",
+          s.copies || s.pieces ? ` ${s.hide_copies ? "Hidden now" : "Would hide"}: ${s.copies.toLocaleString()} copies and ${plural(s.pieces, "loose file")}.` : ""),
         anyWritable ? h("label", { class: "toggle" }, writes, "Write pictures and history into the library") : null,
         anyWritable ? h("p", { class: "note" }, "For games whose gamelist has none: the box and screenshots (from IGDB when it is set up, else libretro-thumbnails), the lead of the Wikipedia article as the description, and the developer, publisher, genre and release day from Wikidata. A handheld then shows them too, whether the game reaches it by Send to device or on a card. Nothing already there is replaced.") : null,
         anyWritable && s.old_credits ? h("div", { class: "row", style: "margin-top:8px" },

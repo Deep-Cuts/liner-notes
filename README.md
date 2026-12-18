@@ -1029,6 +1029,15 @@ cover, and its page links to the others. **Hide duplicates** on Settings, on by
 default, shows them all when turned off; a copy with no cover then shows the
 one its twin has.
 
+An old Commodore 64 collection often has files somebody copied off a disk one
+by one: `1a.p00`, `Taximoda.p00`. Each is a level, a picture or some music of a
+game, and few start by themselves. Liner Notes reads the directory of every disk
+and tape image (`.d64`, `.d71`, `.d81`, `.t64`), and a loose `.prg`, `.p00` or
+`.t64` whose bytes are on a game's disk here goes with that game, listed on its
+page, instead of having a card. A whole game that happens to be on another's
+disk keeps its own. Nothing is moved or deleted, and **Hide duplicates** shows
+these too when turned off. A piece whose disk you don't have stays on the shelf.
+
 Box art and screenshots are first of all whatever your scraper saved; they
 stay in your library and are never replaced. Where the library has none, Liner
 Notes fills the gap from IGDB (when it is set up) and from

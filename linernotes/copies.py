@@ -19,14 +19,17 @@ the like), and nothing says they are two games:
 
 A title that differs keeps its own card whatever it is matched to: Robopon 2's Cross and Ring
 versions are one Wikidata item and two games. A later disk or side goes with its first
-(``file_names.front``) whatever it is called.
+(``file_names.front``) whatever it is called, and so do loose files that are one program byte for byte,
+in whatever container (pieces.py reads them). A piece of a game (pieces.py) is no copy of it: it only
+lends the cover it has.
 
 The year and publisher are TOSEC's for a file it lists, else the gamelist's own; never a year
 borrowed from the match (library.BORROWED_YEAR), which would agree with itself.
 
 The one shown (``rank`` 0) is the first disk with the best box art: the library's own cover, then a
 box libretro-thumbnails has, then a cover whose gamelist entry names another publisher than the
-file's (a scraper's wrong match, most often), then none; then the one with screenshots, the cleanest
+file's (a scraper's wrong match, most often), then none; before all that, one that can be started by itself
+(pieces.starts). Then the one with screenshots, the cleanest
 dump, the shortest path. ``box`` is the copy whose library cover the ones without show.
 """
 
@@ -35,9 +38,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import dumps, match
+from . import dumps, match, pieces
 
-VERSION = 1  # raised when the rules change, so a new version groups again at its start
+PROGRAM_MIN = 1024  # bytes: a shorter program two files share may be a loader that many games have
+VERSION = 2  # raised when the rules change, so a new version groups again at its start
 PART = re.compile(r"\s*[(\[](?:disk|disc|side|tape|part|file)\b[^)\]]*[)\]]", re.I)
 _FLAGS = re.compile(r"\[(?:a|b|cr|f|h|k|m|o|p|t|tr|u|v|!)\d*(?: [^\]]*)?\]|\.[A-Za-z0-9]{1,4}$")  # TOSEC's dump flags
 _NUMBERED = re.compile(r"\[(\d+)\]$")  # 'Alien [1]', 'Alien [2]': a library's mark for two games of a name
@@ -48,6 +52,8 @@ _COMMON = set("software softwares soft games game ltd inc limited the of and co 
               "studios studio computer computers computing systems group unknown".split())
 # Who put other companies' games on a disk of their own, as TOSEC credits them: no sign of another game.
 REPACKERS = ("whiz-zards",)
+
+PIECES = " AND g.key NOT IN (SELECT key FROM pieces)"  # SQL: leaves out the loose pieces of games
 
 
 def on(store) -> bool:
@@ -69,7 +75,8 @@ def _read(store, system: str) -> list[dict]:
         if known else {}
     for r in store.all(
             """SELECT g.key, g.name, g.path, g.released, g.publisher, g.cover, g.screenshots IN ('', '[]') AS bare,
-                      m.qid, c.sha1, EXISTS (SELECT 1 FROM folder_files ff WHERE ff.key = g.key) AS whole, n.kind, n.name AS t_name, n.listed, n.year AS t_year, n.publisher AS t_publisher, n.part, n.front,
+                      m.qid, c.sha1, EXISTS (SELECT 1 FROM folder_files ff WHERE ff.key = g.key) AS whole, n.kind, n.name AS t_name, n.listed, n.year AS t_year,
+                      CASE WHEN g.size > ? THEN im.sha END AS program, im.load, EXISTS (SELECT 1 FROM pieces p WHERE p.key = g.key) AS piece, n.publisher AS t_publisher, n.part, n.front,
                       bx.name AS box_name, ab.file AS box_file
                FROM games g
                LEFT JOIN matches m ON m.key = g.key
@@ -77,7 +84,8 @@ def _read(store, system: str) -> list[dict]:
                LEFT JOIN file_names n ON n.system = g.system AND n.sha1 = c.sha1
                LEFT JOIN boxart bx ON bx.system = g.system AND bx.qid = m.qid
                LEFT JOIN art ab ON ab.key = g.key AND ab.kind = 'box'
-               WHERE g.system = ? AND g.hidden = 0""", (system,)):
+               LEFT JOIN image_files im ON im.key = g.key AND length(im.sha) > 0
+               WHERE g.system = ? AND g.hidden = 0""", (PROGRAM_MIN, system)):
         g = dict(r)
         g["title"] = match.key(PART.sub("", g["name"])) or g["name"].casefold()
         if g["kind"]:
@@ -123,11 +131,16 @@ def same(a: dict, b: dict) -> bool:
     return bool(a["qid"] and a["qid"] == b["qid"]) or years or one_who
 
 
+def _doubtful(g: dict) -> bool:
+    """Whether a copy's cover came with another publisher's name than the file's: a scraper's wrong match."""
+    return bool(g["who"] and g["own_who"] and not g["who"] & g["own_who"])
+
+
 def _order(g: dict) -> tuple:
     """The best copy to show for them all comes first."""
-    wrong = bool(g["cover"] and g["who"] and g["own_who"] and not g["who"] & g["own_who"])
-    art = 0 if g["cover"] and not wrong else 1 if g["box_file"] or g["box_name"] else 2 if g["cover"] else 3
-    return (g["later"], art, g["bare"], bool(_BAD_DUMP.search(g["listed"] or "")), g["path"].count("/"),
+    art = 0 if g["cover"] and not _doubtful(g) else 1 if g["box_file"] or g["box_name"] else 2 if g["cover"] else 3
+    stuck = g["load"] is not None and not pieces.starts(g["load"])
+    return (g["later"], stuck, art, g["bare"], bool(_BAD_DUMP.search(g["listed"] or "")), g["path"].count("/"),
             len(g["path"]), g["path"])
 
 
@@ -137,17 +150,23 @@ def group(games: list[dict]) -> list[list[dict]]:
     by_title: dict[str, list[list[dict]]] = {}
     of: dict[str, list[dict]] = {}
     by_sha = {g["sha1"]: g["key"] for g in games if g["sha1"]}
+    programs: dict[bytes, list[dict]] = {}
     # The ones that say the most about themselves start the groups, so a file that says nothing joins
     # one rather than drawing two games into its own.
     told = sorted(games, key=lambda g: (bool(g["front"]), g["qid"] is None, g["said"] is None, not g["who"], g["path"]))
     for g in told:
         got = of.get(by_sha.get(g["front"], "")) if g["front"] else None
+        if got is None and g["program"]:
+            got = programs.get(g["program"])
+        titled = by_title.setdefault(g["title"], [])
         if got is None:
-            got = next((c for c in by_title.setdefault(g["title"], []) if all(same(g, x) for x in c)), None)
+            got = next((c for c in titled if all(same(g, x) for x in c)), None)
         if got is None:
             got = []
-            by_title[g["title"]].append(got)
+            titled.append(got)
         got.append(g)
+        if g["program"]:
+            programs.setdefault(g["program"], got)
         of[g["key"]] = got
     return [sorted(c, key=_order) for cs in by_title.values() for c in cs if len(c) > 1]
 
@@ -159,10 +178,13 @@ def refresh(store, system: str | None = None) -> int:
     n = 0
     for sid in sids:
         rows = []
-        for c in group(_read(store, sid)):
-            covers = [g for g in c if g["cover"]]
+        for every in group(_read(store, sid)):
+            covers = sorted((g for g in every if g["cover"]), key=_doubtful)
+            c = [g for g in every if not g["piece"]]
+            if not c or len(c) == 1 and (c[0]["cover"] or not covers):
+                continue
             # A cover of doubt stands in only where libretro has no box for the game either.
-            box = covers[0]["key"] if covers and (covers[0] is c[0] or not any(g["box_name"] for g in c)) else ""
+            box = covers[0]["key"] if covers and (not _doubtful(covers[0]) or not any(g["box_name"] for g in c)) else ""
             rows += [(g["key"], sid, c[0]["key"], i, box) for i, g in enumerate(c)]
             n += len(c) - 1
         had = {tuple(r.values()) for r in store.all("SELECT key, system, grp, rank, box FROM copies WHERE system = ?", (sid,))}
@@ -177,5 +199,5 @@ def refresh(store, system: str | None = None) -> int:
 
 
 def shown_sql(store) -> str:
-    """SQL after a WHERE on ``games g`` that keeps one of each game's copies; '' when they all show."""
-    return " AND g.key NOT IN (SELECT key FROM copies WHERE rank > 0)" if on(store) else ""
+    """SQL after a WHERE on ``games g`` that keeps one of each game's copies and no pieces; '' when they all show."""
+    return " AND g.key NOT IN (SELECT key FROM copies WHERE rank > 0)" + PIECES if on(store) else ""

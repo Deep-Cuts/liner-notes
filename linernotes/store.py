@@ -473,6 +473,24 @@ CREATE TABLE IF NOT EXISTS folder_files (
     sha1 TEXT NOT NULL,
     PRIMARY KEY (key, place)
 );
+-- What is inside a Commodore disk image, or what a loose file is (pieces.py), as of its size and date.
+CREATE TABLE IF NOT EXISTS image_files (
+    key TEXT PRIMARY KEY,            -- games.key
+    size INTEGER,
+    mtime REAL,
+    reading INTEGER NOT NULL,        -- pieces.VERSION it was read by
+    name TEXT DEFAULT '',            -- a loose file's Commodore name: 'SPRITES/K'
+    load INTEGER,                    -- and the address it loads at
+    sha BLOB,                        -- and the first 8 bytes of its sha1, its container's header left out
+    inside BLOB                      -- for an image: the same of each file in it, end to end
+);
+-- Loose files that are pieces of a game whose disk is here (pieces.py).
+CREATE TABLE IF NOT EXISTS pieces (
+    key TEXT PRIMARY KEY,            -- games.key
+    system TEXT NOT NULL,
+    home TEXT NOT NULL               -- the disk it is from: games.key
+);
+CREATE INDEX IF NOT EXISTS pieces_home ON pieces(home);
 -- What TOSEC's lists call the library's files, by their hash (tosec.py): only files that are here.
 CREATE TABLE IF NOT EXISTS file_names (
     system TEXT NOT NULL,

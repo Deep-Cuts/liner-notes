@@ -416,7 +416,7 @@ HEADER_BYTES = {"nes": 16, "lynx": 64, "a78": 128}
 
 # -- reading a file -------------------------------------------------------------------
 
-def _load(path: Path) -> tuple[bytes, str] | None:
+def read(path: Path) -> tuple[bytes, str] | None:
     """The ROM's bytes and its name; reads a .zip's single ROM member."""
     try:
         if path.suffix.lower() == ".zip":
@@ -471,7 +471,7 @@ def describe(path: Path, parser: str) -> dict:
     Famicom Disk System) has its body's crc32 too, and a byte-swapped N64 file its big-endian one."""
     if not path.is_file():
         return {}
-    loaded = _load(path)
+    loaded = read(path)
     if loaded is None:
         return _hashes(path) or {"facts": [], "note": "Too large to read, or an archive with more than one file."}
     data, name = loaded
