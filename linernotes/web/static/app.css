@@ -552,7 +552,6 @@ img.fade.in { opacity: 1; }
 /* The header is an album spread on a flat, very dark matte in the cover's hue (--tint, read in app.js). */
 .game-top { margin: -6px -28px 0; padding: 18px 28px 16px;
             background: linear-gradient(180deg, var(--tint, var(--bg2)) 0%, var(--bg) 100%); }
-.game-band, .game-body, .game-foot { max-width: 1400px; }
 .game-title { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 28px; margin-bottom: 20px; }
 .game-title .copy { flex: 1 1 420px; min-width: 0; }
 .game-title h1 { font: 600 52px/1.04 var(--serif); margin: 0 0 10px; text-wrap: balance; }
@@ -708,7 +707,7 @@ pre.share-text { max-height: 220px; overflow: auto; }
 .file > div { margin: 10px 0 0; max-width: 640px; }
 .game-skel .t1 { height: 50px; width: min(520px, 70%); margin: 20px 0 12px; }
 .game-skel .t2 { height: 18px; width: min(380px, 50%); margin-bottom: 24px; }
-.skel-spread { display: grid; grid-template-columns: minmax(0, 29fr) minmax(0, 71fr); gap: 18px; max-width: 1400px; margin-bottom: 30px; }
+.skel-spread { display: grid; grid-template-columns: minmax(0, 29fr) minmax(0, 71fr); gap: 18px; margin-bottom: 30px; }
 .game-skel .sk-box { aspect-ratio: 3/4; }
 .game-skel .sk-stage { aspect-ratio: 16/9; }
 .game-skel .line { height: 14px; max-width: 70ch; margin-top: 14px; }
@@ -1487,13 +1486,15 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .cal-dot { width: 12px; height: 12px; margin-top: 4px; border-radius: 50%; background: var(--accent); }
 
 /* Where it fits on a game's page: four tiles, one step out from the game. */
-.fit { max-width: 1400px; margin: 0 auto 34px; }
+.fit { margin: 18px 0 34px; }
 .fit:empty { display: none; }
 .fit-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 16px; }
 .fit-head h2.sec { font: 600 24px var(--serif); margin: 0; }
 .fit-head span { color: var(--faint); font-size: 14px; }
 .fit-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px; }
 .fit-tile { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 18px 18px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+/* A lone tile keeps a tile's size: its chart says nothing more stretched across the page. */
+.fit-tile:only-child { max-width: 760px; }
 .fit-tile h3 { font: 600 19px/1.22 var(--serif); margin: 0; text-wrap: balance; }
 .fit-tile > p { margin: auto 0 0; font-size: 13.5px; color: var(--dim); }
 .fit-chain { display: flex; align-items: flex-start; overflow-x: auto; scrollbar-width: thin; padding: 4px 2px; }
@@ -1522,7 +1523,7 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .fit-life div.on span { color: var(--accent); font-weight: 600; }
 
 /* Go further: the sites that know a game, by what a visit gives you, each with its line. */
-.further { max-width: 1400px; margin-top: 44px; }
+.further { margin-top: 44px; }
 .further-groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px; align-items: start; }
 .further-group { padding: 18px 20px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .further-group .feature-kicker { margin-bottom: 12px; }
@@ -1539,7 +1540,7 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .credits .source { font-size: 12.5px; margin: 8px 0 0; }
 
 /* Behind the game: the making of, its art and its music, quoted from the article. */
-.behind { max-width: 1400px; margin: 0 auto 34px; }
+.behind { margin: 0 0 34px; }
 .behind:empty { display: none; }
 .behind-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
 .behind-card { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px 22px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
@@ -1630,17 +1631,52 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 .studio-moves a { color: var(--text); font-weight: 600; }
 
 /* Around the world: a game's covers in each region, side by side at one height. */
-.around { max-width: 1400px; margin: 0 auto 34px; }
+.around { margin: 0 0 34px; }
 .around:empty { display: none; }
 .around .feature-kicker { margin-bottom: 14px; }
 .around-row { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-end; }
 .around-cover { margin: 0; display: flex; flex-direction: column; gap: 10px; max-width: 260px; }
-.around-cover img { height: 300px; width: auto; max-width: 260px; object-fit: contain; object-position: bottom left;
+.around-cover img { height: auto; width: auto; max-height: 300px; max-width: 260px;
   border-radius: var(--sleeve); box-shadow: 0 12px 30px rgba(0, 0, 0, .45); align-self: flex-start; }
 .around-cover figcaption { display: grid; gap: 2px; }
 .around-cover b { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
 .around-cover small { font: 15px/1.35 var(--serif); color: var(--dim); }
-@media (max-width: 700px) { .around-cover img { height: 200px; } }
+@media (max-width: 700px) { .around-cover img { max-height: 200px; } }
+
+/* A wide window: the side column starts at the top, beside the title and the pictures, and the rest of the
+   page keeps one left and one right edge. The body's box dissolves so its notes and side join the page's grid;
+   the row the notes end in takes up the slack when the side is the longer. */
+@media (min-width: 1800px) {
+  .game { --side: clamp(340px, 18%, 460px); position: relative; isolation: isolate; display: grid; column-gap: 44px;
+          grid-template-columns: minmax(0, 1fr) var(--side); grid-template-rows: auto auto auto auto 1fr auto auto; }
+  .game > * { grid-column: 1; }
+  .game-body { display: contents; }
+  .game-top { grid-row: 1; margin: -6px 0 0; padding-left: 0; padding-right: 0; background: none; }
+  .game-top::before { content: ""; position: absolute; z-index: -1; inset: -6px -28px auto; height: min(860px, 100%);
+                      background: linear-gradient(180deg, var(--tint, var(--bg2)) 0%, var(--bg) 100%); }
+  .game-title, .spread { max-width: 150vh; }  /* the stage stays under about 60% of the window's height */
+  .spread.solo { grid-template-columns: minmax(0, 1040px); }
+  .game > .fit { grid-row: 2; }
+  .game > .behind { grid-row: 3; }
+  .game > .around { grid-row: 4; }
+  .game .notes { grid-column: 1; grid-row: 5; min-width: 0; }
+  .game .side { grid-column: 2; grid-row: 1 / 6; align-self: start; min-width: 0; padding-top: 18px; }
+  .game > .further { grid-column: 1 / -1; grid-row: 6; }
+  .game > .game-foot { grid-column: 1 / -1; grid-row: 7; }
+  .skel-spread { max-width: 150vh; margin-right: calc(18% + 44px); }
+}
+/* Wider still: the article and what goes with it read side by side. A lone Where it fits tile joins them. */
+@media (min-width: 2200px) {
+  .game { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--side); }
+  .game > .game-top, .game > .fit, .game > .behind, .game > .around { grid-column: 1 / 3; }
+  .game:has(.notes) > .behind, .game:has(.notes) > .around, .game:has(.notes) > .fit:has(.fit-tile:only-child) { grid-column: 2; }
+  .game:has(.notes) .behind-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .game:has(.notes) .behind-card.making + .behind-card:last-child { grid-column: 1 / -1; }
+  .game .notes { grid-row: 3 / 6; }
+  .game:has(.fit-tile:only-child) .notes { grid-row: 2 / 6; margin-top: 18px; }
+  .game .side { grid-column: 3; }
+  .article { font-size: 19.5px; }
+}
 
 /* -- reading the history: where the notes will land, while they're read ------------------- */
 .reading { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px 20px;
