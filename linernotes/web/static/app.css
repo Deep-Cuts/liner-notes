@@ -596,6 +596,8 @@ a.local:hover { text-decoration: underline; }
 .menu-wrap { position: relative; }
 .dropdown { position: absolute; top: calc(100% + 6px); left: 0; min-width: 240px; z-index: 15; background: var(--panel2);
             border: 1px solid var(--line2); border-radius: var(--radius); padding: 6px; box-shadow: 0 16px 40px rgba(0,0,0,.5); }
+/* The game page's menu hangs from the right end of the title, so it opens inward. */
+@media (min-width: 821px) { .game-title .dropdown { left: auto; right: 0; } }
 .dropdown button, .dropdown a { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left;
             padding: 9px 11px; background: none; border: 0; border-radius: 8px; cursor: pointer; text-decoration: none; }
 .dropdown button:hover, .dropdown a:hover { background: var(--panel); }
