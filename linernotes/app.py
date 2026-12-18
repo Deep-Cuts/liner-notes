@@ -1695,17 +1695,35 @@ class Service:
             return out
         once = copies.shown_sql(self.store) + " AND g.year BETWEEN ? AND ?"
         if best:
-            found = self.store.all(f"{self.CARD_SQL}{once} ORDER BY {self.FAME} DESC, g.cover = '', g.sort_name LIMIT ?",
-                                   (int(year), to, best * 8))
-            rows = list({r["rank_qid"] or r["key"]: r for r in reversed(found)}.values())[::-1]  # the first of each
-            out = {"year": year, "games": self._shelf_cards(self._gather(rows))[:best], "total": self.store.one(
-                f"SELECT COUNT(*) AS n FROM games g WHERE g.hidden = 0{once}", (int(year), to))["n"]}
+            out = {"year": year, "games": self._best_known(" AND g.year BETWEEN ? AND ?", [int(year), to], best),
+                   "total": self.store.one(f"SELECT COUNT(*) AS n FROM games g WHERE g.hidden = 0{once}", (int(year), to))["n"]}
         else:
             rows = self.store.all(f"{self.CARD_SQL}{once} ORDER BY g.year, g.released, g.sort_name", (int(year), to))
             out = {"year": year, "games": self._cards(self._gather(rows)), "total": len(rows)}
         if to != year:
             out["to"] = to
         return out
+
+    def best_known(self, system: str, n: int = 18) -> dict:
+        """The games you have on a system that the most Wikipedias write about, each once: a row for its page."""
+        return {"games": self._best_known(" AND m.qid IS NOT NULL AND g.system = ?", [system], max(1, min(n, 60)))}
+
+    def _best_known(self, where: str, args: list, n: int) -> list[dict]:
+        """Cards for the best-known games on the shelf that pass `where`, each once: of the files matched to
+        one game (Pac-Man, Ninja Pac Man, 3D-Man) the one that goes by its name. A clone with a name of its
+        own comes after the rest: it is not what the world knows."""
+        rows = self.store.all(f"""{self.CARD_SQL.replace("SELECT g.key", f"SELECT i.label, {self.FAME} AS fame, g.key", 1)}
+                                  {copies.shown_sql(self.store)}{where}
+                                  ORDER BY fame DESC, m.qid, g.cover = '', g.sort_name LIMIT ?""", [*args, n * 12])
+        best: dict[str, tuple] = {}
+        for r in rows:
+            name, label = match.tokens(r["name"]), match.tokens(r["label"] or r["name"])
+            alike = 2 if name == label else 1 if set(name) & set(label) - match.STOP else 0
+            q = r["rank_qid"] or r["key"]
+            if q not in best or alike > best[q][0]:
+                best[q] = (alike, r)
+        picked = [r for a, r in sorted(best.values(), key=lambda x: x[0] == 0)]  # stable: best known first
+        return self._shelf_cards(self._gather(picked))[:n]
 
     # -- one game -----------------------------------------------------------------------------
 

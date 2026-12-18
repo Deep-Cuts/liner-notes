@@ -286,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
                 stamp=q.get("stamp", "")[:12], tier=int(q.get("tier", "0") or 0)
                 if q.get("tier", "0").isdigit() else 0, collection=q.get("collection", "")[:200],
                 year=_number(q.get("year")), to=_number(q.get("to"))))
+        if path == "/api/best_known":
+            return self._json(s.best_known(q.get("system", ""), _number(q.get("n")) or 18))
         if path == "/api/timeline":
             return self._json(s.timeline())
         if path == "/api/year":

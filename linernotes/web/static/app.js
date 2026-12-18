@@ -1585,7 +1585,7 @@ route(/^\/system\/([^/]+)$/, async ([id], params) => {
 // A row of the best-known games you have on a system, above its history; the whole shelf is further down.
 const KNOWN_ROW = 18;
 async function yourBest(sys) {
-  const d = await api(`/api/games?system=${encodeURIComponent(sys.id)}&matched=1&sort=known&limit=${KNOWN_ROW}`).catch(() => null);
+  const d = await api(`/api/best_known?system=${encodeURIComponent(sys.id)}&n=${KNOWN_ROW}`).catch(() => null);
   if (!d || d.games.length < 6) return null;
   const row = shelf("Best known on your shelf", d.games, { sub: "By how many Wikipedias write about each game" });
   row.classList.add("one-system");

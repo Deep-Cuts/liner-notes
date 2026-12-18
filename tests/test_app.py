@@ -1134,6 +1134,16 @@ class AppTest(unittest.TestCase):
         self.assertEqual(([g["system"] for g in best["games"]], best["total"]), (["nes"], 3))
         self.assertEqual(len(self.svc.year(1987, best=9)["games"]), 2)  # a game once
 
+    def test_the_best_known_row_shows_each_game_by_its_own_name(self):
+        for name, qid in (("3D Pac-Man", "Q1"), ("Pac-Man", "Q1"), ("Piranha", "Q2"), ("Space Taxi", "Q3")):
+            self.add_game(name, system="c64", qid=qid)
+        self.svc.store.run("UPDATE items SET label = 'Pac-Man' WHERE qid = 'Q1'")
+        self.svc.store.run("UPDATE items SET label = 'Galaxian' WHERE qid = 'Q2'")
+        self.svc.store.many("INSERT INTO catalog(system, qid, label, links) VALUES('c64', ?, ?, ?)",
+                            [("Q1", "Pac-Man", 90), ("Q2", "Galaxian", 50), ("Q3", "Space Taxi", 5)])
+        # One Pac-Man, and a clone under a name of its own after the games people know.
+        self.assertEqual([g["name"] for g in self.svc.best_known("c64")["games"]], ["Pac-Man", "Space Taxi", "Piranha"])
+
     def test_filters_and_the_letter_index(self):
         self.add_game("Alpha", shots='["a.png"]')
         self.add_game("Beta", qid="Q2")
