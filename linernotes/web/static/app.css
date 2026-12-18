@@ -608,8 +608,12 @@ a.local:hover { text-decoration: underline; }
 .dropdown button:hover, .dropdown a:hover { background: var(--panel); }
 .dropdown .h { padding: 6px 11px 4px; font-size: 11.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
 
-.game-body { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 36px; margin-top: 30px; align-items: start; }
+.game-body { display: grid; grid-template-columns: minmax(0, 1fr) 330px; grid-template-rows: auto 1fr; gap: 0 36px; margin-top: 30px; align-items: start; }
+.game-body > .notes { grid-column: 1; min-width: 0; }
+.game-body > .side { grid-column: 2; grid-row: 1 / 3; }
 .game-body.solo { grid-template-columns: minmax(0, 1fr); }
+.game-body.solo > .side { grid-column: 1; grid-row: auto; }
+.game-body.solo > .notes + .side { margin-top: 36px; }
 .game-body.solo .side { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); align-items: start; }
 /* Section labels read like a CD booklet: small spaced capitals under a hairline rule. */
 .notes h2.sec, .side h3 { font: 600 11.5px/1.3 var(--sans); letter-spacing: .13em; text-transform: uppercase; color: var(--label);
@@ -1073,6 +1077,8 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 @media (max-width: 1100px) {
   .game-body { grid-template-columns: 1fr; }
   .settings { grid-template-columns: 1fr; }
+  .game-body > .side { grid-column: 1; grid-row: auto; }
+  .game-body > .notes + .side { margin-top: 36px; }
   .devices { grid-template-columns: 1fr; }
 }
 @media (max-width: 820px) {
@@ -1561,7 +1567,7 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 /* Behind the game: the making of, its art and its music, quoted from the article. */
 .behind { margin: 0 0 34px; }
 .behind:empty { display: none; }
-.behind-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+.behind-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr)); gap: 18px; }
 .behind-card { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px 22px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
 .behind-card.making { grid-column: span 2; }
 .behind-quote { margin: 0; padding-left: 16px; border-left: 3px solid var(--accent); }
@@ -1683,36 +1689,55 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
 
 /* A wide window: the side column starts at the top, beside the title and the pictures, and the rest of the
    page keeps one left and one right edge. The body's box dissolves so its notes and side join the page's grid;
-   the row the notes end in takes up the slack when the side is the longer. */
+   the row the chapters are in takes up the slack when the side is the longer. The article is set in two
+   columns, a leaf at a time (leaves in app.js). */
 @media (min-width: 1800px) {
   .game { --side: clamp(340px, 18%, 460px); position: relative; isolation: isolate; display: grid; column-gap: 44px;
           grid-template-columns: minmax(0, 1fr) var(--side); grid-template-rows: auto auto auto auto 1fr auto auto; }
   .game > * { grid-column: 1; }
-  .game-body { display: contents; }
-  .game-top { grid-row: 1; margin: -6px 0 0; padding-left: 0; padding-right: 0; background: none; }
-  .game-top::before { content: ""; position: absolute; z-index: -1; inset: -6px -28px auto; height: min(860px, 100%);
+  .game > .game-body { display: contents; }
+  .game > .game-top { grid-row: 1; margin: -6px 0 0; padding-left: 0; padding-right: 0; background: none; }
+  .game > .game-top::before { content: ""; position: absolute; z-index: -1; inset: -6px -28px auto; height: min(860px, 100%);
                       background: linear-gradient(180deg, var(--tint, var(--bg2)) 0%, var(--bg) 100%); }
   .game-title, .spread { max-width: 150vh; }  /* the stage stays under about 60% of the window's height */
   .spread.solo { grid-template-columns: minmax(0, 1040px); }
   .game > .fit { grid-row: 2; }
-  .game > .behind { grid-row: 3; }
-  .game > .around { grid-row: 4; }
-  .game .notes { grid-column: 1; grid-row: 5; min-width: 0; }
-  .game .side { grid-column: 2; grid-row: 1 / 6; align-self: start; min-width: 0; padding-top: 18px; }
+  .game > .beside { grid-row: 3; min-width: 0; }
+  .game .notes { grid-column: 1; grid-row: 4; }
+  .game .chapters { grid-row: 5; }
+  .game > .game-body > .side { grid-column: 2; grid-row: 1 / 6; align-self: start; min-width: 0; margin: 0; padding-top: 18px; }
   .game > .further { grid-column: 1 / -1; grid-row: 6; }
   .game > .game-foot { grid-column: 1 / -1; grid-row: 7; }
   .skel-spread { max-width: 150vh; margin-right: calc(18% + 44px); }
+  .game .article { max-width: none; }
+  .game .article p, .game .article ul, .game .article ol, .game .article blockquote { max-width: 72ch; orphans: 3; widows: 3; }
+  .game .leaf { columns: 2; column-gap: 44px; margin: 0 0 1.7em; }
+  .game .leaf.short { columns: auto; }
+  .game .leaf > :first-child { margin-top: 0; }
+  .game .leaf > :last-child { margin-bottom: 0; }
+  .game .leaf :is(h4, h5) { break-after: avoid; }
 }
-/* Wider still: the article and what goes with it read side by side. A lone Where it fits tile joins them. */
+/* The making of takes two places, so it and two more cards fill a row of four. */
+@media (min-width: 1800px) and (max-width: 2199px) {
+  .behind-cards:has(> .making):has(> :nth-child(3)) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+/* Wider still: the article's opening and what goes with it read side by side, and its chapters take both
+   columns below. With nothing beside it the opening takes both too. With no notes, Where it fits goes
+   beside the pictures. */
 @media (min-width: 2200px) {
   .game { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) var(--side); }
-  .game > .game-top, .game > .fit, .game > .behind, .game > .around { grid-column: 1 / 3; }
-  .game:has(.notes) > .behind, .game:has(.notes) > .around, .game:has(.notes) > .fit:has(.fit-tile:only-child) { grid-column: 2; }
-  .game:has(.notes) .behind-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .game:has(.notes) .behind-card.making + .behind-card:last-child { grid-column: 1 / -1; }
-  .game .notes { grid-row: 3 / 6; }
-  .game:has(.fit-tile:only-child) .notes { grid-row: 2 / 6; margin-top: 18px; }
-  .game .side { grid-column: 3; }
+  .game > .game-top, .game > .fit, .game .notes { grid-column: 1 / 3; }
+  .game > .beside { grid-column: 2; }
+  .game:has(> .beside) .notes:not(.chapters) { grid-column: 1; grid-row: 3; }
+  .game:has(> .beside) .notes:not(.chapters) .leaf { columns: auto; }
+  .game > .beside .behind-cards, .game > .beside .fit-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .game > .beside .behind-card.making + .behind-card:last-child, .game > .beside .behind-card:only-child, .game > .beside .fit-tile:only-child { grid-column: 1 / -1; }
+  .game:has(> .beside):not(:has(.notes)) > .game-top { grid-column: 1; }
+  .game:not(:has(.notes)) > .beside { grid-row: 1; align-self: end; }
+  /* A box with no screens leaves the room beside it free from the title down. */
+  .game:has(.box-only):has(.notes):has(> .beside):not(:has(> .fit > *)) > .game-top { grid-column: 1; }
+  .game:has(.box-only):has(.notes):not(:has(> .fit > *)) > .beside { grid-row: 1 / 4; padding-top: 18px; }
+  .game > .game-body > .side { grid-column: 3; }
   .article { font-size: 19.5px; }
 }
 

@@ -2011,9 +2011,22 @@ function fitTile(kicker, sub, title, ...kids) {
   return h("div", { class: "fit-tile" }, h("div", { class: "feature-kicker" }, h("span", {}, kicker), " ", sub || ""),
     h("h3", {}, title), ...kids);
 }
+// What goes beside the article on a wide window: how the game was made and its covers, and Where it fits
+// when that is one tile or there is no article. Taken away when there turns out to be nothing, so the
+// article can have the room.
+function besideNotes(key, fit) {
+  const parts = [behindGame(key), coversAround(key)];
+  const el = h("div", { class: "beside" }, parts);
+  Promise.all([fit, ...parts].map((x) => x.ready)).then(() => {
+    const game = el.parentElement;
+    if (fit.querySelectorAll(".fit-tile").length === 1 || (game && !game.querySelector(".notes"))) el.prepend(fit);
+    if (![...el.children].some((x) => x.children.length)) el.remove();
+  });
+  return el;
+}
 function whereItFits(key) {
   const el = h("section", { class: "fit", "aria-label": "Where it fits" });
-  api(`/api/fit?key=${encodeURIComponent(key)}`).then((f) => {
+  el.ready = api(`/api/fit?key=${encodeURIComponent(key)}`).then((f) => {
     const tiles = [];
     if (f.series) {
       const s = f.series, n = s.games.length;
@@ -2069,7 +2082,7 @@ function behindQuote(sec) {
 const REGION_NAME = { Japan: "Japan", USA: "North America", Europe: "Europe" };
 function coversAround(key) {
   const el = h("section", { class: "around", "aria-label": "Around the world" });
-  api(`/api/covers?key=${encodeURIComponent(key)}`).then((c) => {
+  el.ready = api(`/api/covers?key=${encodeURIComponent(key)}`).then((c) => {
     if ((c.regions || []).length < 2) return;
     const row = h("div", { class: "around-row" });
     const drop = (fig) => { fig.remove(); if (row.children.length < 2) el.replaceChildren(); };
@@ -2085,7 +2098,7 @@ function coversAround(key) {
 }
 function behindGame(key) {
   const el = h("section", { class: "behind", "aria-label": "Behind the game" });
-  api(`/api/behind?key=${encodeURIComponent(key)}`).then((b) => {
+  el.ready = api(`/api/behind?key=${encodeURIComponent(key)}`).then((b) => {
     const cards = [];
     if (b.making) {
       const m = b.making;
@@ -2251,14 +2264,15 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   const credits = [...companies, ...people];
   const about = g.description ? [h("h2", { class: "sec" }, "About the game"), h("div", { class: "box-copy" }, g.description)] : [];
   const notes = h("div", { class: "notes" });
+  const chapters = h("div", { class: "notes chapters" }); // the article after its opening
   const side = h("aside", { class: "side" });
   const panel = (title, ...kids) => h("div", { class: "panel" }, h("h3", {}, title), ...kids);
   const kind = g.article ? "article" : g.facts.length ? "facts" : "plain";
   const reading = readingCard(g);
 
   if (kind === "article") {
-    notes.append(...article(g).filter(Boolean));
-    if (g.description) notes.append(h("h2", { class: "sec", style: "margin-top:34px" }, "About the game"), h("div", { class: "box-copy" }, g.description));
+    notes.append(...article(g, chapters));
+    if (g.description) chapters.append(h("h2", { class: "sec", style: "margin-top:34px" }, "About the game"), h("div", { class: "box-copy" }, g.description));
     if (credits.length) side.append(panel("Credits", factList(credits, creditLink), fromWikidata(g.match.qid)));
   } else if (kind === "facts") {
     const why = historyNote(g, historyJob(jobs));
@@ -2281,8 +2295,9 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   if (g.transfers.length) side.append(panel("Sent to devices",
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
-  return h("div", { class: "game" }, top, whereItFits(g.key), behindGame(g.key), coversAround(g.key),
-    h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, side),
+  const fit = whereItFits(g.key);
+  return h("div", { class: "game" }, top, fit, besideNotes(g.key, fit),
+    h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, chapters.children.length ? chapters : null, side),
     goFurther(g), gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
 
@@ -2660,19 +2675,42 @@ function dumpPanels(g) {
   return out;
 }
 
-function article(g) {
+// Prose cut into leaves, each about a screen of text: on a wide window a leaf is set in two columns, like
+// a booklet's page, so reading one never means scrolling back up. A heading stays with what follows it.
+const LEAF = 3000, LEAF_SHORT = 600; // characters
+function leaves(blocks) {
+  const size = (els) => els.reduce((n, el) => n + el.textContent.length, 0);
+  const heading = (el) => /^H\d$/.test(el.nodeName);
+  const out = [[]];
+  for (const el of blocks) {
+    const now = out[out.length - 1];
+    if (size(now) && size(now) + el.textContent.length > LEAF && !heading(now[now.length - 1])) out.push([el]);
+    else now.push(el);
+  }
+  // A last line or two goes on the leaf before it.
+  if (out.length > 1 && size(out[out.length - 1]) < LEAF_SHORT) out[out.length - 2].push(...out.pop());
+  return out.filter((els) => els.length).map((els) => h("div", { class: `leaf${size(els) < LEAF_SHORT ? " short" : ""}` }, els));
+}
+const blocksOf = (html) => [...h("div", { html }).childNodes].filter((n) => n.textContent.trim());
+
+// The article: returns its opening, and puts its chapters in `chapters`.
+function article(g, chapters) {
   const art = g.article;
   const toc = h("div", { class: "toc" });
+  const opening = h("div", { class: "article" }, leaves(blocksOf(art.lead)));
+  if (opening.firstChild) opening.firstChild.classList.add("lead");
   const body = h("div", { class: "article" });
-  body.append(h("div", { class: "lead", html: art.lead }));
+  let blocks = [];
+  const turn = () => { body.append(...leaves(blocks)); blocks = []; };
   art.sections.forEach((s, i) => {
     const id = `s${i}`;
     const tag = s.level <= 2 ? "h3" : s.level === 3 ? "h4" : "h5";
-    body.append(h(tag, { id }, s.title));
-    if (s.html) body.append(h("div", { html: s.html }));
+    if (s.level <= 2) { turn(); body.append(h(tag, { id }, s.title)); } else blocks.push(h(tag, { id }, s.title));
+    if (s.html) blocks.push(...blocksOf(s.html));
     if (s.level <= 2) toc.append(h("button", { class: "chip", onclick: () => document.getElementById(id).scrollIntoView({ behavior: smooth() }) }, s.title));
   });
-  for (const a of $$("a", body)) {
+  turn();
+  for (const a of [...$$("a", opening), ...$$("a", body)]) {
     const t = a.dataset.wiki;
     if (t && g.local_links[t]) {
       a.href = gameHref(g.local_links[t]);
@@ -2683,14 +2721,15 @@ function article(g) {
       a.rel = "noopener noreferrer";
     }
   }
-  return [h("h2", { class: "sec" }, "Liner notes"), toc.children.length > 1 ? toc : null, body,
+  chapters.append(body,
     h("p", { class: "attrib" }, "From the Wikipedia article ",
       h("a", { href: art.url, target: "_blank", rel: "noopener noreferrer" }, art.title),
       art.revid ? [" (", h("a", { href: art.revision_url, target: "_blank", rel: "noopener noreferrer" }, `revision ${art.revid}`), ")"] : null,
       ", by its contributors, under ",
       h("a", { href: "https://creativecommons.org/licenses/by-sa/4.0/", target: "_blank", rel: "noopener noreferrer" }, "CC BY-SA 4.0"),
       // A copy from the monthly pressing says which; the revision link still leads to its authors.
-      art.pressing ? `, from the ${art.pressing} pressing. Reduced to its prose.` : `. Read ${ago(art.fetched_at)}; reduced to its prose.`)];
+      art.pressing ? `, from the ${art.pressing} pressing. Reduced to its prose.` : `. Read ${ago(art.fetched_at)}; reduced to its prose.`));
+  return [h("h2", { class: "sec" }, "Liner notes"), toc.children.length > 1 ? toc : null, opening].filter(Boolean);
 }
 
 // A few sentences from Wikidata's facts, and nothing they don't say: who made it, when, what came before and after.
@@ -3759,13 +3798,14 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   const work = g.facts.filter((f) => f.group === "work");
   const credits = [...companies, ...people];
   const notes = h("div", { class: "notes" });
+  const chapters = h("div", { class: "notes chapters" }); // the article after its opening
   const side = h("aside", { class: "side" });
   const panel = (title, ...kids) => h("div", { class: "panel" }, h("h3", {}, title), ...kids);
   const kind = g.article ? "article" : g.facts.length ? "facts" : "plain";
   const why = itemNote(g);
   const reading = readingCard(g);
   if (kind === "article") {
-    notes.append(...article(g).filter(Boolean));
+    notes.append(...article(g, chapters));
     if (credits.length) side.append(panel("Credits", factList(credits, creditLink), fromWikidata(g.qid)));
   } else if (kind === "facts") {
     notes.append(factsSummary(g), reading || (why ? h("p", { class: "note history" }, why) : ""));
@@ -3777,7 +3817,7 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   if (g.links.length) side.append(furtherReading(g.links));
 
   return h("div", { class: "game" }, top,
-    h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, side),
+    h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, chapters.children.length ? chapters : null, side),
     goFurther(g),
     h("div", { class: "game-foot" },
       kind === "plain" && why ? h("p", { class: "provenance" }, why) : null,
