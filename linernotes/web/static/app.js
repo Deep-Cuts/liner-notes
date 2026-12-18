@@ -160,6 +160,10 @@ function cornerBadges(g) {
 // The hover's line naming the crest and stamp.
 const rankLine = (g) => (g.rank ? h("span", { class: "hrank" }, [g.rank_label, g.stamp_label].filter(Boolean).join(" · ")) : null);
 
+// A system's name under a cover: in full when the line has room for it, else its short name, which every
+// cover's corner uses too.
+const sysWord = (g) => ((g.system_name || "").length <= 11 ? g.system_name : g.short || g.system_name);
+
 // A cover with its system in the top left corner and where the game is in the top right, as Seerr's
 // cards carry MOVIE and a status. Hovering shows the year, the maker, the first lines of the notes and
 // what can be done with it here.
@@ -170,8 +174,8 @@ function card(g) {
   const of = g.collection;
   el.append(h("a", { href: of ? collectionHref(g.system, of.name) : gameHref(g.key) }, art,
     h("div", { class: "t" }, g.name),
-    h("div", { class: "s", title: also ? `Also on ${also.join(", ")}` : null },
-      [g.year, g.system_name].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : ""),
+    h("div", { class: "s", title: also ? `${g.system_name}, also on ${also.join(", ")}` : g.system_name },
+      [g.year, sysWord(g)].filter(Boolean).join(" · ") + (also ? ` +${also.length}` : ""),
       g.copies > 1 ? h("span", { class: "copies", title: `${g.copies} copies of it in your library, listed on its page` }, ` ×${g.copies}`) : null,
       of ? h("span", { class: "copies" }, ` · ${plural(of.disks, "disk")}`) : null)),
     h("div", { class: "over" }, h("div", { class: "box" },
@@ -204,6 +208,8 @@ function overSleeve(src, sl, { lazy = true, onload = null, onerror = null } = {}
   return img;
 }
 
+const WIDE = 1.12; // a picture this much wider than tall is a screen, not a cover; a CD's case is about square
+
 // The picture on a card, which tells the card its shape once it loads so the badges sit on its corners.
 function cover(el, src, g) {
   const sl = sleeve(g);
@@ -213,13 +219,14 @@ function cover(el, src, g) {
   const spare = all[all.indexOf(src) + 1];
   if (src) art.append(overSleeve(src, sl, {
     onerror: () => { if (spare) art.replaceWith(cover(el, spare, g)); else el.style.removeProperty("--r"); },
-    // A grid where most covers are landscape (Spectrum loading screens) gets landscape slots,
-    // so the screens don't stand under an empty band.
+    // A landscape picture (a title screen, a loading screen) is set at the top of its game's sleeve with
+    // the title under it, so it stands as tall as the covers beside it rather than under an empty band.
     onload: (img) => {
-      if (img.naturalHeight) el.style.setProperty("--r", (img.naturalWidth / img.naturalHeight).toFixed(4));
-      art.classList.toggle("wide", img.naturalWidth > img.naturalHeight);
-      const grid = art.closest(".grid, .shelf-row");
-      if (grid) grid.classList.toggle("wide-art", $$(".art.wide", grid).length * 2 > $$(".art", grid).length);
+      if (!img.naturalHeight) return;
+      const r = img.naturalWidth / img.naturalHeight;
+      el.style.setProperty(r > WIDE ? "--screen" : "--r", r.toFixed(4));
+      art.classList.toggle("wide", r > WIDE);
+      if (r > WIDE) sl.classList.remove("gone");
     },
   }));
   return art;
@@ -264,7 +271,7 @@ function wantCard(g) {
   const asked = !!rs;
   el.append(h("a", { href: itemHref(g.system, g.qid) }, art,
     h("div", { class: "t" }, g.name),
-    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · ")),
+    h("div", { class: "s", title: g.system_name }, [g.year, sysWord(g)].filter(Boolean).join(" · ")),
     g.language ? h("div", { class: "s lang", title: "Going by the names of its known dumps" }, g.language) : null),
     h("div", { class: "over" }, h("div", { class: "box" },
       h("span", { class: "pill" }, g.short || g.system_name),
@@ -303,7 +310,7 @@ function nameCard(g) {
   el.append(h(g.ref ? "a" : "div", g.ref ? { href: itemHref(g.system, g.ref) }
     : { class: "plain", tabindex: "0", "aria-label": [g.name, g.year, g.system_name, maker].filter(Boolean).join(", ") }, art,
     h("div", { class: "t" }, g.name),
-    h("div", { class: "s" }, [g.year, g.system_name].filter(Boolean).join(" · ")),
+    h("div", { class: "s", title: g.system_name }, [g.year, sysWord(g)].filter(Boolean).join(" · ")),
     g.language ? h("div", { class: "s lang", title: "Going by the names of its known dumps" }, g.language) : null),
     h("div", { class: "over" }, h("div", { class: "box" },
       h("span", { class: "pill" }, g.short || g.system_name),

@@ -443,7 +443,7 @@ body.setup main { padding: 0; }
 .known .credit { margin-top: 18px; font-size: 13px; }
 .known .credit a { color: inherit; }
 /* Covers stand on the shelf like sleeves: no tile around them, each at its own shape, all on one baseline. */
-.card .art { position: relative; aspect-ratio: 3/4; margin-bottom: 10px; display: flex; align-items: flex-end; justify-content: center; }
+.card .art { position: relative; aspect-ratio: 3/4; min-height: 0; margin-bottom: 10px; display: flex; align-items: flex-end; justify-content: center; }
 .card .art img { position: relative; display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; border-radius: var(--sleeve);
                  box-shadow: 0 10px 22px -10px rgba(0,0,0,.8), 0 0 0 1px rgba(255,255,255,.05);
                  transition: box-shadow .18s ease, opacity .3s ease; }
@@ -463,13 +463,17 @@ body.setup main { padding: 0; }
 .sleeve.gone { opacity: 0; }
 img.fade { opacity: 0; transition: opacity .3s ease; }
 img.fade.in { opacity: 1; }
-.wide-art .card .art { aspect-ratio: 4/3; }
+/* A landscape picture is set at the top of its game's sleeve, the title under it: one shape for every card. */
+.card .art.wide { align-items: flex-start; }
+.card .art.wide img { width: 100%; border-radius: var(--sleeve) var(--sleeve) 0 0; box-shadow: 0 1px 0 rgba(0,0,0,.5); }
+.card .art.wide .sleeve { align-items: flex-start; padding: calc(100% / var(--screen, 1.33) + 10px) 10px 0; box-shadow: inset 0 0 0 1px rgba(255,255,255,.07), 0 10px 22px -10px rgba(0,0,0,.8); }
+.card .art.wide .sleeve b { -webkit-line-clamp: 2; font-size: clamp(11.5px, 1em, 15px); }
+.card .art.wide .sleeve small { display: none; }
 /* The layer over the cover has the art box's shape; its .box takes the picture's own shape (--r, its
    width over height, set when it loads), standing on the same baseline, so the corner badges sit on the
    cover's corners and the hover fills the cover, whatever its shape. */
 .card .over { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 3/4; container-type: size;
               pointer-events: none; }
-.wide-art .card .over { aspect-ratio: 4/3; }
 .card .box { position: absolute; bottom: 0; --fw: min(100cqw, calc(var(--r, .75) * 100cqh));
              --fh: min(100cqh, calc(100cqw / var(--r, .75))); left: calc((100cqw - var(--fw)) / 2);
              width: var(--fw); height: var(--fh); container-type: size; }
