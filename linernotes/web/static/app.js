@@ -1696,7 +1696,9 @@ route(/^\/collection\/([^/]+)\/(.+)$/, async ([system, name], params) => browse(
 
 route(/^\/on-devices$/, async (_m, params) => {
   const devices = await api("/api/devices");
+  const held = new Map(devices.flatMap((d) => d.systems.filter((x) => x.known).map((x) => [x.id, x.name])));
   return browse({ title: devices.length === 1 ? `On ${devices[0].name}` : "On your devices",
+    held: [...held].sort((a, b) => a[1].localeCompare(b[1])),
     sub: "Games from your library that are on a device now, as of each device's last look.", params, devices });
 });
 
@@ -4022,6 +4024,14 @@ route(/^\/requests$/, async (_m, params) => {
     panelsBox);
 });
 
+// What is said under a request. Why it failed is for whoever runs the server, so it waits behind a click.
+function requestNote(r) {
+  if (!r.detail) return null;
+  const why = r.state === "failed" ? r.detail : (/^Last fetch failed: (.+)$/s.exec(r.detail) || [])[1];
+  return why ? h("details", { class: "note why" }, h("summary", {}, r.state === "failed" ? "Why it failed" : "The last try to fetch it failed"), why)
+    : h("div", { class: "note" }, r.detail);
+}
+
 function requestRow(r, reload) {
   const act = (label, cls, fn) => busyButton({ class: `btn small ${cls}`, "aria-label": `${label} ${r.title}` }, label,
     async () => { if (await fn() !== false) await reload(); });
@@ -4033,7 +4043,7 @@ function requestRow(r, reload) {
       h("div", { class: "note" }, [r.system_name, r.device ? `then to ${r.device}` : ""].filter(Boolean).join(" · "))),
     h("td", {},
       h("span", { class: `state ${requestBusy(r) ? "busy" : r.state}` }, label),
-      r.detail ? h("div", { class: "note" }, r.detail) : null,
+      requestNote(r),
       ...pluginAll("requestDetail", r, reload),
       h("div", { class: "note" }, ago(r.updated_at))),
     h("td", { class: "acts" },
@@ -4176,7 +4186,7 @@ route(/^\/devices$/, async () => {
       h("li", {}, "Install this key on it, once. From any computer on your network (Knulli's root password is ", h("code", {}, "linux"), " unless you changed it):",
         h("pre", { class: "key" }, `ssh root@<handheld address> "mkdir -p /userdata/system/.ssh && echo '${key.key}' >> /userdata/system/.ssh/authorized_keys"`),
         h("button", { class: "btn small", onclick: (e) => copyText(key.key, e.currentTarget.previousElementSibling) }, "Copy the key")),
-      h("li", {}, "Add it here and press ", h("b", {}, "Check"), ", then ", h("b", {}, "Look at games"), "."),
+      h("li", {}, "Add it here and press ", h("b", {}, "Check"), ", then ", h("b", {}, "Read its games"), "."),
       h("li", {}, "If Check says the key was refused and the handheld's card is exFAT (Knulli's SHARE partition, readable from Windows), ssh can't use keys kept there. Edit the device and give its root password instead."))));
   wrap.append(h("div", { class: "panel", style: "margin-top:22px" },
     h("div", { class: "row", style: "margin-bottom:10px" }, h("h3", { style: "font:600 20px var(--serif)" }, "Transfers"), h("span", { class: "spacer" }),
@@ -4200,6 +4210,7 @@ function deviceCard(d) {
     try { await api(path, { id: d.id }); toast(label); pollJobs(true); setTimeout(refreshUnasked, 2500); }
     catch (e) { toast(e.message); }
   };
+  const here = d.systems.reduce((n, x) => n + x.games, 0), others = here - d.systems.reduce((n, x) => n + x.known, 0);
   const el = h("div", { class: "panel device" },
     h("div", { class: "row" }, h("h3", {}, d.name), h("span", { class: "spacer" }), status),
     h("p", { class: "muted", style: "margin:6px 0 12px" }, `${d.user}@${d.host}:${d.port} · ${d.roms_path}${d.has_password ? " · signs in with a password" : ""}`),
@@ -4208,11 +4219,15 @@ function deviceCard(d) {
     h("p", { class: "note" }, d.model || d.has ? `${d.model || "Described by hand"}${d.has ? ": " + d.has : ""}`
       : "No model set: every game is offered to it. Edit it to say which handheld it is."),
     d.systems.length ? h("ul", { class: "sys-counts", "aria-label": "Games on it by system" }, d.systems.map((s) =>
-      h("li", { title: `${s.known} of them match the library` }, h("span", {}, s.name), h("span", { class: "n" }, s.games.toLocaleString())))) :
+      h("li", { title: `${s.known.toLocaleString()} of them ${s.known === 1 ? "is" : "are"} in your library` },
+        s.known ? h("a", { href: `#/on-devices?${new URLSearchParams(DEV.list.length > 1 ? { device: d.id, system: s.id } : { system: s.id })}` }, s.name) : h("span", {}, s.name),
+        h("span", { class: "n" }, s.games.toLocaleString())))) :
       h("p", { class: "note" }, d.scanned_at ? "No games found on it." : "Not looked at yet."),
+    others ? h("p", { class: "note" }, `${others.toLocaleString()} of its ${here.toLocaleString()} files aren't in your library, so they have no page here.`) : null,
     h("div", { class: "row", style: "margin-top:12px" },
+      here > others ? h("a", { class: "btn small primary", href: `#/on-devices${DEV.list.length > 1 ? `?device=${d.id}` : ""}` }, "See its games") : null,
       h("button", { class: "btn small", onclick: act("/api/devices/probe", "Checking") }, "Check"),
-      h("button", { class: "btn small", onclick: act("/api/devices/scan", "Looking at its games") }, svg(ICON.scan), "Look at games"),
+      h("button", { class: "btn small", onclick: act("/api/devices/scan", "Reading its games") }, svg(ICON.scan), "Read its games"),
       h("button", { class: "btn small", onclick: () => planModal(d) }, "What suits it"),
       h("button", { class: "btn small ghost", onclick: () => {
         const close = modal(h("h2", {}, `Edit ${d.name}`), deviceForm(d, null, () => close()));
