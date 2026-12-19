@@ -8,7 +8,7 @@ A **pressing** is Liner Notes' monthly data pack: the history behind retro games
 - `shared.jsonl.gz`: the machines, studios, people's and companies' names, year articles, hidden gems and what games need (light guns, paddles and so on).
 - `<system>.jsonl.gz`: a system's Wikidata catalogue and credits, its No-Intro or Redump dump lists, libretro-database's names and the names of the pictures libretro-thumbnails has.
 - `<system>.articles.jsonl.gz`: the Wikipedia articles of that system's games, each with its title and revision.
-- `<system>.frames.tar`: title screens and gameplay frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc), where there are any.
+- `<system>.frames.tar`: title screens and gameplay frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc), where there are any. These are real screenshots, captured automatically from the games. Software suggests which ones to show, and a person checks every picture before it's published.
 - `CREDITS.md`: every source, what was taken, which version and its licence.
 - `LICENCE.md`: the licence of the pressing as a whole.
 

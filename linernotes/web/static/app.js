@@ -3442,7 +3442,7 @@ function frameFix(g) {
         h("div", { class: "take-none" }, h("label", { class: "toggle" }, all, noneLabel), allWhy));
     });
   const el = h("div", { class: "wrong-form" },
-    h("p", { class: "muted" }, "Picture Disc caught these from a verified dump of the game. Press any that's wrong: Liner Notes stops showing it here, and the next one, or another source's, takes its place."),
+    h("p", { class: "muted" }, "These are real screenshots, captured automatically from the game by Picture Disc. Software suggests which ones to show, and a person checks every picture before it's published. Press any that's wrong: Liner Notes stops showing it here, and the next one, or another source's, takes its place."),
     ...groups,
     h("label", { class: "wrong-field" }, h("span", { class: "faint" }, "Anything else? (optional)"), words),
     h("p", { class: "note" }, "This stays on this install. To tell Picture Disc, use Share beside it at the foot of the page."));

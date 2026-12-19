@@ -1066,10 +1066,13 @@ GitHub isn't asked for those again, and the rest come back as pages show them
 and as the background fills them in.
 
 Frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc) come
-after the library's own pictures and before fetched ones. Picture Disc runs games headless and keeps their title
-screens and gameplay, keyed by the sha1 of the file it ran. Liner Notes reads
-them from `frames/` in the data folder, laid out as an extracted frames
-release: `index.tsv` (Picture Disc's index, format 1) and
+after the library's own pictures and before fetched ones. Picture Disc runs
+games headless and keeps their title screens and gameplay, keyed by the sha1 of
+the file it ran. These are real screenshots, captured automatically from the
+games. Software suggests which ones to show, and a person checks every picture
+before it's published. Liner Notes reads them from `frames/` in the data
+folder, laid out as an extracted frames release: `index.tsv` (Picture Disc's
+index, format 1) and
 `<system>/<sha1>/<take>.png`. A game whose file has the same sha1 shows its
 title screen and gameplay frames after the library's own screenshots, rank 1
 first, and libretro-thumbnails is not asked for a slot a frame fills; a card
