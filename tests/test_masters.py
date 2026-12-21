@@ -202,6 +202,37 @@ class MastersTest(unittest.TestCase):
             self.assertEqual(cli.main(["press", "check-masters", str(self.root)]), 1)
         self.assertIn("withdrawn.tsv:", err.getvalue())
 
+    def test_rotate_manifests_are_checked(self):
+        rot = self.root / "rotate"
+        rot.mkdir()
+        a, b = "a" * 40, "b" * 40
+        (rot / "wonderswan.tsv").write_text(
+            masters.ROTATE_HEADER + "\n"
+            f"wonderswan\t{a}\t270\t2026-12-21\n"
+            f"wonderswan\t{b}\t90\t2026-12-21\n")
+        problems, held = masters.check(self.root)
+        self.assertEqual(problems, [])
+        self.assertEqual(held["rotate"], 2)
+
+        # Wrong system id, wrong header, bad degrees, bad field count, out of order/duplicate.
+        (rot / "ws.tsv").write_text(masters.ROTATE_HEADER + "\n")
+        (rot / "wonderswancolor.tsv").write_text("# wrong header\n")
+        (rot / "wonderswan.tsv").write_text(
+            masters.ROTATE_HEADER + "\n"
+            f"wonderswan\t{b}\t270\t2026-12-21\n"
+            f"wonderswan\t{a}\t45\t2026-12-21\n"
+            f"wonderswan\t{b}\t90\t2026-12-21\n"
+            "wonderswan\tonly\tthree\n")
+        problems = self.problems()
+        for want in (
+            "rotate/ws.tsv: not a file masters keeps",
+            f"rotate/wonderswancolor.tsv: line 1: not exactly {masters.ROTATE_HEADER!r}",
+            "rotate/wonderswan.tsv: line 3: not a rotate line",
+            "rotate/wonderswan.tsv: line 4: out of order or duplicate (by system, sha1)",
+            "rotate/wonderswan.tsv: line 5: expected 4 fields (system, sha1, degrees, day)",
+        ):
+            self.assertIn(want, problems)
+
 
 if __name__ == "__main__":
     unittest.main()

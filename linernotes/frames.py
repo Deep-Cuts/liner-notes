@@ -68,7 +68,7 @@ _TAKE = re.compile(r"[0-9a-f]{16}")
 _SYSTEM = re.compile(r"[a-z0-9_-]+")
 # A system Picture Disc names otherwise: Liner Notes' id -> Picture Disc's. A pressing's lines use Liner
 # Notes' id; a folder made by hand (``picture-disc publish --own``) keeps Picture Disc's, lines and paths.
-PICTURE_DISC_IDS = {"zxspectrum": "zx"}
+PICTURE_DISC_IDS = {"zxspectrum": "zx", "atari5200": "a5200", "atari7800": "a7800", "gamegear": "gg", "wonderswan": "ws", "wonderswancolor": "wsc"}
 _OURS = {v: k for k, v in PICTURE_DISC_IDS.items()}
 
 _lock = threading.Lock()

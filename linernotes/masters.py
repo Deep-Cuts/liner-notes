@@ -34,6 +34,8 @@ MANIFEST = frames.COLUMNS + ("sha256",)
 MANIFEST_HEADER = "# Picture Disc index, format 1: " + ", ".join(MANIFEST)
 VERDICT_COLUMNS = ("system", "sha1", "kind", "take", "verdict", "reason", "ref", "day")
 VERDICTS = ("ok", "best", "bad", "none")
+ROTATE_HEADER = "# Picture Disc rotate, format 1: system, sha1, degrees, day"
+ROTATE_DEGREES = ("90", "180", "270")
 SAY = 20  # problems told a file; the rest are counted
 _TAKE = re.compile(r"[0-9a-f]{16}")
 _WORD = re.compile(r"[a-z0-9_-]{0,32}")
@@ -74,6 +76,7 @@ def check(root: Path) -> tuple[list[str], dict]:
     _check_frames(root / "frames", bad, held, gone)
     _check_verdicts(root / "verdicts", bad, held)
     _check_adult(root / "adult", bad, held)
+    _check_rotate(root / "rotate", bad, held)
     return bad.done(), held
 
 
@@ -303,3 +306,37 @@ def _check_adult(folder: Path, bad: _Problems, held: dict) -> None:
             count += 1
     if count:
         held["adult"] = count
+
+
+def _check_rotate(folder: Path, bad: _Problems, held: dict) -> None:
+    count = 0
+    for p in _entries(folder):
+        where = f"rotate/{p.name}"
+        if not p.is_file() or p.suffix != ".tsv" or not systems.get(p.stem):
+            bad.add(where, "not a file masters keeps")
+            continue
+        lines = p.read_text(encoding="utf-8").splitlines()
+        if not lines or lines[0] != ROTATE_HEADER:
+            bad.add(where, f"line 1: not exactly {ROTATE_HEADER!r}")
+            continue
+        last = None
+        for n, line in enumerate(lines[1:], 2):
+            if not line.strip() or line.startswith("#"):
+                continue
+            cells = line.split("\t")
+            if len(cells) != 4:
+                bad.add(where, f"line {n}: expected 4 fields (system, sha1, degrees, day)")
+                continue
+            sys_id, sha1, degrees, day = cells
+            if sys_id != p.stem or not pressing._SHA1.fullmatch(sha1) or degrees not in ROTATE_DEGREES \
+                    or not pressing._DAY.fullmatch(day):
+                bad.add(where, f"line {n}: not a rotate line")
+                continue
+            at = (sys_id, sha1)
+            if last is not None and at <= last:
+                bad.add(where, f"line {n}: out of order or duplicate (by system, sha1)")
+                continue
+            last = at
+            count += 1
+    if count:
+        held["rotate"] = count

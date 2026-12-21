@@ -73,6 +73,20 @@ class IndexTest(unittest.TestCase):
         self.assertTrue(frames.path(self.folder, got[0]).is_file())
         self.assertEqual(frames.parse((self.folder / "index.tsv").read_text())[("zx", sha)][0]["system"], "zx")
 
+    def test_picture_disc_ids_cover_mapped_consoles(self):
+        rows = [("a5200", "0" * 40, "title", 1, "9" * 16),
+                ("a7800", "1" * 40, "title", 1, "a" * 16),
+                ("gg", "4" * 40, "title", 1, "d" * 16),
+                ("ws", "2" * 40, "title", 1, "b" * 16),
+                ("wsc", "3" * 40, "title", 1, "c" * 16)]
+        lay_out(self.folder, rows)
+        self.assertEqual(frames.systems(self.folder), {"atari5200", "atari7800", "gamegear", "wonderswan", "wonderswancolor"})
+        self.assertEqual(frames.takes(self.folder, "atari5200", "0" * 40)[0]["take"], "9" * 16)
+        self.assertEqual(frames.takes(self.folder, "atari7800", "1" * 40)[0]["take"], "a" * 16)
+        self.assertEqual(frames.takes(self.folder, "gamegear", "4" * 40)[0]["take"], "d" * 16)
+        self.assertEqual(frames.takes(self.folder, "wonderswan", "2" * 40)[0]["take"], "b" * 16)
+        self.assertEqual(frames.takes(self.folder, "wonderswancolor", "3" * 40)[0]["take"], "c" * 16)
+
     def test_a_changed_index_is_read_again_and_none_is_nothing(self):
         self.assertEqual(frames.index(self.folder), {})
         lay_out(self.folder, [("c64", "b" * 40, "title", 1, "5" * 16)])
