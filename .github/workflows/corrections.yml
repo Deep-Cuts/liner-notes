@@ -13,15 +13,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: corrections-${{ github.ref }}
-  cancel-in-progress: true
+  group: corrections-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ids:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - name: Every item and dump the list names exists
