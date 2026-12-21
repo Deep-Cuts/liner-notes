@@ -16,7 +16,7 @@ import re
 import time
 from html.parser import HTMLParser
 
-from . import bands, follow, history, machines, systems
+from . import adult, bands, follow, history, machines, systems
 from .wiki import client as wclient
 
 YEAR_MIN = 20  # games first released in a year on your shelf, for its article to be read
@@ -43,11 +43,15 @@ def shelf_years(store) -> list[int]:
     last = datetime.date.today().year
     if not follow.has_library(store):
         sql, args = follow.games_sql(store)
-        return [r["year"] for r in store.all(f"""SELECT year FROM (SELECT DISTINCT qid, year FROM ({sql}))
+        hide = "" if not adult.hiding(store) else (
+            " AND NOT EXISTS (SELECT 1 FROM adult a WHERE a.kind = 'qid' AND a.system = o.system AND a.id = o.qid)"
+        )
+        return [r["year"] for r in store.all(f"""SELECT year FROM (SELECT DISTINCT o.qid, o.year FROM ({sql}) o WHERE 1 = 1{hide})
                                                 WHERE year BETWEEN ? AND ? GROUP BY year HAVING COUNT(*) >= ?
                                                 ORDER BY year""", (*args, FIRST, last, YEAR_MIN))]
-    return [r["year"] for r in store.all("""SELECT year FROM games WHERE hidden = 0 AND year BETWEEN ? AND ?
-                                           GROUP BY year HAVING COUNT(*) >= ? ORDER BY year""", (FIRST, last, YEAR_MIN))]
+    return [r["year"] for r in store.all(f"""SELECT g.year FROM games g WHERE g.hidden = 0 AND g.year BETWEEN ? AND ?
+                                             {adult.game_sql(store, "g")}
+                                             GROUP BY g.year HAVING COUNT(*) >= ? ORDER BY g.year""", (FIRST, last, YEAR_MIN))]
 
 
 def due(store, now: float | None = None) -> list[int]:
@@ -151,16 +155,17 @@ def _shelf_systems(store) -> list[str]:
 
 
 def _owned(store) -> set[str]:
-    return {r["qid"] for r in store.all("""SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key
-                                           WHERE g.hidden = 0 AND m.qid IS NOT NULL""")}
+    return {r["qid"] for r in store.all(f"""SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key
+                                            WHERE g.hidden = 0 AND m.qid IS NOT NULL{adult.game_sql(store, "g")}""")}
 
 
 def _here(store) -> dict[tuple[str, str], bool]:
     """(system, qid) for every matched game on your shelf, to whether a copy there has a cover."""
     return {(r["system"], r["qid"]): bool(r["cover"])
-            for r in store.all("""SELECT g.system, m.qid, MAX(COALESCE(g.cover, '') != '') AS cover
-                                  FROM matches m JOIN games g ON g.key = m.key
-                                  WHERE g.hidden = 0 AND m.qid IS NOT NULL GROUP BY g.system, m.qid""")}
+            for r in store.all(f"""SELECT g.system, m.qid, MAX(COALESCE(g.cover, '') != '') AS cover
+                                   FROM matches m JOIN games g ON g.key = m.key
+                                   WHERE g.hidden = 0 AND m.qid IS NOT NULL{adult.game_sql(store, "g")}
+                                   GROUP BY g.system, m.qid""")}
 
 
 def _backed(r: dict, here: dict[tuple[str, str], bool]) -> bool:
@@ -181,6 +186,7 @@ def best(store, year: int, n: int = BEST, owned: set[str] | None = None,
     marks = ",".join("?" * len(shelf))
     rows = store.all(f"""SELECT c.system, c.qid, c.links, c.dumped FROM catalog c
                          WHERE c.year = ? AND COALESCE(c.kind, '') = '' AND c.system IN ({marks})
+                         {adult.catalog_sql(store, "c")}
                          ORDER BY c.links DESC LIMIT ?""", (year, *shelf, n * 6))
     rows = [r for r in rows if _backed(r, here)]
     rows.sort(key=lambda r: (-(r["links"] or 0), (r["system"], r["qid"]) not in here))
@@ -222,7 +228,7 @@ def _games_by_title(store, titles: list[str], here: dict[tuple[str, str], bool])
         chunk = titles[i:i + 300]
         rows = store.all(f"""SELECT c.enwiki, c.system, c.qid, c.links, c.year, c.dumped FROM catalog c
                              WHERE c.enwiki IN ({",".join("?" * len(chunk))}) AND +c.system IN ({",".join("?" * len(shelf))})
-                             AND COALESCE(c.kind, '') = '' ORDER BY c.links DESC""", (*chunk, *shelf))
+                             AND COALESCE(c.kind, '') = ''{adult.catalog_sql(store, "c")} ORDER BY c.links DESC""", (*chunk, *shelf))
         rows = [r for r in rows if _backed(r, here)]
         rows.sort(key=lambda r: (-(r["links"] or 0), not here.get((r["system"], r["qid"])),
                                  (r["system"], r["qid"]) not in here, r["year"] or 9999, r["system"]))

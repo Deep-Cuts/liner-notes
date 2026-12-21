@@ -40,6 +40,7 @@ import datetime
 import gzip
 import hashlib
 import html
+import io
 import json
 import random
 import re
@@ -51,7 +52,7 @@ import urllib.parse
 from html.parser import HTMLParser
 from pathlib import Path
 
-from . import __version__, art, boxart, clones, corrections, dumps, frames, gems, history, library, machines, names
+from . import __version__, adult, art, boxart, clones, corrections, dumps, frames, gems, history, library, machines, names
 from . import needs, systems, welcome
 from .wiki import wikidata, wikipedia
 
@@ -632,11 +633,22 @@ def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float) ->
             row.update(bytes=size, frame=int(t["frame"]) if str(t["frame"]).isdigit() else 0)
             w.row("frames", row)
             pictures[frames.key(t) + ".png"] = (p, size)
-    if not pictures:
+    adult_bytes = None
+    adult_file = src / "adult.tsv"
+    if adult_file.is_file():
+        mine = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(adult_file.read_text(encoding="utf-8"), frames._OURS)
+                if s == sid]
+        if mine:
+            adult_bytes = adult.format_adult_tsv(mine).encode("utf-8")
+    if not pictures and adult_bytes is None:
         return None
     name = file_name(sid, "frames")
     dest = Path(folder) / name
     with tarfile.open(dest, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        if adult_bytes is not None:
+            info = tarfile.TarInfo("adult.tsv")
+            info.size, info.mode, info.mtime = len(adult_bytes), 0o644, 0
+            tar.addfile(info, io.BytesIO(adult_bytes))
         for member in sorted(pictures):
             p, size = pictures[member]
             info = tarfile.TarInfo(member)
@@ -1039,6 +1051,8 @@ def pictures(path: Path, entry: dict, wanted: dict[str, int], write=None) -> tup
     try:
         with tarfile.open(path, "r:") as tar:
             for m in tar:
+                if m.isfile() and m.name == "adult.tsv" and m.size <= 4 * 1024 * 1024:
+                    continue
                 k = m.name[:-4] if m.name.endswith(".png") else ""
                 if not m.isfile() or wanted.get(k) != m.size or m.size > PNG_MAX:
                     left += not m.isdir()
@@ -1353,6 +1367,7 @@ def merge_frames(store, index: dict, entry: dict, path: Path, folder: Path | Non
     wanted = {r["key"]: int(r["mark"]) for r in store.all(
         "SELECT key, mark FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?", (len(pre), pre))}
     got, left = pictures(path, entry, wanted, lambda k, data: frames.press(folder, set(), [], {k: data}))
+    _merge_adult_tsv(path, folder, system)
     rep = {"name": name, "system": system, "pictures": len(got), "written": {}, "kept": {},
            "skipped": {"invalid": {"frames": left}} if left else {}}
     with store._write_lock, store.connect() as db:
@@ -1364,6 +1379,35 @@ def merge_frames(store, index: dict, entry: dict, path: Path, folder: Path | Non
                    "excluded.value", (SETTING, json.dumps(done)))
     store.log("pressing", f"Merged {name} from the {index['tag']} pressing: " + _said(rep))
     return rep
+
+
+def _merge_adult_tsv(tar_path: Path, folder: Path, system: str) -> None:
+    """Merge adult.tsv entries from a frames tar into ``folder/adult.tsv``."""
+    try:
+        with tarfile.open(tar_path, "r:") as tar:
+            try:
+                member = tar.getmember("adult.tsv")
+            except KeyError:
+                return
+            if not member.isfile() or member.size > 4 * 1024 * 1024:
+                return
+            raw = tar.extractfile(member).read().decode("utf-8", "replace")
+    except (OSError, tarfile.TarError):
+        return
+    incoming = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(raw, frames._OURS) if s == system]
+    if not incoming:
+        return
+    dest = Path(folder) / "adult.tsv"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    kept: list[tuple[str, str, str]] = []
+    if dest.is_file():
+        try:
+            kept = [e for e in adult.parse_adult_tsv(dest.read_text(encoding="utf-8"), frames._OURS) if e[0] != system]
+        except (OSError, UnicodeDecodeError):
+            kept = []
+    tmp = dest.with_name("adult.tsv.part")
+    tmp.write_text(adult.format_adult_tsv(kept + incoming), encoding="utf-8")
+    tmp.replace(dest)
 
 
 def _mark(store, kind: str, key: str):

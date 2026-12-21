@@ -40,7 +40,7 @@ import time
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from . import boxart, clones, corrections, dat, library, names, systems
+from . import adult, boxart, clones, corrections, dat, library, names, systems
 
 LISTING = "https://api.github.com/repos/libretro/libretro-database/contents/metadat/{folder}"
 RAW = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/{path}"
@@ -805,7 +805,7 @@ def unlisted(store, system_id: str, q: str = "") -> list[dict]:
                               SELECT 1 FROM catalog c WHERE c.system = t.system AND c.qid = t.qid))){where}
                          AND t.id NOT IN (SELECT d.title FROM not_interested n
                                           JOIN dumps d ON d.system = n.system AND d.sha1 = n.sha1
-                                          WHERE n.system = ?)
+                                          WHERE n.system = ?){adult.title_sql(store, "t")}
                          ORDER BY t.sort_name, t.id""", [*args, system_id])
     have = owned_titles(store, system_id)
     rows = [r for r in rows if r["id"] not in have]

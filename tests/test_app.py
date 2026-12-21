@@ -1501,8 +1501,8 @@ globalThis.clearTimeout = () => {};
 let requestsTimer = null, editingNow = false, refreshed = 0;
 const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
 const svg = (x) => x, $ = () => ({ hidden: true }), editing = () => editingNow;
-const refreshInPlace = async () => { refreshed++; }, notInterested = () => "ni";
-const h = (tag, attrs, ...kids) => ({ tag, attrs, kids, isConnected: true, replaceChildren(...k) { this.kids = k; } });
+const refreshInPlace = async () => { refreshed++; }, notInterested = () => "ni", adultToggle = () => null;
+const h = (tag, attrs, ...kids) => ({ tag, attrs, kids, isConnected: true, replaceChildren(...k) { this.kids = k; }, append(...k) { this.kids.push(...k); } });
 const answers = [], asked = [];
 const unasked = async (fn) => fn();
 const api = async (path) => { asked.push(path); return { request: answers.shift() }; };
@@ -1536,7 +1536,7 @@ const note = (box) => log.push([label(box), timers.length, asked.length, refresh
 let requestsTimer = null;
 const MODE = { request: true };
 const DEV = { list: [] }, ICON = { down: "d", bell: "b", alert: "a", check: "c" };
-const svg = (x) => x, editing = () => false, refreshInPlace = async () => {}, notInterested = () => "ni";
+const svg = (x) => x, editing = () => false, refreshInPlace = async () => {}, notInterested = () => "ni", adultToggle = () => null;
 const watchRequests = () => {}, toast = () => {}, api = async () => ({});
 const busyButton = (attrs, label) => ({ tag: "button", kids: [label] });
 const h = (tag, attrs, ...kids) => ({ tag, attrs, kids, isConnected: true,

@@ -22,7 +22,7 @@ import urllib.request
 import zlib
 from pathlib import Path, PurePosixPath
 
-from . import (art, bands, boxart, cartridge, clones, copies, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
+from . import (adult, art, bands, boxart, cartridge, clones, copies, corrections, dat, devices, dumps, follow, further, gamelists, gems, history, igdb, igdb_hint,
                engines, fits, frames, library, machines, making, plugins, screens, sounds, techniques, match, names, needs, newitem, pieces, pressing, ranking, series, spotlight, storage, studios, systems,
                tosec, welcome, years)
 from .config import Config
@@ -98,6 +98,10 @@ class Service:
         names.settle(self.store)  # names read by an older reading of their tags are read again
         history.settle_catalogues(self.store)  # catalogues read by an older query are read again
         self._refilled = self._settle_mirror()  # before the page can save one: a new database's corrections
+        _frames_dir = self.config.data / "frames"
+        if (not self.store.one("SELECT 1 AS x FROM adult LIMIT 1")
+                or self.store.setting(adult.FRAMES_SIG) != adult.frames_sig(_frames_dir)):
+            adult.rebuild(self.store, _frames_dir)
         was = int(self.store.setting("cartridge_reading", 1) or 1)
         if was < CARTRIDGE_READING:
             if was < 2:  # files too large to read whole were left unhashed: read_cartridges hashes them now
@@ -194,6 +198,8 @@ class Service:
             "setup_done": welcome.done(self.store),
             "not_interested": self.store.one("SELECT COUNT(*) AS n FROM not_interested")["n"],
             "corrections": self.store.one("SELECT COUNT(*) AS n FROM corrections WHERE source = 'yours'")["n"],
+            "adult_content": adult.mode(self.store),
+            "adult_count": adult.count(self.store),
             "suggest_systems": self.suggest_systems(),
             "libraries": [{"name": l.name, "path": str(l.path)} for l in self.config.libraries],
             "dats": str(self.config.dats) if self.config.dats else "",
@@ -284,6 +290,8 @@ class Service:
                 self._setup_finished()
         if body.get("clear_not_interested"):
             self.store.run("DELETE FROM not_interested")
+        if "adult_content" in body:
+            self.store.set_setting(adult.SETTING, adult.check_mode(body["adult_content"]))
         return self.settings()
 
     def follow_choices(self) -> dict:
@@ -465,6 +473,7 @@ class Service:
                 for sid in history.library_systems(self.store):
                     history.match_system(self.store, sid, only_new=True)
             self.rerank()
+            adult.rebuild(self.store, self.config.data / "frames")
             self.settle_wanted()
             self.manifests.forget()
             self._read_cartridges_soon()  # the new files' headers and hashes
@@ -493,6 +502,7 @@ class Service:
             report["boxart"] = self.refresh_boxart(list(report["systems"]), force=force, job=job)
             report["names"] = self.refresh_names(list(report["systems"]), force=force, job=job)
             self.rerank()
+            adult.rebuild(self.store, self.config.data / "frames")
             # A sync that ran to its end (Gather history now, the command line) ends setup too, so a
             # new install set up by hand never waits on the welcome's questions.
             self._finish_setup()
@@ -594,6 +604,7 @@ class Service:
             report["names"] = self.refresh_names(history.scope_systems(self.store, scope, system), job=job,
                                                  since=since)
             self.rerank()
+            adult.rebuild(self.store, self.config.data / "frames")
             if job.stop.is_set():
                 return report
             behind = [x for x in sids if (self.store.one("SELECT fetched_at FROM boxart_state WHERE system=?", (x,))
@@ -883,6 +894,7 @@ class Service:
         found = frames.of_games(self.store, shot, bare)
         together = copies.on(self.store)
         held = self._copies_on([r["grp"] for r in rows if r.get("grp")]) if together else {}
+        adults = adult.adult_games(self.store, [r["key"] for r in rows])
         for r in rows:
             # A copy with no box of its own shows the box of one that has (copies.py).
             cover = r.get("cover") or r.get("copy_cover")
@@ -907,6 +919,7 @@ class Service:
                 "short": systems.short(r["system"]),
                 "developer": r.get("developer") or "",
                 "blurb": _blurb(r.get("lead"), r.get("description")),
+                "adult": r["key"] in adults,
                 **self._rank_fields(r),
                 **(self._collection(r) if r.get("gathered") else {}),
             })
@@ -968,12 +981,20 @@ class Service:
         spotlight (``spotlight``), which leads the shelf of the games released on this day."""
         today = history.today_window(now)[0]
         pool = spotlight.day_games(self.store, today)  # read once, for the spotlight and its shelf
+        shelf_pool = pool
+        if adult.blurring(self.store):
+            shelf_rows, owned_today = history.shown(
+                self.store, history.catalog_on_day(self.store, today.month, today.day, year=today.year))
+            for r in shelf_rows:
+                r["owned"] = r["qid"] in owned_today
+            shelf_pool = shelf_rows
         spot = self.spotlight(now, pool)
-        once = copies.shown_sql(self.store)
+        once = copies.shown_sql(self.store) + adult.game_sql(self.store, "g")
         recent = self.store.all(self.CARD_SQL + once + " ORDER BY g.added_at DESC LIMIT 30")
         rich = self.store.all(self.CARD_SQL + once + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
         random_ = self.store.all(self.CARD_SQL + once + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
-        on_dev = self.store.all(self.CARD_SQL + " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
+        on_dev = self.store.all(self.CARD_SQL + adult.game_sql(self.store, "g")
+                                + " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
                                 " ORDER BY g.sort_name LIMIT 30")
         counts = self.store.one(
             f"""SELECT COUNT(*) AS games, COUNT(DISTINCT g.system) AS systems,
@@ -987,7 +1008,7 @@ class Service:
              "link": "#/all?sort=added"},
             {"id": "devices", "title": f"On {holders[0]['name']}" if len(holders) == 1 else "On your devices",
              "games": self._shelf_cards(on_dev), "link": "#/on-devices"},
-            self._day_shelf(today, pool, also=bool(spot and spot["kind"] == "today")),
+            self._day_shelf(today, shelf_pool, also=bool(spot and spot["kind"] == "today")),
             {"id": "rich", "title": "Long liner notes", "games": self._shelf_cards(self._gather(rich)),
              "link": "#/all?sort=notes"},
             {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(self._gather(random_))},
@@ -1013,14 +1034,16 @@ class Service:
         first: dict[str, dict] = {}
         if order:
             q = ",".join("?" * len(order))
-            for r in self.store.all(self.CARD_SQL + f" AND m.qid IN ({q}) ORDER BY g.sort_name, g.key", list(order)):
+            for r in self.store.all(self.CARD_SQL + adult.game_sql(self.store, "g")
+                                    + f" AND m.qid IN ({q}) ORDER BY g.sort_name, g.key", list(order)):
                 first.setdefault(r["rank_qid"], r)
         rows = sorted(first.values(), key=lambda r: order[r["rank_qid"]])
         days = [f"%-{day.month:02d}-{day.day:02d}"]
         if (day.month, day.day) == (2, 28) and not calendar.isleap(day.year):
             days.append("%-02-29")  # as the catalogue's: 29 February's games have a day every year
         seen = {r["key"] for r in rows}
-        for r in self.store.all(self.CARD_SQL + " AND (" + " OR ".join("g.released LIKE ?" for _ in days) + ")"
+        for r in self.store.all(self.CARD_SQL + adult.game_sql(self.store, "g")
+                                + " AND (" + " OR ".join("g.released LIKE ?" for _ in days) + ")"
                                 " ORDER BY g.year, g.sort_name, g.key", days):
             if r["key"] in seen or (r["rank_qid"] and r["rank_qid"] in first):
                 continue
@@ -1060,6 +1083,9 @@ class Service:
         self._add_request_state(out)
         self._add_languages(out)
         self._add_frames(out)
+        adults = adult.adult_qid_pairs(self.store, [(g["system"], g["qid"]) for g in out])
+        for g in out:
+            g["adult"] = (g["system"], g["qid"]) in adults
         return out
 
     def spotlight(self, now: float | None = None, pool: list[dict] | None = None) -> dict | None:
@@ -1095,7 +1121,9 @@ class Service:
                "lead": _first_sentences(_lead_text(g["article"]["lead"]), 3),
                "credits": self._spot_credits(facts, year, name), **wide,
                "article": {"title": g["article"]["title"], "url": wikipedia.page_url(g["article"]["title"]),
-                           "revision_url": wikipedia.revision_url(g["article"]["title"], g["article"]["revid"])}}
+                           "revision_url": wikipedia.revision_url(g["article"]["title"], g["article"]["revid"])},
+               "adult": adult.is_adult_game(self.store, pics["key"]) if pics.get("key")
+               else adult.is_adult_item(self.store, system, g["qid"])}
         if pics.get("key"):
             row = self.store.one("SELECT cover, screenshots FROM games WHERE key=?", (pics["key"],))
             lacks = any(art.lacks(row, k) for k in art.KINDS)
@@ -1316,7 +1344,7 @@ class Service:
                       MIN(CASE WHEN g.cover != '' THEN g.key END) AS sample
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki
-               WHERE g.hidden=0{copies.shown_sql(self.store)} GROUP BY g.system""")
+               WHERE g.hidden=0{copies.shown_sql(self.store)}{adult.game_sql(self.store, "g")} GROUP BY g.system""")
         # The systems you follow with no games here have a tile too: the catalogue's count.
         have = {r["system"] for r in rows}
         picked = follow.picked(self.store)
@@ -1375,7 +1403,7 @@ class Service:
         lists the disks of one.
         stamp keeps games with that stamp ("none" for unstamped); tier keeps rank tier or above.
         """
-        sql = self.CARD_SQL
+        sql = self.CARD_SQL + adult.game_sql(self.store, "g")
         args: list = []
         props = ",".join("?" * len(self.CREDIT_PROPS))
         if device == "all":
@@ -1498,12 +1526,15 @@ class Service:
         library or the credits change."""
         mark = (tuple(self.store.one("SELECT COUNT(*) AS n, MAX(seen_at) AS s, MAX(added_at) AS a "
                                      "FROM games WHERE hidden = 0").values()),
-                self.store.one("SELECT COUNT(*) AS n FROM labels")["n"])
+                self.store.one("SELECT COUNT(*) AS n FROM labels")["n"],
+                adult.hiding(self.store),
+                adult.count(self.store) if adult.hiding(self.store) else 0)
         seen, kept = self._search_lines_cache
         if seen == mark:
             return kept
         lines = [(" ".join(match.tokens(" ".join(filter(None, (r["name"], r["developer"], r["publisher"]))))), r["name"])
-                 for r in self.store.all("SELECT DISTINCT name, developer, publisher FROM games WHERE hidden = 0")]
+                 for r in self.store.all(f"SELECT DISTINCT g.name, g.developer, g.publisher FROM games g "
+                                         f"WHERE g.hidden = 0{adult.game_sql(self.store, 'g')}")]
         lines += [(" ".join(match.tokens(r["label"])), r["label"]) for r in self.store.all(
             "SELECT DISTINCT label FROM labels WHERE COALESCE(label, '') != ''")]
         words = collections.Counter(w for line, _ in lines for w in line.split() if len(w) >= 3 and not w.isdigit())
@@ -1549,7 +1580,7 @@ class Service:
                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes
                FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
                LEFT JOIN articles a ON a.title=i.enwiki
-               WHERE g.hidden=0 AND g.year IS NOT NULL{copies.shown_sql(self.store)}
+               WHERE g.hidden=0 AND g.year IS NOT NULL{copies.shown_sql(self.store)}{adult.game_sql(self.store, "g")}
                GROUP BY g.year ORDER BY g.year""")
         if not rows and not follow.has_library(self.store):
             rows = self._explored_years()
@@ -1573,7 +1604,10 @@ class Service:
             "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM articles WHERE title LIKE '% in video games'",
             "SELECT COUNT(*) AS n FROM catalog", "SELECT MAX(linked_at) AS at FROM dump_state",
             "SELECT COUNT(*) AS n, MAX(seen_at) AS at FROM games WHERE hidden = 0",
-            "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches", "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM machines"))
+            "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches", "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM machines")) + (
+                adult.hiding(self.store),
+                adult.count(self.store) if adult.hiding(self.store) else 0,
+            )
         cached = getattr(self, "_stories_cache", None)
         if cached and (cached[0] == mark or time.time() - cached[2] < STORIES_EVERY):
             return cached[1]
@@ -1598,7 +1632,10 @@ class Service:
         """Where a game fits (fits.py), its series and its machine's games as cards. The database only."""
         f = fits.fit(self.store, key)
         if "series" in f:
-            f["series"]["games"] = self._band_cards([tuple(p) for p in f["series"].pop("pairs")])
+            cards = self._band_cards([tuple(p) for p in f["series"].pop("pairs")])
+            if adult.hiding(self.store):
+                cards = [c for c in cards if not c.get("adult")]
+            f["series"]["games"] = cards
         return f
 
     def behind(self, key: str) -> dict:
@@ -1606,7 +1643,10 @@ class Service:
         database only."""
         b = making.behind(self.store, key)
         for w in (b.get("making") or {}).get("works", []):
-            w["games"] = self._band_cards([tuple(p) for p in w.pop("pairs")])
+            cards = self._band_cards([tuple(p) for p in w.pop("pairs")])
+            if adult.hiding(self.store):
+                cards = [c for c in cards if not c.get("adult")]
+            w["games"] = cards
         return b
 
     def covers(self, key: str) -> dict:
@@ -1637,14 +1677,19 @@ class Service:
             t, kind = studios.told(self.store, sid), "studio"
         if t:  # a technique, an engine or a studio, not a person
             years = t.pop("years")
-            return {**t, "kind": kind, "games": [{**c, "year": y or c.get("year")}
-                                                 for c, y in zip(self._band_cards(t["games"]), years)]}
+            games = [{**c, "year": y or c.get("year")} for c, y in zip(self._band_cards(t["games"]), years)]
+            if adult.hiding(self.store):
+                games = [c for c in games if not c.get("adult")]
+            return {**t, "kind": kind, "games": games}
         p = fits.person(self.store, (q or "")[:120])
         if not p:
             return {}
         if p["kind"] == "credit":
             cards = self._band_cards([tuple(x) for x in p["games"]])
-            p["games"] = [{**c, "year": y or c.get("year")} for c, y in zip(cards, p.pop("years"))]  # the year it came out
+            games = [{**c, "year": y or c.get("year")} for c, y in zip(cards, p.pop("years"))]  # the year it came out
+            if adult.hiding(self.store):
+                games = [c for c in games if not c.get("adult")]
+            p["games"] = games
         title = p.get("title")
         if title and not p["lead"] and self.contact() \
                 and not self.store.one("SELECT 1 AS x FROM articles WHERE title = ?", (title,)) \
@@ -1667,7 +1712,7 @@ class Service:
         ids = follow.picked(self.store) or [""]
         return (f"""SELECT * FROM (SELECT c.*, ROW_NUMBER() OVER (PARTITION BY c.qid ORDER BY c.links DESC, c.system) AS one
                     FROM catalog c WHERE c.system IN ({','.join('?' * len(ids))}) AND COALESCE(c.kind, '') = ''
-                    AND c.dumped IS NOT 0 AND c.year IS NOT NULL) c WHERE c.one = 1""", ids)
+                    AND c.dumped IS NOT 0 AND c.year IS NOT NULL{adult.catalog_sql(self.store, "c")}) c WHERE c.one = 1""", ids)
 
     def _explored_years(self) -> list[dict]:
         """The Timeline's years with no library: the followed systems' games by year, those with an
@@ -1693,7 +1738,7 @@ class Service:
             if to != year:
                 out["to"] = to
             return out
-        once = copies.shown_sql(self.store) + " AND g.year BETWEEN ? AND ?"
+        once = copies.shown_sql(self.store) + adult.game_sql(self.store, "g") + " AND g.year BETWEEN ? AND ?"
         if best:
             out = {"year": year, "games": self._best_known(" AND g.year BETWEEN ? AND ?", [int(year), to], best),
                    "total": self.store.one(f"SELECT COUNT(*) AS n FROM games g WHERE g.hidden = 0{once}", (int(year), to))["n"]}
@@ -1713,7 +1758,7 @@ class Service:
         one game (Pac-Man, Ninja Pac Man, 3D-Man) the one that goes by its name. A clone with a name of its
         own comes after the rest: it is not what the world knows."""
         rows = self.store.all(f"""{self.CARD_SQL.replace("SELECT g.key", f"SELECT i.label, {self.FAME} AS fame, g.key", 1)}
-                                  {copies.shown_sql(self.store)}{where}
+                                  {copies.shown_sql(self.store)}{adult.game_sql(self.store, "g")}{where}
                                   ORDER BY fame DESC, m.qid, g.cover = '', g.sort_name LIMIT ?""", [*args, n * 12])
         best: dict[str, tuple] = {}
         for r in rows:
@@ -1787,7 +1832,20 @@ class Service:
             "corrected": corrections.of_game(self.store, g["system"], m["qid"] if m else None),
             "known_dump": self._known_dump(g),
             "old_credits": next(iter(gamelists.old_credits(self.store, key)), None),
+            "adult": adult.is_adult_game(self.store, key),
+            "adult_content": adult.mode(self.store),
+            "adult_subject": self._adult_subject(key, m),
         }
+
+    def _adult_subject(self, key: str, m: dict | None) -> str:
+        if m and m.get("qid"):
+            return m["qid"]
+        c = self.store.one("SELECT sha1 FROM cartridge WHERE key = ? AND sha1 IS NOT NULL AND sha1 != ''", (key,))
+        if c:
+            return "sha1:" + c["sha1"].lower()
+        f = self.store.one("SELECT sha1 FROM folder_files WHERE key = ? AND sha1 IS NOT NULL AND sha1 != '' "
+                           "ORDER BY place LIMIT 1", (key,))
+        return "sha1:" + f["sha1"].lower() if f else ""
 
     def _known_dump(self, g: dict) -> dict | None:
         """The verified dump a library file is ({name, source}), for the picker to say that a pin
@@ -1963,6 +2021,9 @@ class Service:
             "local_links": self._local_links(notes), "contact": bool(self.contact()),
             "not_interested": bool(self.store.one("SELECT 1 AS x FROM not_interested WHERE qid=?", (qid,))),
             "dumped": cat["dumped"], "dumps": dumps.facts(self.store, system, name, qid=qid), "corrected": fixed,
+            "adult": adult.is_adult_item(self.store, system, qid),
+            "adult_content": adult.mode(self.store),
+            "adult_subject": qid,
             **self._rank_fields({**(self.store.one("SELECT * FROM ranks WHERE system=? AND qid=?",
                                                   (system, qid)) or {}), "qid": qid}),
         }
@@ -2043,6 +2104,9 @@ class Service:
                "not_interested": bool(self.store.one(
                    f"SELECT 1 AS x FROM not_interested WHERE system = ? AND sha1 IN ({marks})", (system, *shas))),
                "request": self._dump_request(system, t),
+               "adult": bool(adult.adult_sha1s(self.store, system, shas)),
+               "adult_content": adult.mode(self.store),
+               "adult_subject": "sha1:" + shas[0],
                **self._take_views(system, frames.of_title(self.store, self.config.data / "frames", system, t["id"],
                                                           every=True))}
         self._add_languages([out])
@@ -2687,6 +2751,7 @@ class Service:
             history.pin(self.store, key, qid or None)
             fixed = self._pin_dump(key, g["system"], old, qid or None)
         self.rerank()
+        adult.rebuild(self.store, self.config.data / "frames")
         out: dict = {"ok": True}
         if fixed:
             self._write_mirror()
@@ -3576,6 +3641,7 @@ class Service:
         try:
             if corrections.settle_shared(self.store, self.shared_dir):
                 self.rerank()
+                adult.rebuild(self.store, self.config.data / "frames")
         except Exception as e:  # a bad file must not stop the start
             self.store.log("corrections", f"Reading the shared list failed: {type(e).__name__}: {e}")
 
@@ -3596,6 +3662,7 @@ class Service:
             return []
         if changed:
             self.rerank()
+            adult.rebuild(self.store, self.config.data / "frames")
         return changed
 
     def refresh_pressing(self, job=None) -> dict | None:
@@ -3630,6 +3697,7 @@ class Service:
             return None
         if out and any(not r.get("already") for r in out.get("files", ())):
             self.rerank()
+            adult.rebuild(self.store, self.config.data / "frames")
         return out
 
     def _pressing_due(self) -> bool:
@@ -3753,6 +3821,9 @@ class Service:
         all systems, those no dump backs on any of them, so a game is in one group or the other."""
         where = [f"c.qid NOT IN ({self.OWNED_SQL})", "COALESCE(c.kind, '') = ''",
                  "c.qid NOT IN (SELECT qid FROM not_interested)"]
+        hide_adult = adult.catalog_sql(self.store, "c")
+        if hide_adult:
+            where.append(hide_adult.removeprefix(" AND "))
         args: list = []
         if not self._other_languages():
             cond, more = names.unreadable_sql(self.store)
@@ -3825,6 +3896,9 @@ class Service:
         rows = self.store.all(f"SELECT * FROM ({ranked}) c ORDER BY {order} LIMIT ? OFFSET ?",
                               args + [max(1, min(limit, 200)), max(0, offset)])
         games = [self._want_card(r) for r in rows]
+        a_qids = adult.adult_qid_pairs(self.store, [(g["system"], g["qid"]) for g in games])
+        for g in games:
+            g["adult"] = (g["system"], g["qid"]) in a_qids
         self._add_request_state(games)
         self._add_languages(games)
         self._add_frames(games)
@@ -3849,11 +3923,12 @@ class Service:
         foreign = [bool(r["langs"]) and not yours & set(r["langs"].split(",")) for r in rows]
         rows = [r for _, r in sorted(zip(foreign, rows), key=lambda p: p[0])]  # stable: by name within each
         page = rows[max(0, offset):max(0, offset) + max(1, min(limit, 120))]
+        adults = adult.adult_sha1s(self.store, sid, [r["sha1"] for r in page])
         games = [{"qid": None, "name": r["name"], "label": r["name"], "year": r["year"], "enwiki": None,
                   "links": 0, "system": sid, "system_name": systems.display(sid), "short": systems.short(sid),
                   "box": "", "developer": r["developer"] or "", "publisher": r["publisher"] or "",
                   "genre": r["genre"] or "", "langs": r["langs"], "fan_langs": "",
-                  "ref": r["ref"], "sha1": r["sha1"]} for r in page]
+                  "ref": r["ref"], "sha1": r["sha1"], "adult": r["sha1"].lower() in adults} for r in page]
         self._add_request_state(games)
         self._add_languages(games)
         self._add_frames(games)
@@ -3891,6 +3966,15 @@ class Service:
         keep.sort(key=foreign)
         page = keep[max(0, offset):max(0, offset) + max(1, min(limit, 120))]
         games = [self._known_card(r) for r in page]
+        a_qids = adult.adult_qid_pairs(self.store, [(r["system"], r["qid"]) for r in page if r["qid"]])
+        tids_by_sys: dict[str, list[int]] = {}
+        for r in page:
+            if r.get("title_id") is not None:
+                tids_by_sys.setdefault(r["system"], []).append(int(r["title_id"]))
+        a_tids = {(s, t) for s, ts in tids_by_sys.items() for t in adult.adult_titles(self.store, s, ts)}
+        for r, g in zip(page, games):
+            g["adult"] = (bool(r["qid"]) and (r["system"], r["qid"]) in a_qids) or (
+                r.get("title_id") is not None and (r["system"], int(r["title_id"])) in a_tids)
         self._add_request_state(games)
         self._add_languages(games)
         self._add_frames(games)
@@ -4047,7 +4131,10 @@ class Service:
             out = corrections.save(self.store, str(body.get("system") or ""), str(body.get("kind") or ""),
                                    str(body.get("subject") or ""), body.get("value"),
                                    str(body.get("evidence") or ""))
-        if (out.get("correction") or out.get("undone") or {}).get("kind") != "picture":  # a frame ranks nothing
+        changed_kind = (out.get("correction") or out.get("undone") or {}).get("kind")
+        if changed_kind == "adult":
+            adult.rebuild(self.store, self.config.data / "frames")
+        elif changed_kind != "picture":  # a frame ranks nothing
             self.rerank()
         else:
             self._write_soon()  # a frame written into the library that you turned down comes out
@@ -4135,6 +4222,7 @@ class Service:
             self.store.log("corrections", f"Imported a file of corrections: {out['said']}")
             if out["systems"]:
                 self.rerank()
+                adult.rebuild(self.store, self.config.data / "frames")
                 self._write_mirror()
             for system in out["rejoin"]:
                 self.rejoin(system)
@@ -4196,7 +4284,8 @@ class Service:
         # The subjects are drawn once a day, and again when what they read changes (a sync, a scan, a
         # rerank).
         context = {"canon": {"missing": (self.MISSING_FROM, *self._missing_where())}}  # what counts as missing follows the settings
-        mark = (day.isoformat(), tuple(bands.BANDS), repr(context), tuple(
+        mark = (day.isoformat(), tuple(bands.BANDS), repr(context),
+                adult.mode(self.store), adult.count(self.store), tuple(
             tuple((self.store.one(sql) or {}).values()) for sql in (
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM items",
                 "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches",
@@ -4283,7 +4372,8 @@ class Service:
                 continue
             label = (self.store.one("SELECT label FROM items WHERE qid = ?", (qid,))
                      or self.store.one("SELECT label FROM labels WHERE qid = ?", (qid,)) or {}).get("label")
-            out.append({"qid": qid, "name": label or qid, "year": None, "bare": True})
+            out.append({"qid": qid, "name": label or qid, "year": None, "bare": True,
+                        "adult": adult.is_adult_item(self.store, system, qid)})
         return out
 
     # -- hidden gems (gems.py) -----------------------------------------------------------------
@@ -4355,7 +4445,9 @@ class Service:
                 "cover": cover, "shot": shot, "shots": shots, **wide,
                 "lead": gems.story(a["lead"], why), "why": why,
                 "wiki": a["title"], "wiki_url": wikipedia.revision_url(a["title"], a["revid"]),
-                "title": r["title"]}  # the gem's own key, which "Another" marks shown
+                "title": r["title"],  # the gem's own key, which "Another" marks shown
+                "adult": adult.is_adult_game(self.store, key) if key
+                else adult.is_adult_item(self.store, r["system"], r["qid"])}
 
     def _fetched_kinds(self, key: str) -> set[str]:
         """The kinds of fetched picture on disk for an art key."""
@@ -4580,6 +4672,7 @@ class Service:
                     client = None  # what can be written without it is; IGDB's part comes next time
                 finally:
                     library.borrow_years(self.store)  # IGDB's years for the games with no date of their own
+                    adult.rebuild(self.store, self.config.data / "frames")
                 if want:
                     games = gamelists.todo(self.store, client is not None, set(roots), shots, with_frames)
             report["games"] = len(games)
@@ -4624,6 +4717,7 @@ class Service:
                 if touched:
                     report["written"] += touched
                     library.save(self.store, lib, roots[lib], folders=[folder])
+                    adult.rebuild(self.store, self.config.data / "frames")
                 if report["stopped"]:
                     break
             report["pictures"] = pictures.fetched if pictures is not None else 0

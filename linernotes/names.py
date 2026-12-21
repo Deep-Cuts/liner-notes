@@ -48,7 +48,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import boardchips, boxart, match
+from . import adult, boardchips, boxart, match
 
 RDB = "https://raw.githubusercontent.com/libretro/libretro-database/master/rdb/{name}.rdb"
 SOURCE = {"name": "libretro-database", "url": "https://github.com/libretro/libretro-database",
@@ -939,8 +939,9 @@ def search(store, q: str) -> list[dict]:
     if not where:
         return []
     found: dict[int, dict] = {}
+    hide = adult.known_sql(store, "k")
     for r in store.all(f"SELECT k.*, COALESCE(c.links, 0) AS links FROM known_names k {FAME} "
-                       f"WHERE {' AND '.join(where)} LIMIT ?", args + [WIDE]):
+                       f"WHERE {' AND '.join(where)}{hide} LIMIT ?", args + [WIDE]):
         s = r["search"]
         r["tier"] = 0 if r["key"] == qkey else 1 if s.startswith(text) else 2
         r["score"] = 1.0
@@ -949,7 +950,7 @@ def search(store, q: str) -> list[dict]:
         grams = list(dict.fromkeys(t[i:i + 3] for t in long_ for i in range(len(t) - 2)))
         rows = store.all(f"SELECT k.*, COALESCE(c.links, 0) AS links FROM known_fts f "
                          f"JOIN known_names k ON k.id = f.rowid {FAME} "
-                         "WHERE known_fts MATCH ? ORDER BY f.rank LIMIT 500",
+                         f"WHERE known_fts MATCH ?{hide} ORDER BY f.rank LIMIT 500",
                          (" OR ".join(_quote(g) for g in grams),))
         for r in rows:
             if r["id"] in found:

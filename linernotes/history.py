@@ -51,7 +51,7 @@ import json
 import threading
 import time
 
-from . import corrections, follow, match, names, systems
+from . import adult, corrections, follow, match, names, systems
 from .wiki import wikidata, wikipedia
 from .wiki.client import Spent, Stopped, Unavailable, WikiError  # noqa: F401 (WikiError for callers)
 from .wiki.client import _day
@@ -224,11 +224,11 @@ def catalog_on_day(store, month: int, day: int, limit: int | None = None,
         SELECT qid, MIN(label) AS label, MIN(released) AS released, MIN(year) AS year,
                MAX(enwiki) AS enwiki, MAX(links) AS links,
                GROUP_CONCAT(system, ' ') AS systems
-        FROM catalog
-        WHERE substr(released, 5) IN ({",".join("?" * len(days))}) AND COALESCE(kind, '') = ''
-          AND dumped IS NOT 0
-        GROUP BY qid
-        ORDER BY links DESC, released, label, qid
+        FROM catalog c
+        WHERE substr(c.released, 5) IN ({",".join("?" * len(days))}) AND COALESCE(c.kind, '') = ''
+          AND c.dumped IS NOT 0{adult.catalog_sql(store, "c")}
+        GROUP BY c.qid
+        ORDER BY links DESC, released, label, c.qid
         LIMIT ?""", (*days, -1 if limit is None else max(0, limit)))
     for r in rows:
         r["systems"] = sorted(r["systems"].split(" "))

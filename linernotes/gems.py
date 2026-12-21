@@ -40,7 +40,7 @@ import re
 import time
 from pathlib import Path
 
-from . import art, boxart, frames, history, ranking, systems
+from . import adult, art, boxart, frames, history, ranking, systems
 from .wiki import wikipedia
 from .wiki.client import Stopped, Unavailable, WikiError
 
@@ -286,7 +286,7 @@ def candidates(store) -> list[dict]:
     release are left out, and so are games you don't have on systems switched off for suggestions.
     A game not ranked yet on that system (its catalogue was read since the last ``rerank``, as
     during a first sync) is left out too, so canon can't slip in before it is known."""
-    rows = store.all("""
+    rows = store.all(f"""
         SELECT c.system, c.qid, c.label, c.year, gm.title, gm.snippet, gm.why, gm.why_rev, gm.warmed,
                gm.shown, b.name AS box
         FROM gems gm JOIN catalog c ON c.enwiki = gm.title
@@ -295,6 +295,7 @@ def candidates(store) -> list[dict]:
           AND EXISTS (SELECT 1 FROM ranks r WHERE r.system = c.system AND r.qid = c.qid)
           AND c.qid NOT IN (SELECT qid FROM ranks WHERE rank = 5)
           AND c.qid NOT IN (SELECT qid FROM not_interested)
+          {adult.feature_catalog_sql(store, "c")}
         ORDER BY c.system, c.qid""")
     if not rows:
         return []

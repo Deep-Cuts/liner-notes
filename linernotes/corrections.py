@@ -43,10 +43,10 @@ import urllib.parse
 import weakref
 from pathlib import Path
 
-from . import boxart, library, names, newitem, systems
+from . import adult, boxart, library, names, newitem, systems
 
 # The kinds of correction, by what they name: a Wikidata game (qid) or a dump (sha1).
-KINDS = ("not_on", "kind", "name", "year", "is", "same", "apart", "picture")
+KINDS = ("not_on", "kind", "name", "year", "is", "same", "apart", "picture", "adult")
 CATALOG_KINDS = ("not_on", "kind", "name", "year")  # on a qid: apply_catalog
 GROUP_KINDS = ("same", "apart")  # on a sha1: apply_groups
 TITLE_KINDS = ("kind", "name", "year")  # on a sha1: apply_titles
@@ -89,6 +89,15 @@ def check(system: str, kind: str, subject: str, value) -> str:
         if not SHA1_RE.fullmatch(subject or ""):
             raise ValueError("Name the dump: 'sha1:' and its 40 hex digits.")
         return picture_value(value)
+    if kind == "adult":
+        if not systems.get(system):
+            raise ValueError("Not a system Liner Notes knows.")
+        if not (QID_RE.fullmatch(subject or "") or SHA1_RE.fullmatch(subject or "")):
+            raise ValueError("Not a Wikidata item or a dump.")
+        value = "" if value is None else str(value).strip()
+        if value not in ("0", "1"):
+            raise ValueError("An adult correction takes '1' or '0'.")
+        return value
     if not systems.get(system) or not systems.get(system).platforms:
         raise ValueError("Not a system Liner Notes reads a catalogue for.")
     if kind not in KINDS:
@@ -223,6 +232,8 @@ def says(c: dict, subject: str = "", other: str = "") -> str:
         return f'is called "{c["value"]}"'
     if c["kind"] == "picture":
         return _picture_says(c["value"])
+    if c["kind"] == "adult":
+        return "is an adult game" if c["value"] == "1" else "is not an adult game"
     return f"came out on the {where} in {c['value']}"
 
 
@@ -725,7 +736,7 @@ def apply_joins(db, system: str, qid: dict, work_qid: dict) -> dict[int, str]:
 def joins_moved(kind: str, subject: str) -> bool:
     """Whether a correction changes how the system's dumps join its catalogue, or their games'
     names for search: then its dumps are joined again (``relink``)."""
-    return kind != "picture" and (kind in ("is", "same", "apart") or bool(SHA1_RE.fullmatch(subject or "")))
+    return kind not in ("picture", "adult") and (kind in ("is", "same", "apart") or bool(SHA1_RE.fullmatch(subject or "")))
 
 
 def relink(db, system: str) -> None:
@@ -793,6 +804,8 @@ def save(store, system: str, kind: str, subject: str, value="", evidence: str = 
         c = _row(db.execute("SELECT * FROM corrections WHERE id = ?", (cid,)).fetchone())
         name, said = _name(db, system, subject), _said_of(db, system, c)
     _moved[0] += 1
+    if kind == "adult":
+        adult.rebuild(store)
     store.log("corrections", f"Corrected {name} ({systems.display(system)}): {said}.")
     return {"correction": c, "replaced": [g for g in gone if (g["kind"], g["value"]) != (kind, value)],
             "rejoin": rejoin}
@@ -817,6 +830,8 @@ def undo(store, cid: int) -> dict:
             c = {**c, "value": shared[0] if shared else c["value"]}
         said = _said_of(db, c["system"], c)
     _moved[0] += 1
+    if c["kind"] == "adult":
+        adult.rebuild(store)
     if c["aside"]:
         store.log("corrections", f"Brought back the shared list's correction of {name} "
                   f"({systems.display(c['system'])}): {said}.")
@@ -850,6 +865,8 @@ def set_aside(store, cid: int) -> dict:
                             "AND subject = ?", (s["system"], s["kind"], s["subject"])).fetchone())
         name, said = _name(db, s["system"], s["subject"]), _said_of(db, s["system"], s)
     _moved[0] += 1
+    if s["kind"] == "adult":
+        adult.rebuild(store)
     store.log("corrections", f"Set aside the shared list's correction of {name} "
               f"({systems.display(s['system'])}): {said}.")
     return {"correction": c, "shared": s, "rejoin": rejoin}
@@ -1107,7 +1124,7 @@ LIST_LISTING = f"https://api.github.com/repos/{REPO}/contents/corrections"
 LIST_RAW = f"https://raw.githubusercontent.com/{REPO}/main/corrections/{{name}}"
 LIST_FORMAT = 1
 LIST_FIELDS = ("system", "kind", "subject", "value", "evidence", "ref", "day")
-LIST_KINDS = ("is", "same", "apart", "not_on", "kind", "name", "year")  # what a line may say
+LIST_KINDS = ("is", "same", "apart", "not_on", "kind", "name", "year", "adult")  # what a line may say
 LIST_HEADER_RE = re.compile(r"# Liner Notes corrections, format (\d+)\b.*")
 REF_RE = re.compile(r"#[1-9]\d{0,6}")
 DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -1146,6 +1163,28 @@ def list_line(fields: list[str], system: str, aside: bool = False, own: bool = F
             raise ValueError(f"no such day: {day}") from None
         return {"system": system, "kind": kind, "subject": subject, "value": value, "evidence": _cell(evidence),
                 "ref": "", "at": float(at)}
+    if kind == "adult":
+        if not systems.get(system):
+            raise ValueError(f"{system[:40]!r} is no system Liner Notes knows")
+        if not (QID_RE.fullmatch(subject) or SHA1_RE.fullmatch(subject)):
+            raise ValueError(f"not a Wikidata item or a dump: {subject[:60]!r}")
+        if aside:
+            if value:
+                raise ValueError("a set-aside takes no value")
+        elif value not in ("0", "1"):
+            raise ValueError("adult takes '1' or '0'")
+        if ref and not REF_RE.fullmatch(ref):
+            raise ValueError(f"the ref is an issue number ('#12') or empty, not {ref[:20]!r}")
+        if not DAY_RE.fullmatch(day):
+            raise ValueError(f"the day is YYYY-MM-DD, not {day[:20]!r}")
+        try:
+            at = calendar.timegm(time.strptime(day, "%Y-%m-%d"))
+        except ValueError:
+            raise ValueError(f"no such day: {day}") from None
+        if evidence != _cell(evidence):
+            raise ValueError("the evidence has a tab, a new line or doubled spaces")
+        return {"system": system, "kind": kind, "subject": subject, "value": value, "evidence": evidence,
+                "ref": ref, "at": float(at)}
     if not systems.get(system) or not systems.get(system).platforms:
         raise ValueError(f"{system[:40]!r} is no system Liner Notes reads a catalogue for")
     if kind not in LIST_KINDS:
@@ -1254,7 +1293,11 @@ def load_shared(store, system: str, text: str) -> dict:
     {lines: kept, skipped: lines that would not read, unknown: lines of a kind this version
     doesn't know}."""
     rows, problems, unknown = read_list(text, system)
+    adult_changed = False
     with store._write_lock, store.connect() as db:
+        adult_changed = any(c["kind"] == "adult" for c in rows) or bool(
+            db.execute("SELECT 1 FROM corrections WHERE source = 'shared' AND system = ? AND kind = 'adult' LIMIT 1",
+                       (system,)).fetchone())
         if _dumpish(db, system) or any(joins_moved(c["kind"], c["subject"]) for c in rows):
             relink(db, system)
         db.execute("DELETE FROM corrections WHERE source = 'shared' AND system = ?", (system,))
@@ -1263,16 +1306,23 @@ def load_shared(store, system: str, text: str) -> dict:
                        [(c["system"], c["kind"], c["subject"], c["value"], c["evidence"], c["ref"], c["at"])
                         for c in rows])
         apply(db, system)
+    if adult_changed:
+        adult.rebuild(store)
     return {"lines": len(rows), "skipped": len(problems), "unknown": unknown}
 
 
 def drop_shared(store, system: str) -> None:
     """A system's file left the list: its shared rows go, and what they replaced comes back."""
     with store._write_lock, store.connect() as db:
+        adult_changed = bool(
+            db.execute("SELECT 1 FROM corrections WHERE source = 'shared' AND system = ? AND kind = 'adult' LIMIT 1",
+                       (system,)).fetchone())
         if _dumpish(db, system):
             relink(db, system)
         db.execute("DELETE FROM corrections WHERE source = 'shared' AND system = ?", (system,))
         apply(db, system)
+    if adult_changed:
+        adult.rebuild(store)
 
 
 def _dumpish(db, system: str) -> bool:
@@ -1464,6 +1514,7 @@ def import_text(store, text: str, preview: bool = False) -> dict:
     out = {"lines": len(rows), "new": 0, "newer": 0, "same": 0, "older": 0, "waiting": 0, "later": 0,
            "skipped": len(problems), "unknown": unknown, "problems": problems[:5], "systems": [], "rejoin": set()}
     moved: set[str] = set()
+    adult_changed = False
     with store._write_lock, store.connect() as db:
         read = {r[0] for r in db.execute("SELECT system FROM catalog_state WHERE fetched_at > 0").fetchall()}
         for c in sorted(rows, key=lambda c: (c["at"], c["line"])):
@@ -1491,6 +1542,8 @@ def import_text(store, text: str, preview: bool = False) -> dict:
                        "VALUES('yours', ?, ?, ?, ?, ?, ?, ?)",
                        (c["system"], c["kind"], c["subject"], c["value"], int(c["aside"]), c["evidence"], c["at"]))
             moved.add(c["system"])
+            if c["kind"] == "adult":
+                adult_changed = True
             if joins_moved(c["kind"], c["subject"]):
                 out["rejoin"].add(c["system"])
                 relink(db, c["system"])
@@ -1500,6 +1553,8 @@ def import_text(store, text: str, preview: bool = False) -> dict:
             for system in sorted(moved):
                 apply(db, system)
             _moved[0] += 1
+    if not preview and adult_changed:
+        adult.rebuild(store)
     out["systems"] = sorted(moved)
     out["rejoin"] = sorted(out["rejoin"]) if not preview else []
     out["said"] = import_said(out)

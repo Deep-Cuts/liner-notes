@@ -28,7 +28,7 @@ import json
 import re
 from pathlib import Path
 
-from . import frames, pressbuild, pressing, systems
+from . import adult, frames, pressbuild, pressing, systems
 
 MANIFEST = frames.COLUMNS + ("sha256",)
 MANIFEST_HEADER = "# Picture Disc index, format 1: " + ", ".join(MANIFEST)
@@ -73,6 +73,7 @@ def check(root: Path) -> tuple[list[str], dict]:
     _check_data(root / pressing.TEXT, bad, held, gone)
     _check_frames(root / "frames", bad, held, gone)
     _check_verdicts(root / "verdicts", bad, held)
+    _check_adult(root / "adult", bad, held)
     return bad.done(), held
 
 
@@ -269,3 +270,36 @@ def _check_verdicts(folder: Path, bad: _Problems, held: dict) -> None:
                 bad.add(where, f"line {n}: out of order (by sha1, kind, take)")
             last, marks[at] = at, v["verdict"]
             held["verdicts"] += 1
+
+
+def _check_adult(folder: Path, bad: _Problems, held: dict) -> None:
+    count = 0
+    for p in _entries(folder):
+        where = f"adult/{p.name}"
+        if not p.is_file() or p.suffix != ".tsv" or not systems.get(p.stem):
+            bad.add(where, "not a file masters keeps")
+            continue
+        lines = p.read_text(encoding="utf-8").splitlines()
+        if not lines or lines[0] != adult.ADULT_HEADER:
+            bad.add(where, f"line 1: not exactly {adult.ADULT_HEADER!r}")
+            continue
+        last = None
+        for n, line in enumerate(lines[1:], 2):
+            if not line.strip() or line.startswith("#"):
+                continue
+            cells = line.split("\t")
+            if len(cells) != 3:
+                bad.add(where, f"line {n}: expected 3 fields (system, sha1, day)")
+                continue
+            sys_id, sha1, day = cells
+            if sys_id != p.stem or not pressing._SHA1.fullmatch(sha1) or not pressing._DAY.fullmatch(day):
+                bad.add(where, f"line {n}: not an adult line")
+                continue
+            at = (sys_id, sha1)
+            if last is not None and at <= last:
+                bad.add(where, f"line {n}: out of order or duplicate (by system, sha1)")
+                continue
+            last = at
+            count += 1
+    if count:
+        held["adult"] = count

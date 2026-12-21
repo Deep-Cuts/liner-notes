@@ -78,8 +78,8 @@ RULES = 3  # the name rules' version: name matches made under older ones are mad
 MIN_SCORE = 0.82  # romart's threshold for a name match
 TIE = 0.005  # two games this close to the best: neither is taken
 FIELDS = ("name,slug,summary,first_release_date,release_dates.date,release_dates.date_format,cover.image_id,"
-          "screenshots.image_id,genres.name,involved_companies.company.name,involved_companies.developer,"
-          "involved_companies.publisher")
+          "screenshots.image_id,genres.name,themes.name,involved_companies.company.name,"
+          "involved_companies.developer,involved_companies.publisher")
 DAY = 0  # a release date's date_format when IGDB knows the day; 1 the month, 2 the year (dated 31 December)
 LIST_FIELDS = "name,alternative_names.name,platforms"
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")

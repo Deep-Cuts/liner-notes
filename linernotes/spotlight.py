@@ -27,7 +27,7 @@ import json
 import math
 from pathlib import Path
 
-from . import art, boxart, frames, history
+from . import adult, art, boxart, frames, history
 
 CANDIDATES = 6  # games sent with the pick, so "Another" needs nothing from the server
 ARCHIVE_LOOK = 400  # the best-known games with an article drawn from for "from the archive"
@@ -38,6 +38,9 @@ def day_games(store, day: datetime.date) -> list[dict]:
     """The catalogue's games first released on `day`'s month and day, best known first, as
     Discover would show them: ``catalog_on_day``'s rows, each with ``owned`` (bool)."""
     rows, owned = history.shown(store, history.catalog_on_day(store, day.month, day.day, year=day.year))
+    if adult.mode(store) != "show":
+        flagged = adult.adult_qid_pairs(store, [(s, r["qid"]) for r in rows for s in r["systems"]])
+        rows = [r for r in rows if not any((s, r["qid"]) in flagged for s in r["systems"])]
     for r in rows:
         r["owned"] = r["qid"] in owned
     return rows
@@ -49,10 +52,11 @@ def archive_games(store, limit: int = ARCHIVE_LOOK) -> list[dict]:
     ``catalog_links`` they mostly come together, and the read stops a little past the last one
     wanted."""
     found: dict[str, dict] = {}
-    for r in store.all("""
+    for r in store.all(f"""
             SELECT c.qid, c.label, c.released, c.year, c.enwiki, c.links, c.system
             FROM catalog c JOIN items i ON i.qid = c.qid JOIN articles a ON a.title = i.enwiki
             WHERE COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0 AND COALESCE(a.lead, '') != ''
+            {adult.feature_catalog_sql(store, "c")}
             ORDER BY c.links DESC, c.qid DESC LIMIT ?""", (limit * 8,)):
         g = found.get(r["qid"])
         if g is None:

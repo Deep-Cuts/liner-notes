@@ -566,6 +566,15 @@ CREATE TABLE IF NOT EXISTS corrections (
 );
 CREATE INDEX IF NOT EXISTS corrections_subject ON corrections(system, subject);
 
+CREATE TABLE IF NOT EXISTS adult (
+    kind TEXT NOT NULL,
+    system TEXT NOT NULL,
+    id TEXT NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (kind, system, id)
+);
+CREATE INDEX IF NOT EXISTS adult_id ON adult(kind, id);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT

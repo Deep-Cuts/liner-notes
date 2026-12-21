@@ -19,7 +19,7 @@ import json
 import re
 import time
 
-from . import bands, copies, follow, history, spotlight, systems
+from . import adult, bands, copies, follow, history, spotlight, systems
 from .wiki import client as wclient
 
 REFRESH = 30 * 86400  # a machine's item and article are read again after this long
@@ -304,10 +304,14 @@ def _shelf_counts(store) -> dict[str, int]:
     you follow (follow.games_sql), so the stories have something to count."""
     if follow.has_library(store):
         return {r["system"]: r["n"] for r in store.all("SELECT g.system, COUNT(*) AS n FROM games g WHERE g.hidden = 0"
-                                                           + copies.shown_sql(store) + " GROUP BY g.system")}
+                                                           + copies.shown_sql(store) + adult.game_sql(store, "g")
+                                                           + " GROUP BY g.system")}
     sql, args = follow.games_sql(store)
+    hide = "" if not adult.hiding(store) else (
+        " WHERE NOT EXISTS (SELECT 1 FROM adult a WHERE a.kind = 'qid' AND a.system = o.system AND a.id = o.qid)"
+    )
     return {r["system"]: r["n"] for r in store.all(
-        f"SELECT system, COUNT(DISTINCT qid) AS n FROM ({sql}) GROUP BY system", args)}
+        f"SELECT o.system, COUNT(DISTINCT o.qid) AS n FROM ({sql}) o{hide} GROUP BY o.system", args)}
 
 
 def _box(m: dict | None, *names: str) -> str:
@@ -338,9 +342,9 @@ def _usd(text: str) -> float | None:
 def _catalogue_end(store, sid: str) -> int | None:
     """The year by which LIFE_SHARE of the catalogue's games had come out: the end of a machine's
     life when no source says when it was made last, without the stray homebrew of later years."""
-    rows = store.all("""SELECT year, COUNT(*) AS n FROM catalog WHERE system = ? AND COALESCE(kind, '') = ''
-                        AND dumped IS NOT 0
-                        AND year IS NOT NULL GROUP BY year ORDER BY year""", (sid,))
+    rows = store.all(f"""SELECT c.year, COUNT(*) AS n FROM catalog c WHERE c.system = ? AND COALESCE(c.kind, '') = ''
+                         AND c.dumped IS NOT 0 AND c.year IS NOT NULL{adult.catalog_sql(store, "c")}
+                         GROUP BY c.year ORDER BY c.year""", (sid,))
     total, seen = sum(r["n"] for r in rows), 0
     for r in rows:
         seen += r["n"]
@@ -479,14 +483,15 @@ def life(store, sid: str, until: int | None = None) -> list[dict]:
     lists and those of them on your shelf (with no library, those read so far: follow.games_sql):
     ``[{year, games, mine}]``."""
     if follow.has_library(store):
-        yours, args = "SELECT m.qid FROM matches m JOIN games g ON g.key = m.key WHERE g.hidden = 0 AND g.system = ?", [sid]
+        yours, args = (f"SELECT m.qid FROM matches m JOIN games g ON g.key = m.key "
+                       f"WHERE g.hidden = 0 AND g.system = ?{adult.game_sql(store, 'g')}"), [sid]
     else:
         sql, args = follow.games_sql(store)
         yours, args = f"SELECT qid FROM ({sql}) WHERE system = ?", [*args, sid]
     rows = store.all(f"""SELECT c.year, COUNT(*) AS games,
                                 SUM(CASE WHEN c.qid IN ({yours}) THEN 1 ELSE 0 END) AS mine
                          FROM catalog c WHERE c.system = ? AND COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0
-                         AND c.year IS NOT NULL
+                         AND c.year IS NOT NULL{adult.catalog_sql(store, "c")}
                          GROUP BY c.year ORDER BY c.year""", [*args, sid])
     if not rows:
         return []
@@ -514,10 +519,10 @@ def carts(store, sid: str) -> dict:
     With no library there are no headers to read: ``_listed_carts``."""
     if not follow.has_library(store):
         return _listed_carts(store, sid)
-    rows = store.all("""SELECT c.facts, g.name, MAX(COALESCE(k.links, 0)) AS links FROM cartridge c
-                        JOIN games g ON g.key = c.key LEFT JOIN matches m ON m.key = g.key
-                        LEFT JOIN catalog k ON k.qid = m.qid AND k.system = g.system
-                        WHERE g.hidden = 0 AND g.system = ? GROUP BY g.key""", (sid,))
+    rows = store.all(f"""SELECT c.facts, g.name, MAX(COALESCE(k.links, 0)) AS links FROM cartridge c
+                         JOIN games g ON g.key = c.key LEFT JOIN matches m ON m.key = g.key
+                         LEFT JOIN catalog k ON k.qid = m.qid AND k.system = g.system
+                         WHERE g.hidden = 0 AND g.system = ?{adult.game_sql(store, "g")} GROUP BY g.key""", (sid,))
     parts: dict[tuple[str, str], list] = {}
     read = carrying = 0
     for r in rows:
@@ -552,11 +557,16 @@ def _listed_carts(store, sid: str) -> dict:
     boardchips.py's), as ``carts`` adds them up, with ``source`` "libretro" so the page says where
     the boards come from."""
     sql, args = follow.games_sql(store)
+    hide = "" if not adult.hiding(store) else (
+        " WHERE NOT EXISTS (SELECT 1 FROM adult a WHERE a.kind = 'qid' AND a.system = ? AND a.id = o.qid)"
+    )
+    extra = [sid] if adult.hiding(store) else []
     rows = store.all(f"""SELECT o.qid, MAX(k.chip) AS chip, MAX(COALESCE(c.links, 0)) AS links, MAX(c.label) AS name
                          FROM (SELECT DISTINCT qid FROM ({sql}) WHERE system = ?) o
                          JOIN known_names k ON k.system = ? AND k.qid = o.qid
                          LEFT JOIN catalog c ON c.qid = o.qid AND c.system = ?
-                         GROUP BY o.qid""", [*args, sid, sid, sid])
+                         {hide}
+                         GROUP BY o.qid""", [*args, sid, sid, sid, *extra])
     parts: dict[str, list] = {}
     for r in rows:
         if r["chip"]:

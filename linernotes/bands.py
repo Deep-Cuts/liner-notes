@@ -16,7 +16,7 @@ import datetime
 import json
 import re
 
-from . import follow, ranking, spotlight, systems
+from . import adult, follow, ranking, spotlight, systems
 from .cartridge import _mbit as _rom_size  # a size in the header reader's words
 
 CANDIDATES = 5  # subjects sent per band: the day's, and four for "Another"
@@ -106,11 +106,14 @@ def lineage(store, day: datetime.date) -> list[dict]:
     follows (P155) and followed by (P156), up to CHAIN_REACH each way. Only chains of three games
     or more count. Each subject: ``{qid, title, series, games: [(system, qid)], focus, owned}``."""
     sql, args = follow.games_sql(store)
+    hide = "" if adult.mode(store) == "show" else (
+        " AND NOT EXISTS (SELECT 1 FROM adult a WHERE a.kind = 'qid' AND a.system = o.system AND a.id = o.qid)"
+    )
     rows = store.all(f"""
         SELECT o.qid, MIN(o.system) AS system, MAX(COALESCE(c.links, 0)) AS links
         FROM ({sql}) o JOIN items i ON i.qid = o.qid
         LEFT JOIN catalog c ON c.qid = o.qid
-        WHERE (i.facts LIKE '%"P155"%' OR i.facts LIKE '%"P156"%')
+        WHERE (i.facts LIKE '%"P155"%' OR i.facts LIKE '%"P156"%'){hide}
         GROUP BY o.qid ORDER BY links DESC LIMIT ?""", (*args, POOL))
     if not rows:
         return []
@@ -130,9 +133,14 @@ def lineage(store, day: datetime.date) -> list[dict]:
         series = next((names.label(s) for s in sids
                        if not ranking._same_title(names.label(s), names.label(r["qid"]))), "")
         games = [(_place(names, owned, q, system), q) for q in chain]
+        if adult.mode(store) != "show":
+            flagged = adult.adult_qid_pairs(store, games)
+            games = [p for p in games if p not in flagged]
+            if len(games) < 3 or (system, r["qid"]) in flagged:
+                continue
         out.append({"qid": r["qid"], "series": series, "focus": r["qid"], "games": games,
-                    "position": chain.index(r["qid"]) + 1, "count": len(chain),
-                    "owned": sum(1 for q in chain if q in owned)})
+                    "position": next((i + 1 for i, p in enumerate(games) if p[1] == r["qid"]), 1), "count": len(games),
+                    "owned": sum(1 for _s, q in games if q in owned)})
         if len(out) >= CANDIDATES:
             break
     return out
@@ -193,10 +201,16 @@ def people(store, day: datetime.date) -> list[dict]:
         role = max(dict.fromkeys(roles), key=roles.count)  # the role they hold most, the first such
         order = sorted(games, key=lambda q: (q not in owned, names.year(q) or 9999, names.label(q)))
         shown = order[:PERSON_GAMES]
-        years = [y for y in (names.year(q) for q in games) if y]
+        pairs = [(_place(names, owned, q), q) for q in shown]
+        if adult.mode(store) != "show":
+            flagged = adult.adult_qid_pairs(store, pairs)
+            pairs = [x for x in pairs if x not in flagged]
+            if not pairs:
+                continue
+        years = [y for y in (names.year(q) for _s, q in pairs) if y]
         out.append({"qid": p["qid"], "name": names.label(p["qid"]), "role": role,
-                    "games": [(_place(names, owned, q), q) for q in shown],
-                    "owned": sum(1 for q in games if q in owned), "total": len(games),
+                    "games": pairs,
+                    "owned": sum(1 for _s, q in pairs if q in owned), "total": len(pairs),
                     "first": min(years) if years else None, "last": max(years) if years else None})
     return out
 
@@ -256,15 +270,16 @@ def launch_day(store, day: datetime.date) -> list[dict]:
         order.append((abs(_anniversary(launch, day)), sid, launch))
     out = []
     for _, sid, launch in sorted(order):
-        first = store.all("""SELECT qid, links FROM catalog WHERE system = ? AND released = ?
-                             AND COALESCE(kind, '') = '' AND dumped IS NOT 0 ORDER BY links DESC, qid""",
+        hide = adult.feature_catalog_sql(store, "c")
+        first = store.all(f"""SELECT c.qid, c.links FROM catalog c WHERE c.system = ? AND c.released = ?
+                              AND COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0{hide} ORDER BY c.links DESC, c.qid""",
                           (sid, launch.isoformat()))
         if not first:
             continue
         end = launch.replace(year=launch.year + 1) if not (launch.month == 2 and launch.day == 29) else launch
         year = [r["qid"] for r in store.all(
-            """SELECT qid FROM catalog WHERE system = ? AND released > ? AND released < ?
-               AND COALESCE(kind, '') = '' AND dumped IS NOT 0 ORDER BY links DESC, qid""",
+            f"""SELECT c.qid FROM catalog c WHERE c.system = ? AND c.released > ? AND c.released < ?
+                AND COALESCE(c.kind, '') = '' AND c.dumped IS NOT 0{hide} ORDER BY c.links DESC, c.qid""",
             (sid, launch.isoformat(), end.isoformat()))
             if sid in (owned.get(r["qid"]) or [])][:FIRST_YEAR]
         out.append({"system": sid, "date": launch.isoformat(), "place": LAUNCHES[sid][1],
@@ -312,11 +327,14 @@ def world(store, day: datetime.date) -> list[dict]:
     WORLD_GAP days apart or more, drawn by fame. Each subject: ``{qid, system, games: [(system,
     qid)], lanes: [{date, place}], gap}``, ``gap`` the days from its first lane to its last."""
     sql, args = follow.games_sql(store)
+    hide = "" if adult.mode(store) == "show" else (
+        " AND NOT EXISTS (SELECT 1 FROM adult a WHERE a.kind = 'qid' AND a.system = o.system AND a.id = o.qid)"
+    )
     rows = store.all(f"""
         SELECT o.qid, MIN(o.system) AS system, i.facts, MAX(COALESCE(c.links, 0)) AS links
         FROM ({sql}) o JOIN items i ON i.qid = o.qid
         LEFT JOIN catalog c ON c.qid = o.qid AND c.system = o.system
-        WHERE i.facts LIKE '%"places"%'
+        WHERE i.facts LIKE '%"places"%'{hide}
         GROUP BY o.qid ORDER BY links DESC LIMIT ?""", (*args, POOL))
     names = _Names(store)
     out = []
@@ -379,11 +397,11 @@ def cartridge(store, day: datetime.date) -> list[dict]:
     systems you follow whose board libretro-database says carries a chip (``_listed_chips``)."""
     if not follow.has_library(store):
         return _listed_chips(store, day)
-    rows = store.all("""
+    rows = store.all(f"""
         SELECT g.key, g.system, m.qid, c.facts, MAX(COALESCE(k.links, 0)) AS links
         FROM cartridge c JOIN games g ON g.key = c.key JOIN matches m ON m.key = g.key
         LEFT JOIN catalog k ON k.qid = m.qid AND k.system = g.system
-        WHERE g.hidden = 0 AND m.qid IS NOT NULL AND c.facts LIKE '%"facts": [[%'
+        WHERE g.hidden = 0 AND m.qid IS NOT NULL AND c.facts LIKE '%"facts": [[%'{adult.feature_game_sql(store, "g")}
         GROUP BY g.key""")
     pool = []
     for r in rows:
@@ -415,11 +433,15 @@ def _listed_chips(store, day: datetime.date) -> list[dict]:
     subject as ``cartridge``'s, with no key and no header facts, and ``source`` "libretro" so the
     page says where the board comes from."""
     sql, args = follow.games_sql(store)
+    hide = "" if adult.mode(store) == "show" else (
+        " AND NOT EXISTS (SELECT 1 FROM adult a WHERE a.kind = 'qid' AND a.system = o.system AND a.id = o.qid)"
+    )
     rows = store.all(f"""
         SELECT o.system, o.qid, MAX(k.chip) AS chip, MAX(k.size) AS size, MAX(COALESCE(c.links, 0)) AS links
         FROM (SELECT DISTINCT system, qid FROM ({sql})) o
         JOIN known_names k ON k.system = o.system AND k.qid = o.qid AND k.chip != ''
         LEFT JOIN catalog c ON c.qid = o.qid AND c.system = o.system
+        WHERE 1 = 1{hide}
         GROUP BY o.system, o.qid""", args)
     pool = [{**r, "qid": f'{r["qid"]}:{r["system"]}', "game": r["qid"]} for r in rows]
     out, seen = [], set()
@@ -444,12 +466,12 @@ def flops(store, day: datetime.date) -> list[dict]:
     a game you have counting twice. Each subject: ``{qid, system, games: [(system, qid)], quote,
     opening, why}``."""
     from . import gems
-    rows = store.all("""
+    rows = store.all(f"""
         SELECT r.system, r.qid, r.stamp_reason, COALESCE(c.links, 0) AS links, a.lead, a.sections
         FROM ranks r JOIN catalog c ON c.system = r.system AND c.qid = r.qid
         LEFT JOIN items i ON i.qid = r.qid
         JOIN articles a ON a.title = COALESCE(i.enwiki, c.enwiki)
-        WHERE r.stamp = 'infamous' AND c.dumped IS NOT 0""")
+        WHERE r.stamp = 'infamous' AND c.dumped IS NOT 0{adult.feature_catalog_sql(store, "c")}""")
     owned = _owned(store)
     best: dict[str, dict] = {}
     for r in rows:  # one row per game: the system you have it on, else its best-known
@@ -491,7 +513,7 @@ def canon(store, day: datetime.date, missing: tuple[str, str, list] = (CANON_FRO
         return []
     marks = ",".join("?" * len(mine))
     rows = store.all(f"""SELECT c.system, c.qid {source}
-                         WHERE rk.rank = 5 AND c.system IN ({marks}) AND {where}
+                         WHERE rk.rank = 5 AND c.system IN ({marks}) AND {where}{adult.feature_catalog_sql(store, "c")}
                          ORDER BY rk.score DESC, c.links DESC, c.qid""", [*mine, *args])
     by: dict[str, list[str]] = {}
     for r in rows:
@@ -500,6 +522,7 @@ def canon(store, day: datetime.date, missing: tuple[str, str, list] = (CANON_FRO
         f"""SELECT r.system, COUNT(*) AS n FROM ranks r
             WHERE r.rank = 5 AND r.system IN ({marks}) AND NOT EXISTS (
                 SELECT 1 FROM catalog c WHERE c.system = r.system AND c.qid = r.qid AND c.dumped = 0)
+            {adult.feature_catalog_sql(store, "r")}
             GROUP BY r.system""", mine)}
     pool = [{"qid": sid, "links": len(qs)} for sid, qs in by.items()]
     return [{"system": p["qid"], "games": [(p["qid"], q) for q in by[p["qid"]][:CANON_GAMES]],

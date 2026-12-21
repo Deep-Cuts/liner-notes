@@ -56,7 +56,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import art, bands, boxart, dumps, frames, gems, history, machines, names, needs, pressing, studios
+from . import adult, art, bands, boxart, dumps, frames, gems, history, machines, names, needs, pressing, studios
 from . import systems, years
 from .store import Store
 from .wiki import client as wclient
@@ -647,6 +647,26 @@ def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out
             if not isinstance(src, Path):
                 path.unlink(missing_ok=True)
     frames.press(out, set(), chosen)
+    raw_adults: list[str] = []
+    if isinstance(src, Path):
+        if (src / "adult.tsv").is_file():
+            raw_adults.append((src / "adult.tsv").read_text(encoding="utf-8"))
+        if (src / "adult").is_dir():
+            for p in sorted((src / "adult").glob("*.tsv")):
+                if p.is_file() and not p.name.startswith("."):
+                    raw_adults.append(p.read_text(encoding="utf-8"))
+    elif "adult.tsv" in sums:
+        raw_adults.append(asset("adult.tsv").decode("utf-8"))
+    if raw_adults:
+        want = set(system_ids)
+        kept_adult = [
+            (s, sh, d)
+            for raw_adult in raw_adults
+            for s, sh, d in adult.parse_adult_tsv(raw_adult, frames._OURS)
+            if s in want and not any((not s_ or s_ == s) and s_sh == sh and not tk for s_, s_sh, tk in mine)
+        ]
+        if kept_adult:
+            (out / "adult.tsv").write_text(adult.format_adult_tsv(kept_adult), encoding="utf-8")
     return {"tag": tag, "takes": len(chosen), "titles": titles, "systems": by_system, "left": left}
 
 

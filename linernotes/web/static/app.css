@@ -1834,3 +1834,51 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
   .feature-ticks button.on { background-clip: padding-box; }
   .feature-actions { flex-wrap: wrap; }
 }
+
+/* -- adult games: blur/reveal, gate, and settings control -------------------------------- */
+.adult-wrap:not(.world-mark):not(.cal-ev):not(.person-game) { position: relative; overflow: hidden; }
+.adult-blur > img,
+.adult-blur > .sleeve { filter: blur(20px); transform: scale(1.08); }
+.adult-blur.world-mark > img,
+.adult-blur.cal-ev > img,
+.adult-blur.person-game > img { filter: blur(14px); transform: scale(1.08); clip-path: inset(0); }
+.card:has(.art.adult-blur) .hov { opacity: 0; visibility: hidden; }
+.adult-slot { position: relative; display: inline-flex; flex: none; overflow: hidden; border-radius: var(--sleeve); }
+.adult-mini-wrap { display: inline-flex; overflow: hidden; border-radius: var(--sleeve); cursor: pointer; flex: none; }
+.adult-mini-wrap .mini { display: block; }
+.adult-lb-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; }
+.adult-pill {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 4;
+  padding: 6px 11px;
+  border: 1px solid rgba(255, 255, 255, .24);
+  border-radius: 999px;
+  background: rgba(14, 12, 10, .82);
+  color: var(--text);
+  font: 500 12px/1.2 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.adult-pill:hover { background: rgba(14, 12, 10, .94); border-color: var(--accent); color: var(--accent); }
+.adult-gate { max-width: 560px; margin: 48px auto; padding: 28px; }
+.adult-gate h1 { font: 600 26px/1.2 var(--serif); margin: 0 0 10px; }
+.adult-seg { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.adult-opt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line2);
+  border-radius: 999px;
+  background: var(--bg2);
+  color: var(--dim);
+  font-size: 14px;
+  cursor: pointer;
+}
+.adult-opt input { position: absolute; opacity: 0; pointer-events: none; }
+.adult-opt:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.adult-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }

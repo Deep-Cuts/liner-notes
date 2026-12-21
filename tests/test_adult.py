@@ -1,0 +1,428 @@
+"""Adult-game classification, hide/blur/show filtering, corrections, and masters/pressing checks."""
+
+import datetime as dt
+import json
+import tarfile
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import offline  # noqa: F401
+from linernotes import adult, bands, boxart, corrections, gems, igdb, masters, names, pressbuild, pressing, spotlight
+from linernotes.app import Service
+from linernotes.config import Config
+from linernotes.store import Store
+
+NOW = 1_790_000_000.0
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+SHA_C = "c" * 40
+SHA_D = "d" * 40
+SHA_E = "e" * 40
+
+
+class AdultTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.cfg = Config(libraries=[], data=self.root / "data", dats=None)
+        self.store = Store(self.cfg.db)
+
+    def _add_game(self, key: str, system: str, name: str, path: str, *, year: int = 1990,
+                  genre: str = "", qid: str | None = None, sha1: str | None = None,
+                  folder_sha1: str | None = None, cover: str = ""):
+        self.store.run(
+            """INSERT INTO games(key, library, folder, system, path, name, sort_name, year, genre,
+                                 cover, added_at, seen_at)
+               VALUES(?, 'lib', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (key, system, system, path, name, name.lower(), year, genre, cover, NOW, NOW),
+        )
+        if qid:
+            self.store.run(
+                "INSERT INTO matches(key, qid, method, score, matched_at) VALUES(?, ?, 'title', 1.0, ?)",
+                (key, qid, NOW),
+            )
+        if sha1:
+            self.store.run(
+                "INSERT INTO cartridge(key, size, mtime, crc32, sha1) VALUES(?, 1024, 1.0, '00000000', ?)",
+                (key, sha1),
+            )
+        if folder_sha1:
+            self.store.run(
+                "INSERT INTO folder_files(key, place, path, sha1) VALUES(?, 0, 'disk1.dsk', ?)",
+                (key, folder_sha1),
+            )
+
+    def _add_catalog(self, system: str, qid: str, label: str, *, year: int = 1990,
+                     enwiki: str | None = None, links: int = 5, released: str = "", dumped: int = 1):
+        self.store.run(
+            """INSERT INTO catalog(system, qid, label, aliases, year, enwiki, links, kind, released, dumped)
+               VALUES(?, ?, ?, '[]', ?, ?, ?, '', ?, ?)""",
+            (system, qid, label, year, enwiki, links, released, dumped),
+        )
+        self.store.run(
+            "INSERT OR IGNORE INTO catalog_state(system, fetched_at, count) VALUES(?, ?, 1)",
+            (system, NOW),
+        )
+
+    def _add_title(self, tid: int, system: str, grp: str, name: str, sha1: str, dump_name: str, *,
+                   year: int = 1991, genre: str = "", qid: str | None = None):
+        self.store.run(
+            """INSERT INTO titles(id, system, grp, name, sort_name, year, genre, kind, qid, seen_at)
+               VALUES(?, ?, ?, ?, ?, ?, ?, '', ?, ?)""",
+            (tid, system, grp, name, name.lower(), year, genre, qid, NOW),
+        )
+        self.store.run(
+            """INSERT INTO dumps(system, sha1, name, source, title, grp)
+               VALUES(?, ?, ?, 'no-intro', ?, ?)""",
+            (system, sha1, dump_name, tid, grp),
+        )
+
+    def test_wikidata_genres_and_no_false_positives(self):
+        self.store.many(
+            "INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES(?, ?, NULL, ?)",
+            [
+                ("Q5001", "Erotic video game", NOW),
+                ("Q5002", "Strip Poker", NOW),
+                ("Q5003", "Action game", NOW),
+                ("Q5004", "Adult", NOW),
+            ],
+        )
+        self.store.many(
+            "INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?, ?, NULL, ?, ?)",
+            [
+                ("Q10", "Velvet Nights", json.dumps({"facts": {"P136": [{"id": "Q5001"}]}}), NOW),
+                ("Q11", "Essex Voyage", json.dumps({"facts": {"P136": [{"id": "Q5003"}]}}), NOW),
+                ("Q12", "Sextant", json.dumps({"facts": {"P136": [{"id": "Q5003"}]}}), NOW),
+            ],
+        )
+        self._add_catalog("nes", "Q10", "Velvet Nights")
+        self._add_catalog("nes", "Q11", "Essex Voyage")
+        self._add_catalog("nes", "Q12", "Sextant")
+        self._add_game("lib/nes/g1.nes", "nes", "Velvet Nights", "g1.nes", qid="Q10")
+        self._add_game("lib/nes/g2.nes", "nes", "Essex Voyage", "g2.nes", qid="Q11")
+        self._add_game("lib/nes/g3.nes", "nes", "Sextant", "g3.nes", qid="Q12")
+        self._add_game("lib/nes/g4.nes", "nes", "Card Night", "g4.nes", genre="Action, Eroge")
+        self._add_game("lib/nes/g5.nes", "nes", "Adult Swim", "g5.nes", genre="Adult-oriented comedy")
+        self._add_title(1, "nes", "t1", "Late Quiz", SHA_A, "Late Quiz (Japan)", genre="Hentai")
+        self.store.run(
+            """INSERT INTO known_names(system, key, title, search, genre, source, qid, title_id)
+               VALUES('nes', 'k1', 'Harbor Poker', 'harbor poker', 'Strip poker', 'libretro', 'Q13', NULL)"""
+        )
+
+        adult.rebuild(self.store)
+        self.assertTrue(adult.is_adult_item(self.store, "nes", "Q10"))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/nes/g1.nes"))
+        self.assertFalse(adult.is_adult_item(self.store, "nes", "Q11"))
+        self.assertFalse(adult.is_adult_item(self.store, "nes", "Q12"))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/nes/g4.nes"))
+        self.assertFalse(adult.is_adult_game(self.store, "lib/nes/g5.nes"))
+        self.assertEqual(adult.adult_titles(self.store, "nes", [1]), {1})
+        self.assertTrue(adult.is_adult_dump(self.store, "nes", SHA_A))
+        self.assertTrue(adult.is_adult_item(self.store, "nes", "Q13"))
+
+    def test_igdb_themes_and_fields(self):
+        self.assertIn("themes.name", igdb.FIELDS.split(","))
+        self._add_game("lib/snes/a.sfc", "snes", "Midnight Club", "a.sfc", qid="Q20")
+        self._add_game("lib/snes/b.sfc", "snes", "Moon Pinball", "b.sfc", qid="Q21")
+        self._add_game("lib/snes/c.sfc", "snes", "Sunny Quest", "c.sfc", qid="Q22")
+        self.store.many(
+            "INSERT INTO igdb(key, game, how, score, data, tried_at) VALUES(?, ?, 'name', 1.0, ?, ?)",
+            [
+                ("lib/snes/a.sfc", 101, json.dumps({"id": 101, "themes": [{"id": 42, "name": "Romance"}]}), NOW),
+                ("lib/snes/b.sfc", 102, json.dumps({"id": 102, "themes": [{"id": 99, "name": "Erotic"}]}), NOW),
+                ("lib/snes/c.sfc", 103, json.dumps({"id": 103, "themes": [{"id": 1, "name": "Action"}]}), NOW),
+            ],
+        )
+        adult.rebuild(self.store)
+        self.assertTrue(adult.is_adult_game(self.store, "lib/snes/a.sfc"))
+        self.assertTrue(adult.is_adult_item(self.store, "snes", "Q20"))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/snes/b.sfc"))
+        self.assertFalse(adult.is_adult_game(self.store, "lib/snes/c.sfc"))
+
+    def test_dump_and_tosec_tags_without_title_guessing(self):
+        self._add_title(1, "nes", "g1", "Game One", SHA_A, "Game One (Japan) (Adult)")
+        self._add_title(2, "nes", "g2", "Game Two", SHA_B, "Game Two (Erotic)")
+        self._add_title(3, "nes", "g3", "Game Three", SHA_C, "Game Three (XXX)")
+        self._add_title(4, "nes", "g4", "Essex", SHA_D, "Essex (USA)")
+        self._add_game("lib/c64/f1", "c64", "Sextant", "Games/Sextant [Adult]/disk1.d64", folder_sha1=SHA_E)
+        self.store.run(
+            """INSERT INTO file_names(system, sha1, name, kind, listed)
+               VALUES('c64', ?, 'Disk Five', 'adult', 'Disk Five (1985)(Pub).d64')""",
+            ("f" * 40,),
+        )
+        self._add_game("lib/c64/f2", "c64", "Disk Five", "Games/Disk Five.d64", sha1="f" * 40)
+
+        adult.rebuild(self.store)
+        self.assertEqual(adult.adult_titles(self.store, "nes", [1, 2, 3, 4]), {1, 2, 3})
+        self.assertTrue(adult.is_adult_game(self.store, "lib/c64/f1"))
+        self.assertTrue(adult.is_adult_dump(self.store, "c64", SHA_E))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/c64/f2"))
+        self.assertTrue(adult.is_adult_dump(self.store, "c64", "f" * 40))
+
+    def test_frames_adult_tsv_loaded_and_preserved_without_frames_dir(self):
+        frames_dir = self.cfg.data / "frames"
+        frames_dir.mkdir(parents=True)
+        (frames_dir / "adult.tsv").write_text(
+            adult.ADULT_HEADER + "\n" + f"zx\t{SHA_A}\t2026-12-20\n",
+            encoding="utf-8",
+        )
+        self._add_game("lib/zx/z1", "zxspectrum", "After Hours", "z1.tzx", sha1=SHA_A)
+        adult.rebuild(self.store, frames_dir)
+        self.assertTrue(adult.is_adult_dump(self.store, "zxspectrum", SHA_A))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/zx/z1"))
+
+        # Rebuilding without frames_dir preserves source='frames' rows.
+        adult.rebuild(self.store, frames_dir=None)
+        self.assertTrue(adult.is_adult_dump(self.store, "zxspectrum", SHA_A))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/zx/z1"))
+
+    def test_corrections_precedence_and_suppression(self):
+        self.store.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q5001', 'Eroge', NULL, ?)", (NOW,))
+        self.store.run(
+            "INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q30', 'Auto Adult', NULL, ?, ?)",
+            (json.dumps({"facts": {"P136": [{"id": "Q5001"}]}}), NOW),
+        )
+        self._add_catalog("nes", "Q30", "Auto Adult")
+        self._add_catalog("nes", "Q31", "Plain Game")
+        self._add_game("lib/nes/g30.nes", "nes", "Auto Adult", "g30.nes", qid="Q30", sha1=SHA_A)
+        self._add_game("lib/nes/g31.nes", "nes", "Plain Game", "g31.nes", qid="Q31", sha1=SHA_B)
+        self._add_title(10, "nes", "g30", "Auto Adult", SHA_A, "Auto Adult (Japan)", qid="Q30")
+        self.store.run(
+            "INSERT INTO igdb(key, game, how, score, data, tried_at) VALUES('lib/nes/g30.nes', 1, 'name', 1.0, ?, ?)",
+            (json.dumps({"id": 1, "themes": [{"id": 42, "name": "Erotic"}]}), NOW),
+        )
+
+        # Shared marks Q31 as adult.
+        corrections.load_shared(
+            self.store,
+            "nes",
+            f"{corrections.LIST_HEADER}\nnes\tadult\tQ31\t1\tManual\t#1\t2026-12-20\n",
+        )
+        self.assertTrue(adult.is_adult_item(self.store, "nes", "Q31"))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/nes/g31.nes"))
+
+        # Yours overrides shared on Q31 to '0', and suppresses automatic flags on Q30.
+        saved_31 = corrections.save(self.store, "nes", "adult", "Q31", "0")["correction"]
+        self.assertFalse(adult.is_adult_item(self.store, "nes", "Q31"))
+        self.assertFalse(adult.is_adult_game(self.store, "lib/nes/g31.nes"))
+        self.assertEqual(corrections.says(saved_31), "is not an adult game")
+
+        corrections.save(self.store, "nes", "adult", "Q30", "0")
+        self.assertFalse(adult.is_adult_item(self.store, "nes", "Q30"))
+        self.assertFalse(adult.is_adult_game(self.store, "lib/nes/g30.nes"))
+        self.assertFalse(adult.is_adult_dump(self.store, "nes", SHA_A))
+        self.assertEqual(adult.adult_titles(self.store, "nes", [10]), set())
+
+        # Undo restores shared '1' on Q31.
+        corrections.undo(self.store, saved_31["id"])
+        self.assertTrue(adult.is_adult_item(self.store, "nes", "Q31"))
+
+        # Explicit set-aside drops shared '1' on Q31.
+        shared = self.store.one("SELECT id FROM corrections WHERE source='shared' AND system='nes' AND subject='Q31'")
+        corrections.set_aside(self.store, shared["id"])
+        self.assertFalse(adult.is_adult_item(self.store, "nes", "Q31"))
+
+        # Export/import round-trip preserves kind='adult'.
+        corrections.save(self.store, "nes", "adult", f"sha1:{SHA_C}", "1")
+        exported = corrections.export(self.store)
+        fresh = Store(":memory:")
+        self.addCleanup(fresh._memory.close)
+        rep = corrections.import_text(fresh, exported)
+        self.assertEqual(rep["skipped"], 0)
+        self.assertTrue(adult.is_adult_dump(fresh, "nes", SHA_C))
+
+    def test_masters_check_and_pressing_roundtrip(self):
+        tree = self.root / "masters"
+        for d in ("data", "frames", "verdicts", "adult"):
+            (tree / d).mkdir(parents=True)
+        (tree / "withdrawn.tsv").write_text("# kind, system, key, day, ref, why\n", encoding="utf-8")
+        (tree / "adult" / "nes.tsv").write_text(
+            adult.ADULT_HEADER + "\n" + f"nes\t{SHA_A}\t2026-12-19\nnes\t{SHA_B}\t2026-12-20\n",
+            encoding="utf-8",
+        )
+        problems, held = masters.check(tree)
+        self.assertEqual(problems, [])
+        self.assertEqual(held["adult"], 2)
+
+        # Bad lines: wrong system, duplicate, out-of-order, bad sha1, bad day.
+        (tree / "adult" / "nes.tsv").write_text(
+            adult.ADULT_HEADER + "\n"
+            + f"snes\t{SHA_A}\t2026-12-20\n"
+            + f"nes\t{SHA_B}\t2026-12-20\n"
+            + f"nes\t{SHA_A}\t2026-12-20\n"
+            + f"nes\t{SHA_A}\t2026-12-20\n"
+            + "nes\tNOTHEX\t2026-12-20\n"
+            + f"nes\t{SHA_C}\t2026/12/20\n",
+            encoding="utf-8",
+        )
+        problems, _ = masters.check(tree)
+        self.assertGreaterEqual(len(problems), 4)
+
+        # Bad header.
+        (tree / "adult" / "nes.tsv").write_text(f"nes\t{SHA_A}\t2026-12-20\n", encoding="utf-8")
+        problems, _ = masters.check(tree)
+        self.assertTrue(any("line 1" in p for p in problems))
+
+        # Pressbuild read_frames carries adult.tsv into output and pressing exports/merges it.
+        src = self.root / "frames-src"
+        src.mkdir()
+        (src / "index.tsv.gz").write_bytes(__import__("gzip").compress(
+            b"# Picture Disc index, format 1: system, sha1, list, kind, rank, take, width, height, bytes, frame, recipe, by, day\n"
+        ))
+        (src / "takedowns.tsv").write_bytes(b"# Picture Disc takedowns, format 1: system, subject, ref, day, note\n")
+        (src / "CREDITS.md").write_bytes(b"# Picture Disc frames, frames-2027.01\n")
+        adult_data = (adult.ADULT_HEADER + "\n" + f"zx\t{SHA_A}\t2026-12-20\n").encode("utf-8")
+        (src / "adult.tsv").write_bytes(adult_data)
+        import hashlib
+        (src / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((src / n).read_bytes()).hexdigest()}  {n}\n"
+            for n in sorted(("CREDITS.md", "adult.tsv", "index.tsv.gz", "takedowns.tsv"))
+        ))
+        out_frames = self.root / "frames-out"
+        pressbuild.read_frames(self.store, src, ["zxspectrum"], None, boxart.Gate(), out_frames)
+        self.assertTrue((out_frames / "adult.tsv").is_file())
+        parsed = adult.parse_adult_tsv((out_frames / "adult.tsv").read_text(encoding="utf-8"))
+        self.assertEqual(parsed, [("zxspectrum", SHA_A, "2026-12-20")])
+
+        press_dir = self.root / "pressed"
+        index = pressing.export(self.store, press_dir, ["zxspectrum"], tag="2027-01",
+                                frames_from=out_frames, frames_read=NOW)
+        tar_entry = next(f for f in index["files"] if f["part"] == "frames")
+        with tarfile.open(press_dir / tar_entry["name"]) as tf:
+            self.assertIn("adult.tsv", tf.getnames())
+        dst_frames = self.root / "install-frames"
+        pressing.merge_frames(Store(":memory:"), index, tar_entry, press_dir / tar_entry["name"], dst_frames)
+        self.assertEqual(
+            adult.parse_adult_tsv((dst_frames / "adult.tsv").read_text(encoding="utf-8")),
+            [("zxspectrum", SHA_A, "2026-12-20")],
+        )
+
+    def test_modes_filtering_and_direct_pages(self):
+        svc = Service(self.cfg, self.store)
+        self.assertEqual(svc.settings()["adult_content"], "hide")
+        with self.assertRaises(ValueError):
+            svc.update_settings({"adult_content": "invalid"})
+
+        today = dt.date.fromtimestamp(NOW)
+        rel_day = f"{today.year - 20}-{today.month:02d}-{today.day:02d}"
+        self.store.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q5001', 'Erotic video game', NULL, ?)", (NOW,))
+        self.store.run(
+            "INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q100', 'Adult Star', 'Adult Star', ?, ?)",
+            (json.dumps({"facts": {"P136": [{"id": "Q5001"}]}}), NOW),
+        )
+        self.store.run(
+            "INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q200', 'Clean Star', 'Clean Star', '{}', ?)",
+            (NOW,),
+        )
+        self.store.run(
+            "INSERT INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) "
+            "VALUES('Adult Star', 1, '<p>Adult Star gained a cult following.</p>', '[]', 200, ?, ?)",
+            (NOW, NOW),
+        )
+        self.store.run(
+            "INSERT INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) "
+            "VALUES('Clean Star', 2, '<p>Clean Star gained a cult following.</p>', '[]', 200, ?, ?)",
+            (NOW, NOW),
+        )
+        self._add_catalog("nes", "Q100", "Adult Star", year=1990, enwiki="Adult Star", links=50, released=rel_day)
+        self._add_catalog("nes", "Q200", "Clean Star", year=1990, enwiki="Clean Star", links=40, released=rel_day)
+        self._add_catalog("nes", "Q300", "Missing Adult", year=1990, links=30)
+        self._add_catalog("nes", "Q400", "Missing Clean", year=1990, links=20)
+        self.store.run(
+            "INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q300', 'Missing Adult', NULL, ?, ?)",
+            (json.dumps({"facts": {"P136": [{"id": "Q5001"}]}}), NOW),
+        )
+        self.store.run(
+            "INSERT INTO ranks(system, qid, score, rank, rank_reason) VALUES('nes', 'Q100', 50, 4, ''), ('nes', 'Q200', 40, 4, '')"
+        )
+        self.store.run(
+            "INSERT INTO gems(title, snippet, fetched) VALUES('Adult Star', 'cult following', ?), ('Clean Star', 'cult following', ?)",
+            (NOW, NOW),
+        )
+        self._add_game("lib/nes/a.nes", "nes", "Adult Star", "a.nes", year=1990, qid="Q100")
+        self._add_game("lib/nes/c.nes", "nes", "Clean Star", "c.nes", year=1990, qid="Q200")
+        self._add_title(1, "nes", "d1", "Dump Adult", SHA_A, "Dump Adult (Adult)", year=1990)
+        self._add_title(2, "nes", "d2", "Dump Clean", SHA_B, "Dump Clean (USA)", year=1990)
+        self.store.many(
+            "INSERT INTO known_names(system, key, title, search, year, source, qid, title_id) VALUES(?, ?, ?, ?, 1990, 'libretro', ?, ?)",
+            [
+                ("nes", "adultstar", "Adult Star", "adult star", "Q100", None),
+                ("nes", "missingadult", "Missing Adult", "missing adult", "Q300", None),
+                ("nes", "missingclean", "Missing Clean", "missing clean", "Q400", None),
+                ("nes", "dumpadult", "Dump Adult", "dump adult", None, 1),
+                ("nes", "dumpclean", "Dump Clean", "dump clean", None, 2),
+            ],
+        )
+
+        # Build cover files for spotlight/gems readiness checks.
+        for sys_id, qid in (("nes", "Q100"), ("nes", "Q200")):
+            p = self.cfg.data / "boxart" / sys_id / qid
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"png")
+        self.store.many(
+            "INSERT INTO boxart(system, qid, repo, name) VALUES(?, ?, 'Nintendo - Nintendo Entertainment System', ?)",
+            [("nes", "Q100", "Adult Star (USA).png"), ("nes", "Q200", "Clean Star (USA).png")],
+        )
+
+        adult.rebuild(self.store)
+        self.assertEqual(svc.settings()["adult_count"], 3)
+
+        # Hide mode (default).
+        self.assertEqual([g["name"] for g in svc.games()["games"]], ["Clean Star"])
+        self.assertEqual([g["name"] for g in svc.best_known("nes")["games"]], ["Clean Star"])
+        self.assertEqual([g["name"] for g in svc.missing("nes")["games"]], ["Missing Clean"])
+        self.assertEqual([g["name"] for g in svc.dump_only("nes")["games"]], ["Dump Clean"])
+        self.assertEqual([g["name"] for g in svc.known("missing")["games"]], ["Missing Clean"])
+        self.assertEqual([g["name"] for g in svc.known("dump")["games"]], ["Dump Clean"])
+        self.assertEqual([g["name"] for g in svc.year(1990)["games"]], ["Clean Star"])
+        self.assertEqual([g["qid"] for g in spotlight.day_games(self.store, today)], ["Q200"])
+        self.assertEqual([g["qid"] for g in spotlight.archive_games(self.store)], ["Q200"])
+        self.assertEqual([r["qid"] for r in gems.candidates(self.store)], ["Q200"])
+        self.assertEqual([g["qid"] for b in svc.bands(NOW)["bands"] for it in b["items"] for g in it["games"]
+                          if g.get("qid") == "Q100"], [])
+
+        # Direct pages never 404 and include adult / adult_content / adult_subject.
+        g_adult = svc.game("lib/nes/a.nes")
+        self.assertTrue(g_adult["adult"])
+        self.assertEqual(g_adult["adult_content"], "hide")
+        self.assertEqual(g_adult["adult_subject"], "Q100")
+
+        i_adult = svc.item("nes", "Q300")
+        self.assertTrue(i_adult["adult"])
+        self.assertEqual(i_adult["adult_content"], "hide")
+        self.assertEqual(i_adult["adult_subject"], "Q300")
+
+        d_adult = svc.dump_item("nes", "d-" + SHA_A[:12])
+        self.assertTrue(d_adult["adult"])
+        self.assertEqual(d_adult["adult_content"], "hide")
+        self.assertEqual(d_adult["adult_subject"], "sha1:" + SHA_A)
+
+        # Blur mode: shelves/search show items flagged adult=True; unprompted heroes still exclude them.
+        svc.update_settings({"adult_content": "blur"})
+        self.assertEqual(svc.settings()["adult_content"], "blur")
+        games = {g["name"]: g["adult"] for g in svc.games()["games"]}
+        self.assertEqual(games, {"Adult Star": True, "Clean Star": False})
+        self.assertEqual({g["name"]: g["adult"] for g in svc.missing("nes")["games"]},
+                         {"Missing Adult": True, "Missing Clean": False})
+        self.assertEqual({g["name"]: g["adult"] for g in svc.dump_only("nes")["games"]},
+                         {"Dump Adult": True, "Dump Clean": False})
+        self.assertEqual({g["name"]: g["adult"] for g in svc.known("dump")["games"]},
+                         {"Dump Adult": True, "Dump Clean": False})
+        self.assertEqual({g["name"]: g["adult"] for g in svc.year(1990)["games"]},
+                         {"Adult Star": True, "Clean Star": False})
+        self.assertEqual([g["qid"] for g in spotlight.day_games(self.store, today)], ["Q200"])
+        self.assertEqual([g["qid"] for g in spotlight.archive_games(self.store)], ["Q200"])
+        self.assertEqual([r["qid"] for r in gems.candidates(self.store)], ["Q200"])
+
+        # Show mode: spotlight, archive, and gems include adult items too.
+        svc.update_settings({"adult_content": "show"})
+        self.assertIn("Q100", [g["qid"] for g in spotlight.day_games(self.store, today)])
+        self.assertIn("Q100", [g["qid"] for g in spotlight.archive_games(self.store)])
+        self.assertIn("Q100", [r["qid"] for r in gems.candidates(self.store)])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -60,6 +60,70 @@ async function unasked(fn) {
   try { return await fn(); } finally { if (polling === me) polling = null; }
 }
 
+// -- adult games ----------------------------------------------------------------------------
+let ADULT_MODE = "hide";
+const adultRevealSet = new Set();
+const adultId = (g) => {
+  if (!g) return "";
+  if (g.key) return `game:${g.key}`;
+  if (g.qid) return `item:${g.system || ""}:${g.qid}`;
+  if (g.ref) return `dump:${g.system || ""}:${g.ref}`;
+  if (g.sha1) return `sha1:${g.system || ""}:${g.sha1}`;
+  return "";
+};
+const isAdultBlurred = (g) => !!(g && g.adult && (g.adult_content || ADULT_MODE) === "blur" && !adultRevealSet.has(adultId(g)));
+const isAdultHidden = (g) => !!(g && g.adult && (g.adult_content || ADULT_MODE) === "hide" && !adultRevealSet.has(adultId(g)));
+function revealAdult(g) {
+  const id = adultId(g);
+  if (!id) return;
+  adultRevealSet.add(id);
+  const esc = window.CSS && typeof CSS.escape === "function" ? CSS.escape(id) : id.replace(/"/g, '\\"');
+  document.querySelectorAll(`[data-adult-id="${esc}"]`).forEach((el) => {
+    el.classList.remove("adult-blur");
+    el.querySelectorAll(".adult-pill").forEach((p) => p.remove());
+  });
+}
+function markAdultMedia(el, g, { pill = true } = {}) {
+  if (!el || !isAdultBlurred(g)) return el;
+  el.classList.add("adult-wrap", "adult-blur");
+  el.dataset.adultId = adultId(g);
+  if (pill && !el.querySelector(".adult-pill")) {
+    el.append(h("button", {
+      type: "button",
+      class: "adult-pill",
+      onclick: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        revealAdult(g);
+      },
+    }, "Adult · click to reveal"));
+  }
+  return el;
+}
+function adultGate(g) {
+  return h("div", { class: "panel adult-gate" },
+    h("h1", {}, "Adult game"),
+    h("p", { class: "muted" }, `${g.name || "This game"} is marked as an adult game and is hidden by your current setting.`),
+    h("div", { class: "row", style: "margin-top:16px; gap:10px" },
+      h("button", { class: "btn primary", type: "button", onclick: () => { revealAdult(g); render({ quiet: true }); } }, "Show anyway"),
+      h("a", { class: "btn ghost", href: "#/settings" }, "Adult games setting")));
+}
+function adultToggle(g) {
+  if (!g.adult_subject) return null;
+  const next = g.adult ? "0" : "1";
+  return busyButton({ class: "btn ghost", type: "button" }, g.adult ? "Not adult" : "Mark as adult", async () => {
+    await api("/api/corrections", {
+      system: g.system,
+      kind: "adult",
+      subject: g.adult_subject,
+      value: next,
+    });
+    if (next === "1") adultRevealSet.delete(adultId(g));
+    toast(next === "1" ? `${g.name} marked as adult.` : `${g.name} marked as not adult.`);
+    render({ quiet: true });
+  });
+}
+
 async function api(path, body, { poll = false } = {}) {
   const headers = poll || polling ? { "X-Poll": "1" } : {};
   const opts = body === undefined ? { headers } : {
@@ -229,6 +293,7 @@ function cover(el, src, g) {
       if (r > WIDE) sl.classList.remove("gone");
     },
   }));
+  if (src) markAdultMedia(art, g);
   return art;
 }
 
@@ -708,8 +773,8 @@ function hiddenGems(gems) {
         h("div", { class: "feature-attrib" }, "From Wikipedia's ", h("a", { href: g.wiki_url, target: "_blank", rel: "noopener" }, g.wiki), " · CC BY-SA 4.0")),
       wall,
       h("div", { class: "feature-media" },
-        g.cover ? h("img", { class: "feature-sleeve", src: g.cover, alt: "", decoding: "async" }) : null,
-        g.shot ? h("div", { class: "feature-tv" }, featureShot(g.shot)) : null),
+        g.cover ? markAdultMedia(h("div", { class: "adult-slot" }, h("img", { class: "feature-sleeve", src: g.cover, alt: "", decoding: "async" })), g) : null,
+        g.shot ? markAdultMedia(h("div", { class: "feature-tv" }, featureShot(g.shot)), g) : null),
       side);
     if (again) { const b = $(".feature-again", band); if (b) b.focus(); }
     // The next one's pictures load now, so "Another" shows it whole at once.
@@ -831,7 +896,7 @@ function spotBody(el, sp, g, another) {
   if (g.cover) {
     const sl = h("img", { class: "feature-sleeve", src: spotCover(g), alt: `${g.name} box art`, decoding: "async" });
     sl.addEventListener("error", () => { sl.remove(); el.classList.add("no-cover"); });
-    pics.append(sl);
+    pics.append(isAdultBlurred(g) ? markAdultMedia(h("div", { class: "adult-slot" }, sl), g) : sl);
   }
   const shots = [...g.shots];
   if (shots.length) {
@@ -853,7 +918,7 @@ function spotBody(el, sp, g, another) {
     };
     const paint = () => ticks.replaceChildren(...(shots.length > 1 ? shots.map((_, n) =>
       h("button", { type: "button", "aria-label": `Picture ${n + 1}`, onclick: () => flip(n) })) : []));
-    const tv = h("div", { class: "feature-tv" }, img, ticks);
+    const tv = markAdultMedia(h("div", { class: "feature-tv" }, img, ticks), g);
     pics.append(tv);
     paint();
     flip(0);
@@ -942,9 +1007,9 @@ function worldLanes(it, g) {
     it.lanes.map((l, i) => {
       const late = Math.round((isoDay(l.date) - start) / 864e5);
       return h("div", { class: "world-lane" }, h("b", { title: l.place }, l.place),
-        h("div", { class: "world-track" }, h("a", { class: `world-mark${frac(isoDay(l.date)) > 0.62 ? " flip" : ""}`, href: cardHref(g), style: at(isoDay(l.date)), title: fmtDate(l.date) },
+        h("div", { class: "world-track" }, markAdultMedia(h("a", { class: `world-mark${frac(isoDay(l.date)) > 0.62 ? " flip" : ""}`, href: cardHref(g), style: at(isoDay(l.date)), title: fmtDate(l.date) },
           src ? h("img", { src, alt: "", decoding: "async", loading: "lazy" }) : null,
-          h("em", {}, i ? `${late.toLocaleString()} days later` : "Day one"))));
+          h("em", {}, i ? `${late.toLocaleString()} days later` : "Day one")), g, { pill: false })));
     }));
 }
 const xml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -1158,7 +1223,7 @@ function wideParts(el, g, coverSrc, shotSrcs) {
   if (coverSrc) {
     const sl = h("img", { class: "feature-sleeve", src: coverSrc, alt: "", decoding: "async", loading: "lazy" });
     sl.addEventListener("error", () => sl.remove());
-    wall.append(sl);
+    wall.append(isAdultBlurred(g) ? markAdultMedia(h("div", { class: "adult-slot" }, sl), g) : sl);
   }
   shotSrcs.forEach((src, i) => {
     const img = featureShot(src, () => img.remove());
@@ -1168,7 +1233,7 @@ function wideParts(el, g, coverSrc, shotSrcs) {
       if (img.classList.contains("lowres") && !wall.style.getPropertyValue("--wall-h") && img.offsetHeight)
         wall.style.setProperty("--wall-h", `${img.offsetHeight}px`);
     }));
-    wall.append(img);
+    wall.append(isAdultBlurred(g) ? markAdultMedia(h("div", { class: "adult-slot" }, img), g, { pill: i === 0 }) : img);
   });
   const sleeve = g.sleeve || [], releases = g.releases || [];
   const side = h("aside", { class: "feature-side" },
@@ -1972,11 +2037,11 @@ function yearCalendar(r) {
       const src = c ? cardCover(c) : "";
       const href = c ? cardHref(c) : m ? sysHref(m.system) : null;
       const [c1, c2] = makerColours(m ? m.maker : "");
-      return h(href ? "a" : "div", { class: "cal-ev", href, title: `${e.when}: ${e.text}`,
+      return markAdultMedia(h(href ? "a" : "div", { class: "cal-ev", href, title: `${e.when}: ${e.text}`,
         style: `--x:${x.toFixed(1)}%;top:${row * 196}px;--stem:${row * 196 + 18}px` },
         src ? h("img", { src, alt: "", loading: "lazy", decoding: "async" })
           : m ? h("span", { class: "cal-mt", style: `--c1:${c1};--c2:${c2}` }, m.short) : h("span", { class: "cal-dot" }),
-        h("b", {}, c ? c.name : m ? m.name : e.when), h("span", { class: "cal-text" }, `${e.when}: ${e.text}`));
+        h("b", {}, c ? c.name : m ? m.name : e.when), h("span", { class: "cal-text" }, `${e.when}: ${e.text}`)), c, { pill: false });
     })));
 }
 
@@ -2014,8 +2079,8 @@ function fitTile(kicker, sub, title, ...kids) {
 // What goes beside the article on a wide window: how the game was made and its covers, and Where it fits
 // when that is one tile or there is no article. Taken away when there turns out to be nothing, so the
 // article can have the room.
-function besideNotes(key, fit) {
-  const parts = [behindGame(key), coversAround(key)];
+function besideNotes(key, fit, g = null) {
+  const parts = [behindGame(key), coversAround(key, g)];
   const el = h("div", { class: "beside" }, parts);
   Promise.all([fit, ...parts].map((x) => x.ready)).then(() => {
     const game = el.parentElement;
@@ -2080,14 +2145,14 @@ function behindQuote(sec) {
 // Around the world: the covers a game had in Japan, North America and Europe side by side, when
 // they differ (boxart.regions). A cover libretro cannot give is left out; one left alone, the band goes.
 const REGION_NAME = { Japan: "Japan", USA: "North America", Europe: "Europe" };
-function coversAround(key) {
+function coversAround(key, g = null) {
   const el = h("section", { class: "around", "aria-label": "Around the world" });
   el.ready = api(`/api/covers?key=${encodeURIComponent(key)}`).then((c) => {
     if ((c.regions || []).length < 2) return;
     const row = h("div", { class: "around-row" });
     const drop = (fig) => { fig.remove(); if (row.children.length < 2) el.replaceChildren(); };
     for (const r of c.regions) {
-      const fig = h("figure", { class: "around-cover" });
+      const fig = markAdultMedia(h("figure", { class: "around-cover", onclick: () => { if (isAdultBlurred(g)) revealAdult(g); } }), g, { pill: false });
       fig.append(h("img", { src: r.url, alt: `${REGION_NAME[r.region] || r.region} cover`, loading: "lazy", decoding: "async",
         onerror: () => drop(fig) }), h("figcaption", {}, h("b", {}, REGION_NAME[r.region] || r.region), h("small", {}, r.title)));
       row.append(fig);
@@ -2168,10 +2233,10 @@ function personCard(p) {
   const story = tech ? p.text : engine ? engineText(p) : studio ? p.text || `${Cap(countWord(p.count))} of your games name ${p.name} as their developer.`
     : p.lead || (p.reading ? "Reading about them…" : `${Cap(countWord(p.count))} of your games credit ${p.name}.`);
   const line = h("div", { class: "person-line" }, h("i", { class: "person-axis", "aria-hidden": "true" }),
-    [...new Set(shown)].map((g, i, all) => h("a", { class: `person-game ${i % 2 ? "lo" : "hi"}`, href: cardHref(g) || null,
+    [...new Set(shown)].map((g, i, all) => markAdultMedia(h("a", { class: `person-game ${i % 2 ? "lo" : "hi"}`, href: cardHref(g) || null,
       style: `--x:${(all.length > 1 ? (100 * i) / (all.length - 1) : 50).toFixed(1)}%` },
       h("em", {}, g.year || ""), cardCover(g) ? h("img", { src: cardCover(g), alt: "", loading: "lazy", decoding: "async" }) : h("span", { class: "bare-cover" }, g.name),
-      h("b", {}, g.name))));
+      h("b", {}, g.name)), g, { pill: false })));
   return h("section", { class: "story-band person-band", "aria-label": p.name },
     h("div", { class: "feature-glow", "aria-hidden": "true" }),
     h("div", { class: "feature-text" }, h("div", { class: "monogram", "aria-hidden": "true" }, initials(p.name)),
@@ -2206,6 +2271,11 @@ route(/^\/game\/(.+)$/, async ([key]) => {
   // Opening a game whose history is missing or stale asks for it now; a quick poll
   // sees the read end, and pollJobs then refreshes this page in place.
   shownQid = { key: g.key, qid: g.match.qid };
+  if (g.adult_content) ADULT_MODE = g.adult_content;
+  if (isAdultHidden(g)) {
+    document.title = "Adult game · Liner Notes";
+    return adultGate(g);
+  }
   if (g.fetching) pollJobs(true);
   const cover = g.cover ? await loadImage(media(g), 4000) : null;
   document.title = `${g.name} · Liner Notes`;
@@ -2250,10 +2320,13 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     ? h("div", { class: "wd" }, `Known to Wikidata as ${g.match.label}.`) : null;
   const onChips = deviceChips(g);
   const mini = shown && !wide ? h("img", { class: "mini", src: media(g), alt: "" }) : null;
-  const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
+  const miniWrap = mini && isAdultBlurred(g)
+    ? markAdultMedia(h("span", { class: "adult-mini-wrap", onclick: () => revealAdult(g) }, mini), g, { pill: false })
+    : mini;
+  const titleBand = h("div", { class: "game-title" + (miniWrap ? "" : " no-mini") }, miniWrap,
     h("div", { class: "copy" }, h("h1", {}, g.name), meta, known, alsoLine(g), collectionLine(g), piecesLine(g), compilationLine(g), standing(g)),
-    h("div", { class: "actions" }, sendMenu(g), ...onChips));
-  if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
+    h("div", { class: "actions" }, sendMenu(g), adultToggle(g), ...onChips));
+  if (mini) mini.addEventListener("error", () => { (miniWrap || mini).remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
     spread(g, g.cover && !wide ? "library" : fetchedBox ? "fetched" : null, frames, start, setTint),
     frames.length ? carousel(g, [frames[start], ...frames.filter((f, i) => i !== start)]) : null));
@@ -2296,7 +2369,7 @@ route(/^\/game\/(.+)$/, async ([key]) => {
     g.transfers.map((t) => h("div", { class: "release" }, h("span", {}, t.device), h("span", { class: `state ${t.state}` }, t.state)))));
 
   const fit = whereItFits(g.key);
-  return h("div", { class: "game" }, top, fit, besideNotes(g.key, fit),
+  return h("div", { class: "game" }, top, fit, besideNotes(g.key, fit, g),
     h("div", { class: "game-body" + (kind === "plain" && !reading ? " solo" : "") }, notes.children.length ? notes : null, chapters.children.length ? chapters : null, side),
     goFurther(g), gameFoot(g, kind === "plain" ? historyNote(g, historyJob(jobs)) : null));
 });
@@ -2521,10 +2594,18 @@ function spread(g, poster, frames, start, onBox, src = media(g)) {
   } else if (poster) {
     box = h("div", { class: "game-box" }, h("img", { src, alt: `${g.name} box art` }));
   }
+  if (box && isAdultBlurred(g)) {
+    markAdultMedia(box, g);
+    box.addEventListener("click", () => { if (isAdultBlurred(g)) revealAdult(g); });
+  }
   if (!frames.length) return h("div", { class: "spread box-only" }, box);
   let at = start;
   const img = h("img", { alt: "", class: "fade" });
-  const stage = h("button", { class: "stage", "aria-label": "Show larger", onclick: () => lightbox(g.name, frames, at) }, img);
+  const stage = h("button", { class: "stage", "aria-label": "Show larger", onclick: () => {
+    if (isAdultBlurred(g)) { revealAdult(g); return; }
+    lightbox(g.name, frames, at, g);
+  } }, img);
+  markAdultMedia(stage, g);
   const fit = () => fitPixels(img, stage.clientWidth, stage.clientHeight);
   img.addEventListener("load", () => { img.classList.add("in"); fit(); });
   img.addEventListener("error", () => { if (frames[at] && frames[at].fetched) drop(frames[at]); });
@@ -2532,7 +2613,10 @@ function spread(g, poster, frames, start, onBox, src = media(g)) {
   const thumbs = frames.length > 1 ? h("div", { class: "thumbs" }, frames.map((f) => {
     const t = h("img", { src: f.src, alt: "", loading: "lazy" });
     if (f.fetched) t.addEventListener("error", () => drop(f));
-    return h("button", { "aria-label": f.label, onclick: () => show(frames.indexOf(f)) }, t);
+    return markAdultMedia(h("button", { "aria-label": f.label, onclick: () => {
+      if (isAdultBlurred(g)) revealAdult(g);
+      show(frames.indexOf(f));
+    } }, t), g, { pill: false });
   })) : null;
   const gallery = h("div", { class: "gallery" }, stage, thumbs);
   const el = h("div", { class: "spread" + (box ? "" : " solo") }, box, gallery);
@@ -2564,7 +2648,10 @@ function carousel(g, frames) {
   const count = h("span", { class: "count", "aria-hidden": "true" }, `1 / ${frames.length}`);
   const track = h("div", { class: "track" }, frames.map((f) => {
     const img = h("img", { src: f.src, alt: "", loading: "lazy" });
-    const b = h("button", { "aria-label": `${f.label}, show larger`, onclick: () => lightbox(g.name, frames, frames.indexOf(f)) }, img);
+    const b = markAdultMedia(h("button", { "aria-label": `${f.label}, show larger`, onclick: () => {
+      if (isAdultBlurred(g)) { revealAdult(g); return; }
+      lightbox(g.name, frames, frames.indexOf(f), g);
+    } }, img), g, { pill: false });
     if (f.fetched) img.addEventListener("error", () => {
       frames.splice(frames.indexOf(f), 1);
       b.remove();
@@ -3049,11 +3136,14 @@ function sendMenu(g) {
   return wrap;
 }
 
-function lightbox(title, frames, i) {
+function lightbox(title, frames, i, game = null) {
   const lb = $("#lightbox");
   const n = frames.length;
   let at = i;
   const img = h("img", { alt: "" });
+  const mediaEl = game && isAdultBlurred(game)
+    ? markAdultMedia(h("div", { class: "adult-lb-wrap", onclick: (e) => { if (isAdultBlurred(game)) { e.stopPropagation(); revealAdult(game); } } }, img), game)
+    : img;
   const label = h("span", { class: "muted" });
   const fit = () => fitPixels(img, innerWidth * 0.92, innerHeight * 0.84);
   img.addEventListener("load", fit);
@@ -3074,7 +3164,7 @@ function lightbox(title, frames, i) {
     if (e.key === "ArrowRight") { at = (at + 1) % n; show(); }
     if (e.key === "ArrowLeft") { at = (at - 1 + n) % n; show(); }
   };
-  lb.replaceChildren(img, h("div", { class: "bar" },
+  lb.replaceChildren(mediaEl, h("div", { class: "bar" },
     n > 1 ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); at = (at - 1 + n) % n; show(); } }, svg(ICON.back), "Previous") : null,
     label,
     n > 1 ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); at = (at + 1) % n; show(); } }, "Next", svg(ICON.next)) : null,
@@ -3764,6 +3854,11 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
     location.replace(gameHref(g.owned)); // in place, so Back doesn't land here and bounce again
     return gameSkeleton();
   }
+  if (g.adult_content) ADULT_MODE = g.adult_content;
+  if (isAdultHidden(g)) {
+    document.title = "Adult game · Liner Notes";
+    return adultGate(g);
+  }
   if (g.fetching) pollJobs(true);
   document.title = `${g.name} · Liner Notes`;
   // Picture Disc's takes first (title screen, then gameplay, each by rank), then what libretro may have for
@@ -3785,10 +3880,13 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   const elsewhere = g.elsewhere.length ? h("div", { class: "also" }, "In your library on ",
     g.elsewhere.map((a, i) => [i ? ", " : "", h("a", { class: "local", href: gameHref(a.key) }, a.system_name)]), ".") : null;
   const mini = g.box ? h("img", { class: "mini", src: boxSrc(g), alt: "" }) : null;
-  const titleBand = h("div", { class: "game-title" + (mini ? "" : " no-mini") }, mini,
+  const miniWrap = mini && isAdultBlurred(g)
+    ? markAdultMedia(h("span", { class: "adult-mini-wrap", onclick: () => revealAdult(g) }, mini), g, { pill: false })
+    : mini;
+  const titleBand = h("div", { class: "game-title" + (miniWrap ? "" : " no-mini") }, miniWrap,
     h("div", { class: "copy" }, h("h1", {}, fixedTitle(g, "name") ? h("span", { class: "fixed", title: fixedTitle(g, "name") }, g.name) : g.name), meta, elsewhere, compilationLine(g), standing(g)),
     itemActions(g));
-  if (mini) mini.addEventListener("error", () => { mini.remove(); titleBand.classList.add("no-mini"); });
+  if (mini) mini.addEventListener("error", () => { (miniWrap || mini).remove(); titleBand.classList.add("no-mini"); });
   top.append(h("div", { class: "game-band" }, titleBand,
     spread(g, g.box ? "fetched" : null, frames, start, setTint, g.box ? boxSrc(g) : ""),
     frames.length ? carousel(g, [frames[start], ...frames.filter((f, i) => i !== start)]) : null));
@@ -3840,6 +3938,11 @@ route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
   if (g.owned || g.item) {
     location.replace(g.owned ? gameHref(g.owned) : itemHref(system, g.item));
     return gameSkeleton();
+  }
+  if (g.adult_content) ADULT_MODE = g.adult_content;
+  if (isAdultHidden(g)) {
+    document.title = "Adult game · Liner Notes";
+    return adultGate(g);
   }
   document.title = `${g.name} · Liner Notes`;
   const d = g.dumps;
@@ -3932,6 +4035,8 @@ function itemActions(g) {
             `No known dump for the ${g.system_name}`)]
         : [busyButton({ class: "btn primary", type: "button" }, h("span", {}, "Request"), async () => paint(await wantGame(g)))];
       box.replaceChildren(...ask, notInterested(g));
+      const tog = adultToggle(g);
+      if (tog) box.append(tog);
       return;
     }
     box.replaceChildren(h(rs.cls === "need" ? "a" : "span", { class: `spill ${rs.cls}`, href: rs.cls === "need" ? "#/requests" : null, title: r.detail || null },
@@ -3945,6 +4050,8 @@ function itemActions(g) {
       }));
       if (r.detail) box.append(h("p", { class: "note", style: "flex-basis:100%" }, r.detail));
     }
+    const tog = adultToggle(g);
+    if (tog) box.append(tog);
     if (requestBusy(r)) watch();
   };
   // Asked every few seconds while the page shows it, and no longer once the page has gone.
@@ -5725,8 +5832,38 @@ async function importCorrections(text) {
       h("button", { class: "btn", onclick: () => close() }, saves ? "Cancel" : "Close"), saves ? go : null));
 }
 
+function adultPanel(s, save) {
+  const current = s.adult_content || ADULT_MODE || "hide";
+  ADULT_MODE = current;
+  const count = Number(s.adult_count || 0);
+  const opts = [
+    ["hide", "Hide"],
+    ["blur", "Show blurred"],
+    ["show", "Show"],
+  ];
+  const radios = opts.map(([val, label]) => {
+    const input = h("input", { type: "radio", name: "adult_content", value: val, checked: current === val });
+    input.addEventListener("change", async () => {
+      if (!input.checked) return;
+      const msg = val === "hide" ? "Adult games hidden" : val === "blur" ? "Adult games shown blurred" : "Adult games shown";
+      await save({ adult_content: val }, msg);
+      adultRevealSet.clear();
+      render({ quiet: true });
+    });
+    return h("label", { class: "adult-opt" }, input, h("span", {}, label));
+  });
+  return h("div", { class: "panel" },
+    h("h2", {}, "Adult games"),
+    h("p", { class: "muted" }, "Choose how games marked as adult appear on shelves, search, and pages."),
+    h("div", { class: "adult-seg", role: "radiogroup", "aria-label": "Adult games" }, radios),
+    h("p", { class: "note", style: "margin-top:10px" },
+      count ? `${plural(count, "game")} flagged as adult. ` : "No games flagged as adult yet. ",
+      "Blurred mode keeps adult games out of Spotlight and Hidden gems."));
+}
+
 route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
   const [s, r, events] = await Promise.all([api("/api/settings"), api("/api/reading"), api("/api/events")]);
+  if (s && s.adult_content) ADULT_MODE = s.adult_content;
   const follows = followPanel(s);
   // #/settings/follow (Discover's "Follow more") opens on the systems you follow.
   if (part === "follow") setTimeout(() => { if (follows.isConnected) follows.scrollIntoView({ block: "start" }); }, 0);
@@ -5745,7 +5882,13 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
     box.addEventListener("change", () => save({ suggest: { [sy.id]: box.checked } }, box.checked ? `Suggesting ${sy.name} games` : `No more ${sy.name} suggestions`));
     return h("label", { class: "toggle" }, box, sy.name);
   });
-  const save = async (body, msg) => { try { await api("/api/settings", body); toast(msg || "Saved"); } catch (e) { toast(e.message); } };
+  const save = async (body, msg) => {
+    try {
+      const updated = await api("/api/settings", body);
+      if (updated && updated.adult_content) ADULT_MODE = updated.adult_content;
+      toast(msg || "Saved");
+    } catch (e) { toast(e.message); }
+  };
   const once = h("input", { type: "checkbox", checked: s.hide_copies });
   once.addEventListener("change", () => save({ hide_copies: once.checked },
     once.checked ? "One card for each game" : "Every copy has its own card").then(() => render({ quiet: true })));
@@ -5826,6 +5969,7 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
           h("span", { class: "spacer" }),
           s.not_interested ? h("button", { class: "btn ghost", onclick: () => save({ clear_not_interested: true }, "They're back").then(() => render({ quiet: true })) }, "Suggest them again") : null)),
       correctionsPanel(s),
+      adultPanel(s, save),
       h("div", { class: "panel" },
         h("h2", {}, "Requests"),
         h("p", { class: "muted" }, "Request a game you don't have and it waits on the Requests page until it is in your library.")),
@@ -6095,6 +6239,6 @@ window.LinerNotes = {
 };
 
 // Plugins' scripts and stylesheets, once, from this same server (docs/design/plugins.md).
-api("/api/settings").then(loadPlugins).catch(() => {});
+api("/api/settings").then((s) => { if (s && s.adult_content) ADULT_MODE = s.adult_content; loadPlugins(s); }).catch(() => {});
 render();
 pollJobs();
