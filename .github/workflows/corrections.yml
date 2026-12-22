@@ -3,11 +3,9 @@ name: Shared corrections
 # The IDs the shared list names exist: Wikidata's items and No-Intro's and Redump's dumps.
 # Its form is checked offline by make check on every push (tests/test_shared_list.py).
 on:
-  push:
-    branches: [main]
-    paths: ["corrections/**"]
   pull_request:
     paths: ["corrections/**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
