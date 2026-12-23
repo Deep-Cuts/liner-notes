@@ -1562,6 +1562,156 @@ console.log(JSON.stringify(out));
                                "plugin": ["bRequested", "Look", "Remove request"],
                                "nowhere": ["ni"]})
 
+    def test_fit_pixels_fills_and_prescales_responsively(self):
+        start = self.src.index("const prescaled = new Map();")
+        end = self.src.index("\n// poster:", start)
+        snippet = self.src[start:end]
+        out = self.node("""
+globalThis.window = { devicePixelRatio: 1 };
+const canvases = [];
+const loadedImages = [];
+const h = (tag, attrs) => {
+  if (tag !== "canvas") throw new Error("unexpected tag " + tag);
+  const rec = { width: attrs.width, height: attrs.height, smoothing: true, drawnFrom: null };
+  canvases.push(rec);
+  return {
+    width: attrs.width,
+    height: attrs.height,
+    getContext: () => ({
+      set imageSmoothingEnabled(v) { rec.smoothing = v; },
+      drawImage(srcEl, x, y, w, h) { rec.drawnFrom = srcEl.getAttribute ? srcEl.getAttribute("src") : srcEl.src; },
+    }),
+    toDataURL: () => `data:image/png;mock=${attrs.width}x${attrs.height}`,
+  };
+};
+globalThis.Image = class MockImage {
+  constructor() { this.onload = null; this._src = ""; loadedImages.push(this); }
+  set src(v) { this._src = v; }
+  get src() { return this._src; }
+  getAttribute(k) { return k === "src" ? this._src : null; }
+};
+const makeImg = (src, nw, nh) => {
+  let cur = src;
+  const classes = new Set(["px"]);
+  return {
+    naturalWidth: nw,
+    naturalHeight: nh,
+    dataset: {},
+    style: {},
+    classList: {
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+    getAttribute(k) { return k === "src" ? cur : null; },
+    set src(v) {
+      cur = v;
+      const m = /^data:image\\/png;mock=(\\d+)x(\\d+)$/.exec(v);
+      if (m) { this.naturalWidth = Number(m[1]); this.naturalHeight = Number(m[2]); }
+    },
+    get src() { return cur; },
+  };
+};
+""" + snippet + """
+// 1. 256x240 in 1244x700 stage (dpr=1, fill=false) -> 3x prescale (768x720), no .px, no inline w/h
+const i1 = makeImg("/media?f=1", 256, 240);
+fitPixels(i1, 1244, 700);
+const r1 = {
+  px: i1.classList.contains("px"), w: i1.style.width, h: i1.style.height,
+  src: i1.src, base: i1.dataset.base, scale: i1.dataset.scale,
+  cw: canvases[0].width, ch: canvases[0].height, smooth: canvases[0].smoothing,
+};
+
+// 2. 256x240 in 1244x720 stage (exact 3.0x) -> 3x, not 4x
+const i2 = makeImg("/media?f=2", 256, 240);
+fitPixels(i2, 1244, 720);
+const r2 = { scale: i2.dataset.scale, cw: canvases[1].width, ch: canvases[1].height };
+
+// 3. 256x240 in 1244x700 stage at dpr=2 -> 6x (1536x1440)
+window.devicePixelRatio = 2;
+const i3 = makeImg("/media?f=3", 256, 240);
+fitPixels(i3, 1244, 700);
+const r3 = { scale: i3.dataset.scale, cw: canvases[2].width, ch: canvases[2].height };
+window.devicePixelRatio = 1;
+
+// 4. 256x240 shrunk to 400x225 stage (s < 1) -> restores base URL and clears dataset
+fitPixels(i1, 400, 225);
+const r4 = { src: i1.src, base: i1.dataset.base || null, scale: i1.dataset.scale || null };
+
+// 5. 256x240 resized from m=2 to m=3 loads true 1x base via Image, and stale async onload is ignored
+const i5 = makeImg("/media?f=5", 256, 240);
+fitPixels(i5, 800, 450); // s=1.875 -> m=2
+const before5 = { scale: i5.dataset.scale, src: i5.src };
+fitPixels(i5, 1244, 700); // s=2.917 -> m=3
+const orig5 = loadedImages[0];
+const drewBeforeLoad = canvases.length;
+orig5.onload();
+const r5 = {
+  beforeScale: before5.scale, origSrc: orig5.src,
+  drawnFrom: canvases[drewBeforeLoad].drawnFrom,
+  afterScale: i5.dataset.scale, cw: canvases[drewBeforeLoad].width, ch: canvases[drewBeforeLoad].height,
+};
+// Stale async onload check
+const i5s = makeImg("/media?f=5s", 256, 240);
+fitPixels(i5s, 800, 450); // m=2
+fitPixels(i5s, 1244, 700); // m=3, awaits orig5s.onload
+const orig5s = loadedImages[1];
+delete i5s.dataset.base; delete i5s.dataset.scale; delete i5s.dataset.wantScale;
+i5s.src = "/media?f=other";
+orig5s.onload();
+const r5stale = { src: i5s.src, scale: i5s.dataset.scale || null };
+
+// 6. 733x540 (> 640px wide): never prescales; clears inline size in stage, sets exact fit in lightbox
+const cBefore6 = canvases.length;
+const i6 = makeImg("/media?f=6", 733, 540);
+i6.style.width = "100px"; i6.style.height = "100px";
+fitPixels(i6, 1244, 700, false);
+const r6stage = { w: i6.style.width, h: i6.style.height, prescaled: canvases.length - cBefore6 };
+fitPixels(i6, 2355, 1210, true);
+const r6lb = { w: i6.style.width, h: i6.style.height, prescaled: canvases.length - cBefore6 };
+
+// 7. 256x240 in lightbox (fill=true, 2355x1210) -> width=1291px, height=1210px, scale=6
+const i7 = makeImg("/media?f=7", 256, 240);
+fitPixels(i7, 2355, 1210, true);
+const r7 = { w: i7.style.width, h: i7.style.height, scale: i7.dataset.scale };
+
+// 8. shownSrc returns base URL even after prescaled map evicts older entries past PRESCALE_MAX
+const i8 = makeImg("/media?f=evict-me", 256, 240);
+fitPixels(i8, 1244, 700);
+for (let n = 0; n < PRESCALE_MAX + 5; n++) {
+  fitPixels(makeImg(`/media?f=fill-${n}`, 256, 240), 1244, 700);
+}
+const r8 = { evicted: !prescaled.has("/media?f=evict-me@3"), shown: shownSrc(i8), size: prescaled.size, max: PRESCALE_MAX };
+
+// 9. Zero dimensions are no-ops
+const cBefore9 = canvases.length;
+const i9a = makeImg("/media?f=9", 256, 240);
+fitPixels(i9a, 0, 700);
+fitPixels(i9a, 1244, 0);
+const i9b = makeImg("/media?f=9b", 0, 240);
+fitPixels(i9b, 1244, 700);
+const r9 = { canvasesAdded: canvases.length - cBefore9, px9a: i9a.classList.contains("px") };
+
+console.log(JSON.stringify({ r1, r2, r3, r4, r5, r5stale, r6stage, r6lb, r7, r8, r9 }));
+""")
+        self.assertEqual(out["r1"], {
+            "px": False, "w": "", "h": "",
+            "src": "data:image/png;mock=768x720", "base": "/media?f=1", "scale": "3",
+            "cw": 768, "ch": 720, "smooth": False,
+        })
+        self.assertEqual(out["r2"], {"scale": "3", "cw": 768, "ch": 720})
+        self.assertEqual(out["r3"], {"scale": "6", "cw": 1536, "ch": 1440})
+        self.assertEqual(out["r4"], {"src": "/media?f=1", "base": None, "scale": None})
+        self.assertEqual(out["r5"], {
+            "beforeScale": "2", "origSrc": "/media?f=5", "drawnFrom": "/media?f=5",
+            "afterScale": "3", "cw": 768, "ch": 720,
+        })
+        self.assertEqual(out["r5stale"], {"src": "/media?f=other", "scale": None})
+        self.assertEqual(out["r6stage"], {"w": "", "h": "", "prescaled": 0})
+        self.assertEqual(out["r6lb"], {"w": "1642px", "h": "1210px", "prescaled": 0})
+        self.assertEqual(out["r7"], {"w": "1291px", "h": "1210px", "scale": "6"})
+        self.assertEqual(out["r8"], {"evicted": True, "shown": "/media?f=evict-me", "size": 48, "max": 48})
+        self.assertEqual(out["r9"], {"canvasesAdded": 0, "px9a": True})
+
 
 class ServerTest(unittest.TestCase):
     def setUp(self):

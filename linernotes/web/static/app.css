@@ -565,8 +565,8 @@ img.fade.in { opacity: 1; }
 .game-top { margin: -6px -28px 0; padding: 18px 28px 16px;
             background: linear-gradient(180deg, var(--tint, var(--bg2)) 0%, var(--bg) 100%); }
 .game-title { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 28px; margin-bottom: 20px; }
-.game-title .copy { flex: 1 1 420px; min-width: 0; }
-.game-title h1 { font: 600 52px/1.04 var(--serif); margin: 0 0 10px; text-wrap: balance; }
+.game-title .copy { flex: 1 1 min(420px, 100%); min-width: 0; }
+.game-title h1 { font: 600 clamp(30px, 3.4vw, 52px)/1.04 var(--serif); margin: 0 0 10px; text-wrap: balance; }
 .game-title .mini { display: none; }
 .game-title .actions { flex: none; }
 /* One line of facts; a "·" that would start a wrapped line falls in the clipped margin. */
@@ -585,20 +585,19 @@ img.fade.in { opacity: 1; }
 a.local { color: var(--accent); text-decoration: none; }
 a.local:hover { text-decoration: underline; }
 .spread { display: grid; grid-template-columns: minmax(0, 29fr) minmax(0, 71fr); gap: 18px; align-items: start; }
-.spread.solo { grid-template-columns: minmax(0, 800px); }
+.spread.solo { grid-template-columns: minmax(0, min(100%, 106vh)); }
 .spread.box-only { grid-template-columns: minmax(0, 330px); }
-.game-box { position: relative; aspect-ratio: 3/4; display: flex; align-items: flex-start; justify-content: center; }
+.game-box { position: relative; width: 100%; aspect-ratio: 3/4; container-type: size; display: flex; align-items: flex-start; justify-content: center; }
 .game-box .sleeve b { font-size: 26px; }
 .game-box .sleeve small { font-size: 12px; bottom: 16px; }
-.game-box img { position: relative; max-width: 100%; max-height: 100%; border-radius: 3px; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
+.game-box img { position: relative; width: min(100cqw, calc(var(--r, .75) * 100cqh)); height: min(100cqh, calc(100cqw / var(--r, .75))); border-radius: 3px; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
 .gallery { min-width: 0; }
 .stage { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 16/9; padding: 0;
          border: 0; border-radius: 3px; background: rgba(0,0,0,.35); cursor: zoom-in; overflow: hidden; }
 .stage img { width: 100%; height: 100%; object-fit: contain; }
-.stage img.px, .lightbox img.px { object-fit: fill; image-rendering: pixelated; max-width: none; max-height: none; }
 .thumbs { display: flex; gap: 10px; margin-top: 9px; padding: 3px; overflow-x: auto; }
 .thumbs[hidden] { display: none; }
-.thumbs button { flex: none; width: 144px; aspect-ratio: 16/9; padding: 0; border: 0; border-radius: 3px;
+.thumbs button { flex: none; width: clamp(96px, 10vw, 144px); aspect-ratio: 16/9; padding: 0; border: 0; border-radius: 3px;
                  background: rgba(0,0,0,.35); cursor: pointer; opacity: .62; transition: opacity .15s ease; }
 .thumbs button:hover { opacity: 1; }
 .thumbs button.on { opacity: 1; box-shadow: 0 0 0 2px var(--text); }
@@ -608,8 +607,11 @@ a.local:hover { text-decoration: underline; }
 .menu-wrap { position: relative; }
 .dropdown { position: absolute; top: calc(100% + 6px); left: 0; min-width: 240px; z-index: 15; background: var(--panel2);
             border: 1px solid var(--line2); border-radius: var(--radius); padding: 6px; box-shadow: 0 16px 40px rgba(0,0,0,.5); }
-/* The game page's menu hangs from the right end of the title, so it opens inward. */
-@media (min-width: 821px) { .game-title .dropdown { left: auto; right: 0; } }
+/* The game page's menu hangs from the right end of the title, so it opens inward; keep stage height capped on short desktop windows too. */
+@media (min-width: 821px) {
+  .game-title .dropdown { left: auto; right: 0; }
+  .game-title, .spread, .skel-spread { max-width: 150vh; }  /* the stage stays under about 60% of the window's height */
+}
 .dropdown button, .dropdown a { display: flex; width: 100%; gap: 10px; align-items: center; text-align: left;
             padding: 9px 11px; background: none; border: 0; border-radius: 8px; cursor: pointer; text-decoration: none; }
 .dropdown button:hover, .dropdown a:hover { background: var(--panel); }
@@ -1720,8 +1722,6 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
   .game > .game-top { grid-row: 1; margin: -6px 0 0; padding-left: 0; padding-right: 0; background: none; }
   .game > .game-top::before { content: ""; position: absolute; z-index: -1; inset: -6px -28px auto; height: min(860px, 100%);
                       background: linear-gradient(180deg, var(--tint, var(--bg2)) 0%, var(--bg) 100%); }
-  .game-title, .spread { max-width: 150vh; }  /* the stage stays under about 60% of the window's height */
-  .spread.solo { grid-template-columns: minmax(0, 1040px); }
   .game > .fit { grid-row: 2; }
   .game > .beside { grid-row: 3; min-width: 0; }
   .game .notes { grid-column: 1; grid-row: 4; }
@@ -1729,7 +1729,7 @@ a.sat:hover { outline: 2px solid #fff; outline-offset: 2px; z-index: 1; }
   .game > .game-body > .side { grid-column: 2; grid-row: 1 / 6; align-self: start; min-width: 0; margin: 0; padding-top: 18px; }
   .game > .further { grid-column: 1 / -1; grid-row: 6; }
   .game > .game-foot { grid-column: 1 / -1; grid-row: 7; }
-  .skel-spread { max-width: 150vh; margin-right: calc(18% + 44px); }
+  .skel-spread { margin-right: calc(18% + 44px); }
   .game .article { max-width: none; }
   .game .article p, .game .article ul, .game .article ol, .game .article blockquote { max-width: 72ch; orphans: 3; widows: 3; }
   .game .leaf { columns: 2; column-gap: 44px; margin: 0 0 1.7em; }

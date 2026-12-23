@@ -2539,45 +2539,83 @@ function tint(img) {
   } catch (e) { return null; }
 }
 
-// Old captures (a Game Boy's 160x144, a Spectrum's 256x192) are enlarged by whole steps with crisp pixels;
-// anything else, the scraper's 940x529 JPEGs included, is fitted smoothly at its own shape. Between
-// 1x and 2x (a C64's 384x272 on the game page) smooth scaling blurs and crisp scaling makes pixels of
-// uneven widths, so there the capture is doubled with crisp pixels first and then fitted smoothly, as
-// an emulator's sharp bilinear filter does.
-const doubled = new Map();  // a picture's address -> that picture enlarged 2x with crisp pixels
-function fitPixels(img, bw, bh) {
+// Old captures (a Game Boy's 160x144, a Spectrum's 256x192, an NES's 256x240) are enlarged to fill
+// the stage responsively using sharp-bilinear prescaling: first upscaled by an integer factor m with
+// crisp nearest-neighbor pixels on an offscreen canvas (capped at PRESCALE_DIM), then fitted smoothly
+// by CSS so pixels stay sharp and even at any viewport size without leaving unused margins.
+const prescaled = new Map();  // `${base}@${m}` -> data URL of the picture enlarged m* with crisp pixels
+const PRESCALE_MAX = 48;
+const PRESCALE_DIM = 2560;
+function fitPixels(img, bw, bh, fill = false) {
+  if (!bw || !bh || !img.naturalWidth || !img.naturalHeight) return;
   const src = img.getAttribute("src") || "";
-  const two = !!img.dataset.base && doubled.get(img.dataset.base) === src;
-  const nw = img.naturalWidth / (two ? 2 : 1), nh = img.naturalHeight / (two ? 2 : 1);
-  const small = nw && nw <= 640;
+  const curM = Number(img.dataset.scale) || 1;
+  const isPre = curM > 1 && !!img.dataset.base && src.startsWith("data:");
+  const base = isPre ? img.dataset.base : src;
+  const nw = img.naturalWidth / (isPre ? curM : 1);
+  const nh = img.naturalHeight / (isPre ? curM : 1);
+  const small = nw > 0 && nw <= 640;
   const s = Math.min(bw / nw, bh / nh);
-  const k = small ? Math.floor(s) : 0;
-  if (small && !two && k < 2 && s > 1) { double(img, src); return; }
-  if (two && k >= 2) { img.src = img.dataset.base; return; }  // room for whole steps again
-  img.classList.toggle("px", k >= 2);
-  img.style.width = k >= 2 ? `${nw * k}px` : "";
-  img.style.height = k >= 2 ? `${nh * k}px` : "";
+  img.classList.remove("px");
+  if (fill && s > 1) {
+    img.style.width = `${Math.round(nw * s)}px`;
+    img.style.height = `${Math.round(nh * s)}px`;
+  } else {
+    img.style.width = "";
+    img.style.height = "";
+  }
+  if (!small || s <= 1) {
+    delete img.dataset.wantScale;
+    if (isPre) {
+      delete img.dataset.base;
+      delete img.dataset.scale;
+      img.src = base;
+    }
+    return;
+  }
+  const dpr = Math.min(2, (typeof window !== "undefined" && window.devicePixelRatio) || 1);
+  const target = s * dpr;
+  const near = Math.round(target);
+  const want = Math.abs(target - near) < 0.02 ? Math.max(2, near) : Math.max(2, Math.ceil(target));
+  const cap = Math.max(2, Math.floor(PRESCALE_DIM / Math.max(nw, nh)));
+  const m = Math.min(want, cap);
+  img.dataset.wantScale = String(m);
+  if (isPre && curM === m) return;
+  prescale(img, base, nw, nh, m, isPre ? null : img);
 }
 
-function double(img, src) {
-  img.dataset.base = src;
-  const have = doubled.get(src);
-  if (have) { img.src = have; return; }
-  try {
-    const c = h("canvas", { width: img.naturalWidth * 2, height: img.naturalHeight * 2 });
-    const ctx = c.getContext("2d");
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(img, 0, 0, c.width, c.height);
-    const url = c.toDataURL("image/png");  // data:, which the CSP's img-src allows (blob: it doesn't)
-    doubled.set(src, url);
+function prescale(img, base, nw, nh, m, sourceImg) {
+  const key = `${base}@${m}`;
+  const applyUrl = (url) => {
+    img.dataset.base = base;
+    img.dataset.scale = String(m);
     img.src = url;
-  } catch (e) { /* a picture the page may not read back stays smooth */ }
+  };
+  if (prescaled.has(key)) { applyUrl(prescaled.get(key)); return; }
+  const drawPrescaled = (srcEl) => {
+    try {
+      const c = h("canvas", { width: Math.round(nw * m), height: Math.round(nh * m) });
+      const ctx = c.getContext("2d");
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(srcEl, 0, 0, c.width, c.height);
+      const url = c.toDataURL("image/png");  // data:, which the CSP's img-src allows (blob: it doesn't)
+      if (prescaled.size >= PRESCALE_MAX) prescaled.delete(prescaled.keys().next().value);
+      prescaled.set(key, url);
+      if (shownSrc(img) === base && Number(img.dataset.wantScale) === m) applyUrl(url);
+    } catch (e) { /* unreadable image stays smoothly scaled */ }
+  };
+  if (sourceImg) { drawPrescaled(sourceImg); return; }
+  const orig = new Image();
+  orig.onload = () => {
+    if (shownSrc(img) === base && Number(img.dataset.wantScale) === m) drawPrescaled(orig);
+  };
+  orig.src = base;
 }
 
-// The address a picture element shows, before any doubling.
+// The address a picture element shows, before any prescaling.
 const shownSrc = (img) => {
-  const src = img.getAttribute("src");
-  return img.dataset.base && doubled.get(img.dataset.base) === src ? img.dataset.base : src;
+  const src = img.getAttribute("src") || "";
+  return Number(img.dataset.scale) > 1 && img.dataset.base && src.startsWith("data:") ? img.dataset.base : src;
 };
 
 // poster: "library" for the library's cover, "fetched" for a box from libretro-thumbnails, which comes
@@ -2586,13 +2624,17 @@ const shownSrc = (img) => {
 // src is the box's address: the game's own, or, for a game you don't have, Discover's cover.
 function spread(g, poster, frames, start, onBox, src = media(g)) {
   if (!poster && !frames.length) return null;
+  const setBoxRatio = (im) => { if (im.naturalWidth && im.naturalHeight) im.style.setProperty("--r", im.naturalWidth / im.naturalHeight); };
   let box = null;
   if (poster === "fetched") {
     const sl = sleeve(g);
     box = h("div", { class: "game-box fetched" }, sl);
-    box.append(overSleeve(src, sl, { lazy: false, onload: (img) => { img.alt = `${g.name} box art`; onBox(img); } }));
+    box.append(overSleeve(src, sl, { lazy: false, onload: (im) => { setBoxRatio(im); im.alt = `${g.name} box art`; onBox(im); } }));
   } else if (poster) {
-    box = h("div", { class: "game-box" }, h("img", { src, alt: `${g.name} box art` }));
+    const boxImg = h("img", { src, alt: `${g.name} box art` });
+    boxImg.addEventListener("load", () => setBoxRatio(boxImg));
+    if (boxImg.complete) setBoxRatio(boxImg);
+    box = h("div", { class: "game-box" }, boxImg);
   }
   if (box && isAdultBlurred(g)) {
     markAdultMedia(box, g);
@@ -2623,7 +2665,12 @@ function spread(g, poster, frames, start, onBox, src = media(g)) {
   function show(i) {
     if (i < 0) return;
     at = i;
-    if (shownSrc(img) !== frames[i].src) img.src = frames[i].src;
+    if (shownSrc(img) !== frames[i].src) {
+      delete img.dataset.base;
+      delete img.dataset.scale;
+      delete img.dataset.wantScale;
+      img.src = frames[i].src;
+    }
     img.alt = frames[i].label;
     if (thumbs) [...thumbs.children].forEach((b, j) => { b.classList.toggle("on", j === i); b.setAttribute("aria-pressed", String(j === i)); });
   }
@@ -2652,6 +2699,10 @@ function carousel(g, frames) {
       if (isAdultBlurred(g)) { revealAdult(g); return; }
       lightbox(g.name, frames, frames.indexOf(f), g);
     } }, img), g, { pill: false });
+    const fit = () => fitPixels(img, b.clientWidth, b.clientHeight);
+    img.addEventListener("load", fit);
+    if (img.complete) fit();
+    if (window.ResizeObserver) new ResizeObserver(fit).observe(b);
     if (f.fetched) img.addEventListener("error", () => {
       frames.splice(frames.indexOf(f), 1);
       b.remove();
@@ -3145,10 +3196,15 @@ function lightbox(title, frames, i, game = null) {
     ? markAdultMedia(h("div", { class: "adult-lb-wrap", onclick: (e) => { if (isAdultBlurred(game)) { e.stopPropagation(); revealAdult(game); } } }, img), game)
     : img;
   const label = h("span", { class: "muted" });
-  const fit = () => fitPixels(img, innerWidth * 0.92, innerHeight * 0.84);
+  const fit = () => fitPixels(img, innerWidth * 0.92, innerHeight * 0.84, true);
   img.addEventListener("load", fit);
   const show = () => {
-    if (shownSrc(img) !== frames[at].src) img.src = frames[at].src;
+    if (shownSrc(img) !== frames[at].src) {
+      delete img.dataset.base;
+      delete img.dataset.scale;
+      delete img.dataset.wantScale;
+      img.src = frames[at].src;
+    }
     img.alt = frames[at].label; label.textContent = `${at + 1} of ${n}`;
   };
   const back = document.activeElement;
