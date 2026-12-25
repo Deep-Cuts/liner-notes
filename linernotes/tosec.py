@@ -50,7 +50,7 @@ PREFIXES = {
     "c64": ("Commodore C64",), "amiga": ("Commodore Amiga",), "zxspectrum": ("Sinclair ZX Spectrum",),
     "amstradcpc": ("Amstrad CPC",), "atarist": ("Atari ST",), "atari800": ("Atari 8bit",),
     "apple2": ("Apple II",), "msx": ("MSX MSX", "MSX MSX2"), "coco": ("Tandy Radio Shack TRS-80 Color Computer",),
-    "dragon32": ("Dragon Data Dragon",), "samcoupe": ("MGT Sam Coupe",),
+    "dragon": ("Dragon Data Dragon",), "samcoupe": ("MGT Sam Coupe",),
 }
 GAMES = ("games", "educational")  # the categories whose files are each a game
 READING = 2  # raised when what is made of a name changes, so every file's is made again once
