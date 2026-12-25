@@ -8,6 +8,7 @@ A **pressing** is Liner Notes' monthly data pack: the history behind retro games
 - `shared.jsonl.gz`: the machines, studios, people's and companies' names, year articles, hidden gems and what games need (light guns, paddles and so on).
 - `<system>.jsonl.gz`: a system's Wikidata catalogue and credits, its No-Intro or Redump dump lists, libretro-database's names and the names of the pictures libretro-thumbnails has.
 - `<system>.articles.jsonl.gz`: the Wikipedia articles of that system's games, each with its title and revision.
+- `<system>.tosec.jsonl.gz`: for the home computers, TOSEC's names for their files (games, educational programs, compilations and collections) by 16-hex sha1 prefix, so installs without a DAT folder still name their files.
 - `<system>.frames.tar`: title screens and gameplay frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc), where there are any. These are real screenshots, captured automatically from the games. Software suggests which ones to show, and a person chooses every picture before it's published. See [Fair use](#fair-use).
 - `CREDITS.md`: every source, what was taken, which version and its licence.
 - `LICENCE.md`: the licence of the pressing as a whole.
@@ -16,7 +17,7 @@ The data files are gzipped JSON lines. The first line is a header; each line aft
 
 ## Sources and licences
 
-The pressing as a whole is CC BY-SA 4.0, because it carries Wikipedia's text and libretro-database's names. Wikidata's parts are CC0. No-Intro's and Redump's dump lists and Retool's clone lists keep their own terms. MAME gives facts only. Each release's `CREDITS.md` has the details, with the version of every source it read.
+The pressing as a whole is CC BY-SA 4.0, because it carries Wikipedia's text and libretro-database's names. Wikidata's parts are CC0. No-Intro's and Redump's dump lists and Retool's clone lists keep their own terms. MAME gives facts only. TOSEC's file lists carry no licence from TOSEC and are carried with credit. Each release's `CREDITS.md` has the details, with the version of every source it read.
 
 IGDB's data is not in it. Neither is any box art or screenshot from other sites: Liner Notes fetches those from their source when someone looks.
 
