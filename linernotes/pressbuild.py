@@ -1043,10 +1043,12 @@ def write_credits(out: Path, index: dict, retool_licence: str = "") -> None:
         f"- Read: {_read_days(index, pressing.PICTURES)}.", "",
     ]
     pd = src.get("picture-disc")
-    if pd and any(f["part"] == "frames" for f in index["files"]):
+    if any(f["part"] == "frames" for f in index["files"]):
         lines += [
             "## Picture Disc", "",
-            f"- From: {FRAMES_HOME}, the frames release {pd.get('tag') or 'read'}.",
+            f"- From: {FRAMES_HOME}, the frames release {pd.get('tag') or 'read'}." if pd else
+            "- From: https://github.com/Deep-Cuts/picture-disc, the takes a person reviewed and chose, as "
+            "kept in the pressings' masters.",
             "- Taken: title screens and gameplay frames captured from verified dumps, each title's from its "
             "best dump with any, as `<system>.frames.tar`, and each frame's index line (its dump's sha1, "
             "kind, rank, size, recipe) as the `frames` rows of the system's data file.",
@@ -1055,7 +1057,7 @@ def write_credits(out: Path, index: dict, retool_licence: str = "") -> None:
             "Picture Disc from a verified dump. The game belongs to its publisher.\"",
             "- Licence: Picture Disc's text (the index lines) is CC0 1.0. The frames get no licence from "
             "Picture Disc or from this pressing: each game and its screens belong to their publisher. "
-            f"To report a wrong frame or ask for a takedown, see {FRAMES_HOME}.",
+            f"To report a wrong frame or ask for a takedown, see {pressing.TAKEDOWN}.",
             *FAIR_USE, ""]
     if any(f["part"] == "tosec" for f in index["files"]):
         tsc = (index.get("sources") or {}).get("tosec") or {}

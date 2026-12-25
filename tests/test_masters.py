@@ -234,5 +234,37 @@ class MastersTest(unittest.TestCase):
             self.assertIn(want, problems)
 
 
+class PackFramesTest(MastersTest):
+    """press pack carries masters' frames (masters.md section 5, step 3): each system's manifest as
+    frames rows at the end of its data file, its PNGs as <system>.frames.tar."""
+
+    def test_frames_are_packed_with_their_rows_and_the_same_tree_packs_the_same(self):
+        self.fill()
+        (self.root / "frames" / "gb" / SHA).mkdir(parents=True)  # a system with frames and no data
+        (self.root / "frames" / "gb" / SHA / f"{TAKE}.png").write_bytes(PNG)
+        (self.root / "frames" / "gb.tsv").write_text(masters.MANIFEST_HEADER + "\n" + manifest_line(system="gb") + "\n")
+        self.assertEqual(self.problems(), [])
+        one = pressing.pack(self.root, self.root.parent / (self.root.name + "-one"), "2027-01")
+        self.addCleanup(lambda: [p.unlink() for p in (self.root.parent / (self.root.name + "-one")).iterdir()])
+        names = [f["name"] for f in one["files"]]
+        for want in ("nes.jsonl.gz", "nes.frames.tar", "gb.jsonl.gz", "gb.frames.tar"):
+            self.assertIn(want, names)
+        out = self.root.parent / (self.root.name + "-one")
+        tar = next(f for f in one["files"] if f["name"] == "nes.frames.tar")
+        self.assertEqual(tar["rows"], {"frames": 1})
+        data = next(f for f in one["files"] if f["name"] == "nes.jsonl.gz")
+        rows = list(pressing.rows(out / "nes.jsonl.gz", data, "2027-01"))
+        self.assertEqual(rows[-1]["t"], "frames")
+        self.assertEqual((rows[-1]["take"], rows[-1]["tag"], rows[-1]["bytes"]), (TAKE, "2027-01", len(PNG)))
+        got, left = pressing.pictures(out / "nes.frames.tar", tar, {f"nes/{SHA}/{TAKE}": len(PNG)})
+        self.assertEqual((len(got), left), (1, 0))
+        self.assertIn("chosen by a person", (out / "CREDITS.md").read_text())
+        two = self.root.parent / (self.root.name + "-two")
+        pressing.pack(self.root, two, "2027-01")
+        self.addCleanup(lambda: [p.unlink() for p in two.iterdir()])
+        for f in one["files"]:
+            self.assertEqual((out / f["name"]).read_bytes(), (two / f["name"]).read_bytes(), f["name"])
+
+
 if __name__ == "__main__":
     unittest.main()

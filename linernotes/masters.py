@@ -80,6 +80,31 @@ def check(root: Path) -> tuple[list[str], dict]:
     return bad.done(), held
 
 
+def frame_systems(root: Path) -> dict[str, tuple[str, str, float]]:
+    """{system: (its manifest as an index's text, its adult lines, the newest day a take was made,
+    as a time)} for each system masters has frames of, as press pack carries them
+    (pressing._frames_part): the manifest's lines without their sha256, which check has compared
+    with each PNG already. Nothing depends on the files' own times, so a checkout packs the same."""
+    import datetime
+    root = Path(root)
+    out = {}
+    for p in _entries(root / "frames"):
+        if not (p.is_file() and p.suffix == ".tsv" and systems.get(p.stem)):
+            continue
+        lines = []
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#") and line.count("\t") == len(MANIFEST) - 1:
+                lines.append("\t".join(line.split("\t")[:len(frames.COLUMNS)]))
+        if not lines:
+            continue
+        a = root / "adult" / f"{p.stem}.tsv"
+        days = [d for x in lines if pressing._DAY.fullmatch(d := x.split("\t")[frames.COLUMNS.index("day")])]
+        newest = datetime.datetime.strptime(max(days), "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp() \
+            if days else 0.0
+        out[p.stem] = ("\n".join(lines) + "\n", a.read_text(encoding="utf-8") if a.is_file() else "", newest)
+    return out
+
+
 def _entries(folder: Path) -> list[Path]:
     if not folder.is_dir():
         return []

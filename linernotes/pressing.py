@@ -629,6 +629,17 @@ def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float) ->
         text = (src / "index.tsv").read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
+    adult_file = src / "adult.tsv"
+    adult_text = adult_file.read_text(encoding="utf-8") if adult_file.is_file() else ""
+    return _frames_part(w, folder, sid, text, src, read, adult_text)
+
+
+def _frames_part(w: Writer, folder: Path, sid: str, text: str, src: Path, read: float, adult_text: str = "",
+                 groups: dict[str, str] | None = None, tag: str | None = None) -> dict | None:
+    """_export_frames and pack's: the takes of index `text` whose pictures are under `src`
+    (frames.path) as `frames` rows of `w` and `<sid>.frames.tar` in `folder`, with the system's lines
+    of `adult_text`. `groups` (a dump's sha1 to its title's clone group) and `tag` fill a row's grp
+    and tag where its line has none."""
     w.read_at[FRAMES] = read
     pictures: dict[str, tuple[Path, int]] = {}  # each member's file and size: none is held whole
     for (system, _sha1), takes in sorted(frames.parse(text).items()):
@@ -642,13 +653,15 @@ def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float) ->
                 continue  # a take whose picture isn't here doesn't go out
             row = {k: t[k] for k in frames.COLUMNS + frames.EXTRA}
             row.update(bytes=size, frame=int(t["frame"]) if str(t["frame"]).isdigit() else 0)
+            if not row["grp"] and groups:
+                row["grp"] = groups.get(t["sha1"], "")
+            if not row["tag"] and tag:
+                row["tag"] = tag
             w.row("frames", row)
             pictures[frames.key(t) + ".png"] = (p, size)
     adult_bytes = None
-    adult_file = src / "adult.tsv"
-    if adult_file.is_file():
-        mine = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(adult_file.read_text(encoding="utf-8"), frames._OURS)
-                if s == sid]
+    if adult_text:
+        mine = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(adult_text, frames._OURS) if s == sid]
         if mine:
             adult_bytes = adult.format_adult_tsv(mine).encode("utf-8")
     if not pictures and adult_bytes is None:
@@ -971,16 +984,29 @@ def pack(root: Path, out: Path, tag: str) -> dict:
     state = read_state(root)
     held = state.get("files") if isinstance(state.get("files"), dict) else {}
     files = []
-    for system, part, paths in text_tree(root):
+    shots = masters.frame_systems(root)
+    tree = text_tree(root)
+    tree += [(sid, "data", []) for sid in sorted(set(shots) - {s for s, p, _ in tree if p == "data"})]
+    tree.sort(key=lambda k: (k[0] is not None, k[0] or "", PARTS.index(k[1])))
+    for system, part, paths in tree:
         w = Writer(out, tag, system, part)
         entry = held.get(text_name(system, part))
         w.read_at = {k: v for k, v in ((entry or {}).get("read_at") or {}).items() if _time(v) is not BAD}
         streams = [text_rows(p) for p in paths]
-        rows_ = streams[0] if len(streams) == 1 else \
+        rows_ = iter(()) if not streams else streams[0] if len(streams) == 1 else \
             heapq.merge(*streams, key=lambda x: (sort_key(x[0]["t"], x[0]), x[1]))
+        groups: dict[str, str] = {}
         for row, line in rows_:
             w.raw(row["t"], line)
+            if row["t"] == "dumps" and isinstance(row.get("sha1"), str):
+                groups[row["sha1"]] = str(row.get("grp") or "")
+        tar = None
+        if part == "data" and system in shots:  # frames rows come last in a data file (TABLES' order)
+            text, adult_text, read = shots[system]
+            tar = _frames_part(w, out, system, text, root / "frames", read, adult_text, groups, tag)
         files.append(w.close())
+        if tar:
+            files.append(tar)
     built = max((v for f in files for v in f["read_at"].values()), default=0)
     said = state.get("sources") if isinstance(state.get("sources"), dict) else None
     index = write_index(out, tag, files, built=built, said=said,
