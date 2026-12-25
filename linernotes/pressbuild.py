@@ -977,6 +977,17 @@ def _read_days(index: dict, source: str) -> str:
     return first if first == last else f"between {first} and {last}"
 
 
+# What CREDITS.md says the frames are for (docs/design/masters.md section 8, the owner's fair-use
+# ruling): the purposes, that no rights are claimed, not for commercial use, how to have one taken down.
+FAIR_USE = (
+    "- Fair use: the frames are here only to identify each game and show its history beside its "
+    "article, for criticism, review, news reporting and teaching. Every frame was chosen by a person. "
+    "No rights are claimed in them, and they are not for commercial use.",
+    f"- Takedown: ask in an issue at {pressing.HOME}, or as {pressing.TAKEDOWN} says, and it is left out "
+    "of every pressing after.",
+)
+
+
 def write_credits(out: Path, index: dict, retool_licence: str = "") -> None:
     """CREDITS.md: every source, what was taken, from where, which version, and its licence."""
     src = index["sources"]
@@ -1044,7 +1055,8 @@ def write_credits(out: Path, index: dict, retool_licence: str = "") -> None:
             "Picture Disc from a verified dump. The game belongs to its publisher.\"",
             "- Licence: Picture Disc's text (the index lines) is CC0 1.0. The frames get no licence from "
             "Picture Disc or from this pressing: each game and its screens belong to their publisher. "
-            f"To report a wrong frame or ask for a takedown, see {FRAMES_HOME}.", ""]
+            f"To report a wrong frame or ask for a takedown, see {FRAMES_HOME}.",
+            *FAIR_USE, ""]
     if index.get("withdrawn"):
         lines += ["## Withdrawn", "", f"{len(index['withdrawn'])} rows are left out of this pressing on request; "
                   "index.json lists them.", ""]

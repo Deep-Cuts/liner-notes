@@ -114,6 +114,10 @@ class FramesTest(unittest.TestCase):
         credits = (out / "CREDITS.md").read_text()
         self.assertIn("## Picture Disc", credits)
         self.assertIn("frames-2027.01", credits)
+        # The fair-use framing (masters.md section 8): purposes, no rights, not commercial, takedown.
+        for words in ("criticism, review, news reporting and teaching", "chosen by a person",
+                      "No rights are claimed", "not for commercial use", "TAKEDOWN.md"):
+            self.assertIn(words, credits)
         self.assertIn("not licensed by this pressing", (out / "LICENCE.md").read_text())
         for text in (credits, (out / "LICENCE.md").read_text()):
             self.assertNotIn("\u2014", text)

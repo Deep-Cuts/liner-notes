@@ -3043,12 +3043,12 @@ function goFurther(g) {
 const credit = () => [h("a", { href: "https://github.com/libretro-thumbnails/libretro-thumbnails", target: "_blank", rel: "noopener noreferrer" }, "Pictures from libretro-thumbnails"),
   " (volunteers, MobyGames, Fandom). Game art belongs to its publishers."];
 
-// Under Picture Disc's takes, as its design asks. A take from a file no dump list names yet is still
+// Under Picture Disc's takes, as its design and the fair-use framing (masters.md section 8) ask. A take from a file no dump list names yet is still
 // from this very file (the same sha1), just not a verified one; on the page of a game you don't have, from
 // a dump of it.
 const discCredit = (takes, yours = true) => [h("a", { href: "https://github.com/Deep-Cuts/picture-disc", target: "_blank", rel: "noopener noreferrer" }, "Captured by Picture Disc"),
   !takes.every((t) => t.list === "unlisted") ? " from a verified dump" : yours ? " from this same file" : " from a dump of it",
-  "; the game and its screens belong to their publisher."];
+  " and chosen by a person. The game belongs to its publisher."];
 
 // A game you don't have's takes as a page's frames, title screen first.
 const takeFrames = (g) => (g.frames || []).map((f) => ({ src: takeSrc(g, f.take), label: f.kind === "title" ? "Title screen" : "In the game", snap: f.kind === "snap" }));

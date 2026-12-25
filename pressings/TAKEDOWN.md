@@ -16,4 +16,4 @@ If something in a pressing is yours and you want it out (an article's text, an i
 
 ## About the frames
 
-Picture Disc's frames are here only as fair use: to identify a game and show its history beside its article, for criticism, review, news reporting and teaching. They are not for commercial use. Each one carries a credit line in its PNG: captured by Picture Disc from a verified dump; the game belongs to its publisher. We claim no rights in them.
+Picture Disc's frames are here only as fair use: to identify a game and show its history beside its article, for criticism, review, news reporting and teaching. They are not for commercial use. A person chose every one, and each carries a credit line in its PNG: captured by Picture Disc from a verified dump; the game belongs to its publisher. We claim no rights in them.

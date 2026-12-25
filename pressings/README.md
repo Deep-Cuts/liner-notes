@@ -8,7 +8,7 @@ A **pressing** is Liner Notes' monthly data pack: the history behind retro games
 - `shared.jsonl.gz`: the machines, studios, people's and companies' names, year articles, hidden gems and what games need (light guns, paddles and so on).
 - `<system>.jsonl.gz`: a system's Wikidata catalogue and credits, its No-Intro or Redump dump lists, libretro-database's names and the names of the pictures libretro-thumbnails has.
 - `<system>.articles.jsonl.gz`: the Wikipedia articles of that system's games, each with its title and revision.
-- `<system>.frames.tar`: title screens and gameplay frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc), where there are any. These are real screenshots, captured automatically from the games. Software suggests which ones to show, and a person checks every picture before it's published.
+- `<system>.frames.tar`: title screens and gameplay frames from [Picture Disc](https://github.com/Deep-Cuts/picture-disc), where there are any. These are real screenshots, captured automatically from the games. Software suggests which ones to show, and a person chooses every picture before it's published. See [Fair use](#fair-use).
 - `CREDITS.md`: every source, what was taken, which version and its licence.
 - `LICENCE.md`: the licence of the pressing as a whole.
 
@@ -34,6 +34,10 @@ LINER_NOTES_PRESSINGS=$PWD/pressing python3 -m linernotes
 ## How it is built
 
 `.github/workflows/press.yml` builds each pressing with Liner Notes' own readers (`press build`), one system at a time, starting from the previous release so a month reads only what changed. Wikimedia sees one request at a time from a User-Agent that names the build and a contact. The run's logs are public, so anyone can see exactly what it asked of each source.
+
+## Fair use
+
+The frames are here only as fair use: to identify each game and show its history beside its article in Liner Notes, for criticism, review, news reporting and teaching. They are never published as an image set of their own. A person chose every one. We claim no rights in them: each game and its screens belong to their publisher. They are not for commercial use. Anyone who holds the rights can have one taken down, as below.
 
 ## Taking something out
 
