@@ -197,30 +197,41 @@ commits.
 - **It reads liner-notes** with a read-only deploy key while liner-notes is
   private, as the drafted `press.yml` does.
 
-## 5. Making a pressing (masters' `press.yml`)
+## 5. Making a pressing (`scripts/press-release.sh`)
 
-Runs on the 2nd at 03:00 UTC and by hand, from a commit of masters' `main`.
+The owner's repositories run no GitHub Actions (2026-12), so a pressing is
+pressed on the desktop from a liner-notes checkout, from a pushed commit of
+masters' `main`:
 
-1. Check the commit: everything parses, nothing in `withdrawn.tsv` is in
-   `data/` or `frames/` (the same check as `check.yml`).
-2. Gzip each data file into the pressing's file of the same name; write
-   `index.json` (with sha256 of every file and the withdrawn list),
-   `CREDITS.md` and `LICENCE.md` as `press build` does now.
-3. Tar each system's frames listed in its manifest into
-   `<system>.frames.tar` (`<system>/<sha1>/<take>.png`, sorted, fixed
-   times, so the same frames always make the same bytes), and write their
-   `frames` rows into the system's data file as shared-data.md section 9
-   lays out.
-4. Create the release in `Deep-Cuts/pressings` as a draft, attach every
-   file, publish. The token is a fine-grained one of the owner's, limited to
-   pressings' contents, stored as a secret in masters, so the release names
-   the owner. A scheduled run publishes only while the repository variable
-   `PRESS_SCHEDULE` is `on`, as drafted.
-5. Delete the frames tars of every older release, so a frame taken down is
-   gone from GitHub when the next release comes out.
+    scripts/press-release.sh [--tag YYYY-MM[.N]] [--publish] [~/Sites/masters]
+
+1. Masters must be clean at `origin/main`. `press pack` refuses a tree
+   `press check-masters` finds anything wrong in (everything parses,
+   nothing in `withdrawn.tsv` is in `data/` or `frames/`).
+2. `press pack` gzips each data file into the pressing's file of the same
+   name and writes `index.json` (with the sha256 of every file and the
+   withdrawn list), `CREDITS.md` and `LICENCE.md`.
+3. It tars each system's frames its manifest lists into
+   `<system>.frames.tar` (`<system>/<sha1>/<take>.png`, sorted, no times
+   or owners, so the same frames always make the same bytes), with the
+   system's `adult/` lines, and writes their `frames` rows at the end of the
+   system's data file: the manifest's columns, the title's clone group from
+   the file's own `dumps` rows, and the pressing's tag. A system with frames
+   and no data gets a data file of its frames rows. The frames' read time is
+   the newest day a take was made, so a checkout packs the same.
+4. `press check` reads it back, then `gh release create --draft` attaches
+   every file to a draft release of `Deep-Cuts/pressings` as whoever is
+   signed in to `gh` here, so the release names the owner. Nothing is public.
+5. With `--publish` the release goes public and latest, and the frames tars
+   of every older release are deleted, so a frame taken down is gone from
+   GitHub when the next release comes out (`--keep-frames` skips that).
 
 A pressing needs no source and no network but GitHub's: minutes, not hours.
-A takedown that can't wait is `YYYY-MM.N`, made the same way at once.
+A takedown that can't wait is `YYYY-MM.N`, made the same way at once. The
+monthly run waits for the owner's word on the first public release
+(Waybill 44ad39aa); after that it can be a Switchyard task on the 2nd. Tried
+2026-12-24 with masters holding only TOSEC's names: the draft's files
+downloaded again passed `press check`, and the draft was deleted.
 
 ## 6. Frames in masters
 

@@ -33,7 +33,7 @@ LINER_NOTES_PRESSINGS=$PWD/pressing python3 -m linernotes
 
 ## How it is built
 
-`.github/workflows/press.yml` builds each pressing with Liner Notes' own readers (`press build`), one system at a time, starting from the previous release so a month reads only what changed. Wikimedia sees one request at a time from a User-Agent that names the build and a contact. The run's logs are public, so anyone can see exactly what it asked of each source.
+Each pressing is packed from one commit of the pressings' private source repository (masters) with Liner Notes' own `press pack`, on the maintainer's computer, and published here as a release. Masters holds the rows as sorted text, so a month's change is only what moved. Its data is read with Liner Notes' own readers, one request at a time, from a User-Agent that names the build and a contact. The same commit always packs to the same bytes, and `press check` reads every release through before it is published.
 
 ## Fair use
 
