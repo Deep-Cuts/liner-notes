@@ -308,17 +308,15 @@ Recommendation: **JSON lines, gzip level 9.**
 
 | Part | Rows | Gzipped | Basis |
 |---|---|---|---|
-| NES, data file | 1,225 games, 13,296 dumps, 3,309 titles | about 0.9 MB | measured for catalog, dumps and titles; credits estimated at 100 to 150 bytes a game (the 50 best known took 149) |
-| NES, articles file | 1,006 articles | about 2.6 MB | estimate: mean 957 words (a log-normal through the snapshot's median 565 and p90 2,108), 9.5 bytes a word, 29% |
-| Wikidata catalogue, every system | about 40,000 (34,607 with a year on 40 systems, counted on 2026-12-14 in `welcome.CATALOGUE_GAMES`) | about 2 MB | estimate, 48 bytes a row measured |
-| Credits and labels | about 35,000 items, 40,000 to 60,000 labels | 5 to 6 MB | estimate |
-| Game articles | 18,000 to 20,000 (about half the catalogue has one) | about 50 MB | estimate, 2.6 KB an article, duplicates across systems included |
-| Dumps and titles, consoles and handhelds | about 90,000 dumps (catalogue design, estimate), 40,000 titles | about 5 MB | 46 bytes a dump and 27 a title, measured on NES |
-| MAME (arcade, Neo Geo) and rdb names for computers | | 4 to 6 MB | estimate |
-| Picture-name index | about 400,000 names | about 4 MB | estimate (NES alone has about 16,500 distinct names across three folders, from the research note's tree counts) |
-| `shared` | | 2 to 4 MB | estimate; the year articles are long lists |
-| **Every system** | | **about 70 MB** | estimate |
-| **A 12-system library** | | **about 25 MB** | estimate |
+| NES, data file | 1,231 games, 13,296 dumps, 3,309 titles, 2,981 rdb names, 44,190 picture names | 1.69 MB | measured, 2026-12-25 first full build |
+| NES, articles file | 1,010 articles | 2.75 MB | measured, 2026-12-25 first full build |
+| All 59 systems, data files | 45,240 catalog rows (26,779 distinct items), 45,238 item rows, 152,093 dumps, 85,759 titles, 130,736 rdb names, 514,372 picture names across 57 repos | 29.9 MB | measured, 2026-12-25 first full build |
+| All 59 systems, game articles | 33,234 article rows (17,679 unique game articles) | 105.1 MB | measured, 2026-12-25 first full build |
+| `shared` | 57 machines, 1,687 studios, 13,134 labels, 125 articles, 18,060 needs, 361 gems | 1.46 MB | measured, 2026-12-25 first full build |
+| **Every system (`full`, without TOSEC)** | **119 files** | **136.5 MB** | measured, 2026-12-25 first full build (`136,455,956` B) |
+| TOSEC computer files (10 systems) | 543,341 files | 17.1 MB | measured, packed from masters (`17,115,617` B) |
+| **Every system (packed from masters, with TOSEC)** | **130 files** | **153.6 MB** | measured, 2026-12-25 first full build (`153,559,084` B; 672.4 MB uncompressed in `masters/data/`, largest file `c64.tosec.jsonl` at 39.2 MB, largest articles file `ps3.articles.jsonl` at 32.8 MB) |
+| **A 12-system library** (`nes, snes, n64, gb, gbc, gba, megadrive, mastersystem, psx, ps2, arcade, c64` + `shared`) | **25 files (26 with C64 TOSEC)** | **49.6 MB (59.5 MB with C64 TOSEC)** | measured, 2026-12-25 first full build |
 
 For comparison, an install today downloads up to 77 MB of `rdb` files, 24.7 MB
 of DATs and a 20 MB MAME list zip from GitHub for the same systems (catalogue
@@ -519,12 +517,13 @@ It starts from the previous pressing and reads only what changed.
 
 | | First full build | A normal month | Basis |
 |---|---|---|---|
-| Catalogue queries | about 120 | about 120 | 2 a system |
-| Credits | about 1,900 (700 item calls, 1,200 label calls) | about 900 (700 lastrevid checks, about 200 re-reads) | estimate; 15% of items moving a month is a guess |
-| Articles | 18,000 to 20,000 | 400 checks, 2,000 to 4,500 fetches | estimate; 10 to 25% of articles edited a month is a guess |
-| Machines, years, studios, gems | about 500 | about 100 | estimate |
-| **Wikimedia requests** | **about 21,000 to 23,000** | **about 3,500 to 6,000** | estimate |
-| **Time** | **9 to 10 hours** | **2 to 3 hours** | estimate: 5 s a credits call, 1.2 s an article |
+| Catalogue queries | 59 systems read (0 errors) | about 120 | measured for first build; 2 a system estimate for monthly |
+| Credits | 26,779 unique items read | about 900 (700 lastrevid checks, about 200 re-reads) | measured for first build; estimate (15% moving a month) for monthly |
+| Articles | 17,679 unique game articles + 69 shared fetched (0 failed) | 400 checks, 2,000 to 4,500 fetches | measured for first build; estimate (10 to 25% edited a month) for monthly |
+| Machines, years, studios, gems | 57 machines, 1,687 studios, 361 gems | about 100 | measured for first build; estimate for monthly |
+| **Wikimedia requests** | **19,740** | **about 3,500 to 6,000** | measured, 2026-12-25 first full build; monthly still estimate |
+| **GitHub requests** | **349 (299.3 MB)** | not yet measured | measured, 2026-12-25 first full build |
+| **Time** | **4 h 50 m (17,403.3 s)** | **2 to 3 hours** | measured, 2026-12-25 first full build; monthly still estimate |
 
 A normal month costs Wikimedia about what one install's first sync costs
 today, once, for every install there is.
@@ -628,9 +627,22 @@ throwaway output deleted after):
 Both passed `press check` with nothing skipped, and each merged into an empty
 store gave the same catalogue, dumps, games and their joins, articles at the
 same revisions, names and picture names. The shared file (needs, gems, the 2
-machines, 5 studios and 105 labels) was 94 KB of the 202. The first full build
-of every system and its measured time, requests and sizes are still to come
-(a separate task); the estimates above stand until then.
+machines, 5 studios and 105 labels) was 94 KB of the 202.
+
+Measured on this desktop on 2026-12-25 (first full build of all 59 systems,
+`mame0289`, 0 errors, `--frames` off, exported to `Deep-Cuts/masters`):
+19,740 Wikimedia requests, 349 GitHub requests (299.3 MB), 17,403.3 s (4 h 50 m),
+26,779 unique items read (26,777 with labels), 17,679 unique game articles and
+69 shared articles fetched (0 failed), and 136.5 MB gzipped in 119 files
+(`136,455,956` B: 29.9 MB data, 105.1 MB articles, 1.5 MB shared). Packed from
+`masters` with its 10 TOSEC computer files, the pressing is 130 files and
+153.6 MB gzipped (`153,559,084` B; 672.4 MB uncompressed text in `masters/data/`,
+largest file `c64.tosec.jsonl` at 39.2 MB, largest articles file
+`ps3.articles.jsonl` at 32.8 MB). Merging the 12-system library into an empty
+store took 31.5 s (0 skipped); merging all 59 systems took 66.3 s (0 skipped,
+all 13 table counts matching `build.db`). `press check-masters` passed and
+`press check` passed all 130 packed files with no skipped rows or fields. The
+monthly update estimates above stand until a second run measures them.
 
 ### Where it runs
 
