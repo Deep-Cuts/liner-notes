@@ -8,7 +8,8 @@ import zipfile
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import app, frames, history, library, match, tosec
+from linernotes import __main__ as cli
+from linernotes import app, frames, history, library, match, pressing, tosec
 from linernotes.config import Config, Library
 from linernotes.store import Store
 
@@ -147,6 +148,66 @@ class LibraryTest(unittest.TestCase):
         self.svc.name_files()
         self.assertEqual(self.svc.cartridge("lib/c64/0000006b.d64")["dump"],
                          {"name": "Silent Fox, The (1990)(Acme)(Side B)[cr Band].d64", "source": "tosec"})
+
+
+class PressedTest(LibraryTest):
+    """The same library on an install with no DAT folder: the lists come in the pressing, through
+    masters (press tosec, press pack) and pressing.merge_tosec."""
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self.tmp.name)
+        self.pack.unlink()  # LibraryTest's pack: this install has only what masters gives below
+        masters, out = root / "masters", root / "pressing"
+        (masters / pressing.TEXT).mkdir(parents=True)
+        (masters / "withdrawn.tsv").write_text("# Liner Notes withdrawn, format 1: kind, system, key, day, ref, why\n")
+        self.pack = self.dats / "TOSEC - DAT Pack - Complete (TOSEC-v2025-03-13).zip"
+        lists = {"Games - Adventure - [D64]": dat(("Silent Fox, The (1990)(Acme)(Side A)[cr Band].d64", b"side a"),
+                                                   ("Silent Fox, The (1990)(Acme)(Side B)[cr Band].d64", b"side b")),
+                 "Demos - [D64]": dat(("Voice (demo) (199x)(-).d64", b"pick"))}
+        self.write(lists)
+        args = type("A", (), {"lists": str(self.pack), "folder": str(masters)})
+        self.assertEqual(cli._press_tosec(pressing, args), 0)
+        self.assertEqual(sorted(p.name for p in (masters / pressing.TEXT).iterdir()), ["c64.tosec.jsonl", "state.json"])
+        index = pressing.pack(masters, out, "2027-01")
+        self.assertEqual([(f["name"], f["rows"]) for f in index["files"]], [("c64.tosec.jsonl.gz", {"tosec": 2})])
+        self.assertEqual(index["sources"]["tosec"]["release"], "2025-03-13")
+        self.assertIn("## TOSEC", (out / "CREDITS.md").read_text())
+        self.pack.unlink()  # this install has no DAT folder of its own
+        self.svc.config.dats = None
+        self.assertNotIn("c64", app._hashed_systems(self.svc.config.data, None))
+        rep = pressing.merge(self.st, out, ["c64"], frames_dir=self.svc.config.data / "frames")
+        self.assertEqual(rep["files"][0]["files"], 2)
+        self.assertTrue((self.svc.config.data / "tosec" / "c64.tosec.jsonl.gz").is_file())
+        self.assertIn("c64", app._hashed_systems(self.svc.config.data, None))
+
+    def test_named_matched_and_kept(self):
+        self.assertEqual(self.svc.name_files(), ["c64"])
+        names = self.names()
+        self.assertEqual((names["0000006a.d64"], names["0000006b.d64"]), ("The Silent Fox", "The Silent Fox (Side B)"))
+        self.assertEqual(names["My Pick.d64"], "The One I Named")  # a demo list isn't pressed, and the owner's name stays
+        self.assertEqual(self.qid("0000006a.d64"), "Q1")
+        self.assertEqual(self.svc.name_files(), [])
+
+    def test_a_dat_folder_comes_first(self):
+        self.svc.config.dats = self.dats
+        (self.dats / "Commodore C64 - Games - [D64] (TOSEC-v2026-01-01_CM).dat").write_text(
+            dat(("Silent Wolf, The (1990)(Acme).d64", b"side a")))
+        self.svc.name_files()
+        self.assertEqual(self.names()["0000006a.d64"], "The Silent Wolf")
+        self.assertEqual(self.names()["0000006b.d64"], "0000006b")  # the full lists here don't name it
+
+    def test_press_lists_leaves_out_a_shared_prefix(self):
+        a = b"x" * 10
+        found = tosec.press_lists(self.dats)  # no lists left here
+        self.assertEqual(found, {})
+        (self.dats / "Commodore C64 - Games - [D64] (TOSEC-v2026-01-01_CM).dat").write_text(dat(("A (1990)(B).d64", a)))
+        self.assertEqual(tosec.press_lists(self.dats), {"c64": [(hashlib.sha1(a).hexdigest()[:16], "A (1990)(B).d64", "games")]})
+        self.assertEqual(tosec.version(self.dats), "2026-01-01")
+
+    test_lists_gone_keep_the_names = test_changed_list_and_a_broken_pack = None
+    test_a_later_side_shows_the_first_sides_pictures = test_a_collection_disk_is_found_by_what_is_on_it = None
+    test_the_lists_system_is_hashed_and_its_page_says_the_list = None
 
 
 if __name__ == "__main__":

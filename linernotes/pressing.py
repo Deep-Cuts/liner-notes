@@ -42,8 +42,10 @@ import hashlib
 import html
 import io
 import json
+import os
 import random
 import re
+import shutil
 import subprocess
 import tarfile
 import time
@@ -59,7 +61,7 @@ from .wiki import wikidata, wikipedia
 FORMAT = 1  # the newest file format this version reads and writes
 INDEX = "index.json"
 SHARED = "shared"
-PARTS = ("data", "articles", "shared", "frames")  # "frames" is a tar of PNGs, not JSON lines
+PARTS = ("data", "articles", "shared", "frames", "tosec")  # "frames" is a tar of PNGs, not JSON lines
 MAX_LINE = 8 * 1024 * 1024  # a longer line refuses the file: no article comes near it
 SETTING = "pressing"  # {"tag", "files": {name: sha256}, "merged_at"}
 WITHDRAWN = ("kind", "system", "key", "day", "ref")  # what the index says of a withdrawal: never its why
@@ -78,6 +80,7 @@ SOURCES = {
     "mame": {"licence": "GPL-2.0-or-later (facts only)", "url": "https://www.mamedev.org",
              "reading": needs.MAME_READING},
 }
+TOSEC = "tosec"  # a tosec file's read_at, and its source: TOSEC's lists of the computers' files (tosec.py)
 # The sources a file's read_at may name beside wikidata and wikipedia: a system's dump lists and its
 # rdb names; and in shared, MAME's machine list, Wikipedia's input-device categories, the gem search.
 DUMPS, NAMES, PICTURES, MAME, WIKI_NEEDS, GEMS = "dumps", "names", "pictures", "mame", "wikipedia-needs", "gems"
@@ -93,6 +96,7 @@ _TAG = re.compile(r"\d{4}-\d{2}(\.\d+)?")
 _WORD = re.compile(r"[a-z_]{0,24}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _SHA1 = re.compile(r"[0-9a-f]{40}")
+_SHA1_PREFIX = re.compile(r"[0-9a-f]{16}")
 _CRC = re.compile(r"[0-9a-f]{8}")
 
 
@@ -182,6 +186,10 @@ def _key(v):
 
 def _sha1(v):
     return v if isinstance(v, str) and _SHA1.fullmatch(v) else BAD
+
+
+def _sha1_prefix(v):
+    return v if isinstance(v, str) and _SHA1_PREFIX.fullmatch(v) else BAD
 
 
 def _crc(v):
@@ -321,6 +329,9 @@ TABLES = {
                "rank": (_rank, BAD), "take": (_take, BAD), "width": (_count, 0), "height": (_count, 0),
                "bytes": (_rank, BAD), "frame": (_count, 0), "recipe": (_cell, ""), "by": (_cell, ""),
                "day": (_day, ""), "grp": (_grp_or_empty, ""), "tag": (_cell, "")},
+    # TOSEC's lists of a computer's files (tosec.py): a file's sha1 cut to its first 16 hex digits
+    # (tosec.PREFIX), TOSEC's name for it and the list's category ("games", "compilations").
+    "tosec": {"sha1": (_sha1_prefix, BAD), "name": (_text, BAD), "category": (_text, BAD)},
 }
 # The tables only a system's file carries, each of that system, and those only shared carries.
 SYSTEM_TABLES = ("catalog", "dumps", "titles", "title_parts", "dump_state", "known_names", "art_repos", "art_names",
@@ -760,14 +771,15 @@ TEXT_LIMIT = 100_000_000  # GitHub refuses a larger file
 PART_TABLES = {"data": ("catalog", "items", "dumps", "titles", "title_parts", "dump_state", "known_names", "art_repos",
                         "art_names"),
                "articles": ("articles",),
-               "shared": ("labels", "studios", "machines", "articles", "needs_found", "gems")}
+               "shared": ("labels", "studios", "machines", "articles", "needs_found", "gems"),
+               "tosec": ("tosec",)}
 ROW_KEY = {"catalog": ("qid",), "items": ("qid",), "labels": ("qid",), "studios": ("qid",), "machines": ("system",),
            "articles": ("title",), "dumps": ("sha1",), "titles": ("grp",), "title_parts": ("grp", "name"),
            "dump_state": ("system",), "known_names": ("key",), "art_repos": ("repo",),
            "art_names": ("repo", "kind", "name"), "needs_found": ("source", "subject", "need"), "gems": ("title",),
-           "frames": ("sha1", "kind", "rank", "take")}
+           "frames": ("sha1", "kind", "rank", "take"), "tosec": ("sha1",)}
 _ORDER = {t: n for n, t in enumerate(TABLES)}
-_TEXT_NAME = re.compile(r"(?:(shared)|([a-z0-9]+)(\.articles(?:\.([a-z0]))?)?)\.jsonl")
+_TEXT_NAME = re.compile(r"(?:(shared)|([a-z0-9]+)(\.articles(?:\.([a-z0]))?|\.tosec)?)\.jsonl")
 
 
 def text_name(system: str | None, part: str, letter: str | None = None) -> str:
@@ -775,6 +787,8 @@ def text_name(system: str | None, part: str, letter: str | None = None) -> str:
         return f"{SHARED}.jsonl"
     if part == "articles":
         return f"{system}.articles.{letter}.jsonl" if letter else f"{system}.articles.jsonl"
+    if part == "tosec":
+        return f"{system}.tosec.jsonl"
     return f"{system}.jsonl"
 
 
@@ -787,6 +801,8 @@ def text_file(name: str) -> tuple[str | None, str, str | None] | None:
         return None, "shared", None
     if not systems.get(m.group(2)):
         return None
+    if m.group(3) == ".tosec":
+        return m.group(2), "tosec", None
     return m.group(2), "articles" if m.group(3) else "data", m.group(4)
 
 
@@ -1140,6 +1156,9 @@ def merge_entry(store, index: dict, entry: dict, path: Path, force: bool = False
     """Merge one file of a pressing, whichever part it is (merge_file, merge_frames)."""
     if entry["part"] == "frames":
         return merge_frames(store, index, entry, path, frames_dir, force=force)
+    if entry["part"] == "tosec":
+        return merge_tosec(store, index, entry, path, None if frames_dir is None else Path(frames_dir).parent / TOSEC,
+                           force=force)
     return merge_file(store, index, entry, path, force=force, lists_only=lists_only, frames_dir=frames_dir)
 
 
@@ -1378,6 +1397,36 @@ def merge_frames(store, index: dict, entry: dict, path: Path, folder: Path | Non
         db.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = "
                    "excluded.value", (SETTING, json.dumps(done)))
     store.log("pressing", f"Merged {name} from the {index['tag']} pressing: " + _said(rep))
+    return rep
+
+
+def merge_tosec(store, index: dict, entry: dict, path: Path, folder: Path | None, force: bool = False) -> dict:
+    """Merge a computer's `<system>.tosec.jsonl.gz`: TOSEC's names for its files, kept whole in
+    `folder` (the install's data/tosec) as the pressing gave it, for tosec.refresh to name the
+    library's files by, as it does by the lists in the DAT folder. Without a folder nothing is
+    merged, and the file stays due. Refused when the file isn't the one the index names or a line
+    doesn't read."""
+    name, system = entry["name"], entry.get("system")
+    if folder is None or not systems.get(str(system)):
+        return {"name": name, "system": system, "already": True}
+    if not force and merged(store, entry):
+        return {"name": name, "system": system, "already": True}
+    skipped: dict = {}
+    n = sum(1 for r in rows(path, entry, index["tag"]) if r.get("t") == "tosec" and check_row("tosec", r, skipped))
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    part = folder / (name + ".part")
+    shutil.copyfile(path, part)
+    os.replace(part, folder / name)
+    rep = {"name": name, "system": system, "files": n, "written": {}, "kept": {}, "skipped": skipped}
+    with store._write_lock, store.connect() as db:
+        done = _json_setting(db)
+        done["tag"] = index["tag"]
+        done.setdefault("files", {})[name] = entry["sha256"]
+        done["merged_at"] = time.time()
+        db.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = "
+                   "excluded.value", (SETTING, json.dumps(done)))
+    store.log("pressing", f"Merged {name} from the {index['tag']} pressing: TOSEC's names for {n:,} files")
     return rep
 
 
@@ -1852,7 +1901,7 @@ def wanted(index: dict, followed: list[str]) -> list[tuple[dict, bool]]:
     by = {(f.get("system"), f["part"]): f for f in index["files"] if _FILE.fullmatch(f["name"])}
     out = [(by[(None, "shared")], False)] if (None, "shared") in by else []
     for sid in followed:
-        out += [(by[(sid, part)], False) for part in ("data", "articles", "frames") if (sid, part) in by]
+        out += [(by[(sid, part)], False) for part in ("data", "articles", "frames", "tosec") if (sid, part) in by]
     out += [(by[(sid, "data")], True) for sid in dumps.FROM_MAME if sid not in followed and (sid, "data") in by]
     return out
 

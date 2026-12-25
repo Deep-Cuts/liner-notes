@@ -2488,9 +2488,9 @@ class Service:
             return self.jobs.submit("cartridges", "cartridges", "Reading cartridge headers", work)
 
     def name_files(self, stop=None) -> list[str]:
-        """Name the computers' files by TOSEC's lists in the DAT folder (tosec.py) and match the systems
+        """Name the computers' files by TOSEC's lists in the DAT folder or the pressing (tosec.py) and match the systems
         whose names changed again. Cheap when neither the lists nor the files did. Returns them."""
-        changed = sorted(tosec.refresh(self.store, self.config.dats, stop))
+        changed = sorted(tosec.refresh(self.store, self.config.dats, stop, self.config.data / pressing.TOSEC))
         for sid in changed:
             history.match_system(self.store, sid)
             n = tosec.apply(self.store, system=sid)
@@ -4880,8 +4880,10 @@ def _hashed_systems(data: Path | None = None, dats: Path | None = None) -> list[
     """The systems whose library files are read in the background (read_cartridges): those with a
     header to read (cartridge.py), the cartridges whose verified dump lists are read (dumps.py), those
     Picture Disc's frames in `data` cover (frames.py), whose files are known by their sha1, and the
-    computers the DAT folder has TOSEC's lists for (tosec.py), which name their files by it."""
-    shot = (frames.systems(data / "frames") if data else set()) | tosec.systems(dats)
+    computers the DAT folder or the pressing has TOSEC's lists for (tosec.py), which name their files
+    by it."""
+    shot = (frames.systems(data / "frames") if data else set()) | \
+        tosec.systems(dats, data / pressing.TOSEC if data else None)
     return [s.id for s in systems.SYSTEMS if s.header or (s.dat and dumps.trusted(s.id)) or s.id in shot]
 
 

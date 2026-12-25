@@ -10,6 +10,13 @@ The lists are read from the DAT folder (``LINER_NOTES_DATS``): TOSEC's .dat file
 it, or its DAT pack as downloaded, a .zip. They are big (560,000 files for the Commodore 64 alone),
 so only the library's own files are kept, in ``file_names``; nothing is kept of the rest.
 
+An install with no DAT folder gets them from the monthly pressing instead: a computer's
+``<system>.tosec.jsonl.gz`` (pressing.merge_tosec keeps it in data/tosec) holds the files of its
+lists of games, educational programs, compilations and collections (PRESSED), each by the first 16
+hex digits of its sha1 (PREFIX), which no two files of a library share. ``press tosec`` writes them
+into masters from TOSEC's pack (``press_lists``). Where both are here, the DAT folder's full lists
+come first.
+
 A TOSEC name is "Title (year)(publisher)...(Disk 1 of 2 Side B)[flags].d64", in a list of a
 category ("Games - Adventure - [D64]"). From it come:
 
@@ -51,15 +58,24 @@ UNKNOWN = "ZZZ-UNK-"  # how TOSEC files what it has not identified: no better a 
 DOCS = {".txt", ".nfo", ".diz", ".doc", ".pdf", ".htm", ".html", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".dat",
         ".info", ".xml", ".url"}  # what lies beside a game's tapes and disks in its folder
 MAX_DAT = 200 * 1024 * 1024  # a list larger than this, unpacked, is not one
+PRESSED = GAMES + ("compilations", "collections")  # the categories a pressing carries (the rest never name a game)
+HOME = "https://www.tosecdev.org"
+PREFIX = 16  # hex digits of a file's sha1 a pressing keeps
+PRESSED_SUFFIX = ".tosec.jsonl.gz"  # a pressing's file of a system's lists, as data/tosec keeps it
 _ROM = re.compile(r'<rom\b[^>]*?\bname="([^"]*)"[^>]*?\bsha1="([0-9a-fA-F]{40})"')
 _YEAR = re.compile(r"\((\d{4}|\d{2}xx|\d{3}x)(?:-\d\d|-xx){0,2}\)")
 _VERSION = re.compile(r"\s+v\d+\.[\w.]*$", re.I)  # "Goblins 3 v1.00": which printing, not the title
 _PART = re.compile(r"\((?:(Disk|Disc|Tape|File|Part) (\w+)(?: of \w+)?)?(?: ?Side (\w+))?\)")
 
 
-def _lists(folder: Path | None) -> dict[str, list[Path]]:
-    """{system: its .dat files}, and under '' the .zip packs, in the DAT folder."""
+def _lists(folder: Path | None, pressed: Path | None = None) -> dict[str, list[Path]]:
+    """{system: its .dat files, then the pressing's file of it in `pressed`}, and under '' the .zip
+    packs, in the DAT folder."""
     out: dict[str, list[Path]] = {}
+    for p in sorted(Path(pressed).iterdir()) if pressed and Path(pressed).is_dir() else ():
+        sid = p.name[:-len(PRESSED_SUFFIX)] if p.name.endswith(PRESSED_SUFFIX) else ""
+        if sid in PREFIXES and p.is_file():
+            out.setdefault(sid, []).append(p)
     if not folder or not Path(folder).is_dir():
         return out
     for p in sorted(Path(folder).rglob("*")):
@@ -67,7 +83,10 @@ def _lists(folder: Path | None) -> dict[str, list[Path]]:
         if ext == ".zip" and "tosec" in p.name.lower():
             out.setdefault("", []).append(p)
         elif ext == ".dat" and (sid := _system(p.name)):
-            out.setdefault(sid, []).append(p)
+            out.setdefault(sid, []).insert(0, p)
+    for sid in out:
+        if sid:  # the DAT folder's lists before the pressing's, each in name order
+            out[sid].sort(key=lambda p: (p.name.endswith(PRESSED_SUFFIX), p.name))
     return out
 
 
@@ -86,8 +105,10 @@ def _category(name: str) -> str:
 
 def _texts(system: str, lists: dict[str, list[Path]]):
     """(category, text) of each of the system's lists, loose or in a pack. One that won't read is
-    passed over."""
+    passed over, and so is a pressing's (_pressed_rows reads those)."""
     for p in lists.get(system, []):
+        if p.name.endswith(PRESSED_SUFFIX):
+            continue
         try:
             if p.stat().st_size <= MAX_DAT:
                 yield _category(p.name), p.read_text(encoding="utf-8", errors="replace")
@@ -104,9 +125,29 @@ def _texts(system: str, lists: dict[str, list[Path]]):
             continue
 
 
-def systems(folder: Path | None) -> set[str]:
-    """The systems the DAT folder has TOSEC lists for."""
-    lists = _lists(folder)
+def _pressed_rows(system: str, lists: dict[str, list[Path]]):
+    """(sha1 prefix, TOSEC's name, category) of each file a pressing's lists of the system name.
+    A file that won't read is passed over; pressing.merge_tosec checked it before keeping it."""
+    import gzip
+    import json
+    for p in lists.get(system, []):
+        if not p.name.endswith(PRESSED_SUFFIX):
+            continue
+        try:
+            with gzip.open(p, "rt", encoding="utf-8") as f:
+                next(f, None)  # the header
+                for line in f:
+                    row = json.loads(line)
+                    sha1, name, cat = row.get("sha1"), row.get("name"), row.get("category")
+                    if isinstance(sha1, str) and len(sha1) == PREFIX and isinstance(name, str) and isinstance(cat, str):
+                        yield sha1, name, cat
+        except (OSError, EOFError, ValueError, AttributeError):
+            continue
+
+
+def systems(folder: Path | None, pressed: Path | None = None) -> set[str]:
+    """The systems the DAT folder, or a pressing kept in `pressed`, has TOSEC lists for."""
+    lists = _lists(folder, pressed)
     out = set(lists) - {""}
     for pack in lists.get("", []):
         try:
@@ -150,11 +191,12 @@ def shown(row: dict) -> str:
     return f"{row['name']} ({row['part']})" if row["part"] else row["name"]
 
 
-def refresh(store, folder: Path | None, stop=None) -> set[str]:
-    """Name the library's hashed files by the lists in the DAT folder, system by system. A system is
-    read again only when its lists or its hashes changed. Returns the systems whose names did. With
-    no lists here, the names kept stay: a folder unmounted is not a list withdrawn."""
-    lists = _lists(folder)
+def refresh(store, folder: Path | None, stop=None, pressed: Path | None = None) -> set[str]:
+    """Name the library's hashed files by the lists in the DAT folder and those a pressing gave
+    (kept in `pressed`), system by system. A system is read again only when its lists or its hashes
+    changed. Returns the systems whose names did. With no lists here, the names kept stay: a folder
+    unmounted is not a list withdrawn."""
+    lists = _lists(folder, pressed)
     if not lists:
         return set()
     state = store.setting("tosec_read", {}) or {}
@@ -218,20 +260,71 @@ def settle_folders(store, system: str) -> int:
 
 def _find(system: str, lists: dict, want: set[str]) -> dict[str, tuple[str, str]]:
     """{sha1: (TOSEC's name, its category)} for the files wanted. A file two lists name is a game's
-    first, then the shorter name's."""
+    first, then the shorter name's. A pressing's lists name a file by its sha1's first PREFIX
+    digits; the DAT folder's, where it has any for the system, are read instead of them."""
     out: dict[str, tuple[str, str]] = {}
+
+    def order(x):
+        return x[1] not in GAMES, len(x[0]), x
+
+    def keep(sha1, new):
+        if sha1 not in out or order(new) < order(out[sha1]):
+            out[sha1] = new
+    full = False
     for category, text in _texts(system, lists):
+        full = True
         for m in _ROM.finditer(text):
             sha1 = m.group(2).lower()
             if sha1 not in want or m.group(1).startswith(UNKNOWN):
                 continue
-            new = (html.unescape(m.group(1)), category)
-
-            def order(x):
-                return x[1] not in GAMES, len(x[0]), x
-            if sha1 not in out or order(new) < order(out[sha1]):
-                out[sha1] = new
+            keep(sha1, (html.unescape(m.group(1)), category))
+    if not full:
+        by_prefix = {s[:PREFIX]: s for s in want}
+        for prefix, listed, category in _pressed_rows(system, lists):
+            sha1 = by_prefix.get(prefix)
+            if sha1 and not listed.startswith(UNKNOWN):
+                keep(sha1, (listed, category))
     return out
+
+
+def press_lists(folder: Path) -> dict[str, list[tuple[str, str, str]]]:
+    """What a pressing carries of TOSEC's lists in `folder` (a DAT folder, or TOSEC's pack as a
+    .zip): {system: [(sha1 prefix, TOSEC's name, category)]}, sorted, of the PRESSED categories. A
+    file two lists name keeps the name _find would give it; two files whose sha1s share a prefix
+    are both left out, as neither can be told apart from the other."""
+    folder = Path(folder)
+    lists = {"": [folder]} if folder.suffix.lower() == ".zip" else _lists(folder)
+    out = {}
+    for sid in PREFIXES:
+        best: dict[str, tuple[str, str]] = {}
+        for category, text in _texts(sid, lists):
+            if category not in PRESSED:
+                continue
+            for m in _ROM.finditer(text):
+                if m.group(1).startswith(UNKNOWN):
+                    continue
+                sha1, new = m.group(2).lower(), (html.unescape(m.group(1)), category)
+                if sha1 not in best or (new[1] not in GAMES, len(new[0]), new) < \
+                        (best[sha1][1] not in GAMES, len(best[sha1][0]), best[sha1]):
+                    best[sha1] = new
+        prefixes: dict[str, list[str]] = {}
+        for sha1 in best:
+            prefixes.setdefault(sha1[:PREFIX], []).append(sha1)
+        rows = sorted((p, *best[s[0]]) for p, s in prefixes.items() if len(s) == 1)
+        if rows:
+            out[sid] = rows
+    return out
+
+
+def version(folder: Path) -> str:
+    """The TOSEC release the lists in `folder` are of ("2025-03-13"), from a list's or the pack's
+    name, or ''."""
+    m = re.search(r"TOSEC-v(\d{4}-\d{2}-\d{2})", Path(folder).name)
+    if m:
+        return m.group(1)
+    found = sorted({m.group(1) for p in Path(folder).rglob("*.dat")
+                    if (m := re.search(r"TOSEC-v(\d{4}-\d{2}-\d{2})", p.name))}) if Path(folder).is_dir() else []
+    return found[-1] if found else ""
 
 
 def _rows(store, system: str, found: dict[str, tuple[str, str]]) -> list[tuple]:

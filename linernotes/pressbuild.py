@@ -1057,6 +1057,20 @@ def write_credits(out: Path, index: dict, retool_licence: str = "") -> None:
             "Picture Disc or from this pressing: each game and its screens belong to their publisher. "
             f"To report a wrong frame or ask for a takedown, see {FRAMES_HOME}.",
             *FAIR_USE, ""]
+    if any(f["part"] == "tosec" for f in index["files"]):
+        tsc = (index.get("sources") or {}).get("tosec") or {}
+        lines += [
+            "## TOSEC", "",
+            "- From: https://www.tosecdev.org, The Old School Emulation Center's DAT pack"
+            + (f" (TOSEC-v{tsc['release']})" if tsc.get("release") else "") + ".",
+            "- Taken: for the home computers, the names TOSEC's lists of games, educational programs, "
+            "compilations and collections give each file, the list's category, and the first 16 hex digits "
+            "of the file's sha1, as each computer's `<system>.tosec.jsonl.gz`. Liner Notes names a library's "
+            "files by them. No file is in this pressing.",
+            f"- Read: {_read_days(index, pressing.TOSEC)}.",
+            "- Terms: TOSEC states no licence for its DATs. They are carried with this credit, as "
+            "libretro-database carries some of them; thanks to everyone at TOSEC who catalogued these "
+            "machines.", ""]
     if index.get("withdrawn"):
         lines += ["## Withdrawn", "", f"{len(index['withdrawn'])} rows are left out of this pressing on request; "
                   "index.json lists them.", ""]
@@ -1074,6 +1088,8 @@ and not by Picture Disc: each game and its screens belong to their publisher. Th
 carried for identification and history, each with its credit, and taken down on request.
 Their index lines (the `frames` rows) are CC0 1.0, as Picture Disc publishes them.
 """
+    tosec = "" if not any(f["part"] == "tosec" for f in index["files"]) else \
+        "- TOSEC's file names (each computer's `.tosec.jsonl.gz`) carry no licence from TOSEC; see CREDITS.md.\n"
     text = f"""# Licence of the {index['tag']} pressing
 
 The files of this pressing are licensed as a whole under the Creative Commons
@@ -1088,7 +1104,7 @@ Some parts carry freer terms of their own, kept as their sources give them:
 - Redump's dump lists are in the public domain by Redump's statement (https://redump.info/about).
 - Retool's clone lists are under the BSD 3-Clause licence, reproduced in CREDITS.md.
 - MAME's facts are from MAME, which is GPL-2.0 or later.
-{shots}
+{tosec}{shots}
 CREDITS.md names every source, what was taken and which version. Each article keeps
 its title and revision, which lead to its history and authors.
 

@@ -45,6 +45,10 @@ def main(argv=None) -> int:
     pp.add_argument("folder", help="the masters tree")
     pp.add_argument("out", help="the empty folder to write the pressing to")
     pp.add_argument("--tag", help="its tag, YYYY-MM or YYYY-MM.N (default: this month)")
+    pt = pa.add_parser("tosec", help="write TOSEC's lists of the computers' files into a masters tree's data/, as "
+                                     "a pressing carries them (tosec.press_lists)")
+    pt.add_argument("lists", help="TOSEC's DAT pack as downloaded (a .zip), or a folder of its .dat files")
+    pt.add_argument("folder", help="the masters tree")
     pc = pa.add_parser("check", help="read a pressing in a folder through and say what it holds; writes nothing")
     pc.add_argument("folder")
     pb = pa.add_parser("build", help="read the sources and write a pressing, starting from the previous one; "
@@ -165,6 +169,8 @@ def _press(cfg, args) -> int:
         return _check_masters(args.folder)
     if args.action == "pack":
         return _press_pack(pressing, args)
+    if args.action == "tosec":
+        return _press_tosec(pressing, args)
     if args.action == "spent":
         print(_spent(args.folder))
         return 0
@@ -312,6 +318,35 @@ def _check_masters(folder) -> int:
           f"{held['verdicts']:,} verdicts, {held['withdrawn']:,} withdrawals"
           + (f"; {len(problems)} problems" if problems else ", every file in order"))
     return 1 if problems else 0
+
+
+def _press_tosec(pressing, args) -> int:
+    """press tosec: each computer's TOSEC lists as masters' data/<system>.tosec.jsonl, and TOSEC
+    with its release among data/state.json's sources."""
+    from pathlib import Path
+
+    from . import tosec
+    root, lists = Path(args.folder), Path(args.lists)
+    if not lists.exists() or not (root / pressing.TEXT).parent.is_dir():
+        print(f"No TOSEC lists at {lists}, or no masters tree at {root}", file=sys.stderr)
+        return 2
+    (root / pressing.TEXT).mkdir(exist_ok=True)
+    got = tosec.press_lists(lists)
+    if not got:
+        print(f"No TOSEC lists of the computers in {lists}", file=sys.stderr)
+        return 1
+    now, files = time.time(), []
+    for sid, rows in sorted(got.items()):
+        w = pressing.TextWriter(root / pressing.TEXT, sid, "tosec")
+        for prefix, name, category in rows:
+            w.row("tosec", {"sha1": prefix, "name": name, "category": category})
+        w.read_at[pressing.TOSEC] = now
+        files.append(w.close())
+        print(f"{pressing.TEXT}/{w.name}: {len(rows):,} files", file=sys.stderr)
+    said = dict(pressing.read_state(root).get("sources") or {})
+    said[pressing.TOSEC] = {"licence": "none stated; credited", "url": tosec.HOME, "release": tosec.version(lists)}
+    pressing.write_state(root, files, said)
+    return 0
 
 
 def _press_check(pressing, folder) -> int:

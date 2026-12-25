@@ -153,6 +153,17 @@ As built (7a6f12e5, `linernotes/pressing.py`, tests in
   into an install exactly as one written by `press export` or `press build`
   from the same rows. Frames are not packed yet (section 5 step 3, Waybill
   28faeeeb).
+- `press tosec PACK DIR` (Waybill 34a3c5cf) writes TOSEC's lists of each
+  home computer's games, educational programs, compilations and collections
+  as `data/<system>.tosec.jsonl`: one `tosec` row a file, its sha1 cut to 16
+  hex digits, TOSEC's name and the list's category (two files sharing a
+  prefix are both left out). TOSEC's release goes in state.json's sources.
+  Run it by hand when TOSEC publishes a new pack (about yearly). From the
+  2025-03-13 pack: 543,341 files, 66 MB as text, 17 MB packed (C64 9.9 MB).
+  An install merges `<system>.tosec.jsonl.gz` into `data/tosec/` as it is
+  (`pressing.merge_tosec`) and names its files by it where it has no DAT
+  folder of its own (`tosec.refresh`); it named 11,443 of the 13,026 C64
+  files on rime.
 
 ## 4. The monthly update (masters' `update.yml`)
 
