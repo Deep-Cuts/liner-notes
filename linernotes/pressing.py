@@ -934,14 +934,17 @@ def read_state(root: Path) -> dict:
 
 def write_state(root: Path, files: list[dict], said: dict, retool_licence: str | None = None) -> dict:
     """data/state.json after a text export: each file's read_at (the files written replace theirs,
-    a file no longer here loses its own), the sources as the index will say them, and Retool's
-    licence when given. Any other key (the update's slices) is kept. Sorted, so it diffs."""
+    a file no longer here loses its own), the sources as the index will say them (existing sources
+    not in `said`, such as tosec, are kept), and Retool's licence when given. Any other key (the
+    update's slices) is kept. Sorted, so it diffs."""
     root = Path(root)
     state = read_state(root)
     held = state.get("files") if isinstance(state.get("files"), dict) else {}
     held.update({f["name"]: {"read_at": f["read_at"]} for f in files})
     here = {text_name(*text_file(p.name)[:2]) for p in (root / TEXT).iterdir() if text_file(p.name)}
-    state.update(pressing=FORMAT, sources=said, files={k: v for k, v in held.items() if k in here})
+    sources = dict(state.get("sources")) if isinstance(state.get("sources"), dict) else {}
+    sources.update(said)
+    state.update(pressing=FORMAT, sources=sources, files={k: v for k, v in held.items() if k in here})
     if retool_licence is not None:
         state["retool_licence"] = retool_licence
     (root / TEXT / STATE).write_text(json.dumps(state, indent=1, sort_keys=True, ensure_ascii=False) + "\n",

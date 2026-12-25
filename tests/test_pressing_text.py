@@ -190,6 +190,26 @@ class TextTest(unittest.TestCase):
                 self.assertEqual(cli.main(["press", "check", str(out)]), 0)
             self.assertIn('pdp1.jsonl.gz: {"rows": {"catalog": 2}}', said.getvalue())
 
+    def test_text_export_preserves_existing_tosec_source_and_files(self):
+        data = self.masters / pressing.TEXT
+        data.mkdir()
+        (data / "c64.tosec.jsonl").write_text('{"pressing":1,"system":"c64","part":"tosec"}\n')
+        tosec_source = {"licence": "none stated; credited", "release": "2025-03-13", "url": "https://www.tosecdev.org"}
+        (data / pressing.STATE).write_text(json.dumps({
+            "pressing": pressing.FORMAT,
+            "files": {"c64.tosec.jsonl": {"read_at": {"tosec": READ}}},
+            "sources": {"tosec": tosec_source},
+        }))
+        src = test_pressing.source_store()
+        self.addCleanup(src._memory.close)
+        state = pressing.export(src, self.masters, ["pdp1"], text=True)
+        saved = json.loads((data / pressing.STATE).read_text())
+        for obj in (state, saved):
+            self.assertEqual(obj["files"]["c64.tosec.jsonl"], {"read_at": {"tosec": READ}})
+            self.assertIn("pdp1.jsonl", obj["files"])
+            self.assertEqual(obj["sources"]["tosec"], tosec_source)
+            self.assertIn("wikidata", obj["sources"])
+
 
 if __name__ == "__main__":
     unittest.main()
