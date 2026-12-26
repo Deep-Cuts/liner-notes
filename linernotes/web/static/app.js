@@ -773,7 +773,7 @@ function hiddenGems(gems) {
         h("div", { class: "feature-attrib" }, "From Wikipedia's ", h("a", { href: g.wiki_url, target: "_blank", rel: "noopener" }, g.wiki), " · CC BY-SA 4.0")),
       wall,
       h("div", { class: "feature-media" },
-        g.cover ? markAdultMedia(h("div", { class: "adult-slot" }, h("img", { class: "feature-sleeve", src: g.cover, alt: "", decoding: "async" })), g) : null,
+        g.cover ? markAdultMedia(h("div", { class: "adult-slot" }, zoomable(h("img", { class: "feature-sleeve", src: g.cover, alt: `${g.name} box art`, decoding: "async" }))), g) : null,
         g.shot ? markAdultMedia(h("div", { class: "feature-tv" }, featureShot(g.shot)), g) : null),
       side);
     if (again) { const b = $(".feature-again", band); if (b) b.focus(); }
@@ -791,7 +791,7 @@ function hiddenGems(gems) {
 // from --w and --h, its size in pixels), sharp-edged when it is a low-resolution one. One that won't load
 // takes its frame with it, unless `onError` says otherwise.
 function featureShot(src, onError) {
-  const img = h("img", { class: "feature-shot", src, alt: "", decoding: "async" });
+  const img = zoomable(h("img", { class: "feature-shot", src, alt: "", decoding: "async" }));
   img.addEventListener("load", () => {
     img.style.setProperty("--w", img.naturalWidth);
     img.style.setProperty("--h", img.naturalHeight);
@@ -894,7 +894,7 @@ function spotBody(el, sp, g, another) {
   const pics = h("div", { class: "feature-media" });
   el.classList.toggle("no-cover", !g.cover);
   if (g.cover) {
-    const sl = h("img", { class: "feature-sleeve", src: spotCover(g), alt: `${g.name} box art`, decoding: "async" });
+    const sl = zoomable(h("img", { class: "feature-sleeve", src: spotCover(g), alt: `${g.name} box art`, decoding: "async" }));
     sl.addEventListener("error", () => { sl.remove(); el.classList.add("no-cover"); });
     pics.append(isAdultBlurred(g) ? markAdultMedia(h("div", { class: "adult-slot" }, sl), g) : sl);
   }
@@ -1212,6 +1212,10 @@ const STORY = {
 // with fewer a Booklet (its cover large, the article's opening in columns). The parts are in the page at
 // every width; the CSS shows them. `g` carries story, sleeve, releases and the crest (Service._wide).
 function wideParts(el, g, coverSrc, shotSrcs) {
+  // What the band's pictures open in the lightbox: the box, then every screen (featureRoom listens).
+  el.zoom = { g, frames: [
+    ...(coverSrc ? [{ src: coverSrc, label: `${g.name} box art` }] : []),
+    ...shotSrcs.map((src, i) => ({ src, label: `${g.name}, picture ${i + 1}` }))] };
   el.classList.toggle("gatefold", shotSrcs.length >= 2);
   el.classList.toggle("booklet", shotSrcs.length < 2);
   el.classList.toggle("has-columns", (g.story || []).length > 0);
@@ -1221,7 +1225,7 @@ function wideParts(el, g, coverSrc, shotSrcs) {
   // 480 grab doesn't tower over its 320 by 240 neighbours.
   const wall = h("div", { class: "feature-wall" });
   if (coverSrc) {
-    const sl = h("img", { class: "feature-sleeve", src: coverSrc, alt: "", decoding: "async", loading: "lazy" });
+    const sl = zoomable(h("img", { class: "feature-sleeve", src: coverSrc, alt: `${g.name} box art`, decoding: "async", loading: "lazy" }));
     sl.addEventListener("error", () => sl.remove());
     wall.append(isAdultBlurred(g) ? markAdultMedia(h("div", { class: "adult-slot" }, sl), g) : sl);
   }
@@ -1248,8 +1252,32 @@ function wideParts(el, g, coverSrc, shotSrcs) {
 const wideColumns = (g) => (g.story || []).length ? h("div", { class: "feature-columns" }, g.story.map((t) => h("p", {}, t))) : null;
 const wideAlbum = (g) => (g.sleeve || []).length ? h("p", { class: "feature-album" }, g.sleeve.map((c, n) => [n ? " · " : null,
   `${ALBUM[c.label] || c.label} `, h("b", {}, c.text)])) : null;
-// A feature band in its room: the container the wide forms measure.
-const featureRoom = (band) => h("div", { class: "feature-room" }, band);
+// A feature band in its room: the container the wide forms measure. A box or screen in the band opens
+// the lightbox at that picture, as on a game's page (or reveals an adult game's first).
+const ZOOMABLE = ".feature-sleeve, .feature-shot";
+function featureRoom(band) {
+  const open = (e) => {
+    const img = e.target.closest(ZOOMABLE);
+    const z = band.zoom;
+    if (!img || !z || !z.frames.length) return;
+    e.preventDefault();
+    if (isAdultBlurred(z.g)) { revealAdult(z.g); return; }
+    const src = img.getAttribute("src");
+    // A screen that failed to load left its frame list; skip it so arrows don't land on a blank.
+    const frames = z.frames.filter((f) => f.src === src || !f.gone);
+    if (!frames.some((f) => f.src === src)) frames.push({ src, label: img.alt || z.g.name });
+    lightbox(z.g.name, frames, frames.findIndex((f) => f.src === src), z.g);
+  };
+  band.addEventListener("click", open);
+  band.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.matches(ZOOMABLE)) open(e); });
+  band.addEventListener("error", (e) => {
+    const z = band.zoom, src = e.target.getAttribute && e.target.getAttribute("src");
+    if (z && e.target.matches && e.target.matches(ZOOMABLE)) for (const f of z.frames) if (f.src === src) f.gone = true;
+  }, true);
+  return h("div", { class: "feature-room" }, band);
+}
+// A band picture reachable from the keyboard too.
+const zoomable = (img) => { img.tabIndex = 0; img.setAttribute("role", "button"); return img; };
 
 // How a record sleeve says who did what: "Music by", "Directed by".
 const ALBUM = { Studio: "Made at", Director: "Directed by", Designer: "Designed by", Producer: "Produced by",

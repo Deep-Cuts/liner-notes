@@ -932,6 +932,8 @@ table.list td { padding: 10px; border-bottom: 1px solid var(--line); vertical-al
 }
 .feature-shot.in { opacity: 1; }
 .feature-shot.lowres { image-rendering: pixelated; }
+.feature-band .feature-sleeve, .feature-band .feature-shot { cursor: zoom-in; }
+.feature-band .feature-sleeve:focus-visible, .feature-band .feature-shot:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 /* Small bars under the screen flip between a game's screens. */
 .feature-ticks { display: flex; gap: 6px; justify-content: center; margin-top: 12px; }
 .feature-ticks button { width: 18px; height: 4px; padding: 0; border: 0; border-radius: 2px; background: rgba(255,255,255,.4); cursor: pointer; }
