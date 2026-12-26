@@ -233,6 +233,19 @@ class MastersTest(unittest.TestCase):
         ):
             self.assertIn(want, problems)
 
+    def test_state_slices_are_checked(self):
+        self.fill()
+        p = self.root / "data" / "state.json"
+        state = json.loads(p.read_text())
+        state["slices"] = {"0": READ, "11": READ + 10}
+        p.write_text(json.dumps(state))
+        self.assertEqual(self.problems(), [])
+        state["slices"] = {"12": READ, "0": "nope"}
+        p.write_text(json.dumps(state))
+        problems = self.problems()
+        self.assertIn("data/state.json: slices: '12' is not a valid slice entry", problems)
+        self.assertIn("data/state.json: slices: '0' is not a valid slice entry", problems)
+
 
 class PackFramesTest(MastersTest):
     """press pack carries masters' frames (masters.md section 5, step 3): each system's manifest as

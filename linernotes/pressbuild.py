@@ -60,7 +60,7 @@ from . import adult, art, bands, boxart, dumps, frames, gems, history, machines,
 from . import systems, years
 from .store import Store
 from .wiki import client as wclient
-from .wiki import wikidata
+from .wiki import wikidata, wikipedia
 
 NAME = "LinerNotes-pressings"  # the build's name in its User-Agent
 HOME = "https://github.com/Deep-Cuts/liner-notes"
@@ -185,6 +185,7 @@ def withdraw(store, withdrawn: list[dict]) -> int:
         only, key = w["system"], w["key"]
         if w["kind"] == "article":
             gone += store.run("DELETE FROM articles WHERE title = ?", (key,))
+            gone += store.run("DELETE FROM gems WHERE title = ?", (key,))
         elif w["kind"] == "item":
             sql = "DELETE FROM catalog WHERE qid = ?" + (" AND system = ?" if only else "")
             gone += store.run(sql, (key, only) if only else (key,))
@@ -958,6 +959,503 @@ def build(out: Path, system_ids: list[str], client_, fetch=None, gate: boxart.Ga
         if store._memory is not None:
             store._memory.close()
         return report
+    finally:
+        if tmp is not None:
+            tmp.cleanup()
+
+
+# -- monthly masters update ------------------------------------------------------------------------
+
+SLICES = 12
+
+
+def slice_of(key: str) -> int:
+    """Which of the 12 monthly slices (0 to 11) `key` belongs to: stable across runs and Python
+    versions, never Python's salted hash()."""
+    return int.from_bytes(hashlib.sha256(key.encode("utf-8")).digest()[:8], "big") % SLICES
+
+
+def _refresh_catalog_safe(store, client_, sid: str, start: float) -> int | None:
+    """Refresh `sid`'s catalogue, refusing an empty answer or >20% drop when it already had rows."""
+    prev_count = store.one("SELECT COUNT(*) AS n FROM catalog WHERE system = ?", (sid,))["n"]
+    if prev_count == 0:
+        return history.refresh_catalog(store, client_, sid, since=start)
+    items = wikidata.catalog(client_, list(systems.get(sid).platforms))
+    if not items or (prev_count >= 10 and len(items) < prev_count * 0.8):
+        raise RuntimeError(f"catalogue shrank from {prev_count:,} to {len(items):,}; keeping existing rows")
+    history.clear_failure(store, "catalog", sid)
+    history._save_catalog(store, sid, items, time.time())
+    return len(items)
+
+
+def _missed_rows(store, table: str, qids: list[str], start: float) -> list[str]:
+    fresh = {r["qid"] for r in _in(store, f"SELECT qid, fetched_at FROM {table} WHERE qid IN ({{}})", qids)
+             if r["fetched_at"] >= start}
+    return [q for q in qids if q not in fresh]
+
+
+def update(root: Path, system_ids: list[str] | None, client_, fetch=None, gate: boxart.Gate | None = None,
+           work: Path | None = None, slice_: int | None = None, progress=None) -> dict:
+    """Update a masters tree's data/ in place (docs/design/masters.md section 4): read every
+    system's catalogue and GitHub sources, read credits/articles/machines/studios that are new or
+    in `slice_` (default: UTC month - 1) and moved since masters stored them, keep unchanged
+    entries byte-for-byte intact, refuse anything withdrawn.tsv covers, and export back as text."""
+    from . import masters
+
+    start = time.time()
+    root = Path(root)
+    withdrawn = read_withdrawn(root / "withdrawn.tsv", why=True)
+    gone = masters._Gone(withdrawn)
+    system_ids = list(every_system()) if system_ids is None else list(system_ids)
+    for sid in system_ids:
+        if not systems.get(sid):
+            raise ValueError(f"Not a system Liner Notes knows: {sid}")
+    slice_ = (datetime.datetime.now(datetime.timezone.utc).month - 1) if slice_ is None else int(slice_)
+    if not 0 <= slice_ < SLICES:
+        raise ValueError(f"slice must be between 0 and {SLICES - 1}, not {slice_}")
+    fetch = fetch or GitHub(os.environ.get("GITHUB_TOKEN") or None)
+    gate = gate or boxart.Gate()
+    say = progress or (lambda m: None)
+    tmp = None
+    if work is None:
+        tmp = tempfile.TemporaryDirectory(prefix="masters-update-")
+        work = Path(tmp.name)
+    try:
+        store = Store(Path(work) / "update.db")
+        try:
+            loaded = pressing.load_text(store, root, progress=say)
+            files_state = loaded["state"].get("files") if isinstance(loaded["state"].get("files"), dict) else {}
+            prev_sources = loaded["state"].get("sources") if isinstance(loaded["state"].get("sources"), dict) else {}
+            was = prev_sources.get("libretro-database") or {}
+            stale_libretro = (
+                pressing._older(prev_sources, "libretro-database", "dumps_reading", dumps.READING)
+                or pressing._older(prev_sources, "libretro-database", "names_reading", names.READING)
+                or pressing._older(prev_sources, "libretro-database", "dumps_linking", dumps.LINKING)
+            )
+            read_blobs: dict[str, dict] = {} if stale_libretro else {
+                s: dict(b) for s, b in (was.get("blobs") or {}).items() if isinstance(b, dict)
+            }
+            all_systems = sorted(set(loaded["systems"]) | set(system_ids))
+            report: dict = {"slice": slice_, "systems": {}, "errors": []}
+            slice_ok = True
+            clonelists = Path(work) / "clonelists"
+            listings: dict = {}
+
+            # 1. Per-system catalogues and GitHub sources.
+            for sid in system_ids:
+                sysdef = systems.get(sid)
+                rep: dict = {}
+                report["systems"][sid] = rep
+
+                def step(name, work_):
+                    try:
+                        rep[name] = work_()
+                    except (wclient.Unavailable, wclient.Stopped, boxart.NotNow):
+                        raise
+                    except Exception as e:
+                        report["errors"].append(f"{sid} {name}: {type(e).__name__}: {e}")
+
+                if sysdef.platforms:
+                    say(f"{sysdef.name}: Wikidata's catalogue")
+                    step("catalog", lambda: _refresh_catalog_safe(store, client_, sid, start))
+                if sid in dumps.FROM_MAME and "mame" not in report:
+                    say("MAME's machine list")
+                    got = needs.refresh(store, client_, fetch, ["mame"])
+                    report["mame"] = got.get("mame") or {}
+                    report["errors"] += got.get("errors", [])
+                if names.databases(sid):
+                    orig_read = ((files_state.get(pressing.text_name(sid, "data")) or {}).get("read_at")) or {}
+                    if not listings:
+                        listings.update(rdb=blobs(gate, fetch, RDB_LISTING), retool=blobs(gate, fetch, RETOOL_LISTING))
+                    now_blobs = inputs(store, sid, listings["rdb"], listings["retool"], fetch, gate, start)
+                    if unmoved(store, sid, now_blobs, was, fetch, gate, start):
+                        say(f"{sysdef.name}: libretro-database's names and dump lists haven't moved")
+                        step("names", lambda: keep_unmoved(store, sid, start))
+                    else:
+                        say(f"{sysdef.name}: libretro-database's names and dump lists")
+                        step("names", lambda: names.refresh(store, sid, fetch, gate, since=start,
+                                                            clonelists=clonelists, dumps_fetch=fetch))
+                    read_ok = _read_since(store, sid, start)
+                    if now_blobs is not None and read_ok:
+                        read_blobs[sid] = now_blobs
+                    else:
+                        read_blobs.pop(sid, None)
+                        if "names" in rep and not read_ok:
+                            report["errors"].append(f"{sid} dumps: not read; kept the previous lists")
+                        if pressing._time(orig_read.get(pressing.DUMPS)) is not pressing.BAD:
+                            store.run("UPDATE dump_state SET fetched_at = ? WHERE system = ? AND fetched_at = 0",
+                                      (orig_read[pressing.DUMPS], sid))
+                        if pressing._time(orig_read.get(pressing.NAMES)) is not pressing.BAD:
+                            store.run("UPDATE known_state SET fetched_at = ? WHERE system = ? AND fetched_at = 0",
+                                      (orig_read[pressing.NAMES], sid))
+                if boxart.REPOS.get(sid):
+                    say(f"{sysdef.name}: libretro-thumbnails' picture names")
+                    step("pictures", lambda: read_pictures(store, sid, fetch, gate))
+
+            # Strip withdrawn rows early so withdrawn items' articles are not fetched.
+            removed_early = withdraw(store, withdrawn)
+
+            # 2. Credits across system_ids (new + slice_).
+            qids = [r["qid"] for r in _in(
+                store,
+                "SELECT qid FROM catalog WHERE system IN ({}) GROUP BY qid ORDER BY MAX(links) DESC, qid",
+                system_ids,
+            ) if r["qid"] not in gone.items]
+            held = {r["qid"]: r for r in _in(
+                store, "SELECT qid, label, facts, fetched_at FROM items WHERE qid IN ({})", qids
+            )}
+            new_qids = [q for q in qids if q not in held or held[q]["label"] is None
+                        or pressing._loads(held[q]["facts"], {}).get("identifiers_read", 1) < wikidata.IDENTIFIERS_READ]
+            new_set = set(new_qids)
+            slice_qids = [q for q in qids if q not in new_set and slice_of(q) == slice_]
+            moved_qids: list[str] = []
+            if slice_qids:
+                say(f"Credits: checking {len(slice_qids):,} items in slice {slice_ + 1}/{SLICES}")
+                try:
+                    edited = wikidata.edited(client_, slice_qids)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    slice_ok = False
+                    report["errors"].append(f"credits edited: {type(e).__name__}: {e}")
+                else:
+                    moved_qids = [q for q in slice_qids if q not in edited or edited[q] > held[q]["fetched_at"]]
+            todo_qids = new_qids + moved_qids
+            still_missed_qids: list[str] = []
+            if todo_qids:
+                history.refresh_facts(store, client_, todo_qids, progress=say)
+                missed_qids = _missed_rows(store, "items", todo_qids, start)
+                if missed_qids:
+                    say(f"Credits: retrying {len(missed_qids):,} items")
+                    history.refresh_facts(store, client_, missed_qids, progress=say)
+                    still_missed_qids = _missed_rows(store, "items", missed_qids, start)
+                if still_missed_qids:
+                    slice_ok = False
+                    report["errors"].append(f"credits: {len(still_missed_qids)} items failed after retry")
+            credits_read = len(todo_qids) - len(still_missed_qids)
+            report["credits"] = {"new": len(new_qids), "checked": len(slice_qids),
+                                 "moved": len(moved_qids), "read": credits_read,
+                                 "failed": len(still_missed_qids)}
+
+            # 3. Shared readings: machines (new + slice_), studios (new + slice_), wikipedia-needs, gems.
+            fetched_articles: set[str] = set()
+            machine_ids = [s for s in system_ids if systems.get(s).platforms and systems.get(s).kind != "arcade"]
+            held_m = {r["system"]: r for r in _in(
+                store,
+                "SELECT system, qid, enwiki, fetched_at, json_extract(facts, '$.reader') AS reader "
+                "FROM machines WHERE system IN ({})",
+                machine_ids,
+            )}
+            new_m = [s for s in machine_ids if s not in held_m or held_m[s]["reader"] != machines.READER]
+            slice_m = [s for s in machine_ids if s in held_m and held_m[s]["reader"] == machines.READER
+                       and slice_of(s) == slice_]
+            moved_m: list[str] = []
+            m_edited: dict[str, float] | None = {}
+            m_revs: dict[str, int | None] | None = {}
+            m_titles: list[str] = []
+            if slice_m:
+                m_qids = [systems.get(s).platforms[0] for s in slice_m]
+                try:
+                    m_edited = wikidata.edited(client_, m_qids)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    m_edited = None
+                    slice_ok = False
+                    report["errors"].append(f"machines edited: {type(e).__name__}: {e}")
+                m_titles = [held_m[s]["enwiki"] for s in slice_m
+                            if held_m[s]["enwiki"] and held_m[s]["enwiki"] not in gone.articles]
+                have_m_art = {r["title"]: r["revid"] for r in _in(
+                    store, "SELECT title, revid FROM articles WHERE title IN ({})", m_titles
+                )}
+                if m_titles:
+                    try:
+                        m_revs = wikipedia.revisions(client_, m_titles)
+                    except (wclient.Unavailable, wclient.Stopped):
+                        raise
+                    except Exception as e:
+                        m_revs = None
+                        slice_ok = False
+                        report["errors"].append(f"machines revisions: {type(e).__name__}: {e}")
+                for s in slice_m:
+                    qid = systems.get(s).platforms[0]
+                    title = held_m[s]["enwiki"]
+                    wd_moved = m_edited is not None and (qid not in m_edited or m_edited[qid] > held_m[s]["fetched_at"])
+                    wp_moved = False
+                    if title and title not in gone.articles and m_revs is not None:
+                        if title not in have_m_art:
+                            wp_moved = True
+                        else:
+                            rev = m_revs.get(title)
+                            wp_moved = bool(rev and rev != have_m_art[title])
+                    if wd_moved or wp_moved:
+                        moved_m.append(s)
+            machines_read = 0
+            for s in new_m + moved_m:
+                say(f"Reading the {systems.display(s)}")
+                try:
+                    machines._read_one(store, client_, s)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    slice_ok = False
+                    report["errors"].append(f"machine {s}: {type(e).__name__}: {e}")
+                    continue
+                machines_read += 1
+                row = store.one("SELECT enwiki FROM machines WHERE system = ?", (s,))
+                if row and row["enwiki"]:
+                    fetched_articles.add(row["enwiki"])
+            report["machines"] = {"new": len(new_m), "checked": len(slice_m),
+                                  "moved": len(moved_m), "read": machines_read}
+
+            made: dict[str, int] = {}
+            for r in _in(store, "SELECT DISTINCT i.qid, i.facts FROM items i JOIN catalog c ON c.qid = i.qid "
+                                "WHERE c.system IN ({})", all_systems):
+                for d in set(bands._ids(bands._facts(r["facts"]), "P178")):
+                    made[d] = made.get(d, 0) + 1
+            eligible = sorted((q for q, n in made.items() if n >= studios.MIN_READ and q not in gone.items),
+                              key=lambda q: (-made[q], q))
+            read_s = {r["qid"]: r["fetched_at"] for r in store.all(
+                "SELECT qid, fetched_at FROM studios WHERE json_extract(facts, '$.reader') = ?", (studios.READER,)
+            )}
+            new_s = [q for q in eligible if q not in read_s]
+            slice_s = [q for q in eligible if q in read_s and slice_of(q) == slice_]
+            moved_s: list[str] = []
+            if slice_s:
+                say(f"Studios: checking {len(slice_s):,} in slice {slice_ + 1}/{SLICES}")
+                try:
+                    s_edited = wikidata.edited(client_, slice_s)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    slice_ok = False
+                    report["errors"].append(f"studios edited: {type(e).__name__}: {e}")
+                else:
+                    moved_s = [q for q in slice_s if q not in s_edited or s_edited[q] > read_s[q]]
+            todo_s = new_s + moved_s
+            still_missed_s: list[str] = []
+            if todo_s:
+                prev_studios = {r["qid"]: dict(r) for r in _in(
+                    store, "SELECT qid, label, enwiki, facts, fetched_at FROM studios WHERE qid IN ({})", todo_s
+                )}
+                studio_err: Exception | None = None
+                retry_studio_err: Exception | None = None
+                try:
+                    studios.read(store, client_, todo=todo_s, progress=say)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    studio_err = e
+                    say(f"Studios read failed: {type(e).__name__}: {e}")
+                missed_s = _missed_rows(store, "studios", todo_s, start)
+                if missed_s:
+                    say(f"Studios: retrying {len(missed_s):,}")
+                    try:
+                        studios.read(store, client_, todo=missed_s, progress=say)
+                    except (wclient.Unavailable, wclient.Stopped):
+                        raise
+                    except Exception as e:
+                        retry_studio_err = e
+                        say(f"Studios retry failed: {type(e).__name__}: {e}")
+                    still_missed_s = _missed_rows(store, "studios", missed_s, start)
+                missing_labels: list[str] = []
+                if studio_err is not None or retry_studio_err is not None:
+                    s_refs: set[str] = set()
+                    for r in _in(store, "SELECT facts FROM studios WHERE qid IN ({})", todo_s):
+                        s_refs |= pressing._refs(r["facts"])
+                    if s_refs:
+                        have_labels = {r["qid"] for r in _in(
+                            store, "SELECT qid FROM labels WHERE qid IN ({})", sorted(s_refs)
+                        )}
+                        missing_labels = sorted(s_refs - have_labels)
+                    if missing_labels:
+                        say(f"Studios: retrying {len(missing_labels):,} missing labels")
+                        try:
+                            now_l = time.time()
+                            got_l = wikidata.entities(client_, missing_labels, props="labels|sitelinks")
+                            store.many(
+                                "INSERT OR REPLACE INTO labels(qid, label, enwiki, fetched_at) VALUES(?,?,?,?)",
+                                [(q, wikidata._label(e),
+                                  ((e.get("sitelinks") or {}).get("enwiki") or {}).get("title"), now_l)
+                                 for q, e in got_l.items()],
+                            )
+                        except (wclient.Unavailable, wclient.Stopped):
+                            raise
+                        except Exception as e:
+                            missing_set = set(missing_labels)
+                            for r in _in(store, "SELECT qid, facts FROM studios WHERE qid IN ({})", todo_s):
+                                if pressing._refs(r["facts"]) & missing_set:
+                                    prev = prev_studios.get(r["qid"])
+                                    if prev is not None:
+                                        store.run(
+                                            "INSERT OR REPLACE INTO studios(qid, label, enwiki, facts, fetched_at) "
+                                            "VALUES(?,?,?,?,?)",
+                                            (prev["qid"], prev["label"], prev["enwiki"], prev["facts"],
+                                             prev["fetched_at"]),
+                                        )
+                                    else:
+                                        store.run("DELETE FROM studios WHERE qid = ?", (r["qid"],))
+                            slice_ok = False
+                            report["errors"].append(f"studios labels: {type(e).__name__}: {e}")
+                if still_missed_s:
+                    slice_ok = False
+                    report["errors"].append(f"studios: {len(still_missed_s)} studios failed after retry")
+                elif retry_studio_err is not None and not missing_labels:
+                    slice_ok = False
+                    report["errors"].append(f"studios: {type(retry_studio_err).__name__}: {retry_studio_err}")
+            studios_read = len(todo_s) - len(still_missed_s)
+            report["studios"] = {"new": len(new_s), "checked": len(slice_s),
+                                 "moved": len(moved_s), "read": studios_read,
+                                 "failed": len(still_missed_s)}
+
+            if _stale(_state_at(store, needs.WIKI_STATE), start):
+                say("Reading Wikipedia's input-device categories")
+                got = needs.refresh(store, client_, fetch, ["wikipedia"])
+                report["errors"] += got.get("errors", [])
+            if _stale(_state_at(store, gems.STATE), start):
+                say("Searching Wikipedia for hidden gems")
+                try:
+                    report["gems"] = gems.refresh(store, client_, force=True)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    report["errors"].append(f"gems: {type(e).__name__}: {e}")
+
+            # 4. Articles (game + engineer + year articles across system_ids: new + slice_).
+            last_year = datetime.date.today().year
+            held_years = {r["year"] for r in _in(
+                store, "SELECT DISTINCT year FROM catalog WHERE year IS NOT NULL AND system IN ({})", system_ids
+            )}
+            titles = sorted(
+                ({r["enwiki"] for r in _in(
+                    store, "SELECT enwiki FROM catalog WHERE system IN ({}) AND enwiki IS NOT NULL", system_ids
+                )}
+                 | {r["enwiki"] for r in _in(
+                    store,
+                    "SELECT i.enwiki FROM items i JOIN catalog c ON c.qid = i.qid "
+                    "WHERE c.system IN ({}) AND i.enwiki IS NOT NULL",
+                    system_ids,
+                )}
+                 | {e["title"] for e in machines.ENGINEERS if any(m[0] in system_ids for m in e["machines"])}
+                 | {years.title(y) for y in held_years if years.FIRST <= y <= last_year})
+                - gone.articles - fetched_articles
+            )
+            have_art = {r["title"]: r["revid"] for r in store.all("SELECT title, revid FROM articles")}
+            new_titles = [t for t in titles if t not in have_art]
+            slice_titles = [t for t in titles if t in have_art and slice_of(t) == slice_]
+            changed_titles: list[str] = []
+            failed_rev_batches: list[list[str]] = []
+            revisions_failed = 0
+            for i in range(0, len(slice_titles), 50):
+                batch = slice_titles[i:i + 50]
+                say(f"Articles: checking revisions {i + len(batch)} of {len(slice_titles)}")
+                try:
+                    revs = wikipedia.revisions(client_, batch)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except wclient.WikiError as e:
+                    failed_rev_batches.append(batch)
+                    say(f"Checking {len(batch)} articles for edits failed: {e}")
+                    continue
+                for t in batch:
+                    rev = revs.get(t)
+                    if rev and rev != have_art[t]:
+                        changed_titles.append(t)
+            for batch in failed_rev_batches:
+                say(f"Articles: retrying revisions for {len(batch)} titles")
+                try:
+                    revs = wikipedia.revisions(client_, batch)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except wclient.WikiError as e:
+                    revisions_failed += len(batch)
+                    slice_ok = False
+                    report["errors"].append(f"articles revisions: {len(batch)} titles failed after retry: {e}")
+                    continue
+                for t in batch:
+                    rev = revs.get(t)
+                    if rev and rev != have_art[t]:
+                        changed_titles.append(t)
+            todo_titles = new_titles + changed_titles
+            art_fetched = art_failed = 0
+            failed_articles: list[str] = []
+            for n, t in enumerate(todo_titles, 1):
+                say(f"Reading Wikipedia: {n} of {len(todo_titles)} ({t})")
+                try:
+                    doc = wikipedia.fetch(client_, t)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    failed_articles.append(t)
+                    say(f"Could not fetch '{t}': {e}")
+                    continue
+                history.save_article(store, t, doc)
+                art_fetched += 1
+            still_failed_articles: list[str] = []
+            for t in failed_articles:
+                say(f"Retrying Wikipedia: {t}")
+                try:
+                    doc = wikipedia.fetch(client_, t)
+                except (wclient.Unavailable, wclient.Stopped):
+                    raise
+                except Exception as e:
+                    art_failed += 1
+                    still_failed_articles.append(t)
+                    say(f"Could not fetch '{t}' on retry: {e}")
+                    continue
+                history.save_article(store, t, doc)
+                art_fetched += 1
+            if still_failed_articles:
+                slice_ok = False
+                report["errors"].append(
+                    f"articles: {len(still_failed_articles)} failed after retry "
+                    f"({', '.join(still_failed_articles[:5])})"
+                )
+            report["articles"] = {"new": len(new_titles), "checked": len(slice_titles),
+                                  "changed": len(changed_titles), "fetched": art_fetched,
+                                  "failed": art_failed, "revisions_failed": revisions_failed}
+
+            # 5. GitHub metadata, takedown enforcement, and export back to masters/data/.
+            sources: dict = {}
+            for key, (repo, ref) in (("libretro-database", DATABASE), ("retool", RETOOL)):
+                prev = prev_sources.get(key)
+                prev_sha = prev.get("commit") if isinstance(prev, dict) else None
+                sha = _commit(gate, fetch, repo, ref) or prev_sha
+                if sha:
+                    sources[key] = {"commit": sha}
+            if read_blobs:
+                sources.setdefault("libretro-database", {})["blobs"] = read_blobs
+            retool_licence: str | None = None
+            try:
+                retool_licence = gate.get(fetch, RETOOL_LICENCE).decode("utf-8", "replace")
+            except boxart.NotNow:
+                raise
+            except Exception as e:
+                report["errors"].append(f"Retool's licence: {e}")
+            removed_late = withdraw(store, withdrawn)
+            refused = [0]
+
+            def refuse(table: str, row: dict, system: str | None) -> bool:
+                if gone.row(table, row, system):
+                    refused[0] += 1
+                    return True
+                return False
+
+            say("Writing masters data")
+            stamp_slice = slice_ok and set(system_ids) >= set(every_system())
+            pressing.export(store, root, system_ids, text=True, sources=sources,
+                            retool_licence=retool_licence, shared_systems=all_systems,
+                            refuse=refuse, slices={str(slice_): time.time()} if stamp_slice else None)
+            report["slice_stamped"] = stamp_slice
+            report["withdrawn"] = removed_early + removed_late + refused[0]
+            report["seconds"] = round(time.time() - start, 1)
+            report["requests"] = {"wikimedia": getattr(client_, "requests", 0),
+                                  "github": getattr(fetch, "requests", 0),
+                                  "github_bytes": getattr(fetch, "bytes", 0)}
+            return report
+        finally:
+            if store._memory is not None:
+                store._memory.close()
     finally:
         if tmp is not None:
             tmp.cleanup()

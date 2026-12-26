@@ -532,7 +532,8 @@ def _refs(raw: str | None) -> set[str]:
 def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
            withdrawn: list[dict] | None = None, sources: dict | None = None,
            frames_from: Path | None = None, frames_read: float | None = None, text: bool = False,
-           retool_licence: str | None = None) -> dict:
+           retool_licence: str | None = None, shared_systems: list[str] | None = None,
+           refuse=None, slices: dict[str, float] | None = None) -> dict:
     """Write a pressing of `system_ids` from what `store` holds, as the sources gave it (before any
     correction). The build (pressbuild.py) reads the sources into a store of its own, then writes
     it out here with the rows `withdrawn` names left out of that store, the list in the index, and
@@ -543,8 +544,11 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
 
     With `text`, `folder` is a masters tree and the same rows go into its data/ as sorted text
     (TextWriter), each system's files and shared.jsonl replaced, and what the rows can't carry into
-    data/state.json (``write_state``, with `retool_licence` when given): returns the state. Frames
-    are never exported as text: masters' frames/ is Picture Disc's."""
+    data/state.json (``write_state``, with `retool_licence` and `slices` when given): returns the
+    state. `shared_systems` names extra systems already in the tree whose machines, engineers, years
+    and referenced labels/studios stay in shared.jsonl during a partial export. `refuse`, when given,
+    is called by TextWriter as ``refuse(table, row, system)`` and skips rows that return truthy.
+    Frames are never exported as text: masters' frames/ is Picture Disc's."""
     folder = Path(folder)
     if text and frames_from is not None:
         raise ValueError("Frames go into masters through picture-disc publish, not press export --text.")
@@ -552,7 +556,7 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
     out.mkdir(parents=True, exist_ok=True)
 
     def writer(sid, part):
-        return TextWriter(out, sid, part) if text else Writer(out, tag, sid, part)
+        return TextWriter(out, sid, part, refuse=refuse) if text else Writer(out, tag, sid, part)
 
     now = time.time()
     tag = tag or datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m")
@@ -588,17 +592,25 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
         files.append(w.close())
         if tar:
             files.append(tar)
+    shared_ids = sorted(set(system_ids) | set(shared_systems or ()))
+    extra = [s for s in shared_ids if s not in set(system_ids)]
+    if extra:
+        for r in _in(store, "SELECT DISTINCT year FROM catalog WHERE year IS NOT NULL AND system IN ({})", extra):
+            years.add(r["year"])
+        for r in _in(store, "SELECT DISTINCT i.facts FROM items i JOIN catalog c ON c.qid = i.qid "
+                            "WHERE i.label IS NOT NULL AND c.system IN ({})", extra):
+            named |= _refs(r["facts"])
     # shared: the machines and their articles, the engineers', the years', the studios the credits
     # name, and the labels of everything named.
     w = writer(None, "shared")
-    for r in _in(store, "SELECT * FROM machines WHERE system IN ({}) ORDER BY system", list(system_ids)):
+    for r in _in(store, "SELECT * FROM machines WHERE system IN ({}) ORDER BY system", shared_ids):
         w.row("machines", {"system": r["system"], "qid": r["qid"], "enwiki": r["enwiki"],
                            "facts": _loads(r["facts"], {}), "infobox": _loads(r["infobox"], []),
                            "fetched_at": r["fetched_at"]})
         named |= _refs(r["facts"]) | ({r["qid"]} if r["qid"] else set())
         if r["enwiki"]:
             titles_shared.add(r["enwiki"])
-    titles_shared |= {e["title"] for e in machines.ENGINEERS if any(m[0] in system_ids for m in e["machines"])}
+    titles_shared |= {e["title"] for e in machines.ENGINEERS if any(m[0] in shared_ids for m in e["machines"])}
     titles_shared |= {f"{y} in video games" for y in years}
     studios = _in(store, "SELECT * FROM studios WHERE label IS NOT NULL AND qid IN ({}) ORDER BY qid", sorted(named))
     for r in studios:
@@ -616,7 +628,7 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
     if mame:
         said["mame"] = {**said.get("mame", {}), **mame}
     if text:
-        return write_state(folder, files, sources_said(said or None), retool_licence)
+        return write_state(folder, files, sources_said(said or None), retool_licence, slices=slices)
     return write_index(folder, tag, files, built=now, withdrawn=withdrawn, sources=said or None)
 
 
@@ -847,14 +859,19 @@ class TextWriter:
     """One text file of masters' data/, as Writer is one of a pressing: rows are held and written
     in order on ``close``, which returns the file's entry for data/state.json."""
 
-    def __init__(self, folder: Path, system: str | None, part: str):
+    def __init__(self, folder: Path, system: str | None, part: str, refuse=None):
         self.folder, self.system, self.part = Path(folder), system, part
         self.name = text_name(system, part)
         self.rows: dict[str, int] = {}
         self.read_at: dict[str, float] = {}
+        self.refuse = refuse
+        self.refused = 0
         self._lines: list[tuple[tuple, str]] = []
 
     def row(self, table: str, row: dict) -> None:
+        if self.refuse is not None and self.refuse(table, row, self.system):
+            self.refused += 1
+            return
         line = text_line(table, row)
         self._lines.append(((sort_key(table, row), line), line))
         self.rows[table] = self.rows.get(table, 0) + 1
@@ -932,11 +949,12 @@ def read_state(root: Path) -> dict:
     return state if isinstance(state, dict) else {}
 
 
-def write_state(root: Path, files: list[dict], said: dict, retool_licence: str | None = None) -> dict:
+def write_state(root: Path, files: list[dict], said: dict, retool_licence: str | None = None,
+                slices: dict[str, float] | None = None) -> dict:
     """data/state.json after a text export: each file's read_at (the files written replace theirs,
     a file no longer here loses its own), the sources as the index will say them (existing sources
-    not in `said`, such as tosec, are kept), and Retool's licence when given. Any other key (the
-    update's slices) is kept. Sorted, so it diffs."""
+    not in `said`, such as tosec, are kept), Retool's licence when given, and slice timestamps when
+    given. Any other key is kept. Sorted, so it diffs."""
     root = Path(root)
     state = read_state(root)
     held = state.get("files") if isinstance(state.get("files"), dict) else {}
@@ -947,6 +965,10 @@ def write_state(root: Path, files: list[dict], said: dict, retool_licence: str |
     state.update(pressing=FORMAT, sources=sources, files={k: v for k, v in held.items() if k in here})
     if retool_licence is not None:
         state["retool_licence"] = retool_licence
+    if slices is not None:
+        held_slices = dict(state.get("slices")) if isinstance(state.get("slices"), dict) else {}
+        held_slices.update(slices)
+        state["slices"] = held_slices
     (root / TEXT / STATE).write_text(json.dumps(state, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
                                      encoding="utf-8")
     return state
@@ -1017,6 +1039,121 @@ def pack(root: Path, out: Path, tag: str) -> dict:
     pressbuild.write_credits(out, index, str(state.get("retool_licence") or ""))
     pressbuild.write_licence(out, index)
     return index
+
+
+def load_text(store, root: Path, progress=None) -> dict:
+    """Seed an empty `store` from a masters tree's data/ directory (docs/design/masters.md section 4),
+    skipping TOSEC files and preserving exact timestamps and article HTML so unchanged rows
+    round-trip byte-for-byte without re-reducing articles. Returns {state, systems}."""
+    root = Path(root)
+    names.settle(store)
+    dumps.settle(store)
+    history.settle_catalogues(store)
+    state = read_state(root)
+    files_state = state.get("files") if isinstance(state.get("files"), dict) else {}
+    sources = state.get("sources") if isinstance(state.get("sources"), dict) else {}
+    loaded_systems: set[str] = set()
+    for system, part, paths in text_tree(root):
+        if part == "tosec":
+            continue
+        fname = text_name(system, part)
+        if progress:
+            progress(f"Loading masters data: {fname}")
+        raw_read = (files_state.get(fname) or {}).get("read_at") or {}
+        read_at = {k: v for k, v in raw_read.items() if _time(v) is not BAD}
+        skipped: dict = {}
+        by_table: dict[str, list[dict]] = {}
+        for p in paths:
+            for raw, _line in text_rows(p):
+                t = raw.get("t")
+                if t not in TABLES:
+                    _bump(skipped, "tables", str(t)[:40])
+                    continue
+                row = check_row(t, raw, skipped)
+                if row is None:
+                    continue
+                if t in ("catalog", "machines") and part != "shared" and row["system"] != system:
+                    _bump(skipped, "invalid", t)
+                    continue
+                if (t in SYSTEM_TABLES and t != "catalog" and (part != "data" or row["system"] != system)) \
+                        or (t in SHARED_TABLES and part != "shared"):
+                    _bump(skipped, "invalid", t)
+                    continue
+                if "fetched_at" in row and row["fetched_at"] is None:
+                    row["fetched_at"] = read_at.get(SOURCE_OF[t])
+                if "checked_at" in row and row["checked_at"] is None:
+                    row["checked_at"] = row["fetched_at"]
+                if "fetched_at" in row and row["fetched_at"] is None:
+                    _bump(skipped, "invalid", t)
+                    continue
+                by_table.setdefault(t, []).append(row)
+        if skipped:
+            raise ValueError(f"{TEXT}/{fname}: refused to load unreadable rows or fields ({json.dumps(skipped)})")
+        rep = {"written": {}, "kept": {}, "skipped": skipped}
+        with store._write_lock, store.connect() as db:
+            try:
+                if part == "data":
+                    cat_rows = by_table.pop("catalog", [])
+                    if "wikidata" in read_at:
+                        db.executemany(
+                            "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki, links, kind, "
+                            "released, others, places, dumped, fixed) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,'{}')",
+                            [(system, r["qid"], r["label"], r["aliases"], r["year"], r["enwiki"], r["links"],
+                              r["kind"], r["released"], r["others"], r["places"]) for r in cat_rows])
+                        stale = _older(sources, "wikidata", "catalog_reading", wikidata.CATALOG_READING)
+                        db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count, reread) "
+                                   "VALUES(?,?,?,?)", (system, read_at["wikidata"], len(cat_rows), int(stale)))
+                    if "items" in by_table:
+                        _newer(db, "items", by_table["items"])
+                    if DUMPS in read_at:
+                        dump_grps = {d["grp"] for d in by_table.get("dumps", ())}
+                        by_table["titles"] = [t for t in by_table.get("titles", ()) if t["grp"] in dump_grps]
+                        by_table["title_parts"] = [p for p in by_table.get("title_parts", ()) if p["grp"] in dump_grps]
+                    _lists(db, system, by_table, read_at, sources, rep)
+                    _names(db, system, by_table.pop("known_names", []), read_at, sources, rep)
+                    _pictures(db, system, by_table.pop("art_repos", []), by_table.pop("art_names", []), read_at, rep)
+                elif part == "shared":
+                    for t in ("labels", "studios", "machines"):
+                        if t in by_table:
+                            _newer(db, t, by_table[t])
+                    for source in ("mame", "wikipedia"):
+                        _needs(db, source, [r for r in by_table.get("needs_found", ()) if r["source"] == source],
+                               read_at, sources, rep)
+                    by_table.pop("needs_found", None)
+                    _gems(db, by_table.pop("gems", []), read_at, rep)
+                art_rows = by_table.pop("articles", [])
+                if art_rows:
+                    db.executemany(
+                        "INSERT INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) "
+                        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(title) DO UPDATE SET "
+                        "revid = excluded.revid, lead = excluded.lead, sections = excluded.sections, "
+                        "words = excluded.words, fetched_at = excluded.fetched_at, checked_at = excluded.checked_at "
+                        "WHERE COALESCE(articles.revid, 0) < COALESCE(excluded.revid, 0) "
+                        "OR (COALESCE(articles.revid, 0) = COALESCE(excluded.revid, 0) "
+                        "AND articles.checked_at < excluded.checked_at)",
+                        [(r["title"], r["revid"], r["lead"], json.dumps(r["sections"], ensure_ascii=False),
+                          r["words"], r["fetched_at"], r["checked_at"]) for r in art_rows])
+            except BaseException:
+                db.rollback()
+                raise
+        if rep["skipped"]:
+            raise ValueError(f"{TEXT}/{fname}: refused to load skipped rows ({json.dumps(rep['skipped'])})")
+        if system is not None:
+            loaded_systems.add(system)
+    mame_src = sources.get("mame") or {}
+    release, reading = mame_src.get("release"), mame_src.get("reading")
+    mame_read = ((files_state.get(text_name(None, "shared")) or {}).get("read_at") or {}).get(MAME)
+    if isinstance(release, str) and release and _time(mame_read) is not BAD and isinstance(reading, int):
+        if all((st := store.one("SELECT files FROM dump_state WHERE system = ?", (sid,)))
+               and corrections._json(st["files"]) == {"mame": release} for sid in dumps.FROM_MAME):
+            found = store.one("SELECT COUNT(DISTINCT subject) AS n FROM needs_found WHERE source = 'mame'")["n"]
+            if found:
+                games = {r["system"]: r["n"] for r in store.all(
+                    "SELECT system, COUNT(*) AS n FROM titles WHERE system IN (?, ?) AND gone_at IS NULL "
+                    "AND grp NOT LIKE 'apart:%' GROUP BY system", dumps.FROM_MAME)}
+                store.set_setting(needs.MAME_STATE, {"at": mame_read, "release": release,
+                                                     "machines": found, "games": games, "reading": reading})
+    return {"state": state, "systems": sorted(loaded_systems)}
 
 
 # -- reading ------------------------------------------------------------------------------------

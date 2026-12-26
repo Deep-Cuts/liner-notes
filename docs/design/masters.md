@@ -165,12 +165,15 @@ As built (7a6f12e5, `linernotes/pressing.py`, tests in
   folder of its own (`tosec.refresh`); it named 11,443 of the 13,026 C64
   files on rime.
 
-## 4. The monthly update (masters' `update.yml`)
+## 4. The monthly update (`scripts/masters-update.sh`)
 
-Runs on the 25th at 03:00 UTC and by hand. Reads with Liner Notes' own
-readers and the same pacing as today's build (`wiki/client.Polite`, one
-request at a time, `maxlag=5`, the build's User-Agent and contact), then
-commits.
+The owner's repositories run no GitHub Actions (2026-12), so the monthly
+update runs on the desktop via Switchyard (`masters-update`, on the 25th at
+03:00 local time, `catch_up = true`) using `scripts/masters-update.sh --push`,
+which invokes `python3 -m linernotes press update`. It reads with Liner Notes'
+own readers and the same pacing as the full build (`wiki/client.Polite`, one
+request at a time, `maxlag=5`, the build's User-Agent and contact), verifies
+with `press check-masters`, and commits and pushes to `main`.
 
 - **New games and dumps, every month.** The catalogue queries for every
   system (about 120 to 200 SPARQL queries), the dump lists and names from
@@ -182,20 +185,25 @@ commits.
   the 50-titles revision check first and fetches only those that moved since
   the committed revision; for items, the `lastrevid` check first. So every
   entry is looked at once a year, and only real changes are fetched.
-- **Cost.** About 500 to 2,000 Wikimedia requests a month and under an hour
-  (estimate), against 3,500 to 6,000 and 2 to 3 hours for the monthly full
-  re-read it replaces.
+- **Cost (measured 2026-12-26, slice 11 of 12, commit `fd3f7a1`).** 422
+  Wikimedia requests, 184 GitHub requests (137.1 MB), and 39.3 minutes
+  (2,360.3 s) across all 59 systems (53 libretro-database systems unmoved):
+  credits 4 new / 2,276 checked / 33 moved / 0 failed; machines 0 new / 4
+  checked / 2 moved; studios 2 new / 166 checked / 8 moved / 0 failed;
+  articles 1 new / 1,470 checked / 29 changed / 0 failed (85 files changed,
+  3,481 insertions, 3,466 deletions). This ran one day after the 2026-12-25
+  first fill, so monthly `wikipedia-needs` and `gems` searches were not yet
+  due and fewer entries moved than over a 30-day gap. Against the full
+  re-read it replaces (3,500 to 6,000 requests and 2 to 3 hours), it stays
+  well under an hour.
 - **It commits** the changed files and `data/state.json` in one commit on
-  `main`, authored as the person who triggered the run (`git config
-  user.name "$GITHUB_ACTOR"`, `user.email
-  "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"`), never as
-  `github-actions[bot]`. For the schedule that is whoever last changed it:
-  the owner. Nothing withdrawn is written (section 7).
+  `main`, authored as the local git user (never `github-actions[bot]`).
+  Nothing withdrawn is written (section 7). Source errors exit 3 from
+  `press update`: the script still checks, commits valid updates with the
+  errors noted, pushes, and exits 1 so Switchyard shows red.
 - **The first fill** is the full build (9 to 10 hours, about 21,000 to
   23,000 requests) run once on the desktop under `lowprio` through
   Switchyard, written as text into masters and committed by the owner.
-- **It reads liner-notes** with a read-only deploy key while liner-notes is
-  private, as the drafted `press.yml` does.
 
 ## 5. Making a pressing (`scripts/press-release.sh`)
 

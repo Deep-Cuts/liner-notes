@@ -85,6 +85,15 @@ def main(argv=None) -> int:
     pk = pa.add_parser("check-masters", help="check a masters tree (docs/design/masters.md): every file parses "
                                             "and nothing withdrawn.tsv lists is in it; writes nothing")
     pk.add_argument("folder")
+    pu = pa.add_parser("update", help="update a masters tree: new games and dumps, and one twelfth of the rest "
+                                      "(docs/design/masters.md section 4)")
+    pu.add_argument("folder", help="the masters tree")
+    pu.add_argument("--systems", default="", help="system ids, separated by commas (default: every one)")
+    pu.add_argument("--slice", type=int, help="which slice (0 to 11) to refresh (default: UTC month - 1)")
+    pu.add_argument("--contact", help="the contact Wikimedia sees in the User-Agent "
+                                      "(default: LINER_NOTES_CONTACT)")
+    pu.add_argument("--work", help="a folder to keep the update's own store in (default: a temporary one)")
+    _budget(pu)
     pa.add_parser("systems", help="print every system a pressing carries, as a JSON list")
     ps = pa.add_parser("spent", help="print how many requests the legs in a folder sent Wikimedia "
                                      "(<leg>/report.json, from press build --report)")
@@ -177,6 +186,8 @@ def _press(cfg, args) -> int:
     ids = [x.strip() for x in (args.systems or "").split(",") if x.strip()]
     if args.action in ("build", "join"):
         return _press_build(cfg, args, ids)
+    if args.action == "update":
+        return _press_update(cfg, args, ids)
     if args.action == "export":
         try:
             index = pressing.export(Store(cfg.db), args.text or args.out, ids, args.tag, text=bool(args.text))
@@ -245,6 +256,34 @@ def _press_build(cfg, args, ids) -> int:
     if joining and args.notes:
         Path(args.notes).write_text(pressbuild.release_notes(index, report, legs), encoding="utf-8")
     return 1 if report["errors"] else 0
+
+
+def _press_update(cfg, args, ids) -> int:
+    """press update: update a masters tree in place (new entries and one twelfth of the rest).
+    Exits 0 on clean success, 3 when data was written with source errors, and 1 on fatal stop."""
+    from pathlib import Path
+
+    from . import boxart, pressbuild, pressing
+    from .wiki import client as wclient
+    client = None
+    started = time.time()
+    try:
+        client = pressbuild.client(args.contact or cfg.contact or "", ceiling=args.ceiling)
+        report = pressbuild.update(Path(args.folder), ids or None, client,
+                                   work=Path(args.work) if args.work else None,
+                                   slice_=args.slice,
+                                   progress=lambda m: print(m, file=sys.stderr, flush=True))
+    except (ValueError, OSError, pressing.Refused, boxart.NotNow,
+            wclient.ContactMissing, wclient.Unavailable, wclient.Stopped, wclient.WikiError) as e:
+        print(e, file=sys.stderr)
+        if args.report:
+            _write_json(args.report, {"error": str(e), "errors": [], "seconds": round(time.time() - started, 1),
+                                      "requests": {"wikimedia": getattr(client, "requests", 0)}})
+        return 1
+    print(json.dumps(report, indent=2, default=str))
+    if args.report:
+        _write_json(args.report, report)
+    return 3 if report["errors"] else 0
 
 
 def _legs(folder) -> tuple[list, dict]:

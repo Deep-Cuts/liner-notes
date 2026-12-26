@@ -141,7 +141,7 @@ class _Gone:
 
     def row(self, table: str, row: dict, system: str | None) -> str | None:
         """Why the row is withdrawn, or None."""
-        if table == "articles" and row.get("title") in self.articles:
+        if table in ("articles", "gems") and row.get("title") in self.articles:
             return f"the article {row['title']!r}"
         if table == "items" and row.get("qid") in self.items:
             return f"the item {row['qid']}"
@@ -215,6 +215,15 @@ def _check_state(p: Path, where: str, bad: _Problems) -> None:
         said = pressing.text_file(name)
         if said is None or said[2] or not isinstance(entry, dict) or not isinstance(entry.get("read_at", {}), dict):
             bad.add(where, f"files: {name!r} is not a file's entry")
+    if "slices" in state:
+        slices = state["slices"]
+        valid = {str(i) for i in range(12)}
+        if not isinstance(slices, dict):
+            bad.add(where, "slices: expected an object mapping slice '0'..'11' to a timestamp")
+        else:
+            for k, v in slices.items():
+                if k not in valid or pressing._time(v) is pressing.BAD:
+                    bad.add(where, f"slices: {k!r} is not a valid slice entry")
 
 
 def _check_frames(folder: Path, bad: _Problems, held: dict, gone: _Gone) -> None:

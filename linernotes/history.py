@@ -137,6 +137,32 @@ def catalog_due(state: dict | None, since: float | None = None) -> bool:
     return since is not None and state["fetched_at"] < since
 
 
+def _save_catalog(store, system_id: str, items: list[dict], fetched_at: float) -> None:
+    """Replace `system_id`'s catalogue rows inside a single write transaction, keeping dump flags
+    and re-applying corrections."""
+    with store._write_lock, store.connect() as db:
+        # What the dumps say of each game stays until they are joined again (dumps.link); a game
+        # new to the catalogue is NULL, as before, until then.
+        dumped = dict(db.execute("SELECT qid, dumped FROM catalog WHERE system=? AND dumped IS NOT NULL",
+                                 (system_id,)).fetchall())
+        db.execute("DELETE FROM catalog WHERE system=?", (system_id,))
+        db.executemany(
+            "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki, links, kind, released, "
+            "others, places, dumped) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(system_id, it["qid"], it["names"][0], json.dumps(it["names"], ensure_ascii=False),
+              it["year"], it["enwiki"], it.get("links", 0), it.get("kind", ""), it.get("released", ""),
+              json.dumps(it.get("others", []), ensure_ascii=False), " ".join(it.get("places", [])),
+              dumped.get(it["qid"]))
+             for it in items])
+        db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count, reread) VALUES(?,?,?,0)",
+                   (system_id, fetched_at, len(items)))
+        # A catalogue read for a new column keeps its age: its names are joined again all the same.
+        db.execute("UPDATE known_state SET linked_at = 0 WHERE system=?", (system_id,))
+        db.execute("UPDATE dump_state SET linked_at = 0 WHERE system=?", (system_id,))
+        # The rows came as Wikidata gives them: corrections go back over them before anyone sees them.
+        corrections.apply(db, system_id)
+
+
 def refresh_catalog(store, client, system_id: str, since: float | None = None) -> int | None:
     """Read the system's catalogue if it is due (``catalog_due``). A refresh (`since`) tries one
     that failed lately too: someone asked for it."""
@@ -159,28 +185,8 @@ def refresh_catalog(store, client, system_id: str, since: float | None = None) -
         record_failure(store, "catalog", system_id, e)
         raise
     clear_failure(store, "catalog", system_id)
-    with store._write_lock, store.connect() as db:
-        # What the dumps say of each game stays until they are joined again (dumps.link); a game
-        # new to the catalogue is NULL, as before, until then.
-        dumped = dict(db.execute("SELECT qid, dumped FROM catalog WHERE system=? AND dumped IS NOT NULL",
-                                 (system_id,)).fetchall())
-        db.execute("DELETE FROM catalog WHERE system=?", (system_id,))
-        db.executemany(
-            "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki, links, kind, released, "
-            "others, places, dumped) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            [(system_id, it["qid"], it["names"][0], json.dumps(it["names"], ensure_ascii=False),
-              it["year"], it["enwiki"], it.get("links", 0), it.get("kind", ""), it.get("released", ""),
-              json.dumps(it.get("others", []), ensure_ascii=False), " ".join(it.get("places", [])),
-              dumped.get(it["qid"]))
-             for it in items])
-        fetched_at = state["fetched_at"] if only_reread else time.time()
-        db.execute("INSERT OR REPLACE INTO catalog_state(system, fetched_at, count, reread) VALUES(?,?,?,0)",
-                   (system_id, fetched_at, len(items)))
-        # A catalogue read for a new column keeps its age: its names are joined again all the same.
-        db.execute("UPDATE known_state SET linked_at = 0 WHERE system=?", (system_id,))
-        db.execute("UPDATE dump_state SET linked_at = 0 WHERE system=?", (system_id,))
-        # The rows came as Wikidata gives them: corrections go back over them before anyone sees them.
-        corrections.apply(db, system_id)
+    fetched_at = state["fetched_at"] if only_reread else time.time()
+    _save_catalog(store, system_id, items, fetched_at)
     return len(items)
 
 
