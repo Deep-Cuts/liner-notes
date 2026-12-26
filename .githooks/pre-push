@@ -31,7 +31,7 @@ if [[ -z $py ]]; then
   exit 1
 fi
 run=()
-command -v lowprio >/dev/null && run=(env LOWPRIO_MEM=2G lowprio)
+command -v lowprio >/dev/null && run=(env LOWPRIO_MEM=2G LOWPRIO_ONCE=1 lowprio)
 # lowprio usually runs make check on a Switchyard place (.yard.toml), where this desk's
 # path to 3.11 doesn't exist, so make gets the name python3.11: the place image has it,
 # and for a run that stays here the desk's 3.11 goes first on PATH.
