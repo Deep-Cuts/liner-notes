@@ -632,6 +632,26 @@ def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out
 
     def leave(why, n=1):
         left[why] = left.get(why, 0) + n
+    raw_adults: list[str] = []
+    if isinstance(src, Path):
+        if (src / "adult.tsv").is_file():
+            raw_adults.append((src / "adult.tsv").read_text(encoding="utf-8"))
+        if (src / "adult").is_dir():
+            for p in sorted((src / "adult").glob("*.tsv")):
+                if p.is_file() and not p.name.startswith("."):
+                    raw_adults.append(p.read_text(encoding="utf-8"))
+    elif "adult.tsv" in sums:
+        raw_adults.append(asset("adult.tsv").decode("utf-8"))
+    kept_adult: list[tuple[str, str, str]] = []
+    if raw_adults:
+        want = set(system_ids)
+        kept_adult = [
+            (s, sh, d)
+            for raw_adult in raw_adults
+            for s, sh, d in adult.parse_adult_tsv(raw_adult, frames._OURS)
+            if s in want and not any((not s_ or s_ == s) and s_sh == sh and not tk for s_, s_sh, tk in mine)
+        ]
+    adult_dumps = {(s, sh.lower()) for s, sh, _ in kept_adult}
     chosen: list[dict] = []
     by_system: dict[str, int] = {}
     titles = 0
@@ -643,36 +663,19 @@ def read_frames(store, src, system_ids: list[str], fetch, gate: boxart.Gate, out
         path = tar_of(f"{pd}.tar")
         try:
             titles += _frames_of(store, sid, pd, path, held, gone_dumps, gone_takes, mine, tag, leave, chosen,
-                                 by_system, out)
+                                 by_system, out, adult_dumps)
         finally:
             if not isinstance(src, Path):
                 path.unlink(missing_ok=True)
     frames.press(out, set(), chosen)
-    raw_adults: list[str] = []
-    if isinstance(src, Path):
-        if (src / "adult.tsv").is_file():
-            raw_adults.append((src / "adult.tsv").read_text(encoding="utf-8"))
-        if (src / "adult").is_dir():
-            for p in sorted((src / "adult").glob("*.tsv")):
-                if p.is_file() and not p.name.startswith("."):
-                    raw_adults.append(p.read_text(encoding="utf-8"))
-    elif "adult.tsv" in sums:
-        raw_adults.append(asset("adult.tsv").decode("utf-8"))
-    if raw_adults:
-        want = set(system_ids)
-        kept_adult = [
-            (s, sh, d)
-            for raw_adult in raw_adults
-            for s, sh, d in adult.parse_adult_tsv(raw_adult, frames._OURS)
-            if s in want and not any((not s_ or s_ == s) and s_sh == sh and not tk for s_, s_sh, tk in mine)
-        ]
-        if kept_adult:
-            (out / "adult.tsv").write_text(adult.format_adult_tsv(kept_adult), encoding="utf-8")
+    if kept_adult:
+        (out / "adult.tsv").write_text(adult.format_adult_tsv(kept_adult), encoding="utf-8")
     return {"tag": tag, "takes": len(chosen), "titles": titles, "systems": by_system, "left": left}
 
 
 def _frames_of(store, sid: str, pd: str, path: Path, held: dict, gone_dumps: set, gone_takes: set, mine: list,
-               tag: str, leave, chosen: list[dict], by_system: dict[str, int], out: Path) -> int:
+               tag: str, leave, chosen: list[dict], by_system: dict[str, int], out: Path,
+               adult_dumps: set[tuple[str, str]] | None = None) -> int:
     """One system's takes from its tar at `path` (read_frames): each checked against its line,
     each title's best dump's kept, their lines added to `chosen` and their pictures written to
     `out` as they are chosen, so no more than one title's pictures are held at a time. How many
@@ -692,6 +695,9 @@ def _frames_of(store, sid: str, pd: str, path: Path, held: dict, gone_dumps: set
                     continue
                 if any((not s_ or s_ == sid) and sh == sha1 and (not tk or tk == t["take"]) for s_, sh, tk in mine):
                     leave("withdrawn")
+                    continue
+                if adult_dumps and (sid, sha1.lower()) in adult_dumps:
+                    leave("adult")
                     continue
                 m = inside.get(frames.key(t) + ".png")
                 data = tar.extractfile(m).read() if m is not None else None

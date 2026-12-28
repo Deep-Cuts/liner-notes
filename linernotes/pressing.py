@@ -651,11 +651,18 @@ def _frames_part(w: Writer, folder: Path, sid: str, text: str, src: Path, read: 
     """_export_frames and pack's: the takes of index `text` whose pictures are under `src`
     (frames.path) as `frames` rows of `w` and `<sid>.frames.tar` in `folder`, with the system's lines
     of `adult_text`. `groups` (a dump's sha1 to its title's clone group) and `tag` fill a row's grp
-    and tag where its line has none."""
+    and tag where its line has none. Adult-flagged dumps' frames and PNGs are left out."""
     w.read_at[FRAMES] = read
+    adult_bytes = None
+    adult_shas: set[str] = set()
+    if adult_text:
+        mine = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(adult_text, frames._OURS) if s == sid]
+        if mine:
+            adult_bytes = adult.format_adult_tsv(mine).encode("utf-8")
+            adult_shas = {sh.lower() for _, sh, _ in mine}
     pictures: dict[str, tuple[Path, int]] = {}  # each member's file and size: none is held whole
     for (system, _sha1), takes in sorted(frames.parse(text).items()):
-        if system != sid:
+        if system != sid or _sha1.lower() in adult_shas:
             continue
         for t in takes:
             p = frames.path(src, t)
@@ -671,11 +678,6 @@ def _frames_part(w: Writer, folder: Path, sid: str, text: str, src: Path, read: 
                 row["tag"] = tag
             w.row("frames", row)
             pictures[frames.key(t) + ".png"] = (p, size)
-    adult_bytes = None
-    if adult_text:
-        mine = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(adult_text, frames._OURS) if s == sid]
-        if mine:
-            adult_bytes = adult.format_adult_tsv(mine).encode("utf-8")
     if not pictures and adult_bytes is None:
         return None
     name = file_name(sid, "frames")

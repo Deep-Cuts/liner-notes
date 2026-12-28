@@ -423,6 +423,128 @@ class AdultTest(unittest.TestCase):
         self.assertIn("Q100", [g["qid"] for g in spotlight.archive_games(self.store)])
         self.assertIn("Q100", [r["qid"] for r in gems.candidates(self.store)])
 
+    def test_outward_publish_blocks_adult_pngs(self):
+        import gzip
+        import hashlib
+        import io
+        import shutil
+        import struct
+
+        take = "0123456789abcdef"
+        png = pressing.PNG_SIGNATURE + struct.pack(">I4sII5sI", 13, b"IHDR", 256, 240, b"\x08\x02\x00\x00\x00", 0)
+
+        def mline(system: str, sha1: str) -> str:
+            return "\t".join([system, sha1, "no-intro", "title", "1", take, "256", "240",
+                              str(len(png)), "600", "r1", "owner", "2026-12-20", hashlib.sha256(png).hexdigest()])
+
+        # 1. masters.check rejects manifest-listed and unlisted PNGs for adult-flagged dumps.
+        tree = self.root / "masters-guard"
+        for d in ("data", "frames", "verdicts", "adult"):
+            (tree / d).mkdir(parents=True)
+        (tree / "withdrawn.tsv").write_text("# kind, system, key, day, ref, why\n", encoding="utf-8")
+        (tree / "adult" / "nes.tsv").write_text(
+            adult.ADULT_HEADER + "\n" + f"nes\t{SHA_A}\t2026-12-20\n",
+            encoding="utf-8",
+        )
+        (tree / "frames" / "nes" / SHA_A).mkdir(parents=True)
+        (tree / "frames" / "nes" / SHA_A / f"{take}.png").write_bytes(png)
+        (tree / "frames" / "nes.tsv").write_text(
+            masters.MANIFEST_HEADER + "\n" + mline("nes", SHA_A) + "\n",
+            encoding="utf-8",
+        )
+        problems, _ = masters.check(tree)
+        self.assertTrue(any("is adult" in p and SHA_A in p for p in problems), problems)
+
+        # Unlisted PNG on disk for an adult dump is also caught.
+        (tree / "frames" / "nes.tsv").write_text(masters.MANIFEST_HEADER + "\n", encoding="utf-8")
+        problems, _ = masters.check(tree)
+        self.assertTrue(any("is adult" in p and SHA_A in p for p in problems), problems)
+
+        # 2. pressing.pack ships non-adult PNGs + adult.tsv, and ships adult.tsv for adult-only systems.
+        shutil.rmtree(tree / "frames" / "nes" / SHA_A)
+        (tree / "frames" / "nes" / SHA_B).mkdir(parents=True)
+        (tree / "frames" / "nes" / SHA_B / f"{take}.png").write_bytes(png)
+        (tree / "frames" / "nes.tsv").write_text(
+            masters.MANIFEST_HEADER + "\n" + mline("nes", SHA_B) + "\n",
+            encoding="utf-8",
+        )
+        (tree / "adult" / "gb.tsv").write_text(
+            adult.ADULT_HEADER + "\n" + f"gb\t{SHA_C}\t2026-12-21\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(masters.check(tree)[0], [])
+
+        packed = self.root / "packed-guard"
+        index = pressing.pack(tree, packed, "2027-01")
+        by_name = {f["name"]: f for f in index["files"]}
+        with tarfile.open(packed / "nes.frames.tar") as tf:
+            self.assertEqual(sorted(tf.getnames()), ["adult.tsv", f"nes/{SHA_B}/{take}.png"])
+        self.assertEqual(by_name["nes.frames.tar"]["rows"], {"frames": 1})
+        with tarfile.open(packed / "gb.frames.tar") as tf:
+            self.assertEqual(tf.getnames(), ["adult.tsv"])
+        self.assertEqual(by_name["gb.frames.tar"]["rows"], {"frames": 0})
+
+        # 3. pressing.export (_frames_part) filters adult dumps out even if PNGs exist locally.
+        local_frames = self.root / "local-frames"
+        for sha1 in (SHA_A, SHA_B):
+            p = local_frames / "nes" / sha1 / f"{take}.png"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(png)
+        idx_header = "# Picture Disc index, format 1: system, sha1, list, kind, rank, take, width, height, bytes, frame, recipe, by, day\n"
+        (local_frames / "index.tsv").write_text(
+            idx_header
+            + "\t".join(["nes", SHA_A, "no-intro", "title", "1", take, "256", "240", str(len(png)), "600", "r1", "owner", "2026-12-20"]) + "\n"
+            + "\t".join(["nes", SHA_B, "no-intro", "title", "1", take, "256", "240", str(len(png)), "600", "r1", "owner", "2026-12-20"]) + "\n",
+            encoding="utf-8",
+        )
+        (local_frames / "adult.tsv").write_text(
+            adult.ADULT_HEADER + "\n" + f"nes\t{SHA_A}\t2026-12-20\n",
+            encoding="utf-8",
+        )
+        exported = self.root / "exported-guard"
+        exp_idx = pressing.export(self.store, exported, ["nes"], tag="2027-01",
+                                  frames_from=local_frames, frames_read=NOW)
+        exp_tar = next(f for f in exp_idx["files"] if f["part"] == "frames")
+        with tarfile.open(exported / exp_tar["name"]) as tf:
+            self.assertEqual(sorted(tf.getnames()), ["adult.tsv", f"nes/{SHA_B}/{take}.png"])
+        exp_data = next(f for f in exp_idx["files"] if f["name"] == "nes.jsonl.gz")
+        exp_frames = [r for r in pressing.rows(exported / "nes.jsonl.gz", exp_data, "2027-01") if r["t"] == "frames"]
+        self.assertEqual([r["sha1"] for r in exp_frames], [SHA_B])
+
+        # 4. pressbuild.read_frames drops adult dump takes while keeping non-adult takes and adult.tsv.
+        src = self.root / "frames-rel"
+        src.mkdir()
+        index_bytes = (
+            idx_header
+            + "\t".join(["nes", SHA_A, "no-intro", "title", "1", take, "256", "240", str(len(png)), "600", "r1", "owner", "2026-12-20"]) + "\n"
+            + "\t".join(["nes", SHA_B, "no-intro", "title", "1", take, "256", "240", str(len(png)), "600", "r1", "owner", "2026-12-20"]) + "\n"
+        ).encode("utf-8")
+        (src / "index.tsv.gz").write_bytes(gzip.compress(index_bytes))
+        (src / "takedowns.tsv").write_bytes(b"# Picture Disc takedowns, format 1: system, subject, ref, day, note\n")
+        (src / "CREDITS.md").write_bytes(b"# Picture Disc frames, frames-2027.01\n")
+        (src / "adult.tsv").write_text(
+            adult.ADULT_HEADER + "\n" + f"nes\t{SHA_A}\t2026-12-20\n",
+            encoding="utf-8",
+        )
+        with tarfile.open(src / "nes.tar", "w") as tf:
+            for sha1 in (SHA_A, SHA_B):
+                info = tarfile.TarInfo(f"nes/{sha1}/{take}.png")
+                info.size = len(png)
+                tf.addfile(info, io.BytesIO(png))
+        (src / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((src / n).read_bytes()).hexdigest()}  {n}\n"
+            for n in sorted(("CREDITS.md", "adult.tsv", "index.tsv.gz", "nes.tar", "takedowns.tsv"))
+        ))
+        out_frames = self.root / "read-frames-out"
+        got = pressbuild.read_frames(self.store, src, ["nes"], None, boxart.Gate(), out_frames)
+        self.assertGreaterEqual(got["left"].get("adult", 0), 1)
+        self.assertFalse((out_frames / "nes" / SHA_A / f"{take}.png").exists())
+        self.assertTrue((out_frames / "nes" / SHA_B / f"{take}.png").exists())
+        self.assertEqual(
+            adult.parse_adult_tsv((out_frames / "adult.tsv").read_text(encoding="utf-8")),
+            [("nes", SHA_A, "2026-12-20")],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

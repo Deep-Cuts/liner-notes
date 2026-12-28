@@ -73,18 +73,19 @@ def check(root: Path) -> tuple[list[str], dict]:
         held["withdrawn"] = len(withdrawn)
     gone = _Gone(withdrawn)
     _check_data(root / pressing.TEXT, bad, held, gone)
-    _check_frames(root / "frames", bad, held, gone)
+    adults = _check_adult(root / "adult", bad, held)
+    _check_frames(root / "frames", bad, held, gone, adults)
     _check_verdicts(root / "verdicts", bad, held)
-    _check_adult(root / "adult", bad, held)
     _check_rotate(root / "rotate", bad, held)
     return bad.done(), held
 
 
 def frame_systems(root: Path) -> dict[str, tuple[str, str, float]]:
-    """{system: (its manifest as an index's text, its adult lines, the newest day a take was made,
-    as a time)} for each system masters has frames of, as press pack carries them
-    (pressing._frames_part): the manifest's lines without their sha256, which check has compared
-    with each PNG already. Nothing depends on the files' own times, so a checkout packs the same."""
+    """{system: (its manifest as an index's text, its adult lines, the newest day a take was made
+    or an adult flag was set, as a time)} for each system masters has frames or adult flags of, as
+    press pack carries them (pressing._frames_part): the manifest's lines without their sha256,
+    which check has compared with each PNG already. Nothing depends on the files' own times, so a
+    checkout packs the same."""
     import datetime
     root = Path(root)
     out = {}
@@ -98,10 +99,25 @@ def frame_systems(root: Path) -> dict[str, tuple[str, str, float]]:
         if not lines:
             continue
         a = root / "adult" / f"{p.stem}.tsv"
+        adult_text = a.read_text(encoding="utf-8") if a.is_file() else ""
         days = [d for x in lines if pressing._DAY.fullmatch(d := x.split("\t")[frames.COLUMNS.index("day")])]
+        if adult_text:
+            days += [d for s, _sh, d in adult.parse_adult_tsv(adult_text, frames._OURS)
+                     if s == p.stem and pressing._DAY.fullmatch(d)]
         newest = datetime.datetime.strptime(max(days), "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp() \
             if days else 0.0
-        out[p.stem] = ("\n".join(lines) + "\n", a.read_text(encoding="utf-8") if a.is_file() else "", newest)
+        out[p.stem] = ("\n".join(lines) + "\n", adult_text, newest)
+    for p in _entries(root / "adult"):
+        if not (p.is_file() and p.suffix == ".tsv" and systems.get(p.stem)) or p.stem in out:
+            continue
+        adult_text = p.read_text(encoding="utf-8")
+        mine = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(adult_text, frames._OURS) if s == p.stem]
+        if not mine:
+            continue
+        days = [d for _s, _sh, d in mine if pressing._DAY.fullmatch(d)]
+        newest = datetime.datetime.strptime(max(days), "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp() \
+            if days else 0.0
+        out[p.stem] = ("", adult_text, newest)
     return out
 
 
@@ -226,7 +242,8 @@ def _check_state(p: Path, where: str, bad: _Problems) -> None:
                     bad.add(where, f"slices: {k!r} is not a valid slice entry")
 
 
-def _check_frames(folder: Path, bad: _Problems, held: dict, gone: _Gone) -> None:
+def _check_frames(folder: Path, bad: _Problems, held: dict, gone: _Gone,
+                  adults: set[tuple[str, str]] | None = None) -> None:
     listed: set[Path] = set()
     for p in _entries(folder):
         where = f"frames/{p.name}"
@@ -254,6 +271,8 @@ def _check_frames(folder: Path, bad: _Problems, held: dict, gone: _Gone) -> None
             held["frames"] += 1
             if gone.frame(system, t["sha1"], t["take"]):
                 bad.add(where, f"line {n}: the frame {t['sha1']}/{t['take']} is withdrawn")
+            if adults and (system, t["sha1"].lower()) in adults:
+                bad.add(where, f"line {n}: the frame {t['sha1']}/{t['take']} is adult (adult PNGs must not be published)")
             try:
                 data = png.read_bytes()
             except OSError:
@@ -269,6 +288,8 @@ def _check_frames(folder: Path, bad: _Problems, held: dict, gone: _Gone) -> None
         bad.add(f"frames/{rel.parts[0]}", f"{rel} is in no manifest line")
         if len(rel.parts) == 3 and gone.frame(rel.parts[0], rel.parts[1], rel.stem):
             bad.add(f"frames/{rel.parts[0]}", f"{rel} is withdrawn")
+        if adults and len(rel.parts) == 3 and (rel.parts[0], rel.parts[1].lower()) in adults:
+            bad.add(f"frames/{rel.parts[0]}", f"{rel} is adult (adult PNGs must not be published)")
 
 
 def _take_ok(t: dict, system: str) -> bool:
@@ -309,8 +330,9 @@ def _check_verdicts(folder: Path, bad: _Problems, held: dict) -> None:
             held["verdicts"] += 1
 
 
-def _check_adult(folder: Path, bad: _Problems, held: dict) -> None:
+def _check_adult(folder: Path, bad: _Problems, held: dict) -> set[tuple[str, str]]:
     count = 0
+    adults: set[tuple[str, str]] = set()
     for p in _entries(folder):
         where = f"adult/{p.name}"
         if not p.is_file() or p.suffix != ".tsv" or not systems.get(p.stem):
@@ -332,6 +354,7 @@ def _check_adult(folder: Path, bad: _Problems, held: dict) -> None:
             if sys_id != p.stem or not pressing._SHA1.fullmatch(sha1) or not pressing._DAY.fullmatch(day):
                 bad.add(where, f"line {n}: not an adult line")
                 continue
+            adults.add((sys_id, sha1.lower()))
             at = (sys_id, sha1)
             if last is not None and at <= last:
                 bad.add(where, f"line {n}: out of order or duplicate (by system, sha1)")
@@ -340,6 +363,7 @@ def _check_adult(folder: Path, bad: _Problems, held: dict) -> None:
             count += 1
     if count:
         held["adult"] = count
+    return adults
 
 
 def _check_rotate(folder: Path, bad: _Problems, held: dict) -> None:
