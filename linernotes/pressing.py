@@ -529,6 +529,305 @@ def _refs(raw: str | None) -> set[str]:
     return set(re.findall(r'"(Q[1-9]\d{0,11})"', raw or ""))
 
 
+def _art_base_key(png_name: str) -> str:
+    stem = png_name[:-4] if png_name.lower().endswith(".png") else png_name
+    disp = names.display(stem)
+    return names.name_key(disp) if disp else ""
+
+
+def _tosec_title_key(name: str, category: str) -> str:
+    from . import tosec
+    title = tosec.parse(name, category)["name"] if name else ""
+    return names.name_key(title) if title else ""
+
+
+def _adult_scope_for_system(sid: str, cat_rows: list[dict], item_rows: list[dict], dump_rows: list[dict],
+                            title_rows: list[dict], known_rows: list[dict], adult_label_qids: set[str],
+                            seed_shas: set[str], seed_title_keys=()) -> dict:
+    """Compute adult identifiers to withhold from an outward pressing for one system."""
+    qids: set[str] = set()
+    shas: set[str] = {h.lower() for h in seed_shas if h}
+    grps: set[str] = set()
+    title_keys: set[str] = {k for k in seed_title_keys if k}
+
+    for r in item_rows:
+        facts = r.get("facts")
+        facts_json = json.dumps(facts) if isinstance(facts, dict) else (facts or "")
+        if adult._item_has_adult_genre(facts_json, adult_label_qids):
+            qids.add(r["qid"])
+    for r in dump_rows:
+        sh = (r.get("sha1") or "").lower()
+        if sh in shas or adult.TAG_RE.search(r.get("name") or ""):
+            if sh:
+                shas.add(sh)
+            if r.get("grp"):
+                grps.add(r["grp"])
+    for r in title_rows:
+        if adult._is_adult_genre(r.get("genre")) and r.get("grp"):
+            grps.add(r["grp"])
+    for r in known_rows:
+        if adult._is_adult_genre(r.get("genre")):
+            k = names.name_key(r.get("title") or "")
+            if k:
+                title_keys.add(k)
+
+    def _cat_names(row: dict) -> list[str]:
+        aliases = row.get("aliases")
+        if isinstance(aliases, str):
+            aliases = _loads(aliases, [])
+        return [nm for nm in [row.get("label")] + list(aliases or ()) if nm]
+
+    for r in title_rows:
+        if r.get("grp") in grps:
+            k = names.name_key(r.get("name") or "")
+            if k:
+                title_keys.add(k)
+    for r in cat_rows:
+        if r.get("qid") in qids:
+            for nm in _cat_names(r):
+                k = names.name_key(nm)
+                if k:
+                    title_keys.add(k)
+
+    for r in cat_rows:
+        if r["qid"] in qids:
+            continue
+        cnames = _cat_names(r)
+        if any(names.name_key(nm) in title_keys for nm in cnames):
+            qids.add(r["qid"])
+            for nm in cnames:
+                k = names.name_key(nm)
+                if k:
+                    title_keys.add(k)
+    for r in title_rows:
+        grp = r.get("grp")
+        if grp and grp not in grps:
+            k = names.name_key(r.get("name") or "")
+            if k and k in title_keys:
+                grps.add(grp)
+
+    for r in dump_rows:
+        sh = (r.get("sha1") or "").lower()
+        grp = r.get("grp") or ""
+        if grp in grps or (sh and sh in shas):
+            if sh:
+                shas.add(sh)
+            if grp:
+                grps.add(grp)
+
+    mame = set(grps) if sid in dumps.FROM_MAME else set()
+    adult_ew: set[str] = set()
+    safe_ew: set[str] = set()
+    for r in cat_rows:
+        ew = r.get("enwiki")
+        if ew:
+            (adult_ew if r["qid"] in qids else safe_ew).add(ew)
+    for r in item_rows:
+        ew = r.get("enwiki")
+        if ew:
+            (adult_ew if r["qid"] in qids else safe_ew).add(ew)
+
+    return {
+        "qids": qids,
+        "grps": grps,
+        "shas": shas,
+        "sha_prefixes": {h[:16] for h in shas},
+        "title_keys": title_keys,
+        "adult_enwiki": adult_ew - safe_ew,
+        "safe_enwiki": safe_ew,
+        "mame": mame,
+    }
+
+
+def _pack_adult_scope(root: Path) -> dict:
+    """Scan a masters tree to build the adult metadata filter for ``pack``."""
+    seed_shas: dict[str, set[str]] = {}
+    adult_dir = root / "adult"
+    if adult_dir.is_dir():
+        for p in sorted(adult_dir.glob("*.tsv")):
+            if not p.is_file() or p.name.startswith("."):
+                continue
+            for sid, sh, _d in adult.parse_adult_tsv(p.read_text(encoding="utf-8"), frames._OURS):
+                seed_shas.setdefault(sid, set()).add(sh.lower())
+
+    adult_label_qids: set[str] = set()
+    all_safe_ew: set[str] = set()
+    all_adult_ew: set[str] = set()
+    tree = text_tree(root)
+    for sid, part, paths in tree:
+        if part != "shared":
+            continue
+        for p in paths:
+            for row, _line in text_rows(p):
+                t = row.get("t")
+                if t == "labels" and row.get("label"):
+                    if " ".join(row["label"].lower().split()) in adult.ADULT_LABELS:
+                        adult_label_qids.add(row["qid"])
+                elif t in ("machines", "studios") and row.get("enwiki"):
+                    all_safe_ew.add(row["enwiki"])
+
+    tosec_keys: dict[str, set[str]] = {}
+    for sid, part, paths in tree:
+        if part != "tosec" or not sid:
+            continue
+        prefs = {h[:16] for h in seed_shas.get(sid, ())}
+        keys = tosec_keys.setdefault(sid, set())
+        for p in paths:
+            for row, _line in text_rows(p):
+                if row.get("t") != "tosec":
+                    continue
+                sh = (row.get("sha1") or "").lower()
+                nm = row.get("name") or ""
+                cat = row.get("category") or ""
+                if sh in prefs or "adult" in cat.lower() or adult.TAG_RE.search(nm):
+                    k = _tosec_title_key(nm, cat)
+                    if k:
+                        keys.add(k)
+
+    qids: dict[str, set[str]] = {}
+    grps: dict[str, set[str]] = {}
+    shas: dict[str, set[str]] = {s: set(v) for s, v in seed_shas.items()}
+    sha_prefixes: dict[str, set[str]] = {s: {h[:16] for h in v} for s, v in seed_shas.items()}
+    title_keys: dict[str, set[str]] = {s: set(v) for s, v in tosec_keys.items()}
+    raw_articles: dict[str, set[str]] = {}
+    mame: set[str] = set()
+
+    for sid, part, paths in tree:
+        if part != "data" or not sid:
+            continue
+        cat_rows, item_rows, dump_rows, title_rows, known_rows = [], [], [], [], []
+        for p in paths:
+            for row, _line in text_rows(p):
+                t = row.get("t")
+                if t == "catalog":
+                    cat_rows.append(row)
+                elif t == "items":
+                    item_rows.append(row)
+                elif t == "dumps":
+                    dump_rows.append(row)
+                elif t == "titles":
+                    title_rows.append(row)
+                elif t == "known_names":
+                    known_rows.append(row)
+        got = _adult_scope_for_system(
+            sid, cat_rows, item_rows, dump_rows, title_rows, known_rows,
+            adult_label_qids, seed_shas.get(sid, set()), tosec_keys.get(sid, ()),
+        )
+        qids[sid] = got["qids"]
+        grps[sid] = got["grps"]
+        shas[sid] = got["shas"]
+        sha_prefixes[sid] = got["sha_prefixes"]
+        title_keys[sid] = got["title_keys"]
+        raw_articles[sid] = got["adult_enwiki"]
+        all_adult_ew |= got["adult_enwiki"]
+        all_safe_ew |= got["safe_enwiki"]
+        mame |= got["mame"]
+
+    shared_articles = all_adult_ew - all_safe_ew
+    articles = {sid: ew - all_safe_ew for sid, ew in raw_articles.items()}
+    return {
+        "qids": qids, "grps": grps, "shas": shas, "sha_prefixes": sha_prefixes,
+        "title_keys": title_keys, "articles": articles, "shared_articles": shared_articles,
+        "mame": mame,
+    }
+
+
+def _export_adult_scope(store, system_ids: list[str], shared_ids: list[str], frames_from: Path | None) -> dict:
+    """Build the adult metadata filter for an outward ``export(..., text=False)`` run."""
+    seed_shas: dict[str, set[str]] = {}
+    if frames_from is not None:
+        for sid, sh in adult._frames_entries(Path(frames_from)):
+            seed_shas.setdefault(sid, set()).add(sh.lower())
+    adult_label_qids = {
+        r["qid"] for r in store.all("SELECT qid, label FROM labels WHERE label IS NOT NULL")
+        if " ".join(r["label"].lower().split()) in adult.ADULT_LABELS
+    }
+    all_safe_ew: set[str] = set()
+    all_adult_ew: set[str] = set()
+    for r in _in(store, "SELECT enwiki FROM machines WHERE enwiki IS NOT NULL AND system IN ({})", shared_ids):
+        all_safe_ew.add(r["enwiki"])
+    for r in store.all("SELECT enwiki FROM studios WHERE enwiki IS NOT NULL"):
+        all_safe_ew.add(r["enwiki"])
+
+    qids: dict[str, set[str]] = {}
+    grps: dict[str, set[str]] = {}
+    shas: dict[str, set[str]] = {s: set(v) for s, v in seed_shas.items()}
+    sha_prefixes: dict[str, set[str]] = {s: {h[:16] for h in v} for s, v in seed_shas.items()}
+    title_keys: dict[str, set[str]] = {}
+    raw_articles: dict[str, set[str]] = {}
+    mame: set[str] = set()
+
+    for sid in system_ids:
+        cat_rows = store.all("SELECT qid, label, aliases, enwiki FROM catalog WHERE system = ?", (sid,))
+        cat_qids = [r["qid"] for r in cat_rows]
+        item_rows = _in(store, "SELECT qid, enwiki, facts FROM items WHERE label IS NOT NULL AND qid IN ({})", cat_qids)
+        held = store.all("SELECT d.sha1, d.name, d.grp, t.grp AS title_grp FROM dumps d "
+                         "LEFT JOIN titles t ON t.id = d.title WHERE d.system = ?", (sid,))
+        dump_rows = [{"sha1": d["sha1"], "name": d["name"], "grp": d["grp"] or d["title_grp"]} for d in held]
+        held_grps = {d["grp"] for d in dump_rows if d["grp"]}
+        title_rows = [r for r in store.all("SELECT grp, name, genre FROM titles WHERE system = ?", (sid,))
+                      if r["grp"] in held_grps]
+        known_rows = store.all("SELECT title, genre FROM known_names WHERE system = ? AND source = 'libretro'", (sid,))
+        got = _adult_scope_for_system(
+            sid, cat_rows, item_rows, dump_rows, title_rows, known_rows,
+            adult_label_qids, seed_shas.get(sid, set()),
+        )
+        qids[sid] = got["qids"]
+        grps[sid] = got["grps"]
+        shas[sid] = got["shas"]
+        sha_prefixes[sid] = got["sha_prefixes"]
+        title_keys[sid] = got["title_keys"]
+        raw_articles[sid] = got["adult_enwiki"]
+        all_adult_ew |= got["adult_enwiki"]
+        all_safe_ew |= got["safe_enwiki"]
+        mame |= got["mame"]
+
+    shared_articles = all_adult_ew - all_safe_ew
+    articles = {sid: ew - all_safe_ew for sid, ew in raw_articles.items()}
+    return {
+        "qids": qids, "grps": grps, "shas": shas, "sha_prefixes": sha_prefixes,
+        "title_keys": title_keys, "articles": articles, "shared_articles": shared_articles,
+        "mame": mame,
+    }
+
+
+def _skip_adult_row(table: str, row: dict, system: str | None, scope: dict | None) -> bool:
+    """Return True when a row belongs to an adult game withheld from an outward pressing."""
+    if not scope:
+        return False
+    if table in ("catalog", "items"):
+        return row.get("qid") in scope["qids"].get(system, ())
+    if table == "dumps":
+        return (row.get("grp") in scope["grps"].get(system, ())
+                or (row.get("sha1") or "").lower() in scope["shas"].get(system, ()))
+    if table in ("titles", "title_parts"):
+        return row.get("grp") in scope["grps"].get(system, ())
+    if table == "known_names":
+        return (adult._is_adult_genre(row.get("genre"))
+                or names.name_key(row.get("title") or "") in scope["title_keys"].get(system, ()))
+    if table == "art_names":
+        return (bool(adult.TAG_RE.search(row.get("name") or "") or adult.TAG_RE.search(row.get("target") or ""))
+                or _art_base_key(row.get("name") or "") in scope["title_keys"].get(system, ()))
+    if table == "articles":
+        blocked = scope["articles"].get(system, ()) if system else scope["shared_articles"]
+        return row.get("title") in blocked
+    if table == "tosec":
+        nm = row.get("name") or ""
+        cat = row.get("category") or ""
+        return ("adult" in cat.lower()
+                or bool(adult.TAG_RE.search(nm))
+                or (row.get("sha1") or "").lower() in scope["sha_prefixes"].get(system, ())
+                or _tosec_title_key(nm, cat) in scope["title_keys"].get(system, ()))
+    if table == "gems":
+        return row.get("title") in scope["shared_articles"]
+    if table == "needs_found":
+        src = row.get("source")
+        subj = row.get("subject")
+        return ((src == "wikipedia" and subj in scope["shared_articles"])
+                or (src == "mame" and subj in scope["mame"]))
+    return False
+
+
 def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
            withdrawn: list[dict] | None = None, sources: dict | None = None,
            frames_from: Path | None = None, frames_read: float | None = None, text: bool = False,
@@ -560,6 +859,8 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
 
     now = time.time()
     tag = tag or datetime.datetime.fromtimestamp(now, datetime.timezone.utc).strftime("%Y-%m")
+    shared_ids = sorted(set(system_ids) | set(shared_systems or ()))
+    scope = None if text else _export_adult_scope(store, system_ids, shared_ids, frames_from)
     files, named, titles_shared, years = [], set(), set(), set()
     for sid in system_ids:
         if not systems.get(sid):
@@ -569,30 +870,40 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
         qids = [r["qid"] for r in cat]
         items = _in(store, "SELECT * FROM items WHERE label IS NOT NULL AND qid IN ({}) ORDER BY qid", qids)
         w = writer(sid, "data")
+        kept_cat = []
         if state and state["fetched_at"]:
             w.read_at["wikidata"] = state["fetched_at"]
             for r in cat:
+                if _skip_adult_row("catalog", r, sid, scope):
+                    continue
+                kept_cat.append(r)
                 w.row("catalog", _source_catalog(r))
                 if r["year"]:
                     years.add(r["year"])
+        kept_items = []
         for r in items:
+            if _skip_adult_row("items", r, sid, scope):
+                continue
+            kept_items.append(r)
             w.row("items", {"qid": r["qid"], "label": r["label"], "description": r["description"],
                             "enwiki": r["enwiki"], "facts": _loads(r["facts"], {}), "fetched_at": r["fetched_at"]})
             named |= _refs(r["facts"])
-        _export_lists(store, w, sid)
+        _export_lists(store, w, sid, scope)
         tar = None
         if frames_from is not None and _time(frames_read) is not BAD:
-            tar = _export_frames(w, folder, sid, Path(frames_from), frames_read)
+            tar = _export_frames(w, folder, sid, Path(frames_from), frames_read,
+                                 extra_adult_shas=scope["shas"].get(sid) if scope else None)
         files.append(w.close())
-        wanted = sorted({r["enwiki"] for r in cat if r["enwiki"]} | {r["enwiki"] for r in items if r["enwiki"]})
+        wanted = sorted({r["enwiki"] for r in kept_cat if r["enwiki"]} | {r["enwiki"] for r in kept_items if r["enwiki"]})
         w = writer(sid, "articles")
         for r in _in(store, "SELECT * FROM articles WHERE title IN ({}) ORDER BY title", wanted):
+            if _skip_adult_row("articles", r, sid, scope):
+                continue
             w.row("articles", _article(r))
             w.read_at["wikipedia"] = max(w.read_at.get("wikipedia", 0), r["checked_at"])
         files.append(w.close())
         if tar:
             files.append(tar)
-    shared_ids = sorted(set(system_ids) | set(shared_systems or ()))
     extra = [s for s in shared_ids if s not in set(system_ids)]
     if extra:
         for r in _in(store, "SELECT DISTINCT year FROM catalog WHERE year IS NOT NULL AND system IN ({})", extra):
@@ -620,9 +931,11 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
     for r in _in(store, "SELECT * FROM labels WHERE qid IN ({}) ORDER BY qid", sorted(named)):
         w.row("labels", {"qid": r["qid"], "label": r["label"], "enwiki": r["enwiki"], "fetched_at": r["fetched_at"]})
     for r in _in(store, "SELECT * FROM articles WHERE title IN ({}) ORDER BY title", sorted(titles_shared)):
+        if _skip_adult_row("articles", r, None, scope):
+            continue
         w.row("articles", _article(r))
         w.read_at["wikipedia"] = max(w.read_at.get("wikipedia", 0), r["checked_at"])
-    mame = _export_shared(store, w)
+    mame = _export_shared(store, w, scope)
     files.insert(0, w.close())
     said = {k: dict(v) for k, v in (sources or {}).items()}
     if mame:
@@ -632,7 +945,8 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
     return write_index(folder, tag, files, built=now, withdrawn=withdrawn, sources=said or None)
 
 
-def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float) -> dict | None:
+def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float,
+                   extra_adult_shas: set[str] | None = None) -> dict | None:
     """The system's takes in the frames folder `src` as `frames` rows of its data file (each read at
     `read`, so an install replaces the takes an older pressing gave even when there are none now),
     and their pictures as `<sid>.frames.tar`, written with no time or owner in it so the same takes
@@ -643,23 +957,24 @@ def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float) ->
         text = ""
     adult_file = src / "adult.tsv"
     adult_text = adult_file.read_text(encoding="utf-8") if adult_file.is_file() else ""
-    return _frames_part(w, folder, sid, text, src, read, adult_text)
+    return _frames_part(w, folder, sid, text, src, read, adult_text, extra_adult_shas=extra_adult_shas)
 
 
 def _frames_part(w: Writer, folder: Path, sid: str, text: str, src: Path, read: float, adult_text: str = "",
-                 groups: dict[str, str] | None = None, tag: str | None = None) -> dict | None:
+                 groups: dict[str, str] | None = None, tag: str | None = None,
+                 extra_adult_shas: set[str] | None = None) -> dict | None:
     """_export_frames and pack's: the takes of index `text` whose pictures are under `src`
     (frames.path) as `frames` rows of `w` and `<sid>.frames.tar` in `folder`, with the system's lines
     of `adult_text`. `groups` (a dump's sha1 to its title's clone group) and `tag` fill a row's grp
     and tag where its line has none. Adult-flagged dumps' frames and PNGs are left out."""
     w.read_at[FRAMES] = read
     adult_bytes = None
-    adult_shas: set[str] = set()
+    adult_shas: set[str] = {h.lower() for h in extra_adult_shas or ()}
     if adult_text:
         mine = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(adult_text, frames._OURS) if s == sid]
         if mine:
             adult_bytes = adult.format_adult_tsv(mine).encode("utf-8")
-            adult_shas = {sh.lower() for _, sh, _ in mine}
+            adult_shas |= {sh.lower() for _, sh, _ in mine}
     pictures: dict[str, tuple[Path, int]] = {}  # each member's file and size: none is held whole
     for (system, _sha1), takes in sorted(frames.parse(text).items()):
         if system != sid or _sha1.lower() in adult_shas:
@@ -704,7 +1019,7 @@ def _read(state) -> float | None:
     return at if _time(at) is not BAD else None
 
 
-def _export_lists(store, w: Writer, sid: str) -> None:
+def _export_lists(store, w: Writer, sid: str, scope: dict | None = None) -> None:
     """The system's dump lists and rdb names as the sources gave them: every dump in the group its
     lists give it (dumps.grp), each group's game with what corrections replaced (titles.fixed) put
     back, and no game a correction made (corrections.APART) or join."""
@@ -720,18 +1035,27 @@ def _export_lists(store, w: Writer, sid: str) -> None:
                 continue
             fixed = corrections._json(t["fixed"])
             t = {**t, **{k: fixed[k] for k in corrections.TITLE_COLUMNS if k in fixed}}
-            w.row("titles", {"system": sid, "grp": t["grp"], "name": t["name"], "sort_name": t["sort_name"],
-                             "year": t["year"], "month": t["month"], "developer": t["developer"] or "",
-                             "publisher": t["publisher"] or "", "genre": t["genre"] or "", "kind": t["kind"] or ""})
+            row = {"system": sid, "grp": t["grp"], "name": t["name"], "sort_name": t["sort_name"],
+                   "year": t["year"], "month": t["month"], "developer": t["developer"] or "",
+                   "publisher": t["publisher"] or "", "genre": t["genre"] or "", "kind": t["kind"] or ""}
+            if _skip_adult_row("titles", row, sid, scope):
+                continue
+            w.row("titles", row)
         for p in store.all("SELECT t.grp, p.name FROM title_parts p JOIN titles t ON t.id = p.title "
                            "WHERE t.system = ? ORDER BY t.grp, p.name", (sid,)):
             if p["grp"] in grps:
-                w.row("title_parts", {"system": sid, "grp": p["grp"], "name": p["name"]})
+                row = {"system": sid, "grp": p["grp"], "name": p["name"]}
+                if _skip_adult_row("title_parts", row, sid, scope):
+                    continue
+                w.row("title_parts", row)
         for d in held:
-            w.row("dumps", {"system": sid, "sha1": d["sha1"], "name": d["name"], "crc32": d["crc32"],
-                            "size": d["size"], "serial": d["serial"] or "", "region": d["region"] or "",
-                            "langs": d["langs"] or "", "flags": d["flags"] or "", "source": d["source"],
-                            "grp": d["grp"] or d["title_grp"]})
+            row = {"system": sid, "sha1": d["sha1"], "name": d["name"], "crc32": d["crc32"],
+                   "size": d["size"], "serial": d["serial"] or "", "region": d["region"] or "",
+                   "langs": d["langs"] or "", "flags": d["flags"] or "", "source": d["source"],
+                   "grp": d["grp"] or d["title_grp"]}
+            if _skip_adult_row("dumps", row, sid, scope):
+                continue
+            w.row("dumps", row)
     indexed = [r for r in store.all("SELECT repo, read_at FROM art_names_state ORDER BY repo")
                if r["repo"] in boxart.REPOS.get(sid, ()) and _read(r["read_at"])]
     if indexed:
@@ -740,18 +1064,24 @@ def _export_lists(store, w: Writer, sid: str) -> None:
             w.row("art_repos", {"system": sid, "repo": r["repo"]})
         for r in _in(store, "SELECT * FROM art_names WHERE repo IN ({}) ORDER BY repo, kind, name",
                      [r["repo"] for r in indexed]):
-            w.row("art_names", {"system": sid, "repo": r["repo"], "kind": r["kind"], "name": r["name"],
-                                "target": r["target"] or ""})
+            row = {"system": sid, "repo": r["repo"], "kind": r["kind"], "name": r["name"],
+                   "target": r["target"] or ""}
+            if _skip_adult_row("art_names", row, sid, scope):
+                continue
+            w.row("art_names", row)
     state = store.one("SELECT fetched_at FROM known_state WHERE system = ?", (sid,))
     if state and _read(state["fetched_at"]):
         w.read_at[NAMES] = state["fetched_at"]
         for r in store.all("SELECT * FROM known_names WHERE system = ? AND source = 'libretro' ORDER BY key", (sid,)):
-            w.row("known_names", {"system": sid, "key": r["key"], "title": r["title"], "year": r["year"],
-                                  **{f: r[f] or "" for f in ("developer", "publisher", "genre", "langs", "fan_langs",
-                                                             "chip")}, "size": r["size"]})
+            row = {"system": sid, "key": r["key"], "title": r["title"], "year": r["year"],
+                   **{f: r[f] or "" for f in ("developer", "publisher", "genre", "langs", "fan_langs",
+                                              "chip")}, "size": r["size"]}
+            if _skip_adult_row("known_names", row, sid, scope):
+                continue
+            w.row("known_names", row)
 
 
-def _export_shared(store, w: Writer) -> dict:
+def _export_shared(store, w: Writer, scope: dict | None = None) -> dict:
     """What MAME's list and Wikipedia's categories say games need, and the hidden gems, each with
     its read time. Returns what the index says of MAME's list: its release."""
     mame = {}
@@ -763,12 +1093,18 @@ def _export_shared(store, w: Writer) -> dict:
         if source == "mame" and isinstance(state.get("release"), str):
             mame = {"release": state["release"], "reading": state.get("reading", 1)}
         for r in store.all("SELECT * FROM needs_found WHERE source = ? ORDER BY subject, need", (source,)):
-            w.row("needs_found", {"source": source, "subject": r["subject"], "need": r["need"], "level": r["level"]})
+            row = {"source": source, "subject": r["subject"], "need": r["need"], "level": r["level"]}
+            if _skip_adult_row("needs_found", row, None, scope):
+                continue
+            w.row("needs_found", row)
     state = store.setting(gems.STATE)
     if _read(state):
         w.read_at[GEMS] = state["at"]
         for r in store.all("SELECT title, snippet, fetched, why, why_rev FROM gems ORDER BY title"):
-            w.row("gems", dict(r))
+            row = dict(r)
+            if _skip_adult_row("gems", row, None, scope):
+                continue
+            w.row("gems", row)
     return mame
 
 
@@ -1012,6 +1348,7 @@ def pack(root: Path, out: Path, tag: str) -> dict:
     held = state.get("files") if isinstance(state.get("files"), dict) else {}
     files = []
     shots = masters.frame_systems(root)
+    scope = _pack_adult_scope(root)
     tree = text_tree(root)
     tree += [(sid, "data", []) for sid in sorted(set(shots) - {s for s, p, _ in tree if p == "data"})]
     tree.sort(key=lambda k: (k[0] is not None, k[0] or "", PARTS.index(k[1])))
@@ -1024,13 +1361,16 @@ def pack(root: Path, out: Path, tag: str) -> dict:
             heapq.merge(*streams, key=lambda x: (sort_key(x[0]["t"], x[0]), x[1]))
         groups: dict[str, str] = {}
         for row, line in rows_:
+            if _skip_adult_row(row["t"], row, system, scope):
+                continue
             w.raw(row["t"], line)
             if row["t"] == "dumps" and isinstance(row.get("sha1"), str):
                 groups[row["sha1"]] = str(row.get("grp") or "")
         tar = None
         if part == "data" and system in shots:  # frames rows come last in a data file (TABLES' order)
             text, adult_text, read = shots[system]
-            tar = _frames_part(w, out, system, text, root / "frames", read, adult_text, groups, tag)
+            tar = _frames_part(w, out, system, text, root / "frames", read, adult_text, groups, tag,
+                               extra_adult_shas=scope["shas"].get(system))
         files.append(w.close())
         if tar:
             files.append(tar)

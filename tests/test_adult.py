@@ -545,6 +545,199 @@ class AdultTest(unittest.TestCase):
             [("nes", SHA_A, "2026-12-20")],
         )
 
+    def test_pressing_pack_and_export_withhold_adult_metadata(self):
+        from linernotes import dumps
+
+        tree = self.root / "masters-meta"
+        data = tree / "data"
+        for d in ("data", "frames", "verdicts", "adult"):
+            (tree / d).mkdir(parents=True)
+        (tree / "withdrawn.tsv").write_text("# kind, system, key, day, ref, why\n", encoding="utf-8")
+
+        gp_sha = dumps.machine_sha("galpanic")
+        pm_sha = dumps.machine_sha("pacman")
+
+        # shared.jsonl
+        w = pressing.TextWriter(data, None, "shared")
+        w.row("labels", {"qid": "Q5001", "label": "Erotic video game", "enwiki": None, "fetched_at": NOW})
+        w.row("labels", {"qid": "Q5003", "label": "Action game", "enwiki": None, "fetched_at": NOW})
+        w.row("needs_found", {"source": "mame", "subject": "galpanic", "need": "vertical", "level": "required"})
+        w.row("needs_found", {"source": "mame", "subject": "pacman", "need": "vertical", "level": "optional"})
+        w.row("needs_found", {"source": "wikipedia", "subject": "Velvet Nights", "need": "mouse", "level": "required"})
+        w.row("needs_found", {"source": "wikipedia", "subject": "Sunny Quest", "need": "keypad", "level": "optional"})
+        w.row("gems", {"title": "Velvet Nights", "snippet": "cult", "fetched": NOW, "why": None, "why_rev": None})
+        w.row("gems", {"title": "Sunny Quest", "snippet": "cult", "fetched": NOW, "why": None, "why_rev": None})
+        w.close()
+
+        # nes data + articles
+        w = pressing.TextWriter(data, "nes", "data")
+        w.row("catalog", {"system": "nes", "qid": "Q10", "label": "Velvet Nights", "aliases": [], "year": 1990,
+                          "enwiki": "Velvet Nights", "links": 2, "kind": "", "released": "", "others": [], "places": []})
+        w.row("catalog", {"system": "nes", "qid": "Q11", "label": "Sunny Quest", "aliases": [], "year": 1991,
+                          "enwiki": "Sunny Quest", "links": 2, "kind": "", "released": "", "others": [], "places": []})
+        w.row("catalog", {"system": "nes", "qid": "Q12", "label": "After Hours", "aliases": [], "year": 1992,
+                          "enwiki": "After Hours", "links": 1, "kind": "", "released": "", "others": [], "places": []})
+        w.row("items", {"qid": "Q10", "label": "Velvet Nights", "description": None, "enwiki": "Velvet Nights",
+                        "facts": {"facts": {"P136": [{"id": "Q5001"}]}}, "fetched_at": NOW})
+        w.row("items", {"qid": "Q11", "label": "Sunny Quest", "description": None, "enwiki": "Sunny Quest",
+                        "facts": {"facts": {"P136": [{"id": "Q5003"}]}}, "fetched_at": NOW})
+        w.row("items", {"qid": "Q12", "label": "After Hours", "description": None, "enwiki": "After Hours",
+                        "facts": {}, "fetched_at": NOW})
+        w.row("dumps", {"system": "nes", "sha1": SHA_A, "name": "After Hours (USA)", "crc32": None, "size": 100,
+                        "serial": "", "region": "USA", "langs": "en", "flags": "", "source": "no-intro", "grp": "after"})
+        w.row("dumps", {"system": "nes", "sha1": SHA_B, "name": "Sunny Quest (USA)", "crc32": None, "size": 100,
+                        "serial": "", "region": "USA", "langs": "en", "flags": "", "source": "no-intro", "grp": "sunny"})
+        w.row("dumps", {"system": "nes", "sha1": SHA_C, "name": "Velvet Nights (Japan)", "crc32": None, "size": 100,
+                        "serial": "", "region": "Japan", "langs": "ja", "flags": "", "source": "no-intro", "grp": "velvet"})
+        w.row("titles", {"system": "nes", "grp": "after", "name": "After Hours", "sort_name": "after hours",
+                         "year": 1992, "month": None, "developer": "", "publisher": "", "genre": "", "kind": ""})
+        w.row("titles", {"system": "nes", "grp": "sunny", "name": "Sunny Quest", "sort_name": "sunny quest",
+                         "year": 1991, "month": None, "developer": "", "publisher": "", "genre": "", "kind": ""})
+        w.row("titles", {"system": "nes", "grp": "velvet", "name": "Velvet Nights", "sort_name": "velvet nights",
+                         "year": 1990, "month": None, "developer": "", "publisher": "", "genre": "", "kind": ""})
+        w.row("title_parts", {"system": "nes", "grp": "after", "name": "After Hours Part 1"})
+        w.row("title_parts", {"system": "nes", "grp": "sunny", "name": "Sunny Part 1"})
+        w.row("known_names", {"system": "nes", "key": "velvet", "title": "Velvet Nights", "year": 1990,
+                              "developer": "", "publisher": "", "genre": "", "langs": "", "fan_langs": "", "chip": "", "size": None})
+        w.row("known_names", {"system": "nes", "key": "sunny", "title": "Sunny Quest", "year": 1991,
+                              "developer": "", "publisher": "", "genre": "", "langs": "", "fan_langs": "", "chip": "", "size": None})
+        w.row("art_repos", {"system": "nes", "repo": "Nintendo - Nintendo Entertainment System"})
+        w.row("art_names", {"system": "nes", "repo": "Nintendo - Nintendo Entertainment System", "kind": "box",
+                            "name": "Velvet Nights (Japan).png", "target": ""})
+        w.row("art_names", {"system": "nes", "repo": "Nintendo - Nintendo Entertainment System", "kind": "box",
+                            "name": "After Hours (USA).png", "target": ""})
+        w.row("art_names", {"system": "nes", "repo": "Nintendo - Nintendo Entertainment System", "kind": "box",
+                            "name": "Sunny Quest (USA).png", "target": ""})
+        w.close()
+        w = pressing.TextWriter(data, "nes", "articles")
+        for title in ("After Hours", "Sunny Quest", "Velvet Nights"):
+            w.row("articles", {"title": title, "revid": 1, "lead": "<p>x</p>", "sections": [], "words": 1,
+                               "fetched_at": NOW, "checked_at": NOW})
+        w.close()
+
+        # arcade data flagged only via adult/arcade.tsv with machine_sha
+        w = pressing.TextWriter(data, "arcade", "data")
+        w.row("catalog", {"system": "arcade", "qid": "Q50", "label": "Gals Panic", "aliases": [], "year": 1990,
+                          "enwiki": "Gals Panic", "links": 2, "kind": "", "released": "", "others": [], "places": []})
+        w.row("catalog", {"system": "arcade", "qid": "Q51", "label": "Pac-Man", "aliases": [], "year": 1980,
+                          "enwiki": "Pac-Man", "links": 2, "kind": "", "released": "", "others": [], "places": []})
+        w.row("items", {"qid": "Q50", "label": "Gals Panic", "description": None, "enwiki": "Gals Panic",
+                        "facts": {}, "fetched_at": NOW})
+        w.row("items", {"qid": "Q51", "label": "Pac-Man", "description": None, "enwiki": "Pac-Man",
+                        "facts": {}, "fetched_at": NOW})
+        w.row("dumps", {"system": "arcade", "sha1": gp_sha, "name": "Gals Panic (US)", "crc32": None, "size": None,
+                        "serial": "", "region": "", "langs": "", "flags": "", "source": "mame", "grp": "galpanic"})
+        w.row("dumps", {"system": "arcade", "sha1": pm_sha, "name": "Pac-Man (Midway)", "crc32": None, "size": None,
+                        "serial": "", "region": "", "langs": "", "flags": "", "source": "mame", "grp": "pacman"})
+        w.row("titles", {"system": "arcade", "grp": "galpanic", "name": "Gals Panic", "sort_name": "gals panic",
+                         "year": 1990, "month": None, "developer": "", "publisher": "", "genre": "", "kind": ""})
+        w.row("titles", {"system": "arcade", "grp": "pacman", "name": "Pac-Man", "sort_name": "pac-man",
+                         "year": 1980, "month": None, "developer": "", "publisher": "", "genre": "", "kind": ""})
+        w.row("art_names", {"system": "arcade", "repo": "MAME", "kind": "box",
+                            "name": "Gals Panic (US).png", "target": ""})
+        w.row("art_names", {"system": "arcade", "repo": "MAME", "kind": "box",
+                            "name": "Pac-Man (Midway).png", "target": ""})
+        w.close()
+
+        # amiga.tosec.jsonl: Disk 1 flagged in adult/amiga.tsv drops Disk 2 of same title too
+        w = pressing.TextWriter(data, "amiga", "tosec")
+        w.row("tosec", {"sha1": SHA_D[:16], "name": "Night Poker (1991)(Pub)(Disk 1 of 2).adf", "category": "games"})
+        w.row("tosec", {"sha1": SHA_E[:16], "name": "Night Poker (1991)(Pub)(Disk 2 of 2).adf", "category": "games"})
+        w.row("tosec", {"sha1": "1" * 16, "name": "Blue Demo (1991)(Pub)[adult].adf", "category": "games"})
+        w.row("tosec", {"sha1": "2" * 16, "name": "Sunny Disk (1991)(Pub).adf", "category": "games"})
+        w.close()
+
+        (tree / "adult" / "nes.tsv").write_text(adult.ADULT_HEADER + "\n" + f"nes\t{SHA_A}\t2026-12-27\n")
+        (tree / "adult" / "arcade.tsv").write_text(adult.ADULT_HEADER + "\n" + f"arcade\t{gp_sha}\t2026-12-27\n")
+        (tree / "adult" / "amiga.tsv").write_text(adult.ADULT_HEADER + "\n" + f"amiga\t{SHA_D}\t2026-12-27\n")
+        (data / "state.json").write_text(json.dumps({
+            "pressing": 1, "sources": {},
+            "files": {
+                "nes.jsonl": {"read_at": {"wikidata": NOW}},
+                "arcade.jsonl": {"read_at": {"wikidata": NOW}},
+            },
+        }))
+
+        self.assertEqual(masters.check(tree)[0], [])
+        packed = self.root / "packed-meta"
+        idx = pressing.pack(tree, packed, "2027-01")
+        by_name = {f["name"]: f for f in idx["files"]}
+
+        def read_gz(name: str) -> list[dict]:
+            return list(pressing.rows(packed / name, by_name[name], "2027-01"))
+
+        shared_rows = read_gz("shared.jsonl.gz")
+        self.assertEqual([r["title"] for r in shared_rows if r["t"] == "gems"], ["Sunny Quest"])
+        self.assertEqual(
+            sorted((r["source"], r["subject"]) for r in shared_rows if r["t"] == "needs_found"),
+            [("mame", "pacman"), ("wikipedia", "Sunny Quest")],
+        )
+
+        nes_rows = read_gz("nes.jsonl.gz")
+        self.assertEqual([r["qid"] for r in nes_rows if r["t"] == "catalog"], ["Q11"])
+        self.assertEqual([r["qid"] for r in nes_rows if r["t"] == "items"], ["Q11"])
+        self.assertEqual([r["sha1"] for r in nes_rows if r["t"] == "dumps"], [SHA_B])
+        self.assertEqual([r["grp"] for r in nes_rows if r["t"] == "titles"], ["sunny"])
+        self.assertEqual([r["grp"] for r in nes_rows if r["t"] == "title_parts"], ["sunny"])
+        self.assertEqual([r["title"] for r in nes_rows if r["t"] == "known_names"], ["Sunny Quest"])
+        self.assertEqual([r["name"] for r in nes_rows if r["t"] == "art_names"], ["Sunny Quest (USA).png"])
+        self.assertEqual([r["title"] for r in read_gz("nes.articles.jsonl.gz")], ["Sunny Quest"])
+
+        arc_rows = read_gz("arcade.jsonl.gz")
+        self.assertEqual([r["qid"] for r in arc_rows if r["t"] == "catalog"], ["Q51"])
+        self.assertEqual([r["grp"] for r in arc_rows if r["t"] == "titles"], ["pacman"])
+        self.assertEqual([r["name"] for r in arc_rows if r["t"] == "art_names"], ["Pac-Man (Midway).png"])
+
+        amiga_tosec = read_gz("amiga.tosec.jsonl.gz")
+        self.assertEqual([r["name"] for r in amiga_tosec], ["Sunny Disk (1991)(Pub).adf"])
+
+        # adult.tsv still ships in frames tars so installs can flag local files.
+        for tar_name, want_sha in (("nes.frames.tar", SHA_A), ("arcade.frames.tar", gp_sha), ("amiga.frames.tar", SHA_D)):
+            with tarfile.open(packed / tar_name) as tf:
+                self.assertEqual(tf.getnames(), ["adult.tsv"])
+                self.assertIn(want_sha, tf.extractfile("adult.tsv").read().decode("utf-8"))
+
+        # export(text=False) strips adult metadata while export(text=True) preserves it for masters/data.
+        self.store.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q5001', 'Erotic video game', NULL, ?)", (NOW,))
+        self.store.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q10', 'Velvet Nights', 'Velvet Nights', ?, ?)",
+                       (json.dumps({"facts": {"P136": [{"id": "Q5001"}]}}), NOW))
+        self.store.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES('Q11', 'Sunny Quest', 'Sunny Quest', '{}', ?)", (NOW,))
+        self._add_catalog("nes", "Q10", "Velvet Nights", enwiki="Velvet Nights")
+        self._add_catalog("nes", "Q11", "Sunny Quest", enwiki="Sunny Quest")
+        self.store.run("INSERT INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) VALUES('Velvet Nights', 1, '<p>a</p>', '[]', 1, ?, ?)", (NOW, NOW))
+        self.store.run("INSERT INTO articles(title, revid, lead, sections, words, fetched_at, checked_at) VALUES('Sunny Quest', 2, '<p>b</p>', '[]', 1, ?, ?)", (NOW, NOW))
+
+        exp_pub = self.root / "exp-pub"
+        pub_idx = pressing.export(self.store, exp_pub, ["nes"], tag="2027-01", text=False)
+        pub_by = {f["name"]: f for f in pub_idx["files"]}
+        self.assertEqual(
+            [r["qid"] for r in pressing.rows(exp_pub / "nes.jsonl.gz", pub_by["nes.jsonl.gz"], "2027-01") if r["t"] == "catalog"],
+            ["Q11"],
+        )
+        self.assertEqual(
+            [r["title"] for r in pressing.rows(exp_pub / "nes.articles.jsonl.gz", pub_by["nes.articles.jsonl.gz"], "2027-01")],
+            ["Sunny Quest"],
+        )
+
+        exp_txt = self.root / "exp-txt"
+        pressing.export(self.store, exp_txt, ["nes"], text=True)
+        txt_qids = [row["qid"] for row, _ in pressing.text_rows(exp_txt / "data" / "nes.jsonl") if row["t"] == "catalog"]
+        self.assertEqual(sorted(txt_qids), ["Q10", "Q11"])
+
+    def test_adult_rebuild_matches_mame_machine_sha_without_dumps_row(self):
+        from linernotes import dumps
+
+        frames_dir = self.cfg.data / "frames"
+        frames_dir.mkdir(parents=True)
+        gp_sha = dumps.machine_sha("galpanic")
+        (frames_dir / "adult.tsv").write_text(
+            adult.ADULT_HEADER + "\n" + f"arcade\t{gp_sha}\t2026-12-27\n",
+            encoding="utf-8",
+        )
+        self._add_game("lib/arcade/galpanic.zip", "arcade", "Gals Panic", "galpanic.zip")
+        adult.rebuild(self.store, frames_dir)
+        self.assertTrue(adult.is_adult_game(self.store, "lib/arcade/galpanic.zip"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -278,8 +278,13 @@ def rebuild(store, frames_dir: Path | None = None) -> dict:
             bucket.setdefault(key, source)
 
         # Games: path tags and genre strings.
+        from . import dumps
         for key, sys_id, path, genre in db.execute("SELECT key, system, path, genre FROM games"):
             game_system[key] = sys_id
+            if sys_id in dumps.FROM_MAME and path:
+                msh = dumps.machine_sha(dumps.machine(path))
+                game_shas.setdefault((sys_id, key), set()).add(msh)
+                sha_games.setdefault((sys_id, msh), set()).add(key)
             if path and TAG_RE.search(path):
                 mark_auto(auto_game, (sys_id, key), "dump")
             elif _is_adult_genre(genre):
