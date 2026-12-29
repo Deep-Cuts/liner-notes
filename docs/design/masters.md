@@ -230,9 +230,14 @@ masters' `main`:
 4. `press check` reads it back, then `gh release create --draft` attaches
    every file to a draft release of `Deep-Cuts/pressings` as whoever is
    signed in to `gh` here, so the release names the owner. Nothing is public.
-5. With `--publish` the release goes public and latest, and the frames tars
-   of every older release are deleted, so a frame taken down is gone from
-   GitHub when the next release comes out (`--keep-frames` skips that).
+5. With `--publish` the release goes public and latest, the released
+   masters commit is given an annotated tag `pressing/<tag>` and pushed to
+   masters' `origin`, and the frames tars of every older release are
+   deleted, so a frame taken down is gone from GitHub when the next release
+   comes out (`--keep-frames` skips that). If a draft is published later
+   via `gh release edit`, run `git -C ~/Sites/masters tag -a pressing/<tag>
+   -m "Pressing <tag> published on Deep-Cuts/pressings" <commit>` and push
+   `refs/tags/pressing/<tag>`.
 
 A pressing needs no source and no network but GitHub's: minutes, not hours.
 A takedown that can't wait is `YYYY-MM.N`, made the same way at once. The

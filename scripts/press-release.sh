@@ -9,9 +9,13 @@
 # (which refuses a tree `press check-masters` finds anything wrong in), read back with
 # `press check`, and attached to a draft release: nothing is public until --publish.
 #
-# --publish makes the release public and the latest, then deletes the frames tars of every older
+# --publish makes the release public and the latest, tags the released masters commit as
+# pressing/<tag> and pushes that tag to origin, then deletes the frames tars of every older
 # release, so a frame taken down is gone from GitHub once the next release is out (--keep-frames
-# skips that). The release, and the tag GitHub makes for it, are the owner's: gh runs as whoever
+# skips that). If a draft is published later with `gh release edit`, tag and push masters by hand:
+#   git -C "$masters" tag -a "pressing/$tag" -m "Pressing $tag published on $REPO" <commit>
+#   git -C "$masters" push origin "refs/tags/pressing/$tag"
+# The release, and the tag GitHub makes for it, are the owner's: gh runs as whoever
 # is signed in here, never a bot.
 set -euo pipefail
 
@@ -34,7 +38,7 @@ done
 here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 
-git -C "$masters" fetch -q origin main
+git -C "$masters" fetch -q origin main --tags
 if [ -n "$(git -C "$masters" status --porcelain)" ] || \
    [ "$(git -C "$masters" rev-parse HEAD)" != "$(git -C "$masters" rev-parse origin/main)" ]; then
   echo "error: $masters is not clean at origin/main: commit and push it first" >&2
@@ -59,6 +63,11 @@ else
     n=$((n + 1))
     tag="$(date -u +%Y-%m).$n"
   done
+fi
+
+if $publish && git -C "$masters" rev-parse -q --verify "refs/tags/pressing/$tag" >/dev/null; then
+  echo "error: $masters already has tag pressing/$tag" >&2
+  exit 1
 fi
 
 out="$(mktemp -d "/tmp/pressing-$tag.XXXXXX")"
@@ -90,6 +99,10 @@ echo "drafted $tag on $REPO from masters $commit" >&2
 if $publish; then
   gh release edit "$tag" --repo "$REPO" --draft=false --latest
   echo "published $tag" >&2
+  mtag="pressing/$tag"
+  git -C "$masters" tag -a "$mtag" -m "Pressing $tag published on $REPO" HEAD
+  git -C "$masters" push origin "refs/tags/$mtag"
+  echo "tagged $masters $mtag ($commit)" >&2
   if $prune; then
     for old in $(gh release list --repo "$REPO" --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName'); do
       [ "$old" = "$tag" ] && continue
