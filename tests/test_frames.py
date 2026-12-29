@@ -78,14 +78,18 @@ class IndexTest(unittest.TestCase):
                 ("a7800", "1" * 40, "title", 1, "a" * 16),
                 ("gg", "4" * 40, "title", 1, "d" * 16),
                 ("ws", "2" * 40, "title", 1, "b" * 16),
-                ("wsc", "3" * 40, "title", 1, "c" * 16)]
+                ("wsc", "3" * 40, "title", 1, "c" * 16),
+                ("dc", "5" * 40, "title", 1, "e" * 16),
+                ("gc", "6" * 40, "title", 1, "f" * 16)]
         lay_out(self.folder, rows)
-        self.assertEqual(frames.systems(self.folder), {"atari5200", "atari7800", "gamegear", "wonderswan", "wonderswancolor"})
+        self.assertEqual(frames.systems(self.folder), {"atari5200", "atari7800", "gamegear", "wonderswan", "wonderswancolor", "dreamcast", "gamecube"})
         self.assertEqual(frames.takes(self.folder, "atari5200", "0" * 40)[0]["take"], "9" * 16)
         self.assertEqual(frames.takes(self.folder, "atari7800", "1" * 40)[0]["take"], "a" * 16)
         self.assertEqual(frames.takes(self.folder, "gamegear", "4" * 40)[0]["take"], "d" * 16)
         self.assertEqual(frames.takes(self.folder, "wonderswan", "2" * 40)[0]["take"], "b" * 16)
         self.assertEqual(frames.takes(self.folder, "wonderswancolor", "3" * 40)[0]["take"], "c" * 16)
+        self.assertEqual(frames.takes(self.folder, "dreamcast", "5" * 40)[0]["take"], "e" * 16)
+        self.assertEqual(frames.takes(self.folder, "gamecube", "6" * 40)[0]["take"], "f" * 16)
 
     def test_a_changed_index_is_read_again_and_none_is_nothing(self):
         self.assertEqual(frames.index(self.folder), {})

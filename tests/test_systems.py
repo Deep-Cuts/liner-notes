@@ -13,6 +13,11 @@ class SystemsTest(unittest.TestCase):
                             "psvita": "vita", "ps3": "ps3", "xbox": "xbox", "xbox360": "xbox360"}.items():
             self.assertEqual(systems.canonical(folder), sid, folder)
 
+    def test_arcade_board_folders_map_to_arcade(self):
+        for folder in ("naomi", "naomi2", "atomiswave", "systemsp", "model2", "model3", "triforce", "aleck64"):
+            self.assertEqual(systems.canonical(folder), "arcade", folder)
+            self.assertIn(folder, systems.KNULLI_FOLDERS, folder)
+
 
 if __name__ == "__main__":
     unittest.main()

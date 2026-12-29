@@ -116,7 +116,8 @@ SYSTEMS: tuple[System, ...] = (
            "arcade"),
     System("arcade", "Arcade", "Various", 1971, ("Q192851",), "mame", "", "",
            ("mame", "fba", "fbneo", "mame-libretro", "mame-advmame", "mame-mame4all", "cps1",
-            "cps2", "cps3"), "arcade"),
+            "cps2", "cps3", "naomi", "naomi2", "atomiswave", "systemsp", "model2", "model3",
+            "triforce", "aleck64"), "arcade"),
     System("zxspectrum", "ZX Spectrum", "Sinclair", 1982, ("Q23882",), "zxspectrum", "", "",
            ("zx", "spectrum"), "computer"),
     System("c64", "Commodore 64", "Commodore", 1982, ("Q99775",), "c64", "", "", (), "computer"),
@@ -213,10 +214,10 @@ def short(system_id: str) -> str:
 # "fbneo" and "mame" are both arcade here, but different emulators there.
 KNULLI_FOLDERS = frozenset("""
     3do amiga1200 amiga500 amigacd32 amigacdtv amstradcpc apple2 atari2600 atari5200
-    atari7800 atari800 atarist atomiswave c128 c20 c64 coco colecovision cps1 cps2 cps3
+    atari7800 atari800 atarist atomiswave aleck64 c128 c20 c64 coco colecovision cps1 cps2 cps3
     daphne dos dragon32 dreamcast fbneo fds gamecube gamegear gb gb2players gba gbc
-    gbc2players gw intellivision jaguar lynx mame mastersystem megadrive msx1 msx2
-    msx2+ msxturbor n64 n64dd naomi nds neogeo neogeocd nes ngp ngpc o2em pcengine
+    gbc2players gw intellivision jaguar lynx mame mastersystem megadrive model2 model3 msx1 msx2
+    msx2+ msxturbor n64 n64dd naomi naomi2 nds neogeo neogeocd nes ngp ngpc o2em pcengine
     pcenginecd pcfx pdp1 ps2 psp psx samcoupe satellaview saturn sega32x segacd sg1000
-    snes sufami supergrafx vectrex virtualboy wswan wswanc zxspectrum
+    snes sufami supergrafx systemsp triforce vectrex virtualboy wswan wswanc zxspectrum
 """.split())

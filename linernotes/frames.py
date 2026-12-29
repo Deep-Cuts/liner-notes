@@ -68,7 +68,15 @@ _TAKE = re.compile(r"[0-9a-f]{16}")
 _SYSTEM = re.compile(r"[a-z0-9_-]+")
 # A system Picture Disc names otherwise: Liner Notes' id -> Picture Disc's. A pressing's lines use Liner
 # Notes' id; a folder made by hand (``picture-disc publish --own``) keeps Picture Disc's, lines and paths.
-PICTURE_DISC_IDS = {"zxspectrum": "zx", "atari5200": "a5200", "atari7800": "a7800", "gamegear": "gg", "wonderswan": "ws", "wonderswancolor": "wsc"}
+PICTURE_DISC_IDS = {
+    "zxspectrum": "zx", "atari5200": "a5200", "atari7800": "a7800", "gamegear": "gg",
+    "wonderswan": "ws", "wonderswancolor": "wsc", "colecovision": "coleco",
+    "mastersystem": "sms", "atari2600": "a2600", "megadrive": "md", "sega32x": "32x",
+    "pcenginecd": "pcecd", "supergrafx": "sgx", "virtualboy": "vb",
+    "odyssey2": "videopac", "intellivision": "intv", "msx2+": "msx2p",
+    "msxturbor": "msxtr", "supervision": "sv", "satellaview": "bsx",
+    "amigacdtv": "cdtv", "dreamcast": "dc", "gamecube": "gc",
+}
 _OURS = {v: k for k, v in PICTURE_DISC_IDS.items()}
 
 _lock = threading.Lock()
