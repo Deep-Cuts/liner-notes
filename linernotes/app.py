@@ -3349,7 +3349,7 @@ class Service:
         d = self._device(device_id)
         g = self.store.one("SELECT * FROM games WHERE key=?", (key,))
         f = g and self.store.one(  # where a send puts it first: another file of that name may be there too
-            "SELECT rowid AS id, * FROM device_files WHERE device_id=? AND game_key=? "
+            "SELECT * FROM device_files WHERE device_id=? AND game_key=? "
             "ORDER BY folder=? DESC, path=? DESC, root LIMIT 1",
             (device_id, key, devices.folder_for(d, g["system"], g["folder"]), devices.on_device(g)))
         if not f or not g:
@@ -3357,6 +3357,9 @@ class Service:
 
         def work(job):
             lib = self.config.library(g["library"])
+            if lib and Path(g["path"]).suffix.lower() in library.INDEX_EXT and not (lib.path / g["folder"]).is_dir():
+                raise devices.DeviceError(f"The library's {g['folder']} folder can't be read just now, and it says which "
+                                          "files go with this game. Nothing was removed.")
             parts = library.referenced(lib.path / g["folder"], g["path"]) if lib else []
             if parts:  # not a track another game there plays too
                 others = self.store.all(
@@ -3369,11 +3372,12 @@ class Service:
                         kept.update(library.referenced(olib.path / o["folder"], o["path"]))
                 parts = [p for p in parts if p not in kept]
             shared = any(devices.stems(r["path"]) & devices.stems(f["path"]) for r in self.store.all(
-                "SELECT path FROM device_files WHERE device_id=? AND folder=? AND root=? AND rowid!=?",
-                (device_id, f["folder"], f["root"], f["id"])))
+                "SELECT path FROM device_files WHERE device_id=? AND folder=? AND root IS ? AND path!=?",
+                (device_id, f["folder"], f["root"], f["path"])) if r["path"] not in parts)
             self.knulli.remove(d, g["system"], g["folder"], f["path"], device_folder=f["folder"],
                                parts=parts, root=f["root"] or "", pictures=not shared)
-            self.store.run("DELETE FROM device_files WHERE rowid=?", (f["id"],))
+            self.store.run("DELETE FROM device_files WHERE device_id=? AND folder=? AND root IS ? AND path=?",
+                           (device_id, f["folder"], f["root"], f["path"]))
             return {"removed": f["path"]}
         return self.jobs.submit("device", f"remove:{device_id}:{key}",
                                 f"Removing {g['name']} from {d['name']}", work, key=key)

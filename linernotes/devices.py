@@ -21,6 +21,7 @@ home is ``/userdata/system``.
 from __future__ import annotations
 
 import base64
+import collections
 import ipaddress
 import json
 import os
@@ -849,19 +850,25 @@ def link_files(store, device_id: int) -> None:
     device = store.one("SELECT * FROM devices WHERE id=?", (device_id,)) or {}
     exact, loose = {}, {}
     folders: dict[tuple[str, str], str] = {}
+    shelves = collections.Counter()  # (folder there, first folder of the path) -> the games in it
     for g in store.all("SELECT key, system, folder, path, size FROM games"):
         where = (g["system"], g["folder"])
         if where not in folders:
             folders[where] = folder_for(device, *where)
-        fit = (g["key"], folders[where], g["size"])
+        fit = (g["key"], folders[where], g["size"], g["path"])
         for path in {g["path"], on_device(g)}:  # a packed game is unpacked there
             exact.setdefault((g["system"], path), []).append(fit)
+        shelves[folders[where], g["path"].split("/", 1)[0]] += "/" in g["path"]
         loose.setdefault((g["system"], g["path"].rsplit("/", 1)[-1]), []).append(fit)
     updates = []
     for r in store.all("SELECT rowid AS id, system, path, folder, size FROM device_files WHERE device_id=?",
                        (device_id,)):
-        fits = [f for f in exact.get((r["system"], r["path"])) or loose.get((r["system"], r["path"])) or ()
-                if f[1] == r["folder"] or f[2] == r["size"]]  # else another set's, of the same name
+        # Else another set's, of the same name. An index's size here counts its discs too, so it can't say.
+        fits = [f for f in exact.get((r["system"], r["path"]), ()) if f[1] == r["folder"] or f[2] == r["size"]
+                or PurePosixPath(r["path"]).suffix.lower() in library.INDEX_EXT]
+        # A name alone, from a subfolder here, may be a file of the owner's: its size says, or a folder that holds only it.
+        fits = fits or [f for f in loose.get((r["system"], r["path"]), ())
+                        if f[2] == r["size"] or (f[3] == f"{r['path']}/{r['path']}" and shelves[f[1], r["path"]] == 1)]
         key = max(fits, key=lambda f: (f[1] == r["folder"], f[2] == r["size"]))[0] if fits else None
         updates.append((key, r["id"]))
     store.many("UPDATE device_files SET game_key=? WHERE rowid=?", updates)

@@ -155,6 +155,55 @@ class HandheldTest(unittest.TestCase):
         self.assertEqual(self.there(), {"fbneo/sf2.zip": 4})
         self.assertEqual(self.on(key), [])
 
+        self.put("c64/Archive/Yonder.d64", b"l" * 300)
+        self.put("c64/gamelist.xml", b"<gameList><game><path>./Archive/Yonder.d64</path></game></gameList>")
+        self.read()
+        (self.roms / "c64").mkdir()
+        (self.roms / "c64" / "Yonder.d64").write_bytes(b"mine")  # beside where a send would put it
+        self.scan()
+        self.assertEqual(self.on("lib/c64/Archive/Yonder.d64"), [])
+
+    def test_a_disc_shows_as_there_and_leaves_whole(self):
+        self.put("psx/Quest.cue", b'FILE "Quest.bin" BINARY\n')
+        self.put("psx/Quest.bin", b"b" * 900)
+        self.put("psx/images/Quest-thumb.png", b"P")
+        self.read()
+        key = "lib/psx/Quest.cue"
+        self.send(key)
+        (self.roms / "psx").rename(self.roms / "ps1")  # as another image names the folder
+        self.scan()
+        self.assertEqual(self.on(key), ["Pocket"])
+        self.lib.joinpath("psx").rename(self.lib / "away")
+        self.svc.remove_from_device(key, self.dev)
+        self.assertEqual(wait_for(self.svc, f"remove:{self.dev}:{key}")["state"], "failed")  # its tracks can't be told
+        self.assertEqual(self.on(key), ["Pocket"])
+        self.lib.joinpath("away").rename(self.lib / "psx")
+        self.svc.remove_from_device(key, self.dev)
+        self.assertEqual(wait_for(self.svc, f"remove:{self.dev}:{key}")["state"], "done")
+        self.assertEqual(self.there(), {})
+
+    def test_a_removal_during_a_read_forgets_the_file_it_removed(self):
+        for n in ("Bat", "Cat"):
+            self.put(f"gb/{n}.gb")
+        self.read()
+        for n in ("Bat", "Cat"):
+            self.send(f"lib/gb/{n}.gb")
+        self.scan()
+        (self.roms / "gb" / "Ant.gb").write_bytes(b"x")  # moves the rows down
+        went, real = threading.Event(), devices.Knulli.scan
+
+        def scan(knulli, device):
+            found = sorted(real(knulli, device), key=lambda f: f["path"])
+            went.wait(5)
+            return found
+        with mock.patch.object(devices.Knulli, "scan", scan):
+            job = self.svc.scan_device(self.dev).name
+            self.svc.remove_from_device("lib/gb/Cat.gb", self.dev)
+            went.set()
+            wait_for(self.svc, job)
+            wait_for(self.svc, f"remove:{self.dev}:lib/gb/Cat.gb")
+        self.assertEqual({r["path"] for r in self.svc.store.all("SELECT path FROM device_files")}, {"Ant.gb", "Bat.gb"})
+
     def test_a_removal_leaves_the_picture_another_game_shows(self):
         self.put("naomi/moth.zip", b"z" * 300)
         self.put("naomi/moth/moth.chd", b"c" * 900)
