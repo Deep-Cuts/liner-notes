@@ -643,6 +643,8 @@ def is_adult_dump(store, system: str, sha1: str) -> bool:
 
 def count(store) -> int:
     """Count distinct adult games across qids, unmatched library games, titles, and bare sha1s."""
+    # The library's hashes are read once each, not once per mark: a mark's own lookup there can use no
+    # index (lower), and took seconds on a large library.
     r = store.one("""
         SELECT (
             (SELECT COUNT(*) FROM adult WHERE kind = 'qid')
@@ -650,15 +652,19 @@ def count(store) -> int:
                AND NOT EXISTS (SELECT 1 FROM matches m WHERE m.key = a.id AND m.qid IS NOT NULL))
             + (SELECT COUNT(*) FROM adult a WHERE a.kind = 'title'
                AND NOT EXISTS (SELECT 1 FROM titles t WHERE t.id = CAST(a.id AS INTEGER) AND t.qid IS NOT NULL)
-               AND NOT EXISTS (SELECT 1 FROM dumps d JOIN cartridge c ON lower(c.sha1) = d.sha1
-                               JOIN games g ON g.key = c.key AND g.system = d.system
-                               WHERE d.title = CAST(a.id AS INTEGER)))
+               AND CAST(a.id AS INTEGER) NOT IN (
+                   SELECT d.title FROM cartridge c JOIN games g ON g.key = c.key
+                   JOIN dumps d ON d.system = g.system AND d.sha1 = lower(c.sha1)
+                   WHERE lower(c.sha1) IN (SELECT da.sha1 FROM adult ta JOIN dumps da
+                                           ON da.title = CAST(ta.id AS INTEGER) WHERE ta.kind = 'title')))
             + (SELECT COUNT(*) FROM adult a WHERE a.kind = 'sha1'
                AND NOT EXISTS (SELECT 1 FROM dumps d WHERE d.system = a.system AND d.sha1 = a.id)
-               AND NOT EXISTS (SELECT 1 FROM cartridge c JOIN games g ON g.key = c.key
-                               WHERE g.system = a.system AND lower(c.sha1) = a.id)
-               AND NOT EXISTS (SELECT 1 FROM folder_files f JOIN games g ON g.key = f.key
-                               WHERE g.system = a.system AND lower(f.sha1) = a.id))
+               AND a.system || ' ' || a.id NOT IN (
+                   SELECT g.system || ' ' || lower(c.sha1) FROM cartridge c JOIN games g ON g.key = c.key
+                   WHERE lower(c.sha1) IN (SELECT id FROM adult WHERE kind = 'sha1'))
+               AND a.system || ' ' || a.id NOT IN (
+                   SELECT g.system || ' ' || lower(f.sha1) FROM folder_files f JOIN games g ON g.key = f.key
+                   WHERE lower(f.sha1) IN (SELECT id FROM adult WHERE kind = 'sha1')))
         ) AS n
     """)
     return int(r["n"]) if r else 0
