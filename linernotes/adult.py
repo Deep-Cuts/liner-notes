@@ -9,6 +9,7 @@ pressing merges, IGDB updates, or adult correction edits.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -17,6 +18,7 @@ MODES = ("hide", "blur", "show")
 DEFAULT = "hide"
 SETTING = "adult_content"
 FRAMES_SIG = "adult_frames_sig"
+MARK = "adult_mark"
 
 ADULT_LABELS = frozenset({
     "erotic video game",
@@ -519,15 +521,14 @@ def rebuild(store, frames_dir: Path | None = None) -> dict:
             + [("title", sys_id, str(tid), src) for (sys_id, tid), src in titles.items()]
             + [("game", sys_id, key, src) for (sys_id, key), src in games.items()]
         )
-        db.execute("DELETE FROM adult")
-        if rows:
-            db.executemany("INSERT OR REPLACE INTO adult(kind, system, id, source) VALUES(?, ?, ?, ?)", rows)
-        if sig is not None:
-            db.execute(
-                "INSERT INTO settings(key, value) VALUES(?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (FRAMES_SIG, json.dumps(sig)),
-            )
+        said = {FRAMES_SIG: sig} if sig is not None else {}
+        if {tuple(r) for r in db.execute("SELECT kind, system, id, source FROM adult")} != set(rows):
+            db.execute("DELETE FROM adult")
+            db.executemany("INSERT INTO adult(kind, system, id, source) VALUES(?, ?, ?, ?)", rows)
+            said[MARK] = hashlib.sha1(json.dumps(sorted(rows)).encode()).hexdigest()
+        db.executemany("INSERT INTO settings(key, value) VALUES(?, ?) "
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       [(k, json.dumps(v)) for k, v in said.items()])
 
     return {
         "qid": len(qids) + sum(1 for q in orphan_wikidata_qids if q not in qid_systems),
@@ -656,6 +657,12 @@ def is_adult_dump(store, system: str, sha1: str) -> bool:
             (system, sha1.lower()),
         )
     )
+
+
+def mark(store) -> str:
+    """Which games are marked, as one word: what a cache that hides them compares. How many there
+    are says nothing when one is marked and another cleared."""
+    return store.setting(MARK, "")
 
 
 def count(store) -> int:

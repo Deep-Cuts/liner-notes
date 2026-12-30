@@ -234,6 +234,43 @@ class AdultTest(unittest.TestCase):
         self.assertEqual(rep["skipped"], 0)
         self.assertTrue(adult.is_adult_dump(fresh, "nes", SHA_C))
 
+    def test_marking_one_game_and_clearing_another_reaches_what_was_kept(self):
+        svc = Service(self.cfg, self.store)
+        self.addCleanup(svc.close)
+        for n in (30, 31):
+            self._add_catalog("nes", f"Q{n}", f"Game {n}")
+            self._add_game(f"lib/nes/{n}.nes", "nes", f"Zorblax{n}", f"{n}.nes", qid=f"Q{n}")
+        svc.correct({"system": "nes", "kind": "adult", "subject": "Q30", "value": "1"})
+        before, n = adult.mark(self.store), adult.count(self.store)
+        self.assertIn("Zorblax31", [name for _, name in svc._search_lines()[0]])
+        c = self.store.one("SELECT id FROM corrections WHERE subject = 'Q30'")["id"]
+        self.store.run("UPDATE corrections SET subject = 'Q31' WHERE id = ?", (c,))
+        adult.rebuild(self.store)
+        self.assertEqual(adult.count(self.store), n)
+        self.assertNotEqual(adult.mark(self.store), before)
+        names_now = [name for _, name in svc._search_lines()[0]]
+        self.assertIn("Zorblax30", names_now)
+        self.assertNotIn("Zorblax31", names_now)
+
+    def test_a_new_match_takes_the_mark_of_the_game_it_is_matched_to(self):
+        svc = Service(self.cfg, self.store)
+        self.addCleanup(svc.close)
+        self._add_catalog("nes", "Q30", "Marked")
+        self._add_catalog("nes", "Q31", "Plain")
+        self._add_catalog("nes", "Q32", "Cleared")
+        self._add_game("lib/nes/a.nes", "nes", "Some Game", "a.nes", qid="Q31")
+        self._add_game("lib/nes/b (Adult).nes", "nes", "Other", "b (Adult).nes", qid="Q32")
+        svc.correct({"system": "nes", "kind": "adult", "subject": "Q30", "value": "1"})
+        svc.correct({"system": "nes", "kind": "adult", "subject": "Q32", "value": "0"})
+        marked = lambda: {r["id"] for r in self.store.all("SELECT id FROM adult WHERE kind = 'game'")}
+        self.assertEqual(marked(), set())
+        svc.pin("lib/nes/a.nes", "Q30")
+        self.assertEqual(marked(), {"lib/nes/a.nes"})
+        svc.pin("lib/nes/a.nes", "Q31")
+        self.assertEqual(marked(), set())
+        svc.pin("lib/nes/b (Adult).nes", "Q31")  # the correction that cleared it was about Q32
+        self.assertEqual(marked(), {"lib/nes/b (Adult).nes", "lib/nes/a.nes"})
+
     def test_masters_check_and_pressing_roundtrip(self):
         tree = self.root / "masters"
         for d in ("data", "frames", "verdicts", "adult"):

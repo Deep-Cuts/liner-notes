@@ -1547,8 +1547,7 @@ class Service:
         mark = (tuple(self.store.one("SELECT COUNT(*) AS n, MAX(seen_at) AS s, MAX(added_at) AS a "
                                      "FROM games WHERE hidden = 0").values()),
                 self.store.one("SELECT COUNT(*) AS n FROM labels")["n"],
-                adult.hiding(self.store),
-                adult.count(self.store) if adult.hiding(self.store) else 0)
+                adult.hiding(self.store), adult.mark(self.store))
         seen, kept = self._search_lines_cache
         if seen == mark:
             return kept
@@ -1625,9 +1624,7 @@ class Service:
             "SELECT COUNT(*) AS n FROM catalog", "SELECT MAX(linked_at) AS at FROM dump_state",
             "SELECT COUNT(*) AS n, MAX(seen_at) AS at FROM games WHERE hidden = 0",
             "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches", "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM machines")) + (
-                adult.hiding(self.store),
-                adult.count(self.store) if adult.hiding(self.store) else 0,
-            )
+                adult.hiding(self.store), adult.mark(self.store))
         cached = getattr(self, "_stories_cache", None)
         if cached and (cached[0] == mark or time.time() - cached[2] < STORIES_EVERY):
             return cached[1]
@@ -4328,7 +4325,7 @@ class Service:
         # rerank).
         context = {"canon": {"missing": (self.MISSING_FROM, *self._missing_where())}}  # what counts as missing follows the settings
         mark = (day.isoformat(), tuple(bands.BANDS), repr(context),
-                adult.mode(self.store), adult.count(self.store), tuple(
+                adult.mode(self.store), adult.mark(self.store), tuple(
             tuple((self.store.one(sql) or {}).values()) for sql in (
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM items",
                 "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches",
