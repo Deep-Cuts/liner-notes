@@ -738,9 +738,10 @@ Resuming never starts what setup still holds back.
 **Forget fetched pictures** deletes them, after asking, to give the room
 back.
 
-To back Liner Notes up, copy the data folder. Stop Liner Notes before putting
-a copy back: while it runs, the database in use is the old one, and what it
-writes next would go over your copy.
+To back Liner Notes up, stop it and copy the data folder: a copy made while it
+writes can be damaged. A snapshot of the disk (ZFS, Btrfs) is safe at any time.
+Stop it before putting a copy back too: while it runs, the database in use is
+the old one, and what it writes next would go over your copy.
 
 Liner Notes has no user accounts, and whoever can open the page can send
 games to and delete games from your handhelds. So it refuses to listen
