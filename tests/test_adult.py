@@ -179,6 +179,13 @@ class AdultTest(unittest.TestCase):
         self.assertTrue(adult.is_adult_dump(self.store, "zxspectrum", SHA_A))
         self.assertTrue(adult.is_adult_game(self.store, "lib/zx/z1"))
 
+        # A correction that cleared it, taken back: the file's mark is there again.
+        self.store.frames = frames_dir
+        c = corrections.save(self.store, "zxspectrum", "adult", f"sha1:{SHA_A}", "0")["correction"]
+        self.assertFalse(adult.is_adult_game(self.store, "lib/zx/z1"))
+        corrections.undo(self.store, c["id"])
+        self.assertTrue(adult.is_adult_game(self.store, "lib/zx/z1"))
+
     def test_corrections_precedence_and_suppression(self):
         self.store.run("INSERT INTO labels(qid, label, enwiki, fetched_at) VALUES('Q5001', 'Eroge', NULL, ?)", (NOW,))
         self.store.run(

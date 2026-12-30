@@ -595,6 +595,8 @@ IDLE = 8  # connections kept open for the next call
 
 
 class Store:
+    frames: Path | None = None  # the data folder's frames, for whoever marks the adult games again (adult.rebuild)
+
     def __init__(self, path: Path | str):
         self.path = str(path)
         if self.path != ":memory:":

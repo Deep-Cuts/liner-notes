@@ -247,9 +247,10 @@ def rebuild(store, frames_dir: Path | None = None) -> dict:
     """Rebuild the derived ``adult`` table. One at a time, so each starts from what the last wrote; the
     write lock is held only while the table changes, not for the seconds it takes to work out.
 
-    When ``frames_dir`` is None, previously loaded ``source='frames'`` rows are
-    preserved so a correction toggle does not drop ``adult.tsv`` marks.
+    Without ``frames_dir``, the store's own (``Store.frames``) is read; with neither, the
+    ``source='frames'`` rows loaded before are kept.
     """
+    frames_dir = frames_dir or store.frames
     frames_entries = _frames_entries(Path(frames_dir)) if frames_dir is not None else None
     sig = frames_sig(frames_dir) if frames_dir is not None else None
 

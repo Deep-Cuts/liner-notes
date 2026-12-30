@@ -97,6 +97,7 @@ class Service:
     def __init__(self, config: Config, store: Store | None = None, knulli=None):
         self.config = config
         self.store = store or Store(config.db)
+        self.store.frames = config.data / "frames"
         welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
         names.settle(self.store)  # names read by an older reading of their tags are read again
         history.settle_catalogues(self.store)  # catalogues read by an older query are read again
