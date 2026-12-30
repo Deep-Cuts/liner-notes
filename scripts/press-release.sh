@@ -73,6 +73,10 @@ fi
 out="$(mktemp -d "/tmp/pressing-$tag.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 python3 -m linernotes press pack "$masters" "$out/pressing" --tag "$tag"
+if [ -n "$(git -C "$masters" status --porcelain)" ] || [ "$(git -C "$masters" rev-parse --short HEAD)" != "$commit" ]; then
+  echo "error: $masters moved while it was packed: run this again" >&2
+  exit 1
+fi
 python3 -m linernotes press check "$out/pressing" >"$out/check.txt"
 python3 - "$out/pressing/index.json" "$out/notes.md" "$commit" <<'EOF'
 import json, sys
@@ -100,7 +104,7 @@ if $publish; then
   gh release edit "$tag" --repo "$REPO" --draft=false --latest
   echo "published $tag" >&2
   mtag="pressing/$tag"
-  git -C "$masters" tag -a "$mtag" -m "Pressing $tag published on $REPO" HEAD
+  git -C "$masters" tag -a "$mtag" -m "Pressing $tag published on $REPO" "$commit"
   git -C "$masters" push origin "refs/tags/$mtag"
   echo "tagged $masters $mtag ($commit)" >&2
   if $prune; then
