@@ -3043,7 +3043,7 @@ class Service:
         return out
 
     def _compare(self, c: dict, m, files: dict, read: bool) -> dict:
-        d = storage.diff(m, files, read)
+        d = storage.diff(m, files, read, self.store.setting("card_lists", {}).get(c["id"], {}))
         games = len(m.games) - len(d["missing"]) + len(d["gone"])
         self.store.run("UPDATE cards SET games=?, missing=?, gone=? WHERE id=?",
                        (games, len(d["missing"]), len(d["gone"]), c["id"]))
@@ -3100,6 +3100,7 @@ class Service:
         c = self._card(card_id)
         self.store.run("DELETE FROM card_files WHERE card=?", (c["id"],))
         self.store.run("DELETE FROM cards WHERE id=?", (c["id"],))
+        self.store.set_setting("card_lists", {k: v for k, v in self.store.setting("card_lists", {}).items() if k != c["id"]})
         self._fills.pop(c["id"], None)
 
     def read_card(self, card_id: str, body: dict) -> dict:
@@ -3115,7 +3116,7 @@ class Service:
         if c["device_id"]:
             m = self.manifests.get(c["device_id"], fresh=True)
             plan = self._compare(c, m, files, read=True)
-            self._fills[c["id"]] = {"device": c["device_id"], "copy": set(plan["_copy"])}
+            self._fills[c["id"]] = {"device": c["device_id"], "copy": set(plan["_copy"]), "lists": {}}
             out = self.card(c["id"])
             out["plan"] = plan
             out["copy"] = [[p, m.files[p].size] for p in plan.pop("_copy")]
@@ -3140,7 +3141,9 @@ class Service:
         entry = self.card_source(card_id, path)
         if entry.kind != "list":
             raise KeyError(path)
-        return {"text": storage.merged(theirs, entry.src).decode()}
+        text = storage.merged(theirs, entry.src, path.split("/")[-2])
+        self._fills[storage.check_id(card_id)]["lists"][path] = [entry.size, len(text)]
+        return {"text": text.decode()}
 
     def card_filled(self, card_id: str, body: dict) -> dict:
         """A browser has finished filling a card (or stopped): what it copied is on the card now."""
@@ -3153,7 +3156,11 @@ class Service:
         m = self.manifests.get(fill["device"], any_age=True)
         files = self._card_files(c["id"])
         files.update({p: m.files[p].size for p in done - failed if p in m.files})
+        lists = {p: v for p, v in fill["lists"].items() if p in done - failed}
+        files.update({p: size for p, (_ours, size) in lists.items()})
         self._keep_files(c["id"], files)
+        kept = self.store.setting("card_lists", {})
+        self.store.set_setting("card_lists", {**kept, c["id"]: {**kept.get(c["id"], {}), **lists}})
         where = str(body.get("where") or "a browser").strip()[:40]
         self.store.run("UPDATE cards SET filled_at=?, filled_where=?, seen_at=?, seen_by='browser', seen_where=? "
                        "WHERE id=?", (time.time(), where, time.time(), where, c["id"]))

@@ -26,7 +26,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import devices, systems
+from . import devices, library, systems
 
 LABEL = ".liner-notes-card"
 BIOS_FOLDERS = ("bios", "BIOS")
@@ -36,6 +36,13 @@ NOT_GAMES = {"images", "videos", "manuals", "media", "downloaded_images", "downl
              "gamelist.xml", "gamelist.xml.old"}
 MANIFEST_TTL = 600.0
 MAX_FILES = 400_000
+
+
+class Changed(OSError):
+    """A library file that is no longer the one planned."""
+
+    def __init__(self, path):
+        super().__init__(f"{path} changed since the card was planned")
 
 
 @dataclass
@@ -52,6 +59,13 @@ class Entry:
             return io.BytesIO(self.src)
         if isinstance(self.src, tuple):
             zf = zipfile.ZipFile(self.src[0])
+            try:
+                same = zf.getinfo(self.src[1]).file_size == self.size
+            except KeyError:
+                same = False
+            if not same:
+                zf.close()
+                raise Changed(self.src[0])
             fh = zf.open(self.src[1])
             close = fh.close
 
@@ -60,7 +74,11 @@ class Entry:
                 zf.close()
             fh.close = both
             return fh
-        return open(self.src, "rb")
+        fh = open(self.src, "rb")
+        if os.fstat(fh.fileno()).st_size != self.size:
+            fh.close()
+            raise Changed(self.src)
+        return fh
 
 
 @dataclass
@@ -87,9 +105,10 @@ def gamelist(entries: list[dict]) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
-def merged(theirs: str, ours: bytes) -> bytes:
+def merged(theirs: str, ours: bytes, folder: str = "") -> bytes:
     """A card's own gamelist.xml with the library's entries put in. What the handheld keeps in it
-    (favourites, play counts, games only the card has) stays. A list that can't be read is replaced."""
+    (favourites, play counts, games only the card has) stays. A list that can't be read is replaced.
+    `folder` is its system folder: some programs name a game by its full path on the device."""
     import xml.etree.ElementTree as ET
     try:
         root = ET.fromstring(theirs, ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
@@ -98,11 +117,16 @@ def merged(theirs: str, ours: bytes) -> bytes:
     if root.tag != "gameList":
         return ours
 
+    news = {g.findtext("path").removeprefix("./"): g for g in ET.fromstring(ours).findall("game")}
+
     def path(g) -> str:
-        return (g.findtext("path") or "").removeprefix("./")
+        p = (g.findtext("path") or "").removeprefix("./")
+        parts = p.split("/")
+        return next((rel for i, part in enumerate(parts) if part == folder and (rel := "/".join(parts[i + 1:])) in news),
+                    p) if p.startswith("/") else p
     there = {path(g): g for g in root.findall("game")}
-    for new in ET.fromstring(ours).findall("game"):
-        g = there.get(path(new))
+    for rel, new in news.items():
+        g = there.get(rel)
         if g is None:
             root.append(new)
             continue
@@ -185,7 +209,7 @@ def build(svc, device_id: int, skip: tuple[str, ...] = (), log=None) -> Manifest
                 zf.close()
         m.games[g["key"]] = {"name": row.get("name") or stem, "system": g["system"], "folder": g["folder"],
                              "main": f"{base}/{rel}", "paths": mine, "size": sum(m.files[p].size for p in mine),
-                             "unpacked": zf is not None}
+                             "saves": row["system"] in library.PACKED_SYSTEMS}
         m.folders[g["folder"]] = g["system"]
         lists.setdefault(g["folder"], []).append(devices.gamelist_entry(row, rel, stem, art))
         if n % 2000 == 0:
@@ -293,18 +317,20 @@ def _game_name(rest: str) -> str:
     return rest.split("/", 1)[0]
 
 
-def diff(m: Manifest, files: dict[str, int], read: bool = True) -> dict:
+def diff(m: Manifest, files: dict[str, int], read: bool = True, lists: dict[str, list] | None = None) -> dict:
     """What filling a card holding `files` (path -> size) does: the games it lacks, the games with
     a file that differs (only when the files were just `read`: sizes kept from an earlier read may
     be out of date only because the library changed), the games on it no longer in the plan, and
-    the files to copy. A game unpacked there (DOS) saves into its own files: once it is all there,
-    they are left as they are."""
+    the files to copy. A DOS game saves into its own files: those that are there are left as they
+    are, also when others are not (a browser never shows some names, "tenhom~1.url"). `lists`
+    are the gamelists a fill put together from the card's own (``merged``): path -> [the size of the
+    library's it took, its size], right as they are while the library's is that one."""
     missing, outdated, copy = [], [], []
     for key, g in m.games.items():
         absent = [p for p in g["paths"] if p not in files]
         changed = [p for p in g["paths"] if p in files and files[p] != m.files[p].size]
         lacks = any(m.files[p].kind == "game" for p in absent)
-        if g["unpacked"] and not lacks:
+        if g["saves"]:
             changed = [p for p in changed if m.files[p].kind != "game"]
         if lacks:
             missing.append(key)
@@ -313,7 +339,8 @@ def diff(m: Manifest, files: dict[str, int], read: bool = True) -> dict:
             outdated.append(key)
             copy += absent + changed
     for path, e in m.files.items():
-        if e.kind in ("bios", "list") and files.get(path) != e.size:
+        if e.kind in ("bios", "list") and files.get(path) != e.size and \
+                [e.size, files.get(path)] != (lists or {}).get(path):
             copy.append(path)
     planned = {p for g in m.games.values() for p in g["paths"]}
     gone: dict[tuple[str, str], int] = {}

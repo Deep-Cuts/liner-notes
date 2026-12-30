@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .. import config as configmod
-from .. import corrections
+from .. import corrections, storage
 from ..app import Service
 from ..devices import DeviceError
 from ..plugins import Upstream
@@ -468,9 +468,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _card_file(self, entry):
         """One file for a browser filling a card, streamed from the library as it is read."""
-        with entry.open() as fh:
-            if isinstance(entry.src, Path) and os.fstat(fh.fileno()).st_size != entry.size:
-                return self._error(409, "That file changed since the card was read. Read the card again.")
+        try:
+            fh = entry.open()
+        except storage.Changed:
+            return self._error(409, "That file changed since the card was read. Read the card again.")
+        with fh:
             self._headers(200, "application/octet-stream", entry.size, {"Cache-Control": "no-store"})
             left = entry.size
             while left > 0:

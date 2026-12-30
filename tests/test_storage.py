@@ -1,12 +1,15 @@
+import io
 import json
+import tarfile
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import offline  # noqa: F401
 import test_needs
-from linernotes import library, storage
+from linernotes import card, library, storage
 
 
 class StorageTest(unittest.TestCase):
@@ -92,11 +95,14 @@ class StorageTest(unittest.TestCase):
         with zipfile.ZipFile(lib / "dos" / "Cave Crawler.zip", "w") as z:
             z.writestr("CAVE.EXE", b"M" * 50)
             z.writestr("SCORES.DAT", b"0" * 10)
+        (lib / "dos" / "Mole Digger").mkdir()
+        (lib / "dos" / "Mole Digger" / "MOLE.EXE").write_bytes(b"M" * 50)
+        (lib / "dos" / "Mole Digger" / "GAME0.SAV").write_bytes(b"0" * 10)
         library.save(self.svc.store, "lib", lib)
         c = self.card()
         r = self.svc.read_card(c["id"], {"files": [], "where": "Desktop"})
         on = dict(map(tuple, r["copy"]))
-        on["roms/dos/Cave Crawler/SCORES.DAT"] = 700
+        on["roms/dos/Cave Crawler/SCORES.DAT"] = on["roms/dos/Mole Digger/GAME0.SAV"] = 700
         gl = "roms/nes/gamelist.xml"
         on[gl] += 60
         r = self.svc.read_card(c["id"], {"files": [[p, n] for p, n in on.items()], "where": "Desktop"})
@@ -111,10 +117,52 @@ class StorageTest(unittest.TestCase):
         self.assertIn("Comet Garden", self.svc.card_list(c["id"], gl, "<gameList><game>")["text"])  # a broken one
         with self.assertRaises(KeyError):
             self.svc.card_list(c["id"], "roms/nes/Comet Garden (World).nes", theirs)
-        # A copy that broke off is finished whole.
+        # The list put together from both is as it should be, until the handheld writes in it again.
+        text = self.svc.card_list(c["id"], gl, theirs)["text"]
+        self.svc.card_filled(c["id"], {"copied": [gl]})
+        for size, copied in ((len(text.encode()), []), (len(text.encode()) + 30, [gl])):
+            on[gl] = size
+            r = self.svc.read_card(c["id"], {"files": [[p, n] for p, n in on.items()], "where": "Desktop"})
+            self.assertEqual([p for p, _ in r["copy"]], copied)
+        # A copy that broke off is finished; a browser leaves each file whole or not there.
         del on["roms/dos/Cave Crawler/CAVE.EXE"]
         r = self.svc.read_card(c["id"], {"files": [[p, n] for p, n in on.items()], "where": "Desktop"})
-        self.assertIn("roms/dos/Cave Crawler/SCORES.DAT", [p for p, _ in r["copy"]])
+        self.assertEqual([p for p, _ in r["copy"]], ["roms/dos/Cave Crawler/CAVE.EXE", gl])
+
+    def test_a_game_named_by_its_full_path_is_the_same_game(self):
+        ours = storage.gamelist([{"path": "./Sub/A.gb", "name": "A"}, {"path": "./B.gb", "name": "B"}])
+        theirs = ("<gameList><game><path>/userdata/roms/gb/Sub/A.gb</path><name>Mine</name><playcount>7</playcount>"
+                  "</game><game><path>/elsewhere/C.gb</path></game></gameList>")
+        games = {g.findtext("path"): g for g in ET.fromstring(storage.merged(theirs, ours, "gb")).findall("game")}
+        self.assertEqual(sorted(games), ["./B.gb", "/elsewhere/C.gb", "/userdata/roms/gb/Sub/A.gb"])
+        a = games["/userdata/roms/gb/Sub/A.gb"]
+        self.assertEqual((a.findtext("name"), a.findtext("playcount")), ("A", "7"))
+
+    def test_a_game_that_changed_after_the_plan_is_named_not_cut(self):
+        lib = Path(self.tmp.name) / "lib"
+        (lib / "dos").mkdir()
+        for name in ("Cave.zip", "Mole.zip"):
+            with zipfile.ZipFile(lib / "dos" / name, "w") as z:
+                z.writestr("GAME.DAT", b"M" * 1000)
+        library.save(self.svc.store, "lib", lib)
+        real = storage.build
+
+        def build(*a):
+            m = real(*a)
+            for name, inside in (("Cave.zip", "GAME.DAT"), ("Mole.zip", "OTHER.DAT")):
+                with zipfile.ZipFile(lib / "dos" / name, "w") as z:
+                    z.writestr(inside, b"M" * 5000)
+            (lib / "nes" / "Comet Garden (World).nes").write_bytes(b"x" * 5000)
+            return m
+        out = io.BytesIO()
+        with mock.patch.object(storage, "build", build):
+            done = card.write(self.svc, self.dev, out)
+        self.assertEqual(sorted(done["failed"]), ["lib/dos/Cave.zip", "lib/dos/Mole.zip", "lib/nes/Comet Garden (World).nes"])
+        out.seek(0)
+        with tarfile.open(fileobj=out, mode="r|") as tar:
+            names = [t.name for t in tar]
+        self.assertIn("roms/mame/sf2.zip", names)
+        self.assertEqual([n for n in names if n.endswith((".DAT", "(World).nes"))], [])
 
     def test_a_card_for_nothing_is_kept_track_of(self):
         c = self.svc.save_card({"name": "Grey 32"})
