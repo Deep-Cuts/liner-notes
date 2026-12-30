@@ -316,10 +316,10 @@ CREATE TABLE IF NOT EXISTS device_files (
     system TEXT NOT NULL,
     path TEXT NOT NULL,              -- relative to the device's system folder
     size INTEGER,
-    folder TEXT,                     -- that folder's name on the device
+    folder TEXT NOT NULL DEFAULT '', -- that folder's name on the device
     game_key TEXT,                   -- the library game it is, when known
     root TEXT DEFAULT '',            -- '' in the device's ROM folder, else another card's (/media/X/roms)
-    PRIMARY KEY (device_id, system, path)
+    PRIMARY KEY (device_id, system, folder, path)
 );
 CREATE INDEX IF NOT EXISTS device_files_game ON device_files(game_key);
 
@@ -620,6 +620,17 @@ class Store:
                 db.execute("ALTER TABLE device_files ADD COLUMN folder TEXT")
             if "root" not in cols:
                 db.execute("ALTER TABLE device_files ADD COLUMN root TEXT DEFAULT ''")
+            if not any(r[1] == "folder" and r[5] for r in db.execute("PRAGMA table_info(device_files)")):
+                # A name in two folders of one system (mame and naomi) is two games.
+                table = SCHEMA[SCHEMA.index("CREATE TABLE IF NOT EXISTS device_files"):].split(";", 1)[0]
+                db.execute("DROP TABLE IF EXISTS device_files_new")
+                db.execute(table.replace("device_files", "device_files_new", 1))
+                db.execute("INSERT OR IGNORE INTO device_files_new(device_id, system, path, size, folder, game_key, root) "
+                           "SELECT device_id, system, path, size, COALESCE(folder, ''), game_key, COALESCE(root, '') "
+                           "FROM device_files")
+                db.execute("DROP TABLE device_files")
+                db.execute("ALTER TABLE device_files_new RENAME TO device_files")
+                db.execute("CREATE INDEX IF NOT EXISTS device_files_game ON device_files(game_key)")
             cols = {r[1] for r in db.execute("PRAGMA table_info(catalog)")}
             if "links" not in cols:
                 db.execute("ALTER TABLE catalog ADD COLUMN links INTEGER DEFAULT 0")

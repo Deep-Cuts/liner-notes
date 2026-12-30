@@ -128,6 +128,7 @@ class Service:
         self.shared_dir = corrections.BUNDLED  # and the copy this version brings
         self.needs_fetch = None  # MAME's machine list, from GitHub (needs.py); tests swap in a fake
         self.manifests = storage.Manifests(self)  # what belongs on a card filled for each device
+        self._offline: dict[int, float] = {}  # device -> when a send last found it asleep
         self._fills: dict[str, dict] = {}  # a card being filled from a browser: what it was told to copy
         self.igdb_post = igdb.post  # IGDB's API and Twitch's tokens (igdb.py); tests swap in fakes
         self.igdb_get = igdb.get  # and IGDB's pictures
@@ -1818,8 +1819,8 @@ class Service:
         self._further_reading(links, article)
         cands = json.loads(m["candidates"]) if m and m["candidates"] else []
         on = self.store.all(
-            """SELECT d.id, d.name, f.path FROM device_files f JOIN devices d ON d.id=f.device_id
-               WHERE f.game_key=?""", (key,))
+            """SELECT d.id, d.name, MIN(f.path) AS path FROM device_files f JOIN devices d ON d.id=f.device_id
+               WHERE f.game_key=? GROUP BY d.id ORDER BY d.name""", (key,))
         transfers = self.store.all(
             """SELECT t.*, d.name AS device FROM transfers t JOIN devices d ON d.id=t.device_id
                WHERE t.game_key=? ORDER BY t.id DESC LIMIT 5""", (key,))
@@ -3136,6 +3137,9 @@ class Service:
         old = self.store.one("SELECT * FROM devices WHERE id=?", (device_id,))
         if old:
             self.knulli.disconnect(old)
+        for t in self.store.all("SELECT id FROM transfers WHERE device_id=? AND state IN ('queued','waiting','sending')",
+                                (device_id,)):
+            self.cancel_transfer(t["id"])  # nothing more is copied to a device you forgot
         self.store.run("DELETE FROM device_files WHERE device_id=?", (device_id,))
         self.store.run("DELETE FROM transfers WHERE device_id=?", (device_id,))
         self.store.run("UPDATE cards SET device_id=NULL WHERE device_id=?", (device_id,))
@@ -3174,6 +3178,12 @@ class Service:
                 if sid:
                     rows.append((device_id, sid, f["path"], f["size"], f["folder"], f["root"]))
             with self.store._write_lock, self.store.connect() as db:
+                # The scan lists each system folder's top level: a game sent into a folder that is still
+                # there ("Hacks/Game.d64") stays.
+                dirs = {(f["root"], f["folder"], f["path"]) for f in files if f["dir"]}
+                rows += [r for r in map(tuple, db.execute(
+                    "SELECT device_id, system, path, size, folder, root FROM device_files WHERE device_id=? "
+                    "AND instr(path, '/') > 0", (device_id,))) if (r[5] or "", r[4], r[2].split("/", 1)[0]) in dirs]
                 db.execute("DELETE FROM device_files WHERE device_id=?", (device_id,))
                 db.executemany("INSERT OR IGNORE INTO device_files(device_id, system, path, size, folder, root) "
                                "VALUES(?,?,?,?,?,?)", rows)
@@ -3212,8 +3222,14 @@ class Service:
             return self._fail_transfer(tid, "The game is no longer in the library.")
 
         def work(job):
-            self.store.run("UPDATE transfers SET state='sending', detail='', updated_at=? WHERE id=?",
-                           (time.time(), tid))
+            if self._offline.get(d["id"], 0) > job.created:  # found asleep since this was queued: one try a round
+                self.store.run("UPDATE transfers SET state='waiting', detail=?, updated_at=? "
+                               "WHERE id=? AND state='queued'",
+                               (f"Waiting for {d['name']} to come online", time.time(), tid))
+                return {"waiting": True}
+            if not self.store.run("UPDATE transfers SET state='sending', detail='', updated_at=? "
+                                  "WHERE id=? AND state IN ('queued','waiting')", (time.time(), tid)):
+                return {"cancelled": True}  # cancelled, or its device forgotten, before its turn
 
             def progress(done, total):
                 job.progress = f"{done * 100 // max(total, 1)}%"
@@ -3221,9 +3237,12 @@ class Service:
                     self.store.run("UPDATE transfers SET bytes=?, detail=?, updated_at=? WHERE id=?",
                                    (done, job.progress, time.time(), tid))
             try:
+                self._spot_free(d, g)
                 sent = self.knulli.send(d, g, lib.path, progress=progress, stop=job.stop)
             except devices.Offline as e:
-                self.store.run("UPDATE transfers SET state='waiting', detail=?, updated_at=? WHERE id=?",
+                self._offline[d["id"]] = time.time()
+                self.store.run("UPDATE transfers SET state='waiting', detail=?, updated_at=? "
+                               "WHERE id=? AND state='sending'",
                                (f"Waiting for {d['name']} to come online ({e})", time.time(), tid))
                 return {"waiting": True}
             except devices.Cancelled:
@@ -3251,13 +3270,24 @@ class Service:
         return self.jobs.submit("device", f"transfer:{tid}", f"Sending {g['name']} to {d['name']}", work,
                                 key=g["key"])
 
+    def _spot_free(self, d: dict, g: dict) -> None:
+        """Refuse a send that would write over another library game on the device: MAME's sets share a
+        folder there and their files' names, not what is in them."""
+        folder = devices.folder_for(d, g["system"], g["folder"])
+        other = self.store.one("SELECT o.name, o.folder FROM device_files f JOIN games o ON o.key = f.game_key "
+                               "WHERE f.device_id=? AND f.folder=? AND f.path=? AND f.root='' AND o.key != ? "
+                               "AND o.size IS NOT ?", (d["id"], folder, devices.on_device(g), g["key"], g["size"]))
+        if other:
+            raise devices.DeviceError(f"{other['name']} from the library's {other['folder']} folder is there under the "
+                                      "same file name. Remove it from the device first.")
+
     def retry_waiting(self):
         for t in self.store.all("SELECT id FROM transfers WHERE state IN ('waiting', 'queued')"):
             self._queue_transfer(t["id"])
 
     def remove_from_device(self, key: str, device_id: int) -> object:
         d = self._device(device_id)
-        f = self.store.one("SELECT * FROM device_files WHERE device_id=? AND game_key=?",
+        f = self.store.one("SELECT rowid AS id, * FROM device_files WHERE device_id=? AND game_key=?",
                            (device_id, key))
         g = self.store.one("SELECT * FROM games WHERE key=?", (key,))
         if not f or not g:
@@ -3266,9 +3296,19 @@ class Service:
         def work(job):
             lib = self.config.library(g["library"])
             parts = library.referenced(lib.path / g["folder"], g["path"]) if lib else []
+            if parts:  # not a track another game there plays too
+                others = self.store.all(
+                    "SELECT o.library, o.folder, o.path FROM device_files x JOIN games o ON o.key = x.game_key "
+                    "WHERE x.device_id=? AND x.folder=? AND x.root=? AND o.key != ?",
+                    (device_id, f["folder"], f["root"], key))
+                kept = {o["path"] for o in others}
+                for o in others:
+                    if olib := self.config.library(o["library"]):
+                        kept.update(library.referenced(olib.path / o["folder"], o["path"]))
+                parts = [p for p in parts if p not in kept]
             self.knulli.remove(d, g["system"], g["folder"], f["path"], device_folder=f["folder"],
                                parts=parts, root=f["root"] or "")
-            self.store.run("DELETE FROM device_files WHERE device_id=? AND game_key=?", (device_id, key))
+            self.store.run("DELETE FROM device_files WHERE rowid=?", (f["id"],))
             return {"removed": f["path"]}
         return self.jobs.submit("device", f"remove:{device_id}:{key}",
                                 f"Removing {g['name']} from {d['name']}", work, key=key)

@@ -262,20 +262,18 @@ class DeviceTest(unittest.TestCase):
         self.assertEqual(sent, 5002)
         self.assertEqual(seen[-1], (5002, 5002))
         proc = sp.procs[0]
-        self.assertIn("tar -C /userdata/roms/gb -xf -", proc.args[-1])
+        self.assertIn("tar -C /userdata/roms/gb/.liner-notes-part-", proc.args[-1])
         tar = tarfile.open(fileobj=io.BytesIO(proc.stdin.getvalue()))
-        self.assertEqual(sorted(tar.getnames()), ["Comet Garden (World).gb",
+        self.assertEqual(sorted(tar.getnames()), [".liner-notes-whole", "Comet Garden (World).gb",
                                                   "images/Comet Garden (World)-image.png",
                                                   "images/Comet Garden (World)-thumb.png"])
         # Then the gamelist edit and the reload, over plain ssh.
-        self.assertIn("[ -e", sp.calls[0][0][-1])
-        self.assertIn("/userdata/roms/gb/Comet Garden (World).gb", sp.calls[0][0][-1])
-        edit = sp.calls[1][0][-1]
+        edit = sp.calls[0][0][-1]
         self.assertIn("python3 -c", edit)
         payload = json.loads(base64.b64decode(edit.split()[-1].strip("'")))
         self.assertEqual(payload["add"]["releasedate"], "20190401T000000")
         self.assertEqual(payload["add"]["thumbnail"], "./images/Comet Garden (World)-thumb.png")
-        self.assertIn("reloadgames", sp.calls[2][0][-1])
+        self.assertIn("reloadgames", sp.calls[1][0][-1])
 
     def test_a_packed_game_arrives_unpacked(self):
         import zipfile
@@ -292,14 +290,13 @@ class DeviceTest(unittest.TestCase):
         sp = FakeSP()
         sent = devices.Knulli(self.keys, sp).send(DEVICE, game, lib)
         self.assertEqual(sent, 400)
-        self.assertIn("tar -C /userdata/roms/dos -xf -", sp.procs[0].args[-1])
         tar = tarfile.open(fileobj=io.BytesIO(sp.procs[0].stdin.getvalue()))
         self.assertEqual(tar.getnames(), ["Cave Crawler", "Cave Crawler/SAVES", "Cave Crawler/CAVE.EXE",
-                                          "Cave Crawler/DATA", "Cave Crawler/DATA/LEVEL1.DAT"])
+                                          "Cave Crawler/DATA", "Cave Crawler/DATA/LEVEL1.DAT",
+                                          ".liner-notes-whole"])
         self.assertEqual(tar.extractfile("Cave Crawler/DATA/LEVEL1.DAT").read(), b"L" * 300)
         self.assertTrue(tar.getmember("Cave Crawler/SAVES").isdir())
-        self.assertIn("/userdata/roms/dos/Cave Crawler", sp.calls[0][0][-1])  # fresh: is the folder there?
-        edit = json.loads(base64.b64decode(sp.calls[1][0][-1].split()[-1].strip("'")))
+        edit = json.loads(base64.b64decode(sp.calls[0][0][-1].split()[-1].strip("'")))
         self.assertEqual(edit["add"]["path"], "./Cave Crawler")
 
     def test_send_takes_the_tracks_of_a_cue_sheet(self):
@@ -315,7 +312,7 @@ class DeviceTest(unittest.TestCase):
         k.send(DEVICE, {"system": "psx", "folder": "psx", "path": "Disc Game (USA).cue",
                         "name": "Disc Game", "screenshots": "[]"}, lib)
         tar = tarfile.open(fileobj=io.BytesIO(sp.procs[0].stdin.getvalue()))
-        self.assertEqual(sorted(tar.getnames()), ["Disc Game (USA) (Track 1).bin",
+        self.assertEqual(sorted(tar.getnames()), [".liner-notes-whole", "Disc Game (USA) (Track 1).bin",
                                                   "Disc Game (USA) (Track 2).bin",
                                                   "Disc Game (USA).cue"])
 
@@ -326,7 +323,6 @@ class DeviceTest(unittest.TestCase):
         k = devices.Knulli(self.keys, subprocess)
         # Stands in for ssh: 300 KB of complaints, then it reads the tar.
         k.ssh_args = lambda d: ["sh", "-c", "head -c 300000 /dev/zero >&2; cat >/dev/null", "--"]
-        k._exists = lambda *a: False
         k.gamelist = lambda *a, **kw: None
         k.reload = lambda *a, **kw: None
         result = []
@@ -344,34 +340,22 @@ class DeviceTest(unittest.TestCase):
         (lib / "gb" / "Big.gb").write_bytes(b"R" * (4 << 20))
         k = devices.Knulli(self.keys, subprocess)
         k.ssh_args = lambda d: ["sh", "-c", script, "--"]
-        cleaned = []
-        k._clean = lambda *a: cleaned.append(a)
-        k._exists = lambda *a: self.existed
+        k.run = lambda *a, **kw: ""
         k.gamelist = lambda *a, **kw: None
         k.reload = lambda *a, **kw: None
         game = {"system": "gb", "folder": "gb", "path": "Big.gb", "name": "Big", "screenshots": "[]"}
-        return k, game, lib, cleaned
+        return k, game, lib
 
-    existed = False
-
-    def test_a_failed_resend_leaves_the_copy_already_there(self):
-        self.existed = True
-        k, game, lib, cleaned = self._real_send("head -c 100000 >/dev/null; exit 2")
-        with self.assertRaises(devices.DeviceError):
-            k.send(DEVICE, game, lib)
-        self.assertEqual(cleaned, [])
-
-    def test_a_full_disk_removes_the_half_copy(self):
-        k, game, lib, cleaned = self._real_send(
+    def test_a_full_disk_says_so(self):
+        k, game, lib = self._real_send(
             "head -c 100000 >/dev/null; echo 'tar: write error: No space left on device' >&2; exit 2")
         with self.assertRaises(devices.DeviceError) as e:
             k.send(DEVICE, game, lib)
         self.assertNotIsInstance(e.exception, devices.Offline)
         self.assertIn("No space left", str(e.exception))
-        self.assertEqual(len(cleaned), 1)
 
     def test_a_lost_link_mid_copy_is_offline(self):
-        k, game, lib, cleaned = self._real_send(
+        k, game, lib = self._real_send(
             "exec 0<&-; sleep 0.5; echo 'Connection reset by peer' >&2; exit 255")
         with self.assertRaises(devices.Offline):
             k.send(DEVICE, game, lib)

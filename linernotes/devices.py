@@ -25,11 +25,13 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import tarfile
 import threading
 import time
+import zipfile
 from pathlib import Path, PurePosixPath
 
 from . import library, systems
@@ -50,18 +52,21 @@ class Cancelled(DeviceError):
     """The send was stopped on purpose; the partial copy is gone."""
 
 
+PART = ".liner-notes-part"  # where a send unpacks on a device, in the game's system folder
+WHOLE = ".liner-notes-whole"  # the last, empty file of a send
+
+
 class Offline(DeviceError):
     pass
 
 
 def safe_rel(path: str) -> str:
     """A relative path that cannot leave the folder it is joined to."""
-    p = PurePosixPath(path)
-    if not path or p.is_absolute() or any(part in ("", ".", "..") for part in path.split("/")):
+    if any(part in ("", ".", "..") for part in path.split("/")):
         raise DeviceError(f"unsafe path: {path!r}")
     if any(c in path for c in "\0\n\r"):
         raise DeviceError("unsafe characters in path")
-    return str(p)
+    return path
 
 
 HOST_RE = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9._%:-]{0,252})")
@@ -418,7 +423,8 @@ class Knulli:
             f"main={roms}; [ -d \"$main\" ] || exit 3;"
             " list() { printf 'R\\t%s\\n' \"$1\"; cd \"$1\" 2>/dev/null || return 0;"
             "  for d in */; do [ -d \"$d\" ] || continue;"
-            "   stat -L -c '%F/%s/%n' -- \"$d\"* 2>/dev/null; done; };"
+            "   find \"$d\" -mindepth 1 -maxdepth 1 ! -name '.*' -exec stat -L -c '%F/%s/%n' -- {} + 2>/dev/null;"
+            "  done; };"
             " (list \"$main\"); m=$(stat -L -c %d:%i \"$main\");"
             f" for r in {MEDIA}/*/[Rr][Oo][Mm][Ss]; do [ -d \"$r\" ] || continue;"
             # The ROM folder is under /media too (/media/SHARE/roms, or a second card's roms
@@ -457,15 +463,23 @@ class Knulli:
             return p.stat().st_size if isinstance(p, Path) and p.is_file() else 0
         total = sum(size(p) for p, _ in members) + sum(p.stat().st_size for p, _ in art)
         dest = f"{self.roms(device)}/{folder}"
-        # A re-send writes over a copy that may hold saves (a DOS game keeps
-        # them in its folder): if this send breaks off, leave that copy be.
-        fresh = not self._exists(device, f"{dest}/{rel}")
+        # Unpacked beside the games and moved into place once whole, which the last file sent says it
+        # is (tar takes a stream cut between two files for a short one). A copy that breaks off leaves
+        # what was there as it was, a DOS game's saves included, and no half game in the list.
+        q = shlex.quote(dest)
+        part = shlex.quote(f"{dest}/{PART}-{secrets.token_hex(4)}")
+        drop = f"rm -rf -- {part}"
 
         def clean() -> None:
-            if fresh:
-                self._clean(device, dest, members, art)
-        script = (f"set -e; mkdir -p {shlex.quote(dest)}/images;"
-                  f" tar -C {shlex.quote(dest)} -xf -")
+            try:
+                self.run(device, drop, timeout=60)
+            except DeviceError:
+                pass  # the copy there clears it as it ends, else the next send to this folder
+        script = (f"set -e; rm -rf -- {q}/{PART}*; trap {shlex.quote('cd /; ' + drop)} EXIT;"
+                  f" mkdir -p {q}/images {part}; tar -C {part} -xf -; cd {part}; rm -- {WHOLE};"
+                  f" find . -type d -exec mkdir -p {q}/{{}} \\;; find . -type f -exec mv -f {{}} {q}/{{}} \\;;"
+                  # find doesn't pass on that a move failed: a file still here says so.
+                  f" [ -z \"$(find . -type f)\" ]")
         args = self.ssh_args(device) + ["sh", "-c", shlex.quote(script)]
         proc = self._sp.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                               stderr=subprocess.PIPE, **self.ssh_env(device))
@@ -518,6 +532,7 @@ class Knulli:
                             tar.addfile(info, Counter(fh))
                     elif info.isdir():
                         tar.addfile(info)
+                tar.addfile(tarfile.TarInfo(WHOLE))
             proc.stdin.close()
         except InterruptedError:
             stopped = True
@@ -549,6 +564,7 @@ class Knulli:
         except BaseException:
             proc.kill()
             proc.wait()
+            clean()
             raise
         finally:
             done.set()
@@ -562,8 +578,7 @@ class Knulli:
             proc.kill()
             proc.wait()
             clean()
-            raise Cancelled("stopped; the partial copy was removed" if fresh else
-                            "stopped; the copy on the device may be incomplete, send it again")
+            raise Cancelled("stopped; nothing on the device changed")
         rc = proc.wait()
         drain.join(5)
         if proc.stderr is not None:
@@ -572,7 +587,7 @@ class Knulli:
         if rc == 255:
             raise Offline(err.splitlines()[-1] if err else "connection lost")
         if rc != 0 or broke:
-            # A full disk is the usual cause: do not leave the half copy there.
+            # A full disk is the usual cause.
             clean()
             raise DeviceError(err.splitlines()[-1] if err else
                               f"the copy broke off: {broke}" if broke else f"tar exit {rc}")
@@ -588,20 +603,6 @@ class Knulli:
     def _exists(self, device: dict, path: str) -> bool:
         return self.run(device, f"[ -e {shlex.quote(path)} ] && echo yes || true",
                         timeout=30).strip() == "yes"
-
-    def _clean(self, device: dict, dest: str, members, art) -> None:
-        """Remove what a broken-off send may have left: the game, the files it
-        points at, and its art. Never a folder above the game (a category
-        folder holds other games)."""
-        rel = members[0][1] if members else ""
-        names = [n for _p, n in members if n == rel or not n.startswith(rel + "/")]
-        paths = [f"{dest}/{safe_rel(n)}" for n in names] + [f"{dest}/{safe_rel(n)}" for _p, n in art]
-        if not paths:
-            return
-        try:
-            self.run(device, "rm -rf -- " + " ".join(shlex.quote(p) for p in paths), timeout=60)
-        except DeviceError:
-            pass
 
     def remove(self, device: dict, game_system: str, library_folder: str, path: str,
                device_folder: str | None = None, parts: list[str] | None = None,
@@ -635,11 +636,14 @@ class Knulli:
                    base: str) -> None:
         rel = safe_rel(path)
         dest = f"{base}/{folder}"
-        stem = PurePosixPath(rel).stem if "." in PurePosixPath(rel).name else PurePosixPath(rel).name
+        game, name = shlex.quote(f"{dest}/{rel}"), PurePosixPath(rel)
         extra = " ".join(shlex.quote(f"{dest}/{safe_rel(p)}") for p in (parts or []))
-        self.run(device, (f"rm -rf -- {shlex.quote(dest + '/' + rel)} {extra};"
-                          f" rm -f -- {shlex.quote(dest + '/images/' + stem + '-thumb')}.*"
-                          f" {shlex.quote(dest + '/images/' + stem + '-image')}.*"), timeout=60)
+        # A folder game's pictures carry its whole name ("Dr. Quest"), a file's its name without the
+        # extension (contents).
+        self.run(device, (f"p={shlex.quote(f'{dest}/images/{name.stem}')};"
+                          f" [ -d {game} ] && p={shlex.quote(f'{dest}/images/{name.name}')};"
+                          f" rm -rf -- {game} {extra} || exit 1;"
+                          " rm -f -- \"$p-thumb\".* \"$p-image\".*"), timeout=60)
         try:
             self.gamelist(device, folder, remove="./" + rel, base=base)
         except DeviceError:
@@ -719,7 +723,7 @@ def contents(game: dict, root: Path) -> tuple[str, str, list, list, object]:
         rel = on_device(game)
         try:
             zf, members = _unpacked(src, rel)
-        except (OSError, ValueError) as e:  # zipfile.BadZipFile is a ValueError
+        except (OSError, ValueError, zipfile.BadZipFile, NotImplementedError) as e:
             raise DeviceError(f"the game's archive cannot be read: {e}") from e
     else:
         members = _members(root / game["folder"], rel)
@@ -813,18 +817,24 @@ def _members(sdir: Path, rel: str) -> list[tuple[Path, str]]:
 
 
 def link_files(store, device_id: int) -> None:
-    """Tie a device's files to library games with the same system and name."""
-    rows = store.all("SELECT system, path FROM device_files WHERE device_id=?", (device_id,))
-    by = {}
-    for g in store.all("SELECT key, system, path FROM games"):
-        by.setdefault((g["system"], g["path"]), g["key"])
-        if packed(g):
-            by.setdefault((g["system"], on_device(g)), g["key"])  # unpacked there
-        base = g["path"].rsplit("/", 1)[-1]
-        by.setdefault((g["system"], base), g["key"])
+    """Tie a device's files to library games: the game at that path in its system, else one whose path
+    ends in that name. Where several fit (MAME's sets share a folder on a device), the one its folder
+    there and its size say."""
+    device = store.one("SELECT * FROM devices WHERE id=?", (device_id,)) or {}
+    exact, loose = {}, {}
+    folders: dict[tuple[str, str], str] = {}
+    for g in store.all("SELECT key, system, folder, path, size FROM games"):
+        where = (g["system"], g["folder"])
+        if where not in folders:
+            folders[where] = folder_for(device, *where)
+        fit = (g["key"], folders[where], g["size"])
+        for path in {g["path"], on_device(g)}:  # a packed game is unpacked there
+            exact.setdefault((g["system"], path), []).append(fit)
+        loose.setdefault((g["system"], g["path"].rsplit("/", 1)[-1]), []).append(fit)
     updates = []
-    for r in rows:
-        key = by.get((r["system"], r["path"]))
-        updates.append((key, device_id, r["system"], r["path"]))
-    store.many("UPDATE device_files SET game_key=? WHERE device_id=? AND system=? AND path=?",
-               updates)
+    for r in store.all("SELECT rowid AS id, system, path, folder, size FROM device_files WHERE device_id=?",
+                       (device_id,)):
+        fits = exact.get((r["system"], r["path"])) or loose.get((r["system"], r["path"]))
+        key = max(fits, key=lambda f: (f[1] == r["folder"], f[2] == r["size"]))[0] if fits else None
+        updates.append((key, r["id"]))
+    store.many("UPDATE device_files SET game_key=? WHERE rowid=?", updates)
