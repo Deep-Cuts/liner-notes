@@ -3220,6 +3220,11 @@ class Service:
 
         def work(job):
             files = self.knulli.scan(d)
+            # A folder's own size doesn't say which of two sets' games it is: its files' does.
+            twice = {r["path"] for r in self.store.all("SELECT path FROM games GROUP BY system, path HAVING COUNT(*) > 1")}
+            for f in files:
+                if f["dir"] and not f["root"] and f["path"] in twice:
+                    f["size"] = self.knulli.size(d, f["folder"], f["path"]) or f["size"]
             rows = []
             # The device's own ROM folder first: a game on both cards is removed from that one.
             for f in sorted(files, key=lambda f: f["root"] != ""):

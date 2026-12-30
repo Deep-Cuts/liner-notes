@@ -868,9 +868,10 @@ def link_files(store, device_id: int) -> None:
         # Else another set's, of the same name. An index's size here counts its discs too, so it can't say.
         fits = [f for f in exact.get((r["system"], r["path"]), ()) if f[1] == r["folder"] or f[2] == r["size"]
                 or PurePosixPath(r["path"]).suffix.lower() in library.INDEX_EXT]
-        # A name alone, from a subfolder here, may be a file of the owner's: its size says, or a folder that holds only it.
+        # A name alone, from a subfolder here, may be a file of the owner's, and its size doesn't say (every
+        # .d64 is 174,848 bytes): only a folder that holds one game is that game.
         fits = fits or [f for f in loose.get((r["system"], r["path"]), ())
-                        if f[2] == r["size"] or (f[3] == f"{r['path']}/{r['path']}" and shelves[f[1], r["path"]] == 1)]
+                        if f[3] == f"{r['path']}/{r['path']}" and shelves[f[1], r["path"]] == 1]
         key = max(fits, key=lambda f: (f[1] == r["folder"], f[2] == r["size"]))[0] if fits else None
         updates.append((key, r["id"]))
     store.many("UPDATE device_files SET game_key=? WHERE rowid=?", updates)

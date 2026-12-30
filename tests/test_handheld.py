@@ -159,7 +159,7 @@ class HandheldTest(unittest.TestCase):
         self.put("c64/gamelist.xml", b"<gameList><game><path>./Archive/Yonder.d64</path></game></gameList>")
         self.read()
         (self.roms / "c64").mkdir()
-        (self.roms / "c64" / "Yonder.d64").write_bytes(b"mine")  # beside where a send would put it
+        (self.roms / "c64" / "Yonder.d64").write_bytes(b"m" * 300)  # beside where a send would put it, a disk's size
         self.scan()
         self.assertEqual(self.on("lib/c64/Archive/Yonder.d64"), [])
 
@@ -239,6 +239,9 @@ class HandheldTest(unittest.TestCase):
         disk = self.roms / "mame" / "kinst" / "k.chd"
         disk.parent.mkdir()
         disk.write_bytes(b"m" * 300)
+        self.assertEqual((self.send("lib/fba/kinst")["state"], disk.stat().st_size), ("failed", 300))
+        self.scan()  # which finds a folder there, and must say whose
+        self.assertEqual((self.on("lib/mame/kinst"), self.on("lib/fba/kinst")), (["Pocket"], []))
         self.assertEqual((self.send("lib/fba/kinst")["state"], disk.stat().st_size), ("failed", 300))
 
     def test_a_folder_of_any_size_is_read(self):
