@@ -10,6 +10,7 @@ import functools
 import hashlib
 import itertools
 import json
+import math
 import os
 import random
 import re
@@ -232,7 +233,10 @@ class Service:
             if c and not body.get("during_setup"):
                 self._finish_setup()  # a contact saved on Settings: the owner has set up by hand
         if "interval" in body:
-            self.store.set_setting("interval", max(wclient.MIN_INTERVAL_FLOOR, float(body["interval"])))
+            seconds = float(body["interval"])
+            if not math.isfinite(seconds):
+                raise ValueError("interval takes a number of seconds.")
+            self.store.set_setting("interval", max(wclient.MIN_INTERVAL_FLOOR, seconds))
         if "discord" in body:
             url = str(body["discord"] or "").strip()
             if url and not url.startswith(("https://discord.com/api/webhooks/",

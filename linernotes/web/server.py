@@ -70,6 +70,14 @@ def _number(text: str | None) -> int:
     return min(int(text), 10**12) if text and text.isdecimal() else 0
 
 
+def _id(body: dict, name: str = "id") -> int:
+    """The number a write names something by, 0 when it doesn't."""
+    v = body.get(name, 0)
+    if isinstance(v, bool) or not isinstance(v, (int, str)):
+        raise ValueError(f"{name} takes a number.")
+    return int(v)
+
+
 class Handler(BaseHTTPRequestHandler):
     service: Service = None  # set by serve()
     server_version = "LinerNotes"
@@ -249,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(503, str(e))
         if isinstance(e, Upstream):
             return self._error(502, str(e))
-        if isinstance(e, (ValueError, DeviceError, WikiError)):
+        if isinstance(e, (ValueError, OverflowError, DeviceError, WikiError)):  # overflow: SQLite's largest number
             return self._error(400, str(e))
         traceback.print_exc()
         return self._error(500, "Something went wrong; the server log has the details.")
@@ -528,7 +536,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/pictures/forget":
             return self._json(s.forget_pictures())
         if path == "/api/jobs/cancel":
-            return self._json({"ok": s.jobs.cancel(int(b.get("id", 0)))})
+            return self._json({"ok": s.jobs.cancel(_id(b))})
         if path == "/api/pin":
             return self._json(s.pin(str(b.get("key", "")), b.get("qid")))
         if path == "/api/stamp":
@@ -547,27 +555,27 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/needs":
             return self._json(s.set_need(str(b.get("key", "")), str(b.get("need", "")), b.get("level")))
         if path == "/api/devices":
-            return self._json(s.save_device(b, int(b["id"]) if b.get("id") else None))
+            return self._json(s.save_device(b, _id(b) if b.get("id") else None))
         if path == "/api/devices/delete":
-            s.delete_device(int(b["id"]))
+            s.delete_device(_id(b))
             return self._json({"ok": True})
         if path == "/api/devices/probe":
-            return self._json(s.probe_device(int(b["id"])).view())
+            return self._json(s.probe_device(_id(b)).view())
         if path == "/api/devices/scan":
-            return self._json(s.scan_device(int(b["id"])).view())
+            return self._json(s.scan_device(_id(b)).view())
         if path == "/api/devices/forget-host-key":
-            d = s.store.one("SELECT host, port FROM devices WHERE id=?", (int(b["id"]),))
+            d = s.store.one("SELECT host, port FROM devices WHERE id=?", (_id(b),))
             if not d:
-                raise KeyError(b["id"])
-            s.knulli.disconnect(s._device(int(b["id"])))
+                raise KeyError(_id(b))
+            s.knulli.disconnect(s._device(_id(b)))
             s.keys.forget(d["host"], d["port"])
             return self._json({"ok": True})
         if path == "/api/send":
-            return self._json(s.send(str(b.get("key", "")), int(b.get("device", 0))))
+            return self._json(s.send(str(b.get("key", "")), _id(b, "device")))
         if path == "/api/remove":
-            return self._json(s.remove_from_device(str(b.get("key", "")), int(b.get("device", 0))).view())
+            return self._json(s.remove_from_device(str(b.get("key", "")), _id(b, "device")).view())
         if path == "/api/transfers/cancel":
-            s.cancel_transfer(int(b.get("id", 0)))
+            s.cancel_transfer(_id(b))
             return self._json({"ok": True})
         if path == "/api/requests":
             return self._json(s.want(b))
@@ -588,7 +596,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/gems/seen":
             return self._json(s.gem_seen(str(b.get("title", ""))))
         if path == "/api/requests/cancel":
-            s.cancel_request(int(b.get("id", 0)))
+            s.cancel_request(_id(b))
             return self._json({"ok": True})
         if path == "/api/transfers/retry":
             s.retry_waiting()
