@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import gzip
+import http.client
 import io
 import json
 import re
@@ -17,7 +18,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import app, history, library, plugins
+from linernotes import app, history, library, plugins, storage
 from linernotes.wiki import wikidata
 from linernotes.app import Service
 from linernotes.config import Config, Library
@@ -819,6 +820,45 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.svc.resume_background(), {"stopped": False})
         self.assertEqual(wait_for(self.svc, "history")["state"], "done")
 
+    def test_stop_for_now_stops_every_background_reading_and_resume_starts_it_again(self):
+        self.svc.store.set_setting("contact", "ops@example.org")
+        self.svc.store.set_setting("setup_done", True)
+        self.svc.client = lambda: FakeNow()
+        going, ran = threading.Event(), []
+
+        def read(store, client, stop=None, progress=None):  # finishes what it is at before it stops
+            ran.append(1)
+            if len(ran) == 1:
+                stop.wait(5)
+                going.wait(5)
+            return {}
+        for name in ("years", "machines", "engines", "studios"):
+            going.clear()
+            ran.clear()
+            with mock.patch.object(getattr(app, name), "read", read), \
+                    mock.patch.object(getattr(app, name), "due", lambda *a, **k: True):
+                first = getattr(self.svc, f"read_{name}")()
+                deadline = time.monotonic() + 5
+                while not ran:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.005)
+                self.svc.stop_background()
+                self.assertTrue(first.stop.is_set(), name)
+                self.svc.resume_background()  # soon after: the first is still at its last request
+                going.set()
+                while self.svc.jobs.busy(name):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.005)
+            self.assertEqual(len([j for j in self.svc.jobs.list() if j["name"] == name]), 2, name)
+
+    def test_a_clock_set_back_does_not_put_off_the_schedule(self):
+        now = time.time()
+        self.svc._last = {"scan": now + 3 * 86400 - 7 * 3600, "retry": now, "art": now, "tick": now + 3 * 86400}
+        scans = []
+        self.svc.scan_library = lambda: scans.append(1)
+        self.svc._tick()  # seven hours since the last read, by a clock that ran three days ahead
+        self.assertEqual(scans, [1])
+
     def test_reading_counts_what_has_been_read_and_fetched(self):
         r = self.svc.reading()
         shown = self.svc.store.one("SELECT COUNT(*) AS n FROM games WHERE hidden = 0")["n"]
@@ -1457,11 +1497,11 @@ const draw = async () => { await api("/api/game"); await new Promise((r) => setT
 })();
 """)
         self.assertEqual(calls, [
-            ["/api/home", "", ""], ["/api/jobs", "1", ""],
-            ["/api/requests", "1", ""], ["/api/requests", "1", ""], ["/api/settings", "", ""],
+            ["/api/home", "0", ""], ["/api/jobs", "1", ""],
+            ["/api/requests", "1", ""], ["/api/requests", "1", ""], ["/api/settings", "0", ""],
             ["/api/pin", "1", "application/json"],
             ["/api/game", "1", ""], ["/api/jobs", "1", ""],   # a refresh after a job ended
-            ["/api/game", "", ""], ["/api/jobs", "", ""]])    # a page someone opened
+            ["/api/game", "0", ""], ["/api/jobs", "0", ""]])  # a page someone opened
 
     def test_a_page_someone_opens_is_not_tagged_by_a_refresh_under_way(self):
         calls = self.run_js(self.piece("async function render(") + """
@@ -1473,7 +1513,7 @@ const draw = async () => { await api("/api/game"); await new Promise((r) => setT
   console.log(JSON.stringify(calls));
 })();
 """)
-        self.assertEqual([c[1] for c in calls], ["1", "", "", ""])
+        self.assertEqual([c[1] for c in calls], ["1", "0", "0", "0"])
 
     def test_every_timer_fetch_is_tagged(self):
         self.assertIn('api("/api/badges", undefined, { poll: true })', self.piece("async function pollBadges("))
@@ -1853,7 +1893,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(gate.active_at, idle)
         for path in ("/api/home", "/api/jobs"):  # asked for by a person, even the jobs list
             gate.active_at = idle
-            self.get(path)
+            self.get(path, {"X-Poll": "0"})
             self.assertGreater(gate.active_at, time.monotonic() - 5, path)
         gate.active_at = idle
         self.post("/api/not-interested", {"qid": "Q301"})
@@ -1868,6 +1908,46 @@ class ServerTest(unittest.TestCase):
         with mock.patch.object(wclient, "GATE", gate):
             self.get("/api/home")
         self.assertGreater(gate.active_at, time.monotonic() - 5)
+
+    def test_another_sites_picture_reads_nothing_over_plain_http(self):
+        # To http://<LAN address> a browser doesn't say which site a read comes from.
+        browser = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}
+        for path in ("/api/item?system=gb&qid=Q301&open=1", "/api/home", "/api/plugins/x/search?q=a"):
+            self.assertEqual(self.get(path, browser)[0], 403, path)
+        for path in ("/api/home", "/api/games?system=gb"):  # the page itself, https, and no browser at all
+            for h in ({**browser, "X-Poll": "0"}, {**browser, "Sec-Fetch-Site": "same-origin"}, {"User-Agent": "curl/8"}):
+                self.assertEqual(self.get(path, h)[0], 200, (path, h))
+        self.assertEqual(self.get("/api/corrections/export", browser)[0], 200)  # a link on the page
+        self.assertEqual(self.get("/api/plugins/x/ui.js", browser)[0], 404)  # a plugin's own file: looked for
+        self.assertEqual(self.get("/api/home", {**browser, "X-Poll": "0", "Sec-Fetch-Site": "cross-site"})[0], 403)
+
+    def test_a_file_that_changed_is_never_sent_as_the_one_planned(self):
+        f = Path(self.tmp.name) / "game.sfc"
+        f.write_bytes(b"R" * 5000)
+        entry = storage.Entry(5000, "k", "game", f)
+        self.svc.card_source = lambda card, path: entry
+        self.assertEqual(self.get("/api/cards/file?id=a&path=b")[:2], (200, b"R" * 5000))
+        for now in (6000, 4900):
+            f.write_bytes(b"R" * now)
+            status, body, _ = self.get("/api/cards/file?id=a&path=b")
+            self.assertEqual((status, b"changed" in body), (409, True), now)
+
+        class Short:  # it got shorter while it was read: what came must not look whole
+            src = None
+            size = 5000
+
+            def open(self):
+                return io.BytesIO(b"R" * 4900)
+        self.svc.card_source = lambda card, path: Short()
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(http.client.IncompleteRead) as short:
+            self.get("/api/cards/file?id=a&path=b")
+        self.assertEqual(short.exception.partial, b"R" * 4900)
+
+    def test_a_write_that_makes_no_sense_is_refused(self):
+        for path, body in (("/api/send", {"key": "a", "device": None}), ("/api/devices/delete", {"id": []}),
+                           ("/api/jobs/cancel", {"id": None}), ("/api/transfers/cancel", {"id": 10 ** 30}),
+                           ("/api/settings", {"interval": float("inf")})):
+            self.assertEqual(self.post(path, body)[0], 400, path)
 
     def test_static_paths_are_strict(self):
         for p in ("/static/../store.py", "/static/%2e%2e/app.py", "/static/app.js.bak"):
@@ -2042,7 +2122,6 @@ class ServerTest(unittest.TestCase):
         self.cfg.hostnames = []
 
     def test_writes_need_an_honest_length(self):
-        import http.client
         port = self.httpd.server_address[1]
         for length in ("-1", "abc"):
             c = http.client.HTTPConnection("127.0.0.1", port)

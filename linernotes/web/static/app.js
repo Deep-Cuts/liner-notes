@@ -125,7 +125,7 @@ function adultToggle(g) {
 }
 
 async function api(path, body, { poll = false } = {}) {
-  const headers = poll || polling ? { "X-Poll": "1" } : {};
+  const headers = { "X-Poll": poll || polling ? "1" : "0" };  // on every call: the server knows the page by it
   const opts = body === undefined ? { headers } : {
     method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
   };

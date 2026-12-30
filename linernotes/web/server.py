@@ -207,10 +207,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorised():
             return
         url = urllib.parse.urlparse(self.path)
-        if url.path.startswith(("/api/", "/media")) and \
-                self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none"):
-            # Another site's <img> or <script> must not read the library or
-            # start a Wikidata search under the operator's contact.
+        if url.path.startswith(("/api/", "/media")) and not self._from_page(url.path):
             return self._error(403, "Only this page can use the API.")
         self._active(url.path)
         q = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
@@ -237,12 +234,26 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             self._fail(e)
 
+    def _from_page(self, path: str) -> bool:
+        """Whether a read comes from this page (or from no browser at all): another site's <img> or
+        <script> must not start a Wikidata search under the operator's contact. A browser says where
+        a read comes from only to https and to its own computer. To http://<LAN address> it doesn't,
+        and there the header the page puts on each of its calls tells them apart: another site's page
+        can't add one. What the page links to, and a plugin's files, are loaded without it."""
+        site = self.headers.get("Sec-Fetch-Site")
+        if site:
+            return site in ("same-origin", "none")
+        return (not path.startswith("/api/") or "X-Poll" in self.headers
+                or not self.headers.get("User-Agent", "").startswith("Mozilla/")
+                or path == "/api/corrections/export"
+                or (path.startswith("/api/plugins/") and path.endswith((".js", ".css", ".svg", ".png"))))
+
     def _active(self, path: str) -> None:
         """A person is using the page: background reads slow down for a while.
         What the page fetches on its own (timers, a refresh after a job
-        ends) says ``X-Poll`` and doesn't count, or an open tab would keep
-        the sync slow for good."""
-        if path.startswith("/api/") and not self.headers.get("X-Poll"):
+        ends) says ``X-Poll: 1`` and doesn't count, or an open tab would
+        keep the sync slow for good."""
+        if path.startswith("/api/") and self.headers.get("X-Poll", "0") == "0":
             self.service.touch()
 
     def _fail(self, e: Exception):
