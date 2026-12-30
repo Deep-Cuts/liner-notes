@@ -1909,8 +1909,7 @@ def _frames(db, tag: str, system: str, takes: list[dict], folder: Path) -> int:
         text = ""
     ids = (system + "\t", frames.PICTURE_DISC_IDS.get(system, system) + "\t")
     here = frames.parse("\n".join(x for x in text.splitlines() if x.startswith(ids)))
-    own = [t for found in here.values() for t in found  # put here by hand, and still here
-           if not t["tag"] and frames.path(folder, t).is_file()]
+    own = [t for found in here.values() for t in found if not t["tag"]]  # put here by hand, or still being copied
     mine = {frames.key({**t, "system": system}) for t in own}
     old -= {frames.key(t) for t in own}
     new = {k: t for t in takes if (k := frames.key(t)) not in mine}

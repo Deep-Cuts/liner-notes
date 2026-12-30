@@ -191,6 +191,18 @@ class FramesTest(unittest.TestCase):
         self.assertEqual(self.kept(shots), {(sha(1), take(1)), (sha(1), take(2)), (sha(1), take(3)), (sha(7), take(6)),
                                             (UNLISTED, take(7))})
 
+    def test_a_folder_still_being_copied_in_stays_the_owners(self):
+        self.build("first", release(self.root / "rel"))
+        self.build("second", release(self.root / "rel2", takes=TAKES[1:], tag="frames-2027.02"))
+        own, shots, dst = self.root / "own", self.root / "frames", self.store()
+        lay_out(own, [("gb", *t) for t in TAKES])
+        shots.mkdir()
+        shutil.copy(own / "index.tsv", shots)  # the index first, its pictures after the merge
+        pressing.merge(dst, self.root / "first", frames_dir=shots)
+        shutil.copytree(own / "gb", shots / "gb", dirs_exist_ok=True)
+        pressing.merge(dst, self.root / "second", frames_dir=shots)
+        self.assertEqual(self.kept(shots), {t[::3] for t in TAKES})
+
     def test_a_take_put_there_by_hand_outlives_the_pressings_that_gave_it(self):
         self.build("first", release(self.root / "rel"))
         self.build("second", release(self.root / "rel2", takes=TAKES[1:], tag="frames-2027.02"))
