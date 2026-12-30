@@ -164,7 +164,7 @@ def _budget(parser) -> None:
 
 
 def _press(cfg, args) -> int:
-    from . import library, pressing, ranking
+    from . import library, pressing, ranking, welcome
     from .store import Store
     if args.action == "check":
         return _press_check(pressing, args.folder)
@@ -205,6 +205,7 @@ def _press(cfg, args) -> int:
         print("Liner Notes is running on this data folder: merge a pressing while it is stopped.", file=sys.stderr)
         return 1
     store = Store(cfg.db)
+    welcome.settle(store)  # before there is anything in it: a new install still gets its welcome
     try:
         report = pressing.merge(store, args.folder, ids or None, force=args.force,
                                 progress=lambda m: print(m, file=sys.stderr, flush=True), frames_dir=cfg.data / "frames")

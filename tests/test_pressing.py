@@ -20,7 +20,7 @@ import test_dumps
 import test_mame
 import test_names
 from linernotes import __main__ as cli
-from linernotes import art, boxart, corrections, dumps, gems, history, names, needs, pressing
+from linernotes import art, boxart, corrections, dumps, gems, history, names, needs, pressing, welcome
 from linernotes.store import Store
 from linernotes.wiki import wikidata, wikipedia
 
@@ -330,6 +330,12 @@ class PressingTest(unittest.TestCase):
                 self.assertEqual(cli.main(["press", "merge", str(out)]), 0)
                 self.assertEqual(cli.main(["press", "export", "--systems", "nowhere", "--out", str(out)]), 2)
         self.assertLess(abs(time.time() - src.setting("pressing")["merged_at"]), 60)
+        # A pressing merged before the first start leaves the welcome to come.
+        new = Path(self.tmp.name) / "new"
+        with mock.patch.dict(os.environ, {"LINER_NOTES_DATA": str(new)}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["press", "merge", str(out)]), 0)
+            self.assertFalse(welcome.settle(Store(cli.config.load().db)))
 
 
 class ListsTest(unittest.TestCase):
