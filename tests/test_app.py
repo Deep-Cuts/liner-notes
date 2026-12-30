@@ -1657,6 +1657,24 @@ console.log(JSON.stringify(out));
                                "plugin": ["bRequested", "Look", "Remove request"],
                                "nowhere": ["ni"]})
 
+    def test_a_card_pulled_out_while_it_is_read_is_no_empty_card(self):
+        out = self.node(self.piece("async function listCard(") + """
+const gone = () => { throw new Error("gone"); };
+const list = async (out, bad) => {
+  const file = (name) => ({ kind: "file", getFile: async () => (here && name !== bad ? { size: 7 } : gone()) });
+  const dir = (kids) => ({ kind: "directory", async *entries() { if (!here) gone(); yield* Object.entries(kids); },
+                           getDirectoryHandle: async (n) => kids[n] || gone() });
+  let here = true;
+  const gb = Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`${i}.gb`, file(`${i}.gb`)]));
+  try {
+    const got = await listCard(dir({ roms: dir({ gb: dir(gb) }) }), (n, sized) => { if (sized && out) here = false; });
+    return [got.length, got.filter((f) => !f[1]).length];
+  } catch (e) { return e.message; }
+};
+(async () => console.log(JSON.stringify([await list(false), await list(false, "3.gb"), await list(true)])))();
+""")
+        self.assertEqual(out, [[600, 0], [600, 1], "gone"])
+
     def test_fit_pixels_fills_and_prescales_responsively(self):
         start = self.src.index("const prescaled = new Map();")
         end = self.src.index("\n// poster:", start)

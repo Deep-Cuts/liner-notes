@@ -4881,6 +4881,7 @@ async function listCard(dir, tick) {
       if (++done % 500 === 0) tick(handles.length, done);
     }
   }));
+  if (out.some((f) => !f[1])) for await (const x of dir.entries()) if (x) break; // throws when the card is gone
   return out;
 }
 
