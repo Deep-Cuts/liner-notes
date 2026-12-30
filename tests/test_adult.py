@@ -259,8 +259,8 @@ class AdultTest(unittest.TestCase):
             chain = {"P155": [{"id": f"Q{n - 1}"}]} if n > 30 else {}
             chain |= {"P156": [{"id": f"Q{n + 1}"}]} if n < 33 else {}
             self._add_catalog("nes", f"Q{n}", f"Maze {n}", year=1990, links=50 - n)
-            self.store.run("INSERT INTO items(qid, label, facts, fetched_at) VALUES(?,?,?,0)",
-                           (f"Q{n}", f"Maze {n}", json.dumps({"facts": chain})))
+            self.store.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,0)",
+                           (f"Q{n}", f"Maze {n}", f"Maze {n}", json.dumps({"facts": chain})))
             self._add_game(f"lib/nes/{n}.nes", "nes", f"Maze {n}", f"{n}.nes", year=1990, qid=f"Q{n}")
         self._add_game("lib/gb/30.gb", "gb", "Maze 30", "30.gb", year=1990)  # an unmatched one of the same name
         self.store.run("INSERT INTO adult(kind, system, id, source) VALUES('game', 'gb', 'lib/gb/30.gb', 'test')")
@@ -270,8 +270,15 @@ class AdultTest(unittest.TestCase):
         self.assertIn("Q31", told())
         stories = svc._year_stories()
         self.assertIs(svc._year_stories(), stories)
+
+        def linked(key):  # from its facts, and from its article
+            art = {"lead": '<a data-wiki="Maze 31">Maze 31</a>', "sections": []}
+            return ({v["key"] for f in svc.game(key)["facts"] for v in f["values"] if v.get("key")},
+                    set(svc._local_links(art, key).values()))
+        self.assertEqual(linked("lib/nes/30.nes"), ({"lib/nes/31.nes"}, {"lib/nes/31.nes"}))
         svc.correct({"system": "nes", "kind": "adult", "subject": "Q31", "value": "1"})
         self.assertNotIn("Q31", told())  # the first answer already, not only the next
+        self.assertEqual(linked("lib/nes/30.nes"), (set(), set()))
         self.assertIsNot(svc._year_stories(), stories)
         self.assertNotIn("Q31", {r["qid"] for r in self.store.all(follow.games_sql(self.store)[0])})
         self.assertIn("Q31", {r["qid"] for r in self.store.all(follow.games_sql(self.store, every=True)[0])})

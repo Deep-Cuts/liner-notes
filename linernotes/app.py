@@ -1969,6 +1969,11 @@ class Service:
         links.append({"label": "Wikidata", "url": f"https://www.wikidata.org/wiki/{item['qid']}"})
         return facts, releases, links
 
+    def _linked(self, key: str) -> str:
+        """The SQL clause for the games ``g`` that a game's page may link to: those of the shelf, and
+        no hidden adult game unless the page is one's."""
+        return " AND g.hidden=0" + ("" if key and adult.is_adult_game(self.store, key) else adult.game_sql(self.store))
+
     @staticmethod
     def _further_reading(links: list[dict], article: dict | None) -> None:
         """Wikipedia first, when its article is read."""
@@ -2010,7 +2015,7 @@ class Service:
             for r in self.store.all(
                     f"""SELECT i.enwiki, MIN(g.key) AS key FROM items i
                         JOIN matches m ON m.qid=i.qid JOIN games g ON g.key=m.key
-                        WHERE i.enwiki IN ({qmarks}) GROUP BY i.enwiki""", list(titles)):
+                        WHERE i.enwiki IN ({qmarks}){self._linked(key)} GROUP BY i.enwiki""", list(titles)):
                 if r["key"] != key:
                     local[r["enwiki"]] = r["key"]
         return local
@@ -2358,7 +2363,7 @@ class Service:
         found: dict[str, str] = {}
         rows = self.store.all(
             f"""SELECT m.qid, g.key, g.system FROM matches m JOIN games g ON g.key=m.key
-                WHERE g.hidden=0 AND g.key != ? AND m.qid IN ({q})
+                WHERE g.key != ? AND m.qid IN ({q}){self._linked(key)}
                 ORDER BY g.system != ?, g.sort_name, g.key""", [key, *qids, system])
         for r in rows:
             found.setdefault(r["qid"], r["key"])
