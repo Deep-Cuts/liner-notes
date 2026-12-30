@@ -14,27 +14,26 @@ from __future__ import annotations
 import json
 import re
 
-from . import bands, machines, systems
+from . import adult, bands, machines, match, systems
 
 PEOPLE_SHOWN = 4  # people on a game's tile
 NAME_MIN = 4  # characters in a search before it can name a person
-CANDIDATES = 40  # names a search looks at
 ROLE_ORDER = ("Director", "Producer", "Designer", "Composer", "Programmer")
 
 
-def _owned_count_sql(n: int) -> str:
+def _owned_count_sql(store, n: int) -> str:
     likes = " OR ".join("i.facts LIKE ?" for _ in range(n))
     return f"""SELECT m.qid, MIN(g.year) AS year, MAX(COALESCE(c.links, 0)) AS links, MIN(g.name) AS name,
                       MAX(i.facts) AS facts
                FROM items i JOIN matches m ON m.qid = i.qid JOIN games g ON g.key = m.key
                LEFT JOIN catalog c ON c.qid = m.qid AND c.system = g.system
-               WHERE g.hidden = 0 AND ({likes}) GROUP BY m.qid"""
+               WHERE g.hidden = 0 AND ({likes}){adult.game_sql(store, "g")} GROUP BY m.qid"""
 
 
 def credited(store, pid: str) -> list[dict]:
     """The games on your shelf whose stored credits name `pid` in one of bands.PEOPLE's roles:
     ``[{qid, year, links, name, roles}]``, oldest first."""
-    rows = store.all(_owned_count_sql(1), (f'%"{pid}"%',))
+    rows = store.all(_owned_count_sql(store, 1), (f'%"{pid}"%',))
     out = []
     for r in rows:
         facts = bands._facts(r.pop("facts"))
@@ -124,7 +123,7 @@ def _chip(store, g: dict) -> dict | None:
 # -- a person -----------------------------------------------------------------------------------
 
 def _words(text: str) -> list[str]:
-    return [w for w in re.split(r"\W+", (text or "").casefold()) if w]
+    return [w for w in re.split(r"\W+", match.fold(text or "").casefold()) if w]
 
 
 def person(store, q: str) -> dict | None:
@@ -144,9 +143,9 @@ def person(store, q: str) -> dict | None:
                     "machines": [{"system": s, "name": systems.display(s), "short": systems.short(s), "year": y,
                                   "maker": systems.get(s).maker if systems.get(s) else "", "part": part, "what": what,
                                   "games": counts.get(s, 0), "mine": s in counts} for s, y, part, what in e["machines"]]}
-    like = "%" + "%".join(words) + "%"
-    rows = store.all("SELECT qid, label, enwiki FROM labels WHERE label LIKE ? LIMIT ?", (like, CANDIDATES))
-    rows = [r for r in rows if r["label"] and all(w in _words(r["label"]) for w in words)]
+    rows = store.all("SELECT qid, label, enwiki FROM labels WHERE label IS NOT NULL"
+                     + " AND searchable(label) LIKE ? ESCAPE '\\'" * len(words), [f"%{match.literal(w)}%" for w in words])
+    rows = [r for r in rows if all(w in _words(r["label"]) for w in words)]
     exact = [r for r in rows if _words(r["label"]) == words]
     found = []
     for r in exact or rows:

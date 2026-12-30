@@ -98,6 +98,24 @@ class FitsTest(unittest.TestCase):
         self.assertEqual(self.svc.person("kon"), {})  # too short to name anyone
         self.assertEqual(self.svc.person("igarashi")["name"], "Koji Igarashi")
 
+    def test_a_name_is_found_without_its_accents_and_in_any_order(self):
+        self.label("Q500", "Frédéric Motte")
+        self.item("Q1", "Comet Garden", {"P86": [{"id": "Q500"}]}, year=1992)
+        self.own(COMET, "Q1")
+        for asked in ("Frédéric Motte", "frederic motte", "Motte Frederic"):
+            self.assertEqual(self.svc.person(asked).get("name"), "Frédéric Motte", asked)
+
+    def test_a_person_counts_no_hidden_adult_game(self):
+        self.label("Q500", "Koji Kondo")
+        for qid, key in (("Q1", COMET), ("Q3", ORBIT)):
+            self.item(qid, qid, {"P86": [{"id": "Q500"}]})
+            self.own(key, qid)
+        self.assertEqual(self.svc.person("koji kondo")["count"], 2)
+        self.svc.correct({"system": "gb", "kind": "adult", "subject": "Q3", "value": "1"})
+        self.assertEqual(self.svc.person("koji kondo")["count"], 1)
+        self.svc.update_settings({"adult_content": "blur"})
+        self.assertEqual(self.svc.person("koji kondo")["count"], 2)
+
     def test_a_search_names_an_engineer_with_their_machines(self):
         p = self.svc.person("Gunpei Yokoi")
         self.assertEqual((p["kind"], p["name"]), ("engineer", "Gunpei Yokoi"))
