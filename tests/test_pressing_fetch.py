@@ -207,10 +207,31 @@ class FetchTest(unittest.TestCase):
             adult.rebuild(s)
             return {r["id"] for r in s.all("SELECT id FROM adult WHERE kind = 'game'")}
         self.assertEqual(hidden(), {"lib/gb/n.gb", "lib/gb/l.gb"})
+        self.leave_out("Q666", "Lewd Moth")
         self.fetch(value=str(self.folder))
         self.assertGreater(count(s, "SELECT COUNT(*) AS n FROM catalog"), 1)
         self.assertGreater(count(s, "SELECT COUNT(*) AS n FROM dumps"), 1)
         self.assertEqual(hidden(), {"lib/gb/n.gb", "lib/gb/l.gb"})
+
+    def leave_out(self, *games):
+        """The pressing as one that knew these games for adult, and says so."""
+        index = json.loads((self.folder / "index.json").read_text())
+        index["withheld"]["gb"] = " ".join(map(pressing._left, games))
+        (self.folder / "index.json").write_text(json.dumps(index))
+
+    def test_a_merge_keeps_what_it_leaves_out_and_nothing_else_it_lacks(self):
+        s = self.store
+        for qid, name in (("Q666", "Naughty Moth"), ("Q667", "Merged Moth")):  # the second under a new item since
+            s.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('gb', ?, ?, ?)", (qid, name, json.dumps([name])))
+            s.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                  "VALUES(?, 'lib', 'gb', 'gb', ?, ?, ?, 1, 1)", (f"lib/gb/{qid}", qid, name, name.lower()))
+            s.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?, ?, 'title', 1)", (f"lib/gb/{qid}", qid))
+        s.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', 1, 2)")
+        s.run("INSERT INTO adult(kind, system, id, source) VALUES('qid', 'gb', 'Q667', 'wikidata')")
+        self.leave_out("Q666")  # "not adult" by the owner's word, or not known here for it: no mark
+        self.fetch(value=str(self.folder))
+        self.assertEqual({r["qid"] for r in s.all("SELECT qid FROM catalog WHERE qid IN ('Q666', 'Q667')")}, {"Q666"})
+        self.assertEqual(s.one("SELECT qid FROM matches WHERE key = 'lib/gb/Q666'"), {"qid": "Q666"})
 
     def test_a_sign_in_page_is_not_taken_for_a_pressing(self):
         (self.folder / "index.json").write_text("<html>Sign in</html>")

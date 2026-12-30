@@ -183,8 +183,14 @@ LICENCE.md                 the pack's licence (CC BY-SA 4.0) and the freer terms
  "files": [{"name": "nes.jsonl.gz", "system": "nes", "part": "data", "format": 1,
             "sha256": "<hex>", "bytes": 951204, "rows": {"catalog": 1225, "dumps": 13296},
             "read_at": {"wikidata": 1798790400, "no-intro": 1798794000}}],
- "withdrawn": [{"kind": "article", "key": "Some title", "day": "2027-01-04", "ref": "#3"}]}
+ "withdrawn": [{"kind": "article", "key": "Some title", "day": "2027-01-04", "ref": "#3"}],
+ "withheld": {"nes": "0fa1a98dd65c 405906c9d5be"}}
 ```
+
+`withheld` names the adult games each system's files leave out, by the first 12
+characters of the sha1 of their Wikidata item or their group in the dump lists.
+An install that holds one keeps its own rows of it, so a merge neither brings a
+hidden game back nor takes away one the owner said is not adult.
 
 A data file is one JSON object a line. The first line is a header (`{"pressing":
 1, "tag": "2027-01", "system": "nes", "part": "data"}`; `shared`'s system is

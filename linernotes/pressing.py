@@ -479,7 +479,8 @@ def sources_said(sources: dict | None) -> dict:
 
 
 def write_index(folder: Path, tag: str, files: list[dict], built: float | None = None,
-                withdrawn: list[dict] | None = None, sources: dict | None = None, said: dict | None = None) -> dict:
+                withdrawn: list[dict] | None = None, sources: dict | None = None, said: dict | None = None,
+                scope: dict | None = None) -> dict:
     """index.json for the files written: the pressing's table of contents, its sources as
     ``sources_said`` gives them, or exactly `said` (what masters' state.json kept)."""
     built = time.time() if built is None else built
@@ -488,6 +489,9 @@ def write_index(folder: Path, tag: str, files: list[dict], built: float | None =
              "built": datetime.datetime.fromtimestamp(built, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
              "app": f"liner-notes@{_commit()}", "min_app": __version__, "sources": said,
              "files": files, "withdrawn": [{k: w[k] for k in WITHDRAWN if k in w} for w in withdrawn or []]}
+    if scope:  # what the pressing leaves out, by _left: an install keeps its own rows of those
+        index["withheld"] = {sid: " ".join(sorted(map(_left, {*scope["qids"].get(sid, ()), *scope["grps"].get(sid, ())})))
+                             for sid in sorted({*scope["qids"], *scope["grps"]}) if scope["qids"].get(sid) or scope["grps"].get(sid)}
     (Path(folder) / INDEX).write_text(json.dumps(index, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return index
 
@@ -948,7 +952,7 @@ def export(store, folder: Path, system_ids: list[str], tag: str | None = None,
         said["mame"] = {**said.get("mame", {}), **mame}
     if text:
         return write_state(folder, files, sources_said(said or None), retool_licence, slices=slices)
-    return write_index(folder, tag, files, built=now, withdrawn=withdrawn, sources=said or None)
+    return write_index(folder, tag, files, built=now, withdrawn=withdrawn, sources=said or None, scope=scope)
 
 
 def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float,
@@ -1383,10 +1387,16 @@ def pack(root: Path, out: Path, tag: str) -> dict:
     built = max((v for f in files for v in f["read_at"].values()), default=0)
     said = state.get("sources") if isinstance(state.get("sources"), dict) else None
     index = write_index(out, tag, files, built=built, said=said,
-                        withdrawn=pressbuild.read_withdrawn(root / "withdrawn.tsv", why=True))
+                        withdrawn=pressbuild.read_withdrawn(root / "withdrawn.tsv", why=True), scope=scope)
     pressbuild.write_credits(out, index, str(state.get("retool_licence") or ""))
     pressbuild.write_licence(out, index)
     return index
+
+
+def _left(key: str) -> str:
+    """How the index names a game the pressing leaves out for being adult, by its Wikidata item or its
+    group in the dump lists: enough to know one the install holds."""
+    return hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
 def load_text(store, root: Path, progress=None) -> dict:
@@ -1544,6 +1554,8 @@ def index_of(index) -> dict:
         if key not in best or f["format"] > best[key]["format"]:
             best[key] = f
     index["files"] = list(best.values())
+    if not isinstance(index.get("withheld"), dict):
+        index["withheld"] = {}
     return index
 
 
@@ -1797,12 +1809,13 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False,
         by_table.setdefault(t, []).append(row)
     articles = _reduced(store, by_table.pop("articles", []), skipped)
     now = time.time()
+    left = set(str((index.get("withheld") or {}).get(system) or "").split())  # adult, so not in the file
     rep = {"name": name, "system": system, "written": {}, "kept": {}, "skipped": skipped}
     with store._write_lock, store.connect() as db:
         try:
             if entry["part"] == "data" and "wikidata" in read_at:
                 rep["catalog"] = _catalog(db, system, by_table.pop("catalog", []), read_at["wikidata"],
-                                          index.get("sources") or {})
+                                          index.get("sources") or {}, left)
                 if rep["catalog"] is not None:
                     _pressed(db, tag, [("catalog", system, read_at["wikidata"])])
             elif by_table.pop("catalog", None):
@@ -1820,7 +1833,7 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False,
                               [(r["title"], r["revid"] or 0) for r in articles])
             sources = index.get("sources") or {}
             if entry["part"] == "data":
-                _lists(db, system, by_table, read_at, sources, rep)
+                _lists(db, system, by_table, read_at, sources, rep, left)
                 if rep.get("dumps") is not None:
                     _pressed(db, tag, [("dumps", system, read_at[DUMPS])])
                 _names(db, system, by_table.pop("known_names", []), read_at, sources, rep)
@@ -2073,7 +2086,7 @@ def _said(rep: dict) -> str:
     return out
 
 
-def _catalog(db, system: str, rows_: list[dict], read: float, sources: dict) -> int | None:
+def _catalog(db, system: str, rows_: list[dict], read: float, sources: dict, left=()) -> int | None:
     """Replace the system's catalogue when the pressing read it after this install did, as
     history.refresh_catalog does: what the dumps said of each game (dumped) stays, the joins are
     marked to run again, and the catalogue's age is the pressing's read, not now. Returns how many
@@ -2083,9 +2096,9 @@ def _catalog(db, system: str, rows_: list[dict], read: float, sources: dict) -> 
         return None
     dumped = dict(db.execute("SELECT qid, dumped FROM catalog WHERE system = ? AND dumped IS NOT NULL",
                              (system,)).fetchall())
-    # A pressing never says which adult games it leaves out, so those this install read itself stay.
-    db.execute("DELETE FROM catalog WHERE system = ? AND qid NOT IN "
-               "(SELECT id FROM adult WHERE kind = 'qid' AND system = ?)", (system, system))
+    # The adult games the pressing leaves out stay as this install read them.
+    db.executemany("DELETE FROM catalog WHERE system = ? AND qid = ?", [(system, q) for (q,) in db.execute(
+        "SELECT qid FROM catalog WHERE system = ?", (system,)).fetchall() if _left(q) not in left])
     db.executemany(
         "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki, links, kind, released, others, "
         "places, dumped) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2169,7 +2182,7 @@ def _older(sources: dict, source: str, field: str, current: int) -> bool:
     return not isinstance(v, int) or isinstance(v, bool) or v < current
 
 
-def _lists(db, system: str, by_table: dict, read_at: dict, sources: dict, rep: dict) -> None:
+def _lists(db, system: str, by_table: dict, read_at: dict, sources: dict, rep: dict, left=()) -> None:
     """A system's dump lists, as dumps.read keeps them (dumps.keep_into: each game keeps its id
     while its group does, a game gone from the lists is marked gone, corrections applied), when the
     pressing read them after this install did. The joins are marked to run again (merge runs
@@ -2205,7 +2218,7 @@ def _lists(db, system: str, by_table: dict, read_at: dict, sources: dict, rep: d
         rep["skipped"].setdefault("invalid", {})["dumps"] = lone
     if rows["dumps"] and not games:
         return  # nothing whole to put in place of what the install holds
-    games += _adult_games(db, system, {g["grp"] for g in games}, seen)
+    games += _adult_games(db, system, {g["grp"] for g in games}, seen, left)
     files = rows["dump_state"][0]["files"] if rows["dump_state"] else {}
     dumps.keep_into(db, system, games, files, read)
     stale = system not in dumps.FROM_MAME and _older(sources, "libretro-database", "dumps_reading", dumps.READING)
@@ -2215,12 +2228,13 @@ def _lists(db, system: str, by_table: dict, read_at: dict, sources: dict, rep: d
     rep["dumps"] = sum(len(g["dumps"]) for g in games)
 
 
-def _adult_games(db, system: str, given: set[str], seen: set[str]) -> list[dict]:
-    """The install's own adult games of the lists that the pressing leaves out without a word."""
+def _adult_games(db, system: str, given: set[str], seen: set[str], left=()) -> list[dict]:
+    """The install's own games of the lists that the pressing says it leaves out."""
     out = []
+    if not left:
+        return out
     for t in [dict(r) for r in db.execute(
-            "SELECT t.* FROM titles t JOIN adult a ON a.kind = 'title' AND a.system = t.system "
-            "AND a.id = CAST(t.id AS TEXT) WHERE t.system = ? AND t.gone_at IS NULL", (system,))]:
+            "SELECT * FROM titles WHERE system = ? AND gone_at IS NULL", (system,)) if _left(r["grp"]) in left]:
         ds = [dict(d) for d in db.execute("SELECT * FROM dumps WHERE title = ?", (t["id"],)) if d["sha1"] not in seen]
         if t["grp"] in given or t["grp"].startswith(corrections.APART) or not ds:
             continue

@@ -729,6 +729,9 @@ class AdultTest(unittest.TestCase):
         packed = self.root / "packed-meta"
         idx = pressing.pack(tree, packed, "2027-01")
         by_name = {f["name"]: f for f in idx["files"]}
+        self.assertEqual({s: set(v.split()) for s, v in idx["withheld"].items()}, {  # said, for the installs that have them
+            "nes": set(map(pressing._left, ("Q10", "Q12", "after", "velvet"))),
+            "arcade": set(map(pressing._left, ("Q50", "galpanic")))})
 
         def read_gz(name: str) -> list[dict]:
             return list(pressing.rows(packed / name, by_name[name], "2027-01"))
