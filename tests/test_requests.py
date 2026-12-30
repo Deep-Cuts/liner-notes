@@ -1,4 +1,6 @@
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -42,6 +44,36 @@ class WantTest(unittest.TestCase):
         # Folder systems can be wanted too.
         self.assertEqual(self.svc.want({"system": "dos", "title": "Cave Crawler"})["state"], "wanted")
         self.assertIn("dos", [s["id"] for s in self.svc.requestable_systems()])
+
+    def test_two_clicks_at_once_make_one_request(self):
+        ask = {"system": "gb", "title": "Lantern Moth", "qid": "Q300"}
+        ready = threading.Barrier(4)
+        looking = self.svc._open_request
+
+        def slowly(*args):
+            found = looking(*args)
+            time.sleep(0.02)  # the other clicks look meanwhile
+            return found
+        self.svc._open_request = slowly
+        threads = [threading.Thread(target=lambda: (ready.wait(), self.svc.want(ask))) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(self.svc.requests()), 1)
+
+    def test_passing_on_a_game_moves_no_other_to_a_page_already_seen(self):
+        st = self.svc.store
+        st.many("INSERT INTO catalog(system, qid, label, aliases, links, dumped) VALUES(?, ?, ?, '[]', ?, 1)",
+                [(s, f"Q{n}{i}", f"{s} {i}", 50 - i) for n, s in enumerate(("gb", "nes", "snes"), 1) for i in range(6)])
+        every = [g["qid"] for g in self.svc.missing()["games"]]
+        shown = [g["qid"] for g in self.svc.missing(limit=9)["games"]]
+        self.assertEqual(shown, every[:9])
+        for qid in shown[:3]:
+            self.svc.not_interested(qid)
+        rest = self.svc.missing(limit=20, offset=6)  # six of the nine are still on the page
+        self.assertEqual([g["qid"] for g in rest["games"]], every[9:])
+        self.assertEqual(rest["total"], len(every) - 3)
 
     def dumped_catalogue(self):
         """Game Boy and NES lists whose dumps have been read: Q300 dumped on the Game Boy, Q301 on

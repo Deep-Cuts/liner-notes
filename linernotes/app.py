@@ -143,6 +143,7 @@ class Service:
         self._cartridges = threading.BoundedSemaphore(2)  # each read can take 96 MB
         self._opened: dict[str, float] = {}  # read_key(qid) -> when opening a page last asked Wikimedia
         self._rank_lock = threading.Lock()
+        self._want_lock = threading.Lock()  # one request looked for and made at a time (want)
         self._bands_lock = threading.Lock()  # one telling of the story bands at a time (bands)
         self._pressing_lock = threading.Lock()  # one reading of the pressing at a time (refresh_pressing)
         self._peeked: tuple = (0.0, None, None)  # setup's look at the pressing's index: (when, source, view)
@@ -3314,6 +3315,10 @@ class Service:
         device_id = int(body["device"]) if body.get("device") else None
         if device_id is not None:
             self._device(device_id)
+        with self._want_lock:
+            return self._want(sysdef, title, qid, sha1, dumped, device_id)
+
+    def _want(self, sysdef, title: str, qid: str | None, sha1: str | None, dumped: dict | None, device_id: int | None) -> dict:
         have = self._in_library(sysdef.id, title, qid) or (dumped and dumps.owned(self.store, sysdef.id, dumped["id"]))
         if have:
             raise ValueError(f"{title} is already in your library.")
