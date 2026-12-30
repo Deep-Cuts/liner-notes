@@ -12,6 +12,8 @@ Basic; any user name).
 from __future__ import annotations
 
 import base64
+import gzip
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -23,6 +25,7 @@ import threading
 import time
 import traceback
 import urllib.parse
+from functools import lru_cache
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -43,6 +46,21 @@ MAX_BODY = 64 * 1024
 CARD_BODY = 48 * 1024 * 1024
 # And a file of corrections to import (corrections.import_text caps it far lower).
 BIG_BODIES = {"/api/cards/read", "/api/cards/filled", "/api/corrections/import"}
+GZIP_FROM = 1400  # bytes: a shorter answer fits one packet as it is
+
+
+@lru_cache(maxsize=256)
+def _read_static(path: Path, _mtime: int, _size: int, squeeze: bool) -> tuple[str, bytes, bytes | None]:
+    data = path.read_bytes()
+    small = gzip.compress(data, 9, mtime=0) if squeeze else None
+    return f'W/"{hashlib.sha1(data).hexdigest()[:20]}"', data, small
+
+
+def _static_file(path: Path, squeeze: bool) -> tuple[str, bytes, bytes | None]:
+    """One of the page's own files: its tag, itself, and itself in gzip when `squeeze`. Read again
+    only when it changes on disk."""
+    st = path.stat()
+    return _read_static(path, st.st_mtime_ns, st.st_size, squeeze)
 
 
 def _number(text: str | None) -> int:
@@ -74,9 +92,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, obj, status: int = 200):
         body = json.dumps(obj, ensure_ascii=False, default=str).encode()
-        self._headers(status, "application/json; charset=utf-8", len(body),
-                      {"Cache-Control": "no-store"})
+        extra = {"Cache-Control": "no-store"}
+        if len(body) >= GZIP_FROM and self._takes_gzip():  # quickly: a year of games is a megabyte
+            body = gzip.compress(body, 1, mtime=0)
+            extra |= {"Content-Encoding": "gzip", "Vary": "Accept-Encoding"}
+        self._headers(status, "application/json; charset=utf-8", len(body), extra)
         self.wfile.write(body)
+
+    def _takes_gzip(self) -> bool:
+        for part in (self.headers.get("Accept-Encoding") or "").lower().split(","):
+            name, _, q = part.partition(";")
+            if name.strip() == "gzip":
+                return not re.fullmatch(r"\s*q\s*=\s*0(\.0*)?\s*", q)
+        return False
 
     def _error(self, status: int, message: str):
         self._json({"error": message}, status)
@@ -435,7 +463,6 @@ class Handler(BaseHTTPRequestHandler):
         p = STATIC / name
         if not p.is_file():
             return self._error(404, "Not found.")
-        data = p.read_bytes()
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         if p.suffix == ".webmanifest":
             ctype = "application/manifest+json"
@@ -447,7 +474,20 @@ class Handler(BaseHTTPRequestHandler):
         # script are revalidated.
         cache = "public, max-age=31536000, immutable" if p.suffix == ".woff2" else \
             "public, max-age=86400" if name.startswith("badges/") else "no-cache"
-        self._headers(200, ctype, len(data), {"Cache-Control": cache})
+        etag, data, small = _static_file(p, "charset=" in ctype or ctype.startswith("image/svg"))
+        extra = {"Cache-Control": cache, "ETag": etag}
+        if small is not None:
+            extra["Vary"] = "Accept-Encoding"
+        if etag in (self.headers.get("If-None-Match") or ""):  # the copy the browser has is this one
+            self.send_response(304)
+            for k, v in extra.items():
+                self.send_header(k, v)
+            self.end_headers()
+            return
+        if small is not None and self._takes_gzip():
+            data = small
+            extra["Content-Encoding"] = "gzip"
+        self._headers(200, ctype, len(data), extra)
         self.wfile.write(data)
 
     # -- POST ----------------------------------------------------------------------------

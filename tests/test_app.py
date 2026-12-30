@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import gzip
 import io
 import json
 import re
@@ -1775,6 +1776,30 @@ class ServerTest(unittest.TestCase):
         self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
         status, body, _ = self.get("/api/games?system=gb")
         self.assertEqual(json.loads(body)["total"], 2)  # the hidden one stays out
+
+    def test_the_page_is_sent_small_and_only_once(self):
+        _, plain, headers = self.get("/static/app.js")
+        self.assertNotIn("Content-Encoding", headers)
+        status, small, zipped = self.get("/static/app.js", {"Accept-Encoding": "gzip, deflate"})
+        self.assertEqual((status, zipped["Content-Encoding"], zipped["Vary"]), (200, "gzip", "Accept-Encoding"))
+        self.assertEqual(gzip.decompress(small), plain)
+        self.assertLess(len(small), len(plain) / 3)
+        self.assertEqual(self.get("/static/app.js", {"Accept-Encoding": "gzip;q=0"})[1], plain)
+        # A browser that has this one is told so; one with another gets it.
+        status, body, _ = self.get("/static/app.js", {"If-None-Match": headers["ETag"]})
+        self.assertEqual((status, body), (304, b""))
+        self.assertEqual(self.get("/static/app.js", {"If-None-Match": 'W/"old"'})[0], 200)
+        # Answers too: a year of games is a megabyte.
+        plain = self.get("/api/settings")[1]
+        _, small, zipped = self.get("/api/settings", {"Accept-Encoding": "gzip"})
+        self.assertEqual(zipped["Content-Encoding"], "gzip")
+        self.assertEqual(json.loads(gzip.decompress(small)), json.loads(plain))
+
+    def test_a_number_nobody_would_ask_for_is_no_error(self):
+        huge = "9" * 30
+        for path in (f"/api/year?year={huge}", f"/api/games?offset={huge}", "/api/games?offset=\u00b2&limit=x",
+                     f"/api/missing?system=gb&offset={huge}", "/api/year?year=x", f"/api/year_review?year={huge}"):
+            self.assertEqual(self.get(urllib.parse.quote(path, safe="/?&="))[0], 200, path)
 
     def test_using_the_page_slows_background_reads(self):
         gate = wclient.Gate()
