@@ -374,6 +374,7 @@ def match(index, game: dict, row: dict) -> tuple[dict | None, list[dict]]:
     best, cands = index.match(said)
     if not best:
         best, _ = index.match({**said, "year": None})
+        best = best if best and best["exact"] else None  # a near title of another year is another game
     if not best and not from_file(game["name"], game["path"]):  # its gamelist's name, in other words than TOSEC's
         best, _ = index.match(game)
     if not best:

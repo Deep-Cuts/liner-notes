@@ -120,6 +120,12 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(self.svc.name_files(), ["c64"])
         self.assertEqual(self.st.one("SELECT name FROM file_names WHERE kind = '' ORDER BY name")["name"], "The Silent Wolf")
 
+    def test_a_near_title_of_another_year_is_another_game(self):
+        self.st.run("UPDATE catalog SET label = 'Silent Fox Hunting', aliases = ?, year = 1999 WHERE qid = 'Q1'",
+                    ('["Silent Fox Hunting"]',))
+        self.svc.name_files()
+        self.assertIsNone(self.qid("0000006a.d64"))
+
     def test_a_later_side_shows_the_first_sides_pictures(self):
         self.svc.name_files()
         a, b = (hashlib.sha1(self.FILES[n]).hexdigest() for n in ("0000006a.d64", "0000006b.d64"))

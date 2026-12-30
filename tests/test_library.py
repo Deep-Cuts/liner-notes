@@ -357,6 +357,11 @@ class MatchTest(unittest.TestCase):
     def test_a_short_title_is_not_a_prefix_of_every_sequel(self):
         self.assertIsNone(self.m(name="Iron Owl Solid: The Twin Moons", path="x.iso"))
 
+    def test_super_and_junior_are_other_games(self):
+        ix = match.Index([{"qid": "Q1", "names": ["Night Moth"], "year": 1980, "enwiki": None}])
+        for name in ("Super Night Moth", "Jr. Night Moth", "Night Moth Junior"):
+            self.assertIsNone(ix.match({"name": name, "path": "x.a52", "year": 1980})[0], name)
+
     def test_numbers_must_agree(self):
         self.assertEqual(self.m(name="Tin Knight II", path="x.gb"), "Q2")
         self.assertEqual(self.m(name="Tin Knight 3", path="x.gb"), "Q3")

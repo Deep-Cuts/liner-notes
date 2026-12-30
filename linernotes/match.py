@@ -34,7 +34,7 @@ STOP = {"the", "a", "an", "of", "and", "edition", "version", "game"}
 THRESHOLD = 0.86
 EDITION = {"turbo", "deluxe", "dx", "plus", "special", "remix", "championship", "hyper", "ex",
            "gold", "ultimate", "complete", "collection", "anniversary", "remastered", "hd",
-           "redux", "director", "directors", "cut", "arrange", "arranged", "remake", "returns"}
+           "redux", "super", "jr", "junior", "director", "directors", "cut", "arrange", "arranged", "remake", "returns"}
 POSSESSIVE_RE = re.compile(r"^\s*[A-Z][\w.]*(?:\s[A-Z][\w.]*)?['’]s\s+(?=\S)")
 TAG_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
 _ORDINAL = re.compile(r"(\d)(st|nd|rd|th)\b")
