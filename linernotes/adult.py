@@ -538,6 +538,23 @@ def rebuild(store, frames_dir: Path | None = None) -> dict:
     }
 
 
+def touches(store, keys, qids) -> bool:
+    """Whether matching these library games to other Wikidata items (`qids`, those before and after)
+    can change what is marked: only when one of them is marked, or a correction speaks of one. A
+    mark spreads along matches, so between games that have none there is nothing to spread."""
+    qids = [q for q in dict.fromkeys(qids) if q]
+    if adult_games(store, keys):
+        return True
+    for i in range(0, len(qids), _CHUNK):
+        part = qids[i:i + _CHUNK]
+        marks = ",".join("?" * len(part))
+        if store.one(f"SELECT 1 AS x FROM adult WHERE kind = 'qid' AND id IN ({marks}) "
+                     f"UNION ALL SELECT 1 FROM corrections WHERE kind = 'adult' AND subject IN ({marks}) LIMIT 1",
+                     part + part):
+            return True
+    return False
+
+
 # -- batch and single lookup helpers ---------------------------------------------------
 
 def adult_games(store, keys) -> set[str]:

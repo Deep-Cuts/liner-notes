@@ -41,6 +41,7 @@ dump, the shortest path. ``box`` is the copy whose library cover the ones withou
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from pathlib import Path
 
 from . import dumps, match, pieces, series, tosec
@@ -66,6 +67,7 @@ def on(store) -> bool:
     return store.setting("hide_copies", True) is not False
 
 
+@lru_cache(maxsize=8192)  # a few thousand publishers name every game
 def _words(publisher: str) -> frozenset[str]:
     if any(r in publisher.lower() for r in REPACKERS):
         return frozenset()

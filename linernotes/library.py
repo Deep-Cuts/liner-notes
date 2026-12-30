@@ -539,7 +539,7 @@ BORROWED_YEAR = """COALESCE(
        AND n.kind = ''))"""
 
 
-def borrow_years(store, library: str | None = None, folder: str | None = None) -> int:
+def borrow_years(store, library: str | None = None, folder: str | None = None, system: str | None = None) -> int:
     """Give the games whose gamelist has no date the year Wikidata or IGDB knows (BORROWED_YEAR), or
     none when neither does: games.year only, never the gamelist, where a year alone would read as
     1 January. Run after each read of a folder and whenever matches change. Only `library`'s
@@ -547,6 +547,8 @@ def borrow_years(store, library: str | None = None, folder: str | None = None) -
     where, args = "", ()
     if library is not None:
         where, args = " AND library = ? AND folder = ?", (library, folder)
+    if system is not None:
+        where, args = f"{where} AND system = ?", (*args, system)
     return store.run(f"UPDATE games SET year = {BORROWED_YEAR} WHERE released = ''"
                      f" AND year IS NOT {BORROWED_YEAR}{where}", args) or 0
 

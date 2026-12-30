@@ -211,11 +211,11 @@ def twins(store, system: str) -> dict[str, str]:
     return out
 
 
-def refresh(store) -> int:
+def refresh(store, system: str | None = None) -> int:
     """Work the pieces out again from what is stored, and drop the matches their names alone gave
-    them. Returns how many there are."""
+    them, of one system or of all. Returns how many there are."""
     n = 0
-    for sid in SYSTEMS:
+    for sid in SYSTEMS if system is None else [s for s in SYSTEMS if s == system]:
         files = _read(store, sid)
         found = settle(files)
         n += len(found)

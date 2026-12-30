@@ -81,6 +81,7 @@ INFAMOUS = (
     (re.compile(r"\b(?:the game|it) (?:is|was|became) (?:notorious|infamous)\b", re.I),
      "notorious, by its article"),
 )
+_INFAMOUS_SAYS = ("worst", "commercial", "video game crash", "notorious", "infamous")  # one is in all of them
 INFAMOUS_WORDS = 1000  # an article this long makes a flop famous enough, whatever its sitelinks
 REMAKE_WORDS = re.compile(r"\b(?:remake|remade|remaster|reimagin|re-imagin|rebuilt|"
                           r"enhanced version|updated version|reboot)", re.I)
@@ -220,6 +221,8 @@ def lead_platforms(lead: str) -> set[str]:
     if cut:
         tail = re.split(r"\b(?:based on|in which|where|that|which|featuring)\b", first[cut.end():])[0]
         found |= {_LEAD_NAMES[m.lower()] for m in _LEAD_RE.findall(tail)}
+    if "originally" not in lead.lower():
+        return found
     for m in re.finditer(r"\boriginally (?:released|developed|published|made) (?:\w+ )?for (?:the )?([^.;]+)",
                          lead, re.I):
         found |= {_LEAD_NAMES[x.lower()] for x in _LEAD_RE.findall(m.group(1))}
@@ -291,9 +294,15 @@ def import_of(g: Game, sysdef: systems.System | None) -> str | None:
     return None
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
+
+
 def _infamous(lead: str) -> str | None:
     """The reason a lead gives for a famous flop, or None. A sentence about one version
     ("the DS version is considered one of the worst") doesn't damn the whole game."""
+    low = lead.lower()
+    if not any(w in low for w in _INFAMOUS_SAYS):  # as nearly every lead: no need to take it apart
+        return None
     for sentence in _sentences(lead):
         if re.search(r"\b(?:version|versions|port|ports|counterparts?)\b", sentence, re.I):
             continue
@@ -304,11 +313,11 @@ def _infamous(lead: str) -> str | None:
 
 
 def _sentences(lead: str) -> list[str]:
-    return re.split(r"(?<=[.!?])\s+(?=[A-Z])", lead)
+    return _SENTENCE_END.split(lead)
 
 
 def _first_sentences(lead: str, n: int = 2) -> str:
-    return " ".join(_sentences(lead)[:n])
+    return " ".join(_SENTENCE_END.split(lead, maxsplit=n)[:n])
 
 
 def _same_title(a: str, b: str) -> bool:
@@ -405,8 +414,10 @@ def _owned(store) -> list[dict]:
            WHERE g.hidden = 0 AND m.qid IS NOT NULL GROUP BY g.system, m.qid""")
 
 
-def rerank(store) -> dict:
-    """Rank every catalogue and library game, system by system, into the ranks table."""
+def rerank(store, only=None) -> dict:
+    """Rank every catalogue and library game, system by system, into the ranks table. `only`: just
+    the games of these systems, after a change that moves no other's."""
+    only = None if only is None else {s for s in only if s}
     catalog = store.all("SELECT system, qid, links, year, enwiki, kind FROM catalog")
     owned = _owned(store)
     # The Wikidata items the library has, on any system: the history sync reads these and no others.
@@ -417,8 +428,12 @@ def rerank(store) -> dict:
     if not follow.has_library(store):  # the explored reading stands in for the library's
         sql, args = follow.games_sql(store)
         read |= {r["qid"] for r in store.all(f"SELECT DISTINCT qid FROM ({sql})", args)}
-    items = {r["qid"]: r for r in store.all("SELECT qid, enwiki, facts FROM items") if r["qid"] in read}
-    words = {r["title"]: r for r in store.all("SELECT title, words, lead FROM articles")}
+    if only is not None:  # their games' credits and articles are all that is read
+        read &= {c["qid"] for c in catalog if c["system"] in only} | {o["qid"] for o in owned if o["system"] in only}
+    items = {r["qid"]: r for r in _read_for(store, "SELECT qid, enwiki, facts FROM items", "qid", read, only)
+             if r["qid"] in read}
+    titled = {i["enwiki"] for i in items.values()} | {c["enwiki"] for c in catalog if c["qid"] in read}
+    words = {r["title"]: r for r in _read_for(store, "SELECT title, words, lead FROM articles", "title", titled, only)}
     box = {(r["system"], r["qid"]): r for r in store.all("SELECT system, qid, name, japan FROM boxart")}
     overrides = {(r["system"], r["qid"]): r["stamp"]
                  for r in store.all("SELECT system, qid, stamp FROM stamp_overrides")}
@@ -446,19 +461,25 @@ def rerank(store) -> dict:
     by_system: dict[str, dict[str, Game]] = {}
     owned_year = {(o["system"], o["qid"]): o["year"] for o in owned}
     for c in catalog:
-        if c["kind"]:
+        if c["kind"] or only is not None and c["system"] not in only:
             continue
         by_system.setdefault(c["system"], {})[c["qid"]] = Game(qid=c["qid"], links=c["links"] or 0,
                                                               year=c["year"])
     for o in owned:
+        if only is not None and o["system"] not in only:
+            continue
         games = by_system.setdefault(o["system"], {})
         if o["qid"] not in games:
             games[o["qid"]] = Game(qid=o["qid"], links=links_any.get(o["qid"], 0),
                                    year=year_any.get(o["qid"]))
-    rows = []
+    rows: dict[str, set[tuple]] = {}
     counts: dict[str, int] = {}
+    listed: dict[str, dict[str, str]] = {}
+    for c in catalog:
+        listed.setdefault(c["system"], {})[c["qid"]] = c["enwiki"]
     for sid, games in by_system.items():
-        cat_enwiki = {c["qid"]: c["enwiki"] for c in catalog if c["system"] == sid}
+        cat_enwiki = listed.get(sid, {})
+        rows[sid] = set()
         for qid, g in games.items():
             it = items.get(qid)
             if it:
@@ -479,11 +500,45 @@ def rerank(store) -> dict:
             g.override = overrides.get((sid, qid))
         result = rank_system(list(games.values()), systems.get(sid), names, titles)
         for qid, r in result.items():
-            rows.append((sid, qid, r.score, r.rank, r.stamp, r.rank_reason, r.stamp_reason))
+            rows[sid].add((sid, qid, r.score, r.rank, r.stamp, r.rank_reason, r.stamp_reason))
             counts[r.stamp or ""] = counts.get(r.stamp or "", 0) + 1
     with store._write_lock, store.connect() as db:
-        db.execute("DELETE FROM ranks")
-        db.executemany("INSERT INTO ranks(system, qid, score, rank, stamp, rank_reason, stamp_reason) "
-                       "VALUES(?,?,?,?,?,?,?)", rows)
-    store.set_setting("rank_version", VERSION)
-    return {"games": len(rows), "stamps": {k: v for k, v in counts.items() if k}}
+        had: dict[str, set[tuple]] = {}
+        for r in db.execute("SELECT system, qid, score, rank, stamp, rank_reason, stamp_reason FROM ranks"):
+            had.setdefault(r[0], set()).add(tuple(r))
+        for sid in (had.keys() | rows.keys() if only is None else only):  # those that moved are written
+            now = rows.get(sid, set())
+            gone, new = had.get(sid, set()) - now, now - had.get(sid, set())
+            db.executemany("DELETE FROM ranks WHERE system = ? AND qid = ?", [r[:2] for r in gone])
+            db.executemany("INSERT INTO ranks(system, qid, score, rank, stamp, rank_reason, stamp_reason) "
+                           "VALUES(?,?,?,?,?,?,?)", list(new))
+    if only is None:
+        store.set_setting("rank_version", VERSION)
+    return {"games": sum(map(len, rows.values())), "stamps": {k: v for k, v in counts.items() if k}}
+
+
+def _read_for(store, sql: str, column: str, keys: set, only) -> list[dict]:
+    """The whole table when every system is ranked, else the rows of `keys` alone."""
+    if only is None:
+        return store.all(sql)
+    ask = [k for k in keys if k]
+    return [r for i in range(0, len(ask), 500)
+            for r in store.all(f"{sql} WHERE {column} IN ({','.join('?' * len(ask[i:i + 500]))})", ask[i:i + 500])]
+
+
+def moved(store, system: str, qids) -> set[str]:
+    """The systems whose ranks may move when what `system`'s games are, or what these items say, has
+    changed: itself, each one that lists or holds one of them (an item is read once, for every
+    system), and those of the games based on one."""
+    out, qids = {system}, [q for q in dict.fromkeys(qids) if q]
+    if qids:
+        like = " OR ".join(["facts LIKE ?"] * len(qids))
+        qids += [r["qid"] for r in store.all(f"SELECT qid FROM items WHERE facts LIKE '%\"P144\"%' AND ({like})",
+                                             [f'%"{q}"%' for q in qids])]
+    for i in range(0, len(qids), 400):
+        part = qids[i:i + 400]
+        marks = ",".join("?" * len(part))
+        out |= {r["system"] for r in store.all(
+            f"SELECT system FROM catalog WHERE qid IN ({marks}) UNION SELECT g.system FROM matches m "
+            f"JOIN games g ON g.key = m.key WHERE m.qid IN ({marks})", part + part)}
+    return out

@@ -813,18 +813,20 @@ class Service:
 
     # -- ranks and stamps (ranking.py) ---------------------------------------------------
 
-    def rerank(self) -> dict:
-        """Rank every game again from what is stored; quick (about two seconds for 30,000 games). The
+    def rerank(self, system: str | None = None, qids=()) -> dict:
+        """Rank every game again from what is stored (a few seconds for 48,000 games), or, with
+        `system`, only what a change of that system's games moves: a match, a stamp or a correction a
+        person is waiting on. `qids`: the items the change was about (ranking.moved). The
         games with no date of their own take their year again first, as the matches now say, and which
         files are pieces of a game (pieces.py), copies of one (copies.py) or a collection's disks
         (series.py) is worked out again."""
         with self._rank_lock:
             try:
-                pieces.refresh(self.store)
-                library.borrow_years(self.store)
-                copies.refresh(self.store)
+                pieces.refresh(self.store, system)
+                library.borrow_years(self.store, system=system)
+                copies.refresh(self.store, system)
                 series.refresh(self.store)
-                return ranking.rerank(self.store)
+                return ranking.rerank(self.store, ranking.moved(self.store, system, qids) if system else None)
             except Exception as e:  # a bad rank must never stop a sync or a scan
                 self.store.log("history", f"Ranking failed: {type(e).__name__}: {e}")
                 return {}
@@ -861,7 +863,7 @@ class Service:
                            (row["system"], row["qid"], "" if stamp == "none" else stamp, time.time()))
         else:
             raise ValueError("Not a stamp: " + stamp)
-        self.rerank()
+        self.rerank(row["system"])
         return {"ok": True}
 
     def _gather(self, rows: list[dict], words: tuple[str, ...] | list[str] = ()) -> list[dict]:
@@ -2743,6 +2745,7 @@ class Service:
             raise KeyError(key)
         was = self.store.one("SELECT qid, method FROM matches WHERE key=?", (key,))
         old = was["qid"] if was and was["method"] == "pinned" else None
+        before = self._matched(g["system"])
         if qid == "auto":
             history.unpin(self.store, key)
             fixed = self._pin_dump(key, g["system"], old, None)
@@ -2750,8 +2753,12 @@ class Service:
         else:
             history.pin(self.store, key, qid or None)
             fixed = self._pin_dump(key, g["system"], old, qid or None)
-        self.rerank()
-        adult.rebuild(self.store, self.config.data / "frames")
+        after = self._matched(g["system"])
+        keys = [k for k in before.keys() | after.keys() if before.get(k) != after.get(k)]
+        qids = {m.get(k) for m in (before, after) for k in keys} - {None}
+        self.rerank(g["system"], qids)
+        if adult.touches(self.store, keys, qids):
+            adult.rebuild(self.store, self.config.data / "frames")
         out: dict = {"ok": True}
         if fixed:
             self._write_mirror()
@@ -2765,10 +2772,16 @@ class Service:
 
             def read(job):
                 out = history.refresh_game(self.store, self.client().interactive(), key)
-                self.rerank()  # the article's length and lead move its rank and stamp
+                self.rerank(g["system"], [now["qid"]])  # the article's length and lead move its rank and stamp
                 return out
             self.jobs.submit(NOW_LANE, f"pin:{key}", "Reading the chosen article", read, key=key)
         return out
+
+    def _matched(self, system: str) -> dict[str, str]:
+        """key -> the Wikidata item each of a system's games is matched to."""
+        return {r["key"]: r["qid"] for r in self.store.all(
+            "SELECT m.key, m.qid FROM matches m JOIN games g ON g.key = m.key WHERE g.system = ? "
+            "AND m.qid IS NOT NULL", (system,))}
 
     def _pin_dump(self, key: str, system: str, old: str | None, new: str | None) -> dict | None:
         """What a pin says of the dump its file is (corrections.md, section 3): pinned to `new`, the
@@ -4135,7 +4148,13 @@ class Service:
         if changed_kind == "adult":
             adult.rebuild(self.store, self.config.data / "frames")
         elif changed_kind != "picture":  # a frame ranks nothing
-            self.rerank()
+            said = [x for x in (out.get("correction"), out.get("undone"), out.get("shared"), *(out.get("replaced") or ())) if x]
+            about = {str(x.get(k) or "") for x in said for k in ("subject", "value")}
+            where = {x.get("system") for x in said}
+            if len(where) == 1 and (sid := where.pop()):
+                self.rerank(sid, [q for q in about if adult.QID_RE.fullmatch(q)])
+            else:
+                self.rerank()
         else:
             self._write_soon()  # a frame written into the library that you turned down comes out
         self._write_mirror()

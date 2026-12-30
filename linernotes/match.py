@@ -37,9 +37,14 @@ EDITION = {"turbo", "deluxe", "dx", "plus", "special", "remix", "championship", 
            "redux", "director", "directors", "cut", "arrange", "arranged", "remake", "returns"}
 POSSESSIVE_RE = re.compile(r"^\s*[A-Z][\w.]*(?:\s[A-Z][\w.]*)?['’]s\s+(?=\S)")
 TAG_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
+_ORDINAL = re.compile(r"(\d)(st|nd|rd|th)\b")
+_NOT_WORD = re.compile(r"[^a-z0-9]+")
+_QUOTES = {ord(c): None for c in "’'`´"}
 
 
 def fold(text: str) -> str:
+    if text.isascii():  # nothing to take apart, as most titles are
+        return text
     text = unicodedata.normalize("NFKD", text)
     return "".join(c for c in text if not unicodedata.combining(c))
 
@@ -47,9 +52,9 @@ def fold(text: str) -> str:
 def tokens(name: str) -> list[str]:
     s = fold(TAG_RE.sub(" ", name)).lower()
     s = s.replace("&", " and ").replace("+", " plus ")
-    s = re.sub(r"(\d)(st|nd|rd|th)\b", r"\1", s)
-    s = re.sub(r"[’'`´]", "", s)
-    s = re.sub(r"[^a-z0-9]+", " ", s)
+    s = _ORDINAL.sub(r"\1", s)
+    s = s.translate(_QUOTES)
+    s = _NOT_WORD.sub(" ", s)
     out = []
     for t in s.split():
         t = ROMAN.get(t, t)
