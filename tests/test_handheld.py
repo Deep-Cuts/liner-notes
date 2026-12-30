@@ -110,6 +110,71 @@ class HandheldTest(unittest.TestCase):
         (self.roms / "gb" / "Moth (USA).gb" / "Moth (USA).gb").mkdir(parents=True)
         self.assertEqual(self.send("lib/gb/Moth (USA).gb")["state"], "failed")
 
+        self.put("psx/Quest.m3u", b"Quest.chd\n")
+        self.put("psx/Quest.chd")
+        self.read()
+        own = self.roms / "psx" / "Quest.m3u" / "Quest.m3u"
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"the handheld's own")
+        self.assertEqual(self.send("lib/psx/Quest.m3u")["state"], "failed")
+        self.assertEqual(own.read_bytes(), b"the handheld's own")
+
+    def test_a_refusal_is_told_and_not_waited_out(self):
+        self.put("gb/Moth (USA).gb")
+        self.read()
+        told = []
+        self.svc.notify = told.append
+        for said, why in (("root@192.0.2.10: Permission denied (publickey,password).", "refused the key"),
+                          ("Host key verification failed.", "host key changed")):
+            self.link = f'cat >/dev/null & echo "{said}" >&2; exit 255'
+            t = self.send("lib/gb/Moth (USA).gb")
+            self.assertEqual(t["state"], "failed", said)
+            self.assertIn(why, t["detail"])
+            self.assertIn(why, told.pop())
+
+    def test_the_owners_file_of_the_same_name_is_not_the_librarys(self):
+        self.put("mame/sf2.zip", b"m" * 300)
+        self.read()
+        own = self.roms / "fbneo" / "sf2.zip"
+        own.parent.mkdir()
+        own.write_bytes(b"mine")
+        self.scan()
+        key = "lib/mame/sf2.zip"
+        self.assertEqual(self.on(key), [])
+        self.assertEqual(self.send(key)["state"], "done")
+        self.scan()
+        self.svc.remove_from_device(key, self.dev)
+        self.assertEqual(wait_for(self.svc, f"remove:{self.dev}:{key}")["state"], "done")
+        self.assertEqual(self.there(), {"fbneo/sf2.zip": 4})
+        self.assertEqual(self.on(key), [])
+
+    def test_a_removal_leaves_the_picture_another_game_shows(self):
+        self.put("naomi/moth.zip", b"z" * 300)
+        self.put("naomi/moth/moth.chd", b"c" * 900)
+        self.read()
+        for key in ("lib/naomi/moth", "lib/naomi/moth.zip"):
+            self.assertEqual(self.send(key)["state"], "done")
+        picture = self.roms / "naomi" / "images" / "moth-thumb.png"
+        picture.write_bytes(b"P")
+        for key, left in (("lib/naomi/moth.zip", True), ("lib/naomi/moth", False)):
+            self.svc.remove_from_device(key, self.dev)
+            self.assertEqual(wait_for(self.svc, f"remove:{self.dev}:{key}")["state"], "done")
+            self.assertEqual(picture.exists(), left, key)
+
+    def test_a_send_asks_what_a_card_put_there(self):
+        self.put("mame/crazy.zip", b"m" * 300)
+        self.put("fba/crazy.zip", b"f" * 400)
+        self.read()
+        where = self.roms / "mame" / "crazy.zip"
+        where.parent.mkdir()
+        where.write_bytes(b"m" * 300)  # by a card filled here: no scan has seen it
+        t = self.send("lib/fba/crazy.zip")
+        self.assertEqual((t["state"], where.stat().st_size), ("failed", 300))
+        self.assertEqual(self.on("lib/mame/crazy.zip"), ["Pocket"])  # and so it can be removed
+        where.unlink()
+        self.svc.store.run("DELETE FROM device_files")
+        self.assertEqual(self.send("lib/fba/crazy.zip")["state"], "done")
+
     def test_a_folder_of_any_size_is_read(self):
         names = [f"{i:05d} {'x' * 200}.gb" for i in range(12000)]  # past what one command line holds
         (self.roms / "gb").mkdir()
@@ -234,6 +299,25 @@ class HandheldTest(unittest.TestCase):
         for i in ids:
             wait_for(self.svc, f"transfer:{i}")
         self.assertEqual(self.there(), {})
+        self.assertEqual(self.svc.store.all("SELECT * FROM device_files"), [])
+
+    def test_a_device_forgotten_while_it_is_read_leaves_nothing(self):
+        self.put("gb/Moth (USA).gb")
+        self.read()
+        self.send("lib/gb/Moth (USA).gb")
+        go, at, real = threading.Event(), threading.Event(), self.svc.knulli.scan
+
+        def scan(d):
+            out = real(d)
+            at.set()
+            go.wait(5)
+            return out
+        self.svc.knulli.scan = scan
+        job = self.svc.scan_device(self.dev)
+        self.assertTrue(at.wait(5))
+        self.svc.delete_device(self.dev)
+        go.set()
+        wait_for(self.svc, job.name)
         self.assertEqual(self.svc.store.all("SELECT * FROM device_files"), [])
 
     def test_a_card_gets_one_game_a_place_and_the_folder_a_send_uses(self):

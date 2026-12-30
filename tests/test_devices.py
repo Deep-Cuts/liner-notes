@@ -401,6 +401,11 @@ class GamelistEditTest(unittest.TestCase):
             self.assertTrue((Path(d) / "gamelist.xml.liner-notes.bak").exists())
             self.edit(gl, remove="./New.gb")
             self.assertNotIn("New", gl.read_text())
+            gl.write_text(f"<gameList><game><path>{d}/Full.gb</path><playcount>7</playcount></game></gameList>")
+            self.edit(gl, add={"path": "./Full.gb", "name": "Full"})  # there already, by its full path
+            self.assertEqual(gl.read_text().count("Full.gb"), 1)
+            self.edit(gl, remove="./Full.gb")
+            self.assertNotIn("Full", gl.read_text())
 
     def test_creates_a_missing_gamelist(self):
         with tempfile.TemporaryDirectory() as d:

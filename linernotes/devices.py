@@ -158,6 +158,12 @@ def on_device(game: dict) -> str:
     return path[:-4] if packed(game) else path
 
 
+def stems(path: str) -> set[str]:
+    """The names a game at `path` on a device may file its pictures under: a file's and a folder's."""
+    name = PurePosixPath(path)
+    return {name.name, name.stem}
+
+
 class _Zipped:
     """One member of a packed game, sent as a file or folder of the game's folder on the device."""
 
@@ -352,21 +358,26 @@ class Knulli:
             raise Offline("the device did not answer in time") from e
         if p.returncode == 255:
             err = p.stderr.decode("utf-8", "replace").strip()
-            if "Permission denied" in err:
-                if device.get("password"):
-                    raise DeviceError("the device refused the password: check it on the "
-                                      "Devices page (Edit)")
-                raise DeviceError("the device refused the key: install it (see Setting up a "
-                                  "device), or, if its card is exFAT, give the device's "
-                                  "password instead (Edit)")
-            if "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION" in err:
-                raise DeviceError("the device's host key changed; if it was reinstalled, "
-                                  "use 'Forget host key' and try again")
-            raise Offline(err.splitlines()[-1] if err else "could not connect")
+            raise self._refused(device, err) or Offline(err.splitlines()[-1] if err else "could not connect")
         if p.returncode != 0:
             err = p.stderr.decode("utf-8", "replace").strip()
             raise DeviceError(err.splitlines()[-1] if err else f"exit {p.returncode}")
         return p.stdout.decode("utf-8", "replace")
+
+    @staticmethod
+    def _refused(device: dict, err: str) -> DeviceError | None:
+        """What ssh says when the device is there but won't let us in: waiting for it helps nothing."""
+        if "Permission denied" in err:
+            if device.get("password"):
+                return DeviceError("the device refused the password: check it on the "
+                                   "Devices page (Edit)")
+            return DeviceError("the device refused the key: install it (see Setting up a "
+                               "device), or, if its card is exFAT, give the device's "
+                               "password instead (Edit)")
+        if "Host key verification failed" in err or "REMOTE HOST IDENTIFICATION" in err:
+            return DeviceError("the device's host key changed; if it was reinstalled, "
+                               "use 'Forget host key' and try again")
+        return None
 
     def roms(self, device: dict) -> str:
         path = str(device.get("roms_path") or "/userdata/roms").rstrip("/")
@@ -477,6 +488,9 @@ class Knulli:
                 pass  # the copy there clears it as it ends, else the next send to this folder
         script = (f"set -e; rm -rf -- {q}/{PART}*; trap {shlex.quote('cd /; ' + drop)} EXIT;"
                   f" mkdir -p {q}/images {part}; tar -C {part} -xf -; cd {part}; rm -- {WHOLE};"
+                  # A folder of a file's name there would take the file in, over one of its own.
+                  f" d=$(find . -type f -exec test -d {q}/{{}} \\; -print); [ -z \"$d\" ] ||"
+                  " { echo \"a folder is in the way of $d\" >&2; exit 1; };"
                   f" find . -type d -exec mkdir -p {q}/{{}} \\;; find . -type f -exec mv -f {{}} {q}/{{}} \\;;"
                   # find doesn't pass on that a move failed: a file still here says so.
                   f" [ -z \"$(find . -type f)\" ]")
@@ -585,7 +599,7 @@ class Knulli:
             proc.stderr.close()
         err = b"".join(errs).decode("utf-8", "replace").strip()
         if rc == 255:
-            raise Offline(err.splitlines()[-1] if err else "connection lost")
+            raise self._refused(device, err) or Offline(err.splitlines()[-1] if err else "connection lost")
         if rc != 0 or broke:
             # A full disk is the usual cause.
             clean()
@@ -606,7 +620,7 @@ class Knulli:
 
     def remove(self, device: dict, game_system: str, library_folder: str, path: str,
                device_folder: str | None = None, parts: list[str] | None = None,
-               root: str = "") -> None:
+               root: str = "", pictures: bool = True) -> None:
         """Remove a game from the device. `root` is the other card it sits on, when a scan
         found it there (``card_root``), else "" for the device's ROM folder."""
         base = card_root(root) if root else self.roms(device)
@@ -629,11 +643,11 @@ class Knulli:
             else:
                 folders = folders[:1]
         for folder in folders:
-            self._remove_in(device, folder, path, parts, base)
+            self._remove_in(device, folder, path, parts, base, pictures)
         self.reload(device, None)
 
     def _remove_in(self, device: dict, folder: str, path: str, parts: list[str] | None,
-                   base: str) -> None:
+                   base: str, pictures: bool = True) -> None:
         rel = safe_rel(path)
         dest = f"{base}/{folder}"
         game, name = shlex.quote(f"{dest}/{rel}"), PurePosixPath(rel)
@@ -643,11 +657,17 @@ class Knulli:
         self.run(device, (f"p={shlex.quote(f'{dest}/images/{name.stem}')};"
                           f" [ -d {game} ] && p={shlex.quote(f'{dest}/images/{name.name}')};"
                           f" rm -rf -- {game} {extra} || exit 1;"
-                          " rm -f -- \"$p-thumb\".* \"$p-image\".*"), timeout=60)
+                          + (" rm -f -- \"$p-thumb\".* \"$p-image\".*" if pictures else "")), timeout=60)
         try:
             self.gamelist(device, folder, remove="./" + rel, base=base)
         except DeviceError:
             pass
+
+    def size(self, device: dict, folder: str, path: str) -> int | None:
+        """The size of the file at `path` in a system folder on the device, None when there is none."""
+        f = shlex.quote(f"{self.roms(device)}/{safe_rel(folder)}/{safe_rel(path)}")
+        out = self.run(device, f"if [ -f {f} ]; then stat -c %s {f}; fi", timeout=30).strip()
+        return int(out) if out.isdecimal() else None
 
     def reload(self, device: dict, message: str | None) -> None:
         script = ("(curl -s -m 5 http://127.0.0.1:1234/reloadgames"
@@ -689,7 +709,8 @@ if os.path.exists(path):
     if not os.path.exists(bak): shutil.copy2(path, bak)
 else:
     root = ET.Element('gameList'); tree = ET.ElementTree(root)
-def norm(p): return p[2:] if p.startswith('./') else p
+here = os.path.dirname(path) + '/'
+def norm(p): return p[2:] if p.startswith('./') else p[len(here):] if p.startswith(here) else p
 add, rem = payload.get('add'), payload.get('remove')
 if rem:
     for g in list(root.findall('game')):
@@ -834,7 +855,8 @@ def link_files(store, device_id: int) -> None:
     updates = []
     for r in store.all("SELECT rowid AS id, system, path, folder, size FROM device_files WHERE device_id=?",
                        (device_id,)):
-        fits = exact.get((r["system"], r["path"])) or loose.get((r["system"], r["path"]))
+        fits = [f for f in exact.get((r["system"], r["path"])) or loose.get((r["system"], r["path"])) or ()
+                if f[1] == r["folder"] or f[2] == r["size"]]  # else another set's, of the same name
         key = max(fits, key=lambda f: (f[1] == r["folder"], f[2] == r["size"]))[0] if fits else None
         updates.append((key, r["id"]))
     store.many("UPDATE device_files SET game_key=? WHERE rowid=?", updates)

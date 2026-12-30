@@ -3212,6 +3212,8 @@ class Service:
                 if sid:
                     rows.append((device_id, sid, f["path"], f["size"], f["folder"], f["root"]))
             with self.store._write_lock, self.store.connect() as db:
+                if not db.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone():
+                    return {"files": 0}  # forgotten while it was read
                 # The scan lists each system folder's top level: a game sent into a folder that is still
                 # there ("Hacks/Game.d64") stays.
                 dirs = {(f["root"], f["folder"], f["path"]) for f in files if f["dir"]}
@@ -3293,10 +3295,7 @@ class Service:
                 self._fail_transfer(tid, f"{type(e).__name__}: {e}")
                 self.notify(f"Could not send **{_md(g['name'])}** to **{_md(d['name'])}**: {type(e).__name__}")
                 raise
-            folder = devices.folder_for(d, g["system"], g["folder"])
-            self.store.run("INSERT OR REPLACE INTO device_files(device_id, system, path, size, game_key, folder) "
-                           "VALUES(?,?,?,?,?,?)", (d["id"], systems.canonical(folder) or g["system"],
-                                                   devices.on_device(g), g["size"], g["key"], folder))
+            self._is_there(d, g)
             self.store.run("UPDATE transfers SET state='done', bytes=?, detail='', updated_at=? WHERE id=?",
                            (sent, time.time(), tid))
             self.notify(f"**{_md(g['name'])}** ({systems.display(g['system'])}) is on **{_md(d['name'])}**.")
@@ -3304,13 +3303,31 @@ class Service:
         return self.jobs.submit("device", f"transfer:{tid}", f"Sending {g['name']} to {d['name']}", work,
                                 key=g["key"])
 
+    def _is_there(self, d: dict, g: dict) -> None:
+        """Note that a game is on a device, where a send puts it (nothing, once the device is forgotten)."""
+        folder = devices.folder_for(d, g["system"], g["folder"])
+        self.store.run("INSERT OR REPLACE INTO device_files(device_id, system, path, size, game_key, folder) "
+                       "SELECT id, ?, ?, ?, ?, ? FROM devices WHERE id=?",
+                       (systems.canonical(folder) or g["system"], devices.on_device(g), g["size"], g["key"], folder,
+                        d["id"]))
+
     def _spot_free(self, d: dict, g: dict) -> None:
         """Refuse a send that would write over another library game on the device: MAME's sets share a
         folder there and their files' names, not what is in them."""
-        folder = devices.folder_for(d, g["system"], g["folder"])
+        folder, path = devices.folder_for(d, g["system"], g["folder"]), devices.on_device(g)
         other = self.store.one("SELECT o.name, o.folder FROM device_files f JOIN games o ON o.key = f.game_key "
                                "WHERE f.device_id=? AND f.folder=? AND f.path=? AND f.root='' AND o.key != ? "
-                               "AND o.size IS NOT ?", (d["id"], folder, devices.on_device(g), g["key"], g["size"]))
+                               "AND o.size IS NOT ?", (d["id"], folder, path, g["key"], g["size"]))
+        if not other and not self.store.one("SELECT 1 AS x FROM device_files WHERE device_id=? AND folder=? AND path=? "
+                                            "AND root=''", (d["id"], folder, path)):
+            # A card filled here may have put one there since the device was last read.
+            rivals = [o for o in self.store.all("SELECT * FROM games WHERE path=? AND key != ? AND size IS NOT ?",
+                                                (path, g["key"], g["size"]))
+                      if devices.folder_for(d, o["system"], o["folder"]) == folder]
+            size = self.knulli.size(d, folder, path) if rivals else None
+            other = next((o for o in rivals if o["size"] == size), None)
+            if other:
+                self._is_there(d, other)  # so it can be removed
         if other:
             raise devices.DeviceError(f"{other['name']} from the library's {other['folder']} folder is there under the "
                                       "same file name. Remove it from the device first.")
@@ -3321,9 +3338,11 @@ class Service:
 
     def remove_from_device(self, key: str, device_id: int) -> object:
         d = self._device(device_id)
-        f = self.store.one("SELECT rowid AS id, * FROM device_files WHERE device_id=? AND game_key=?",
-                           (device_id, key))
         g = self.store.one("SELECT * FROM games WHERE key=?", (key,))
+        f = g and self.store.one(  # where a send puts it first: another file of that name may be there too
+            "SELECT rowid AS id, * FROM device_files WHERE device_id=? AND game_key=? "
+            "ORDER BY folder=? DESC, path=? DESC, root LIMIT 1",
+            (device_id, key, devices.folder_for(d, g["system"], g["folder"]), devices.on_device(g)))
         if not f or not g:
             raise KeyError(key)
 
@@ -3340,8 +3359,11 @@ class Service:
                     if olib := self.config.library(o["library"]):
                         kept.update(library.referenced(olib.path / o["folder"], o["path"]))
                 parts = [p for p in parts if p not in kept]
+            shared = any(devices.stems(r["path"]) & devices.stems(f["path"]) for r in self.store.all(
+                "SELECT path FROM device_files WHERE device_id=? AND folder=? AND root=? AND rowid!=?",
+                (device_id, f["folder"], f["root"], f["id"])))
             self.knulli.remove(d, g["system"], g["folder"], f["path"], device_folder=f["folder"],
-                               parts=parts, root=f["root"] or "")
+                               parts=parts, root=f["root"] or "", pictures=not shared)
             self.store.run("DELETE FROM device_files WHERE rowid=?", (f["id"],))
             return {"removed": f["path"]}
         return self.jobs.submit("device", f"remove:{device_id}:{key}",
