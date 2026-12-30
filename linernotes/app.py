@@ -853,7 +853,7 @@ class Service:
         """Rank the games and mark the adult ones again after a scan or a sync, unless nothing they are
         worked out from moved since the last time (history.mark)."""
         frames_dir = self.config.data / "frames"
-        mark = [*history.mark(self.store), adult.frames_sig(frames_dir)]
+        mark = [*history.mark(self.store), adult.frames_sig(frames_dir), follow.picked(self.store)]
         if self.store.setting("ranked_mark") == mark:
             return
         ranked = self.rerank()

@@ -18,7 +18,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import app, history, library, plugins, storage
+from linernotes import app, follow, history, library, plugins, storage
 from linernotes.wiki import wikidata
 from linernotes.app import Service
 from linernotes.config import Config, Library
@@ -202,6 +202,12 @@ class AppTest(unittest.TestCase):
         library.save(self.svc.store, "lib", Path(self.tmp.name) / "lib")
         self.svc.settle_ranks()
         self.assertEqual(len(ranked), 2)
+        follow.set_picked(self.svc.store, ["snes"])  # with no library, the games of these are ranked
+        self.svc.settle_ranks()
+        self.assertEqual(len(ranked), 3)
+        self.svc.store.run("INSERT OR REPLACE INTO boxart_state(system, fetched_at, count) VALUES('gb', 5, 1)")
+        self.svc.settle_ranks()  # covers from one country make an import
+        self.assertEqual(len(ranked), 4)
 
     def test_devices_count_games_on_each_card(self):
         d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10"})

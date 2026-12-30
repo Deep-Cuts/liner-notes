@@ -747,7 +747,8 @@ def mark(store) -> list:
     a game, a match or anything read moves, and once a day for whatever else does."""
     ages = {"games": "seen_at", "matches": "matched_at", "items": "fetched_at", "articles": "fetched_at",
             "labels": "fetched_at", "corrections": "at", "stamp_overrides": "at", "igdb": "tried_at"}
-    states = {"catalog_state": "fetched_at", "known_state": "MAX(fetched_at, COALESCE(linked_at, 0))",
+    states = {"catalog_state": "fetched_at", "boxart_state": "fetched_at",
+              "known_state": "MAX(fetched_at, COALESCE(linked_at, 0))",
               "dump_state": "MAX(fetched_at, COALESCE(linked_at, 0))"}
     asked = [f"(SELECT COUNT(*) || ' ' || COALESCE(MAX({at}), 0) FROM {table})" for table, at in ages.items()]
     asked += [f"(SELECT COUNT(*) || ' ' || COALESCE(SUM({at}), 0) FROM {table})" for table, at in states.items()]
