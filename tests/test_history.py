@@ -389,13 +389,14 @@ class OnThisDayTest(unittest.TestCase):
             history.pin(self.store, key, qid)
 
     def test_the_first_sync_reads_the_games_on_this_day_before_the_rest(self):
-        today, tomorrow, later = (f"1992-{days_from_today(n):%m-%d}" for n in (0, 1, 3))
-        elsewhen = f"1992-{days_from_today(10):%m-%d}"
+        # Pin a mid-month date so month-end / Jan 1 never triggers wikidata.release_day's placeholder filter.
+        today, tomorrow, later, elsewhen = "1992-06-10", "1992-06-11", "1992-06-13", "1992-06-20"
         wiki = DayWiki([("Q1", "Owned", elsewhen, 99), ("Q2", "Today", today, 50),
                         ("Q3", "Tomorrow", tomorrow, 90), ("Q4", "Faint", today, 10), ("Q5", "Later", later, 99)])
         self.library("Q1")
         read = []
-        history.sync(self.store, wiki, then=lambda: read.append(len(wiki.asked)))
+        with mock.patch("time.time", return_value=local("2026-06-10")):
+            history.sync(self.store, wiki, then=lambda: read.append(len(wiki.asked)))
         self.assertEqual(wiki.asked, [
             ("catalogue",),
             ("credits", ["Q2", "Q4", "Q3"]),  # one batch, today's first, best known first
@@ -454,14 +455,15 @@ class OnThisDayTest(unittest.TestCase):
         self.assertTrue(history.on_this_day_due(self.store))
 
     def test_trouble_starting_the_pictures_does_not_stop_the_sync(self):
-        today = f"1992-{days_from_today(0):%m-%d}"
-        wiki = DayWiki([("Q1", "Owned", "1990-01-01" if today[5:] != "01-01" else "1990-06-01", 99),
+        today = "1992-06-10"
+        wiki = DayWiki([("Q1", "Owned", "1990-01-01", 99),
                         ("Q2", "Today", today, 50)])
         self.library("Q1")
 
         def broken():
             raise RuntimeError("no art lane")
-        report = history.sync(self.store, wiki, then=broken)
+        with mock.patch("time.time", return_value=local("2026-06-10")):
+            report = history.sync(self.store, wiki, then=broken)
         self.assertEqual(report["articles"]["fetched"], 1)  # the library's article, read after
         self.assertTrue(any("no art lane" in e["message"] for e in self.store.events()))
 
