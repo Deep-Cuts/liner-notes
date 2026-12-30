@@ -182,6 +182,14 @@ class HandheldTest(unittest.TestCase):
         self.svc.store.run("DELETE FROM device_files")
         self.assertEqual(self.send("lib/fba/crazy.zip")["state"], "done")
 
+        self.put("mame/kinst/k.chd", b"m" * 300)
+        self.put("fba/kinst/k.chd", b"f" * 400)
+        self.read()
+        disk = self.roms / "mame" / "kinst" / "k.chd"
+        disk.parent.mkdir()
+        disk.write_bytes(b"m" * 300)
+        self.assertEqual((self.send("lib/fba/kinst")["state"], disk.stat().st_size), ("failed", 300))
+
     def test_a_folder_of_any_size_is_read(self):
         names = [f"{i:05d} {'x' * 200}.gb" for i in range(12000)]  # past what one command line holds
         (self.roms / "gb").mkdir()

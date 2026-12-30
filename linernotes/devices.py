@@ -667,9 +667,11 @@ class Knulli:
             pass
 
     def size(self, device: dict, folder: str, path: str) -> int | None:
-        """The size of the file at `path` in a system folder on the device, None when there is none."""
+        """The size of the file or folder game at `path` in a system folder on the device, None when
+        there is none."""
         f = shlex.quote(f"{self.roms(device)}/{safe_rel(folder)}/{safe_rel(path)}")
-        out = self.run(device, f"if [ -f {f} ]; then stat -c %s {f}; fi", timeout=30).strip()
+        out = self.run(device, f"[ ! -e {f} ] || find {f} -type f -exec stat -c %s {{}} + |"
+                       " awk '{s += $1} END {printf \"%.0f\", s}'", timeout=30).strip()
         return int(out) if out.isdecimal() else None
 
     def reload(self, device: dict, message: str | None) -> None:
