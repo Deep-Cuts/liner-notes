@@ -1785,10 +1785,10 @@ class Service:
         if not follow.has_library(self.store):
             sql, args = self._explored()
             rows = self.store.all(f"SELECT * FROM ({sql}) c WHERE c.year BETWEEN ? AND ? "
-                                  "ORDER BY c.links DESC, c.label LIMIT 200", (*args, int(year), to))
+                                  "ORDER BY c.links DESC, c.label LIMIT ?", (*args, int(year), to, best or -1))
             total = self.store.one(f"SELECT COUNT(*) AS n FROM ({sql}) c WHERE c.year BETWEEN ? AND ?", (*args, int(year), to))
             out = {"year": year, "total": total["n"],
-                   "games": self._want_cards([{**r, "systems": [r["system"]]} for r in (rows[:best] if best else rows)])}
+                   "games": self._want_cards([{**r, "systems": [r["system"]]} for r in rows])}
             if to != year:
                 out["to"] = to
             return out

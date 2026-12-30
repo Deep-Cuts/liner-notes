@@ -255,6 +255,16 @@ class NoLibraryTest(unittest.TestCase):
         self.assertEqual([g["qid"] for g in svc.year(1982)["games"]], [])
         self.assertEqual([g["qid"] for g in svc.year(1992)["games"]], ["Q1", "Q3"])
 
+    def test_a_year_lists_every_game_it_counts(self):
+        svc = self.svc
+        svc.update_settings({"followed_systems": ["snes"]})
+        svc.store.many("INSERT INTO catalog(system, qid, label, aliases, year, links, dumped) VALUES('snes', ?, ?, '[]', 1992, ?, 1)",
+                       [(f"Q{i}", f"Moth {i}", i) for i in range(1, 251)])
+        year = svc.year(1992)
+        self.assertEqual((year["total"], len(year["games"])), (250, 250))
+        best = svc.year(1992, best=9)
+        self.assertEqual((best["total"], [g["qid"] for g in best["games"]][:2], len(best["games"])), (250, ["Q250", "Q249"], 9))
+
     def test_a_system_page_lists_the_games_only_the_dump_lists_know(self):
         svc, st = self.svc, self.svc.store
         svc.update_settings({"followed_systems": ["nes"]})
