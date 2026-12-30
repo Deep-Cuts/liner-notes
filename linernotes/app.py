@@ -4929,6 +4929,10 @@ class Service:
         # Times live on self, so a pass that fails half way still counts.
         hours = int(self.store.setting("auto_library_hours", 6))
         now = time.time()
+        back = self._last.get("tick", now) - now
+        if back > 0:  # the clock was set back: what was an hour away still is
+            self._last = {k: v - back if isinstance(v, float) else v for k, v in self._last.items()}
+        self._last["tick"] = now
         # A new install reads nothing from the web on its own until its owner has finished the welcome.
         ready = welcome.done(self.store)
         shot = frozenset(frames.systems(self.config.data / "frames"))

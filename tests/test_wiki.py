@@ -704,13 +704,17 @@ class PaceTest(unittest.TestCase):
             gate.acquire(False, self.fc.clock, self.fc.sleep, wall)
         gate.acquire(True, self.fc.clock, self.fc.sleep, wall)  # a person waiting still goes
 
-    def test_a_clock_set_back_keeps_the_count(self):
+    def test_a_clock_set_back_keeps_the_count_but_a_wrong_date_doesnt(self):
         c = self.client(min_interval=1.0)
         c.json("https://example.org/sync")
         c.json("https://example.org/sync")
-        self.fc.now -= 2 * 86400
+        self.fc.now -= 86400
         c.json("https://example.org/sync")
         self.assertEqual(c.gate.spent, 3)
+        # A start with the clock a year ahead: its count held every day until then to one ceiling.
+        self.fc.now -= 365 * 86400
+        c.json("https://example.org/sync")
+        self.assertEqual((c.gate.day, c.gate.spent), (client._day(self.fc.now), 1))
 
     def test_retries_count_against_the_ceiling(self):
         c = self.client(min_interval=1.0)

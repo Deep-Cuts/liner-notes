@@ -218,10 +218,11 @@ class Gate:
                    self.last_done + self.pace(interval, clock, wall))
 
     def _count(self, wall=time.time) -> int:
-        """Background requests sent today. Only a later date starts a new
-        count: a clock set back keeps the one it has."""
+        """Background requests sent today. A later date starts a new count; a
+        clock set back a little keeps the one it has, and a count kept for
+        a day that is not even tomorrow (the clock was wrong) is dropped."""
         day = _day(wall())
-        if day > self.day:
+        if day > self.day or self.day > _day(wall() + 86400):
             self.day, self.spent = day, 0
         return self.spent
 
