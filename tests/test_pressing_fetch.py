@@ -343,6 +343,20 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(count(self.svc.store, "SELECT COUNT(*) AS n FROM events WHERE kind = 'pressing'"), 0)
         self.assertFalse(self.svc._pressing_due())
 
+    def test_what_a_stopped_merge_owes_is_joined_with_no_index_to_read(self):
+        del self.svc._pressing_due
+        s = self.svc.store
+        follow.set_picked(s, ["gb"])
+        s.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+              "VALUES('lib/gb/a', 'lib', 'gb', 'gb', 'a.gb', 'Lantern Moth', 'lantern moth', 1, 1)")
+        with mock.patch.object(pressing, "settle_merged", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.svc.refresh_pressing()
+        self.svc.config.pressings = ""  # and now nothing is published where it looks
+        self.svc.refresh_pressing()
+        self.assertTrue(s.one("SELECT qid FROM matches")["qid"])
+        self.assertFalse(self.svc._pressing_due())  # nor is it asked again each hour
+
 
 if __name__ == "__main__":
     unittest.main()

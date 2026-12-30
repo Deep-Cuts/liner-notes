@@ -1693,6 +1693,14 @@ def settle_merged(store, index: dict, reports: list[dict], progress=None, frames
     catalogue, dumps or names moved joined again, the library's games matched again, MAME's
     reading marked once it all came from the pressing, and the rows the index withdraws taken out.
     Returns {tag, files, systems: [catalogues replaced], joined: [systems joined again]}."""
+    joined, moved = settle_owed(store, progress)
+    _mame_read(store, index)
+    withdraw(store, index, frames_dir)
+    return {"tag": index["tag"], "files": reports, "systems": moved, "joined": joined}
+
+
+def settle_owed(store, progress=None) -> tuple[list[str], list[str]]:
+    """Join what a merge left owed: (the systems joined again, those whose catalogue moved)."""
     owed = (store.setting(SETTING) or {}).get("owed") or {}
     joined = [s for s in owed if systems.get(s)]
     moved = [s for s in joined if owed[s]]
@@ -1707,9 +1715,7 @@ def settle_merged(store, index: dict, reports: list[dict], progress=None, frames
             history.match_system(store, sid, only_new=True)
     if owed:
         store.set_setting(SETTING, {k: v for k, v in store.setting(SETTING).items() if k != "owed"})
-    _mame_read(store, index)
-    withdraw(store, index, frames_dir)
-    return {"tag": index["tag"], "files": reports, "systems": moved, "joined": joined}
+    return joined, moved
 
 
 def _join(store, sid: str) -> None:

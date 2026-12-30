@@ -3869,6 +3869,9 @@ class Service:
                 job.progress = text
         progress("Looking for this month's pressing")
         try:
+            if pressing.settle_owed(self.store, progress)[0]:  # merged before a stop: joined whatever the index says now
+                self.rerank()
+                adult.rebuild(self.store, self.config.data / "frames")
             out = pressing.fetch(self.store, self.config.pressings, followed, self.config.data / "pressing",
                                  self.pressing_fetch, self.github, progress=progress, stop=getattr(job, "stop", None),
                                  frames_dir=self.config.data / "frames")
