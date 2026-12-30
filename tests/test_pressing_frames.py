@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import io
 import json
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -173,6 +174,22 @@ class FramesTest(unittest.TestCase):
         self.assertEqual(pressing.withdraw(dst, index, shots), 2)
         self.assertEqual(self.kept(shots), {(sha(1), take(1)), (sha(1), take(3)), (UNLISTED, take(7)),
                                             (sha(7), take(8))})
+        lay_out(shots, [("gb", sha(1), "title", 1, take(1))])  # the owner's own since, over the pressing's
+        index["withdrawn"] = [{"kind": "frame", "system": "gb", "key": sha(1), "day": "2027-01-06", "ref": "#10"}]
+        pressing.withdraw(dst, index, shots)
+        self.assertEqual(self.kept(shots), {(sha(1), take(1))})
+
+    def test_the_pressings_takes_come_once_those_put_there_by_hand_are_gone(self):
+        self.build("first", release(self.root / "rel"))
+        self.build("second", release(self.root / "rel2", tag="frames-2027.02"))  # the same pictures
+        shots, dst = self.root / "frames", self.store()
+        lay_out(shots, [("gb", *t) for t in TAKES])
+        pressing.merge(dst, self.root / "first", frames_dir=shots)
+        shutil.rmtree(shots)
+        for _ in range(2):  # the data file says what is missing, then the tar it is in is read again
+            pressing.merge(dst, self.root / "second", frames_dir=shots)
+        self.assertEqual(self.kept(shots), {(sha(1), take(1)), (sha(1), take(2)), (sha(1), take(3)), (sha(7), take(6)),
+                                            (UNLISTED, take(7))})
 
     def test_a_take_put_there_by_hand_outlives_the_pressings_that_gave_it(self):
         self.build("first", release(self.root / "rel"))

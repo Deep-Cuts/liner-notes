@@ -1847,6 +1847,9 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False,
                 takes = by_table.pop("frames", [])
                 if frames_dir is not None and FRAMES in read_at:
                     rep["frames"] = _frames(db, tag, system, takes, frames_dir)
+                    pre = system + "/"
+                    bare = any(not (Path(frames_dir) / f"{k}.png").is_file() for (k,) in db.execute(
+                        "SELECT key FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?", (len(pre), pre)))
             elif entry["part"] == "shared":
                 for source in ("mame", "wikipedia"):
                     _needs(db, source, [r for r in by_table.get("needs_found", ()) if r["source"] == source],
@@ -1863,6 +1866,8 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False,
             if done.get("tag") != tag:
                 done["tag"] = tag
             done.setdefault("lists" if lists_only else "files", {})[name] = entry["sha256"]
+            if rep.get("frames") and bare:  # their pictures may be in a tar merged before, unchanged since: read again
+                done["files"].pop(file_name(system, "frames"), None)
             if rep.get("catalog") or rep.get("dumps") is not None or rep.get("names") is not None:
                 owed = done.setdefault("owed", {})  # joined by settle_merged, here or after a stop
                 owed[system] = bool(rep.get("catalog")) or owed.get(system, False)
@@ -1904,7 +1909,8 @@ def _frames(db, tag: str, system: str, takes: list[dict], folder: Path) -> int:
         text = ""
     ids = (system + "\t", frames.PICTURE_DISC_IDS.get(system, system) + "\t")
     here = frames.parse("\n".join(x for x in text.splitlines() if x.startswith(ids)))
-    own = [t for found in here.values() for t in found if not t["tag"]]  # put here by hand
+    own = [t for found in here.values() for t in found  # put here by hand, and still here
+           if not t["tag"] and frames.path(folder, t).is_file()]
     mine = {frames.key({**t, "system": system}) for t in own}
     old -= {frames.key(t) for t in own}
     new = {k: t for t in takes if (k := frames.key(t)) not in mine}
@@ -2050,6 +2056,8 @@ def withdraw(store, index: dict, frames_dir: Path | None = None) -> int:
                 s_, sh, tk = (r["key"].split("/") + ["", "", ""])[:3]
                 if sh == sha1 and (not take or tk == take) and (not only or s_ == only):
                     hit.add(r["key"])
+            if hit:  # less those put there by hand since
+                hit -= {frames.key(t) for found in frames.index(frames_dir).values() for t in found if not t["tag"]}
             if hit:
                 frames.press(frames_dir, hit, [])
                 for k in hit:
