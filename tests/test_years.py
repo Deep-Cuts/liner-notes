@@ -118,7 +118,7 @@ class YearsTest(unittest.TestCase):
         self.assertEqual(r["machines"]["snes"]["short"], "SNES")
 
     def test_games_on_many_systems_dont_use_up_the_years_best(self):
-        for system in ("gb", "snes", "nes", "gba", "gg", "sms", "lynx", "ngp", "ws"):
+        for system in ("gb", "gbc", "gba", "nes", "snes", "n64", "megadrive", "gamegear", "mastersystem", "psx"):
             self.add(system, 3)
             for n in range(4):
                 self.cat(system, f"Q{n}", f"Everywhere {n}", links=90 - n)
