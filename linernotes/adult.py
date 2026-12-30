@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 from pathlib import Path
 
 MODES = ("hide", "blur", "show")
@@ -239,8 +240,12 @@ def _item_has_adult_genre(raw: str | None, adult_label_qids: set[str]) -> bool:
     return False
 
 
+_rebuilding = threading.Lock()
+
+
 def rebuild(store, frames_dir: Path | None = None) -> dict:
-    """Rebuild the derived ``adult`` table inside one write transaction.
+    """Rebuild the derived ``adult`` table. One at a time, so each starts from what the last wrote; the
+    write lock is held only while the table changes, not for the seconds it takes to work out.
 
     When ``frames_dir`` is None, previously loaded ``source='frames'`` rows are
     preserved so a correction toggle does not drop ``adult.tsv`` marks.
@@ -248,7 +253,7 @@ def rebuild(store, frames_dir: Path | None = None) -> dict:
     frames_entries = _frames_entries(Path(frames_dir)) if frames_dir is not None else None
     sig = frames_sig(frames_dir) if frames_dir is not None else None
 
-    with store._write_lock, store.connect() as db:
+    with _rebuilding, store.connect() as db:
         if frames_entries is None:
             frames_entries = {
                 (r[0], r[1])
@@ -522,13 +527,17 @@ def rebuild(store, frames_dir: Path | None = None) -> dict:
             + [("game", sys_id, key, src) for (sys_id, key), src in games.items()]
         )
         said = {FRAMES_SIG: sig} if sig is not None else {}
-        if {tuple(r) for r in db.execute("SELECT kind, system, id, source FROM adult")} != set(rows):
-            db.execute("DELETE FROM adult")
-            db.executemany("INSERT INTO adult(kind, system, id, source) VALUES(?, ?, ?, ?)", rows)
-            said[MARK] = hashlib.sha1(json.dumps(sorted(rows)).encode()).hexdigest()
-        db.executemany("INSERT INTO settings(key, value) VALUES(?, ?) "
-                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                       [(k, json.dumps(v)) for k, v in said.items()])
+        there = {tuple(r) for r in db.execute("SELECT kind, system, id, source FROM adult")}
+        if there != set(rows):
+            said[MARK] = hashlib.sha1(json.dumps(sorted(r[:3] for r in rows)).encode()).hexdigest()
+        with store._write_lock:
+            if there != set(rows):
+                db.execute("DELETE FROM adult")
+                db.executemany("INSERT INTO adult(kind, system, id, source) VALUES(?, ?, ?, ?)", rows)
+            db.executemany("INSERT INTO settings(key, value) VALUES(?, ?) "
+                           "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           [(k, json.dumps(v)) for k, v in said.items()])
+            db.commit()
 
     return {
         "qid": len(qids) + sum(1 for q in orphan_wikidata_qids if q not in qid_systems),

@@ -186,6 +186,22 @@ class AppTest(unittest.TestCase):
         wait_for(self.svc, f"remove:{d['id']}:{key}")
         self.assertEqual(removed, ["/media/NO_LABEL/roms"])
 
+    def test_a_sync_that_found_nothing_ranks_nothing_again(self):
+        ranked = []
+        real = self.svc.rerank
+        self.svc.rerank = lambda *a, **kw: ranked.append(1) or real(*a, **kw)
+        self.sync()
+        self.svc.settle_ranks()
+        self.svc.settle_ranks()
+        self.assertEqual(len(ranked), 1)
+        library.save(self.svc.store, "lib", Path(self.tmp.name) / "lib")
+        self.svc.settle_ranks()
+        self.assertEqual(len(ranked), 1)  # the same files
+        (Path(self.tmp.name) / "lib" / "gb" / "Lantern Moth (USA).gb").write_bytes(b"\0" * 64)
+        library.save(self.svc.store, "lib", Path(self.tmp.name) / "lib")
+        self.svc.settle_ranks()
+        self.assertEqual(len(ranked), 2)
+
     def test_devices_count_games_on_each_card(self):
         d = self.svc.save_device({"name": "Pocket", "host": "192.0.2.10"})
         self.svc.save_card({"id": "353154b245d0250f", "name": "oldies bonus card"})
@@ -744,6 +760,15 @@ class AppTest(unittest.TestCase):
         self.svc.refresh("library")
         self.assertEqual(wait_for(self.svc, "refresh:library")["state"], "done")
         self.assertEqual(self.svc.refresh_state()["library"]["at"], began)  # dated from when it began
+
+    def test_a_refresh_begun_long_ago_starts_afresh(self):
+        self.reading_now()
+        history.sync(self.svc.store, FakeWiki(), ["gb"])
+        self.svc._stamp("library", began=time.time() - 30 * 86400)
+        began = time.time()
+        self.svc.refresh("library")
+        self.assertEqual(wait_for(self.svc, "refresh:library")["state"], "done")
+        self.assertGreaterEqual(self.svc.refresh_state()["library"]["at"], began)
 
     def test_refreshing_one_game_from_its_page(self):
         key, fake = self.reading_now()

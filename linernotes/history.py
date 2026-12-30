@@ -449,7 +449,9 @@ def match_system(store, system_id: str, only_new: bool = False) -> dict:
                   ON CONFLICT(key) DO UPDATE SET qid=excluded.qid, method=excluded.method,
                       score=excluded.score, candidates=excluded.candidates,
                       matched_at=excluded.matched_at
-                  WHERE matches.method != 'pinned'""", rows)
+                  WHERE matches.method != 'pinned' AND (matches.qid IS NOT excluded.qid
+                      OR matches.method != excluded.method OR matches.score IS NOT excluded.score
+                      OR matches.candidates IS NOT excluded.candidates)""", rows)
     return {"matched": matched, "unmatched": unmatched, "dumps": by_dump}
 
 
@@ -740,8 +742,24 @@ def sync(store, client, system_ids: list[str] | None = None, stop=None, progress
                     lambda: _sync(store, client, system_ids, stop, progress, since, then, first))
 
 
+def mark(store) -> list:
+    """What the matches, the ranks and the adult marks are worked out from, told cheaply: it moves when
+    a game, a match or anything read moves, and once a day for whatever else does."""
+    ages = {"games": "seen_at", "matches": "matched_at", "items": "fetched_at", "articles": "fetched_at",
+            "labels": "fetched_at", "corrections": "at", "stamp_overrides": "at", "igdb": "tried_at"}
+    states = {"catalog_state": "fetched_at", "known_state": "MAX(fetched_at, COALESCE(linked_at, 0))",
+              "dump_state": "MAX(fetched_at, COALESCE(linked_at, 0))"}
+    asked = [f"(SELECT COUNT(*) || ' ' || COALESCE(MAX({at}), 0) FROM {table})" for table, at in ages.items()]
+    asked += [f"(SELECT COUNT(*) || ' ' || COALESCE(SUM({at}), 0) FROM {table})" for table, at in states.items()]
+    asked += [f"(SELECT COUNT(*) FROM {table})" for table in ("cartridge", "folder_files", "file_names", "dumps")]
+    row = store.one("SELECT " + ", ".join(f"{q} AS c{n}" for n, q in enumerate(asked)))
+    return [time.strftime("%Y-%m-%d"), *row.values()]
+
+
 def _catalogues(store, client, system_ids, stop, progress, since, report) -> None:
-    """Catalogues and matches, system by system (``system_order``)."""
+    """Catalogues and matches, system by system (``system_order``). Every game of a system is matched
+    again once its catalogue or its games moved, and once a day; else only those that want it."""
+    whole = store.setting("matched_whole", {})
     for sid in system_order(store, system_ids):
         _check(stop)
         sysdef = systems.get(sid)
@@ -756,7 +774,12 @@ def _catalogues(store, client, system_ids, stop, progress, since, report) -> Non
         except Exception as e:
             store.log("history", f"Catalogue for {sysdef.name} failed: {e}")
             continue
-        res = match_system(store, sid)
+        now = store.one("SELECT (SELECT fetched_at FROM catalog_state WHERE system = ?1) AS catalogue, "
+                        "COUNT(*) AS games, MAX(seen_at) AS seen FROM games WHERE system = ?1", (sid,))
+        now = [time.strftime("%Y-%m-%d"), *now.values()]
+        res = match_system(store, sid, only_new=whole.get(sid) == now)
+        whole[sid] = now
+        store.set_setting("matched_whole", whole)
         res["catalogue"] = count
         report["systems"][sid] = res
 

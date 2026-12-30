@@ -224,6 +224,34 @@ class CatalogDaysTest(unittest.TestCase):
         rows = {r["qid"]: r["released"] for r in self.store.all("SELECT qid, released FROM catalog")}
         self.assertEqual(rows, {"Q1": "1986-02-21", "Q2": ""})
 
+    def test_an_empty_answer_leaves_the_catalogue_there(self):
+        self.add("nes", "Q1", "1985-09-13", 80)
+        self.store.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('nes', 5, 1)")
+
+        class Wiki:
+            def json(self, *a, **kw):
+                return {"results": {"bindings": []}}
+        with self.assertRaises(client.WikiError):
+            history.refresh_catalog(self.store, Wiki(), "nes", since=9)
+        self.assertEqual(self.store.one("SELECT COUNT(*) AS n FROM catalog")["n"], 1)
+
+    def test_articles_kept_with_a_boxs_title_are_mended_once(self):
+        self.store.run("INSERT INTO articles(title, lead, sections, words, fetched_at, checked_at) VALUES('A', ?, ?, 9, 1, 1)",
+                       ("<p>A game.</p>", '[{"title": "Reception", "level": 2, "html": "<p>Reception <p>Warm.</p>"}]'))
+        history.settle_articles(self.store)
+        a = self.store.one("SELECT * FROM articles")
+        self.assertEqual((a["sections"], a["words"]), ('[{"title": "Reception", "level": 2, "html": "<p>Warm.</p>"}]', 3))
+
+    def test_a_match_that_says_the_same_is_not_written_again(self):
+        self.add("nes", "Q1", "1985-09-13", 80, label="Comet Garden")
+        self.store.run("UPDATE catalog SET aliases='[\"Comet Garden\"]'")
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                       "VALUES('k', 'lib', 'nes', 'nes', 'k', 'Comet Garden', 'comet garden', 1, 1)")
+        history.match_system(self.store, "nes")
+        self.store.run("UPDATE matches SET matched_at=1")
+        history.match_system(self.store, "nes")
+        self.assertEqual(self.store.one("SELECT qid, matched_at FROM matches"), {"qid": "Q1", "matched_at": 1.0})
+
     def test_on_day_ranks_by_fame_then_age_then_name(self):
         self.add("nes", "Q1", "1985-09-13", links=80, label="Super Mario Bros.")
         self.add("arcade", "Q1", "1985-09-13", links=80, label="Super Mario Bros.")

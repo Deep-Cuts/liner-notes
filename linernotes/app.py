@@ -475,8 +475,7 @@ class Service:
             if self.contact():
                 for sid in history.library_systems(self.store):
                     history.match_system(self.store, sid, only_new=True)
-            self.rerank()
-            adult.rebuild(self.store, self.config.data / "frames")
+            self.settle_ranks()
             self.settle_wanted()
             self.manifests.forget()
             self._read_cartridges_soon()  # the new files' headers and hashes
@@ -504,8 +503,7 @@ class Service:
                            f"{a.get('changed', 0)} changed, {self.client().requests} requests so far")
             report["boxart"] = self.refresh_boxart(list(report["systems"]), force=force, job=job)
             report["names"] = self.refresh_names(list(report["systems"]), force=force, job=job)
-            self.rerank()
-            adult.rebuild(self.store, self.config.data / "frames")
+            self.settle_ranks()
             # A sync that ran to its end (Gather history now, the command line) ends setup too, so a
             # new install set up by hand never waits on the welcome's questions.
             self._finish_setup()
@@ -835,6 +833,18 @@ class Service:
             except Exception as e:  # a bad rank must never stop a sync or a scan
                 self.store.log("history", f"Ranking failed: {type(e).__name__}: {e}")
                 return {}
+
+    def settle_ranks(self) -> None:
+        """Rank the games and mark the adult ones again after a scan or a sync, unless nothing they are
+        worked out from moved since the last time (history.mark)."""
+        frames_dir = self.config.data / "frames"
+        mark = [*history.mark(self.store), adult.frames_sig(frames_dir)]
+        if self.store.setting("ranked_mark") == mark:
+            return
+        ranked = self.rerank()
+        adult.rebuild(self.store, frames_dir)
+        if ranked:
+            self.store.set_setting("ranked_mark", mark)
 
     def rerank_if_stale(self) -> None:
         if self.store.setting("rank_version") != ranking.VERSION \
@@ -4252,9 +4262,8 @@ class Service:
                                    str(body.get("subject") or ""), body.get("value"),
                                    str(body.get("evidence") or ""))
         changed_kind = (out.get("correction") or out.get("undone") or {}).get("kind")
-        if changed_kind == "adult":
-            adult.rebuild(self.store, self.config.data / "frames")
-        elif changed_kind != "picture":  # a frame ranks nothing
+        # corrections marks the adult games itself, and a frame ranks nothing.
+        if changed_kind not in ("adult", "picture"):
             said = [x for x in (out.get("correction"), out.get("undone"), out.get("shared"), *(out.get("replaced") or ())) if x]
             about = {str(x.get(k) or "") for x in said for k in ("subject", "value")}
             where = {x.get("system") for x in said}
@@ -4262,7 +4271,7 @@ class Service:
                 self.rerank(sid, [q for q in about if adult.QID_RE.fullmatch(q)])
             else:
                 self.rerank()
-        else:
+        elif changed_kind == "picture":
             self._write_soon()  # a frame written into the library that you turned down comes out
         self._write_mirror()
         if out.get("rejoin"):
