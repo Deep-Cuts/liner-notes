@@ -79,6 +79,13 @@ class HandheldTest(unittest.TestCase):
                                         "dos/Cave Crawler (1991)/DATA/IT'S.DAT": 300})
         self.assertTrue((self.roms / "dos/Cave Crawler (1991)/SAVES").is_dir())
         self.assertEqual([p.name for p in (self.roms / "dos").iterdir() if p.name.startswith(".")], [])
+        # Played, and sent again: what the game saved into its own files stays.
+        there = self.roms / "dos/Cave Crawler (1991)"
+        (there / "DATA/IT'S.DAT").write_bytes(b"an evening of play")
+        (there / "CAVE 1.EXE").unlink()
+        self.assertEqual(self.send("lib/dos/Cave Crawler (1991).zip")["state"], "done")
+        self.assertEqual((there / "DATA/IT'S.DAT").read_bytes(), b"an evening of play")
+        self.assertEqual((there / "CAVE 1.EXE").stat().st_size, 50)
 
     def test_a_send_that_breaks_off_leaves_what_was_there(self):
         self.put("psx/Quest (USA).chd", b"1" * 3_000_000)

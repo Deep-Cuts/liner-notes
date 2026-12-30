@@ -902,7 +902,8 @@ manager does this already.
 
 Games go to `/userdata/roms/<system>` with the same folder names Knulli uses
 (`mame` for arcade, `amiga500` for Amiga, and so on). A device can override a
-system's folder.
+system's folder. A DOS game sent again keeps the files it has there, saves
+included: remove it first for a fresh copy.
 
 **Read its games** also reads a second card. Knulli mounts it under `/media`
 (an SD card with no label shows up as `/media/NO_LABEL`) and lists the games

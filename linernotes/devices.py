@@ -486,8 +486,11 @@ class Knulli:
                 self.run(device, drop, timeout=60)
             except DeviceError:
                 pass  # the copy there clears it as it ends, else the next send to this folder
+        # A DOS game saves into its own files: those that are there stay, as on a card (storage.diff).
+        keep = (f" find . -type f ! -path './images/*' -exec test -f {q}/{{}} \\; -exec rm -f {{}} \\;;"
+                if game["system"] in library.PACKED_SYSTEMS else "")
         script = (f"set -e; rm -rf -- {q}/{PART}*; trap {shlex.quote('cd /; ' + drop)} EXIT;"
-                  f" mkdir -p {q}/images {part}; tar -C {part} -xf -; cd {part}; rm -- {WHOLE};"
+                  f" mkdir -p {q}/images {part}; tar -C {part} -xf -; cd {part}; rm -- {WHOLE};{keep}"
                   # A folder of a file's name there would take the file in, over one of its own.
                   f" d=$(find . -type f -exec test -d {q}/{{}} \\; -print); [ -z \"$d\" ] ||"
                   " { echo \"a folder is in the way of $d\" >&2; exit 1; };"
