@@ -300,6 +300,26 @@ class SpotlightTest(unittest.TestCase):
         self.assertEqual(today["games"][1]["qid"], f"Q{DAY_SHELF + 11}")  # the best known of the rest
         self.assertEqual(today["sub"], "1 on your shelf")
 
+    def test_a_gamelists_first_of_january_is_a_year_not_a_day(self):
+        # A gamelist writes 19920101, 19921231 or 19920201 for a game it knows only the year or month
+        # of: on New Year's Day of 2027 the shelf would have held 6,229 games.
+        for released, day in (("1992-01-01", "2027-01-01"), ("1992-12-31", "2026-12-31"), ("1992-02-01", "2027-02-01")):
+            self.st.run("UPDATE games SET released = ? WHERE key = ?", (released, COMET))
+            shelf = self.svc._day_shelf(datetime.date.fromisoformat(day), [])
+            self.assertEqual(shelf["games"], [], day)
+        # The catalogue's date is a day.
+        self.game("Q1", "Comet Garden", released="1992-01-01")
+        history.pin(self.st, COMET, "Q1")
+        new_year = datetime.date(2027, 1, 1)
+        shelf = self.svc._day_shelf(new_year, spotlight.day_games(self.st, new_year))
+        self.assertEqual([g["key"] for g in shelf["games"]], [COMET])
+
+    def test_the_shelf_caps_the_games_only_the_library_dates(self):
+        self.st.many("""INSERT INTO games(key, library, folder, system, path, name, sort_name, year, released, added_at, seen_at)
+                        VALUES(?, 'lib', 'gb', 'gb', ?, ?, ?, 1992, '1992-12-12', 0, 0)""",
+                     [(f"lib/gb/{n}.gb", f"{n}.gb", f"Moth {n}", f"moth {n}") for n in range(DAY_SHELF + 5)])
+        self.assertEqual(len(self.svc._day_shelf(datetime.date(2026, 12, 12), [])["games"]), DAY_SHELF)
+
     def test_the_librarys_own_dates_count_once_the_catalogues_are_read(self):
         # The gamelist says 1999-12-12 where Wikidata knows only 1999: still on the day's shelf, once.
         self.st.run("UPDATE games SET released = '1999-12-12' WHERE key = ?", (COMET,))

@@ -1033,8 +1033,8 @@ class Service:
         """The games first released on this day: every one of yours first, then up to DAY_SHELF of
         those you don't have, best known first. Yours are the catalogue's games of the day you have
         (`pool`, ``spotlight.day_games``), best known first, then those only the library's own
-        dates put on it (a gamelist's 1999-12-12 where Wikidata knows just 1999), oldest first:
-        your cards, each with ``qid``, one per item and per game. The rest are want cards."""
+        dates put on it (a gamelist's 1999-12-12 where Wikidata knows just 1999), oldest first, up
+        to DAY_SHELF in all: your cards, each with ``qid``, one per item and per game. The rest are want cards."""
         title = f"{'Also released' if also else 'Released'} on {day.strftime('%B')} {day.day}"
         theirs = [g for g in pool if not g["owned"]][:DAY_SHELF]
         order = {g["qid"]: n for n, g in enumerate(g for g in pool if g["owned"])}
@@ -1048,16 +1048,21 @@ class Service:
         days = [f"%-{day.month:02d}-{day.day:02d}"]
         if (day.month, day.day) == (2, 28) and not calendar.isleap(day.year):
             days.append("%-02-29")  # as the catalogue's: 29 February's games have a day every year
+        if day.day == 1 or (day.month, day.day) == (12, 31):
+            # What a gamelist writes for a game it knows only the month or the year of: nine thousand
+            # of rime's say 1 January or 31 December, where any other day has some sixty.
+            days = []
         seen = {r["key"] for r in rows}
         for r in self.store.all(self.CARD_SQL + adult.game_sql(self.store, "g")
                                 + " AND (" + " OR ".join("g.released LIKE ?" for _ in days) + ")"
-                                " ORDER BY g.year, g.sort_name, g.key", days):
+                                " ORDER BY g.year, g.sort_name, g.key", days) if days else []:
             if r["key"] in seen or (r["rank_qid"] and r["rank_qid"] in first):
                 continue
             seen.add(r["key"])
             if r["rank_qid"]:
                 first[r["rank_qid"]] = r
             rows.append(r)
+        rows = rows[:max(DAY_SHELF, len(order))]
         qid_of = {r["key"]: r["rank_qid"] or "" for r in rows}
         out = [{**c, "qid": qid_of[c["key"]]} for c in self._shelf_cards(rows)]
         have = len(out)
