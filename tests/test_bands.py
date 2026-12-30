@@ -101,6 +101,10 @@ class BandsTest(unittest.TestCase):
         self.svc._bands_thread.join(10)
         self.assertEqual(lineage()["count"], 4)  # told again in the background
         self.assertEqual(lineage()["games"][0]["requested"], "wanted")
+        self.item("Q5", "Comet Five", {"P155": [{"id": "Q4"}]})
+        self.item("Q4", "Comet Four", {"P155": [{"id": "Q3"}], "P156": [{"id": "Q5"}]})
+        self.st.run("INSERT INTO stamp_overrides(system, qid, stamp, at) VALUES('gb', 'Q1', '', 1)")
+        self.assertEqual(lineage()["count"], 5)  # a stamp the owner chose shows at once
 
     # -- The people behind ----------------------------------------------------------------------
 

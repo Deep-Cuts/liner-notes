@@ -4446,10 +4446,10 @@ class Service:
         (4.5 s on rime, 13 s beside a catalogue read, 2026-12-15), and a sync, a scan or a write
         into the library changes what they read. Only the first, with none told yet, waits. Each
         card's request is read fresh every time, so a request's progress shows at once. What the owner
-        chose (adult games, the systems followed) shows at once too: a game just hidden is never told."""
+        chose (adult games, stamps, the systems followed) shows at once too: a game just hidden is never told."""
         day, context, told_mark = self._bands_marks(now)
         told = getattr(self, "_bands_told", None)
-        if told is None or (told[0] != told_mark and (not stale or told[0][0][3:6] != told_mark[0][3:6])):
+        if told is None or (told[0] != told_mark and (not stale or told[0][0][3:7] != told_mark[0][3:7])):
             out = self._tell_bands(day, context, told_mark)
         else:
             out = told[1]
@@ -4466,7 +4466,8 @@ class Service:
         # rerank).
         context = {"canon": {"missing": (self.MISSING_FROM, *self._missing_where())}}  # what counts as missing follows the settings
         mark = (day.isoformat(), tuple(bands.BANDS), repr(context),
-                adult.mode(self.store), adult.mark(self.store), tuple(follow.picked(self.store)), tuple(  # bands(): [3:6]
+                adult.mode(self.store), adult.mark(self.store), tuple(follow.picked(self.store)),
+                tuple(self.store.one("SELECT COUNT(*), MAX(at) FROM stamp_overrides").values()), tuple(  # bands(): [3:7]
             tuple((self.store.one(sql) or {}).values()) for sql in (
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM items",
                 "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches",
