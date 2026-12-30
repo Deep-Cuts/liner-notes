@@ -4352,7 +4352,7 @@ async function wantPage(system, params) {
   const noBox = h("section", { class: "nodump", style: "display:none" },
     h("div", { class: "shelf-head" }, h("h2", {}, "No known dump"), noCount), noLede, noGrid, noMore);
   const query = (offset) => `/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`;
-  let offset = 0, seq = 0, noOffset = 0, noSeq = 0, noOff = 0, noShown = new Set(), igdbOn = false;
+  let offset = 0, seq = 0, noOffset = 0, noSeq = 0, noOff = "", noShown = new Set(), igdbOn = false;
   let anew = true; // a first page is owed until one arrives, whatever failed on the way
   const before = drawnBefore("missing"), noBefore = drawnBefore("nodump");
   // The filters are kept in the address, as a shelf's are.
@@ -4369,7 +4369,7 @@ async function wantPage(system, params) {
     const mine = ++noSeq;
     // A game said not to be on its system leaves the list, and where systems take turns the rest of its
     // system moves up: look again from the top for what isn't here yet.
-    const off = reset ? 0 : $$(".set-off", noGrid).length;
+    const off = reset ? "" : $$(".card", noGrid).flatMap((c, i) => c.classList.contains("set-off") ? [i] : []).join();
     const shown = new Set(reset ? [] : noShown), games = [];
     let at = off === noOff && !reset ? noOffset : 0, d;
     do {
@@ -6074,7 +6074,7 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
           }) : null,
           busyButton({ class: "btn" }, "Save", async () => {
             await api("/api/settings", { igdb_id: igf.id.value, igdb_secret: igf.secret.value });
-            igf.id.value = igf.secret.value = "";
+            for (const el of $$("#igdb-id, #igdb-secret")) el.value = ""; // those on screen: a redraw may have replaced these
             toast("IGDB is set up");
             render({ quiet: true });
           }))]);
