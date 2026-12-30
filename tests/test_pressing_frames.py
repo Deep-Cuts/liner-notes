@@ -16,6 +16,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import offline  # noqa: F401  (no downloads)
 import test_dumps
@@ -182,6 +183,20 @@ class FramesTest(unittest.TestCase):
         self.assertIn((sha(1), take(1)), self.kept(shots))
         pressing.merge(dst, self.root / "second", frames_dir=shots)
         self.assertIn((sha(1), take(1)), self.kept(shots))
+        # One put there after a pressing gave it, too.
+        shots, dst = self.root / "later", self.store()
+        pressing.merge(dst, self.root / "first", frames_dir=shots)
+        lay_out(shots, [("gb", sha(1), "title", 9, take(1))])
+        pressing.merge(dst, self.root / "second", frames_dir=shots)
+        self.assertIn((sha(1), take(1)), self.kept(shots))
+
+    def test_takes_put_there_under_picture_discs_id_are_not_given_twice(self):
+        self.build("first", release(self.root / "rel"))
+        shots = self.root / "frames"
+        lay_out(shots, [("picdisc", sha(1), "title", 1, take(1))])
+        with mock.patch.dict(frames.PICTURE_DISC_IDS, {"gb": "picdisc"}):
+            pressing.merge(self.store(), self.root / "first", frames_dir=shots)
+            self.assertEqual([t["take"] for t in frames.takes(shots, "gb", sha(1)) if t["kind"] == "title"], [take(1)])
 
     def test_a_release_that_doesnt_match_its_sums_leaves_the_previous_frames(self):
         self.build("first", release(self.root / "rel"))

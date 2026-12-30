@@ -1883,8 +1883,11 @@ def _frames(db, tag: str, system: str, takes: list[dict], folder: Path) -> int:
         text = (Path(folder) / "index.tsv").read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    here = frames.parse("\n".join(x for x in text.splitlines() if x.startswith(system + "\t")))
-    mine = {frames.key(t) for found in here.values() for t in found if not t["tag"]} - old  # put here by hand: no tag
+    ids = (system + "\t", frames.PICTURE_DISC_IDS.get(system, system) + "\t")
+    here = frames.parse("\n".join(x for x in text.splitlines() if x.startswith(ids)))
+    own = [t for found in here.values() for t in found if not t["tag"]]  # put here by hand
+    mine = {frames.key({**t, "system": system}) for t in own}
+    old -= {frames.key(t) for t in own}
     new = {k: t for t in takes if (k := frames.key(t)) not in mine}
     db.execute("DELETE FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?", (len(pre), pre))
     _pressed(db, tag, [("frame", k, t["bytes"]) for k, t in new.items()])
