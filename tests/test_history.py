@@ -8,7 +8,7 @@ import urllib.parse
 from pathlib import Path
 from unittest import mock
 
-from linernotes import boxart, history, names, systems
+from linernotes import boxart, corrections, history, names, systems
 from linernotes.store import SCHEMA, Store
 from linernotes.wiki import client
 
@@ -251,6 +251,34 @@ class CatalogDaysTest(unittest.TestCase):
         self.store.run("UPDATE matches SET matched_at=1")
         history.match_system(self.store, "nes")
         self.assertEqual(self.store.one("SELECT qid, matched_at FROM matches"), {"qid": "Q1", "matched_at": 1.0})
+
+    def test_a_file_that_matched_nothing_is_tried_again_when_the_names_move(self):
+        class Wiki:
+            name = "Comet Garden DX"
+
+            def json(self, url, params=None, data=None, retry=None):
+                if "?places" in params.get("query", "") or "?hidden" in params.get("query", ""):
+                    return {"results": {"bindings": []}}
+                if "query" in params:
+                    return {"results": {"bindings": [
+                        {"item": {"value": "http://www.wikidata.org/entity/Q1"}, "label": {"value": self.name},
+                         "year": {"value": "1985"}, "dates": {"value": "1985-06-14/11"}}]}}
+                return {"entities": {}}
+        wiki = Wiki()
+        self.store.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                       "VALUES('k', 'lib', 'nes', 'nes', 'k', 'Orbit', 'orbit', 1, 1)")
+
+        def matched():
+            history.sync(self.store, wiki, ["nes"])
+            return self.store.one("SELECT qid FROM matches")["qid"]
+        self.assertIsNone(matched())
+        c = corrections.save(self.store, "nes", "name", "Q1", "Orbit")["correction"]
+        self.assertEqual(matched(), "Q1")
+        corrections.undo(self.store, c["id"])
+        self.assertIsNone(matched())
+        wiki.name = "Orbit"
+        self.store.run("UPDATE catalog_state SET reread = 1")  # an update asks for more of it, and its age stays
+        self.assertEqual(matched(), "Q1")
 
     def test_on_day_ranks_by_fame_then_age_then_name(self):
         self.add("nes", "Q1", "1985-09-13", links=80, label="Super Mario Bros.")

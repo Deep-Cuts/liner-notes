@@ -759,7 +759,8 @@ def mark(store) -> list:
 
 def _catalogues(store, client, system_ids, stop, progress, since, report) -> None:
     """Catalogues and matches, system by system (``system_order``). Every game of a system is matched
-    again once its catalogue or its games moved, and once a day; else only those that want it."""
+    again once its catalogue, its corrections or its games moved, and once a day; else only those
+    that want it."""
     whole = store.setting("matched_whole", {})
     for sid in system_order(store, system_ids):
         _check(stop)
@@ -768,6 +769,8 @@ def _catalogues(store, client, system_ids, stop, progress, since, report) -> Non
             continue
         if progress:
             progress(f"Wikidata catalogue: {sysdef.name}")
+        # One read again after an update keeps its age (refresh_catalog), whatever it brings.
+        again = catalog_due(store.one("SELECT * FROM catalog_state WHERE system = ?", (sid,)), since)
         try:
             count = refresh_catalog(store, client, sid, since=since)
         except (Stopped, Unavailable):
@@ -776,9 +779,10 @@ def _catalogues(store, client, system_ids, stop, progress, since, report) -> Non
             store.log("history", f"Catalogue for {sysdef.name} failed: {e}")
             continue
         now = store.one("SELECT (SELECT fetched_at FROM catalog_state WHERE system = ?1) AS catalogue, "
+                        "(SELECT COUNT(*) || ' ' || COALESCE(MAX(at), 0) FROM corrections WHERE system = ?1) AS corrected, "
                         "COUNT(*) AS games, MAX(seen_at) AS seen FROM games WHERE system = ?1", (sid,))
         now = [time.strftime("%Y-%m-%d"), *now.values()]
-        res = match_system(store, sid, only_new=whole.get(sid) == now)
+        res = match_system(store, sid, only_new=not again and whole.get(sid) == now)
         whole[sid] = now
         store.set_setting("matched_whole", whole)
         res["catalogue"] = count
