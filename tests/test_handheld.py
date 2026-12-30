@@ -285,6 +285,9 @@ class HandheldTest(unittest.TestCase):
             self.assertEqual(self.send(f"lib/amiga/{n}/{n}")["state"], "done")
         there = next(self.roms.rglob("Freddy/Freddy")).parents[1]
         (there / "Epic" / "notes.txt").write_bytes(b"mine")
+        for n in ("Freddy", "Epic"):
+            (there / "images").mkdir(exist_ok=True)
+            (there / "images" / f"{n}-thumb.png").write_bytes(b"P")
         self.scan()
         for n in ("Freddy", "Epic"):
             key = f"lib/amiga/{n}/{n}"
@@ -293,6 +296,7 @@ class HandheldTest(unittest.TestCase):
             self.assertEqual(self.on(key), [])
         self.assertEqual([p.name for p in there.iterdir() if p.is_dir() and p.name != "images"], ["Epic"])
         self.assertEqual((there / "Epic" / "notes.txt").read_bytes(), b"mine")
+        self.assertEqual(list((there / "images").iterdir()), [])
 
     def test_a_removal_leaves_a_track_another_game_plays(self):
         for name in ("Quest (USA)", "Quest (Hack)"):

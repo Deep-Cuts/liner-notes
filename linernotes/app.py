@@ -3392,8 +3392,9 @@ class Service:
                         kept.update(library.referenced(olib.path / o["folder"], o["path"]))
                 parts = [p for p in parts if p not in kept]
             shared = any(devices.stems(r["path"]) & devices.stems(f["path"]) for r in self.store.all(
-                "SELECT path FROM device_files WHERE device_id=? AND folder=? AND root IS ? AND path!=?",
-                (device_id, f["folder"], f["root"], f["path"])) if r["path"] not in parts)
+                "SELECT path FROM device_files WHERE device_id=? AND folder=? AND root IS ? AND path!=? "
+                "AND NOT (game_key IS ? AND instr(?, path || '/') = 1)",  # the folder that holds only it
+                (device_id, f["folder"], f["root"], f["path"], key, f["path"])) if r["path"] not in parts)
             self.knulli.remove(d, g["system"], g["folder"], f["path"], device_folder=f["folder"],
                                parts=parts, root=f["root"] or "", pictures=not shared)
             self.store.run("DELETE FROM device_files WHERE device_id=? AND folder=? AND root IS ? AND "
