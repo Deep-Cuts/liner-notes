@@ -797,6 +797,8 @@ def _skip_adult_row(table: str, row: dict, system: str | None, scope: dict | Non
         return False
     if table in ("catalog", "items"):
         return row.get("qid") in scope["qids"].get(system, ())
+    if table == "labels":
+        return any(row.get("qid") in qids for qids in scope["qids"].values())
     if table == "dumps":
         return (row.get("grp") in scope["grps"].get(system, ())
                 or (row.get("sha1") or "").lower() in scope["shas"].get(system, ()))
@@ -955,8 +957,8 @@ def _export_frames(w: Writer, folder: Path, sid: str, src: Path, read: float,
         text = (src / "index.tsv").read_text(encoding="utf-8")
     except FileNotFoundError:
         text = ""
-    adult_file = src / "adult.tsv"
-    adult_text = adult_file.read_text(encoding="utf-8") if adult_file.is_file() else ""
+    flags = [e for p in adult._adult_files(src) for e in adult.parse_adult_tsv(p.read_text(encoding="utf-8"), frames._OURS)]
+    adult_text = adult.format_adult_tsv(flags) if flags else ""
     return _frames_part(w, folder, sid, text, src, read, adult_text, extra_adult_shas=extra_adult_shas)
 
 
@@ -1939,12 +1941,15 @@ def merge_tosec(store, index: dict, entry: dict, path: Path, folder: Path | None
 
 
 def _merge_adult_tsv(tar_path: Path, folder: Path, system: str) -> None:
-    """Merge adult.tsv entries from a frames tar into ``folder/adult.tsv``."""
+    """Keep a frames tar's adult.tsv as ``folder/adult/<system>.tsv``, in place of an older pressing's;
+    ``folder/adult.tsv`` is what was put here by hand."""
+    dest = Path(folder) / "adult" / f"{system}.tsv"
     try:
         with tarfile.open(tar_path, "r:") as tar:
             try:
                 member = tar.getmember("adult.tsv")
             except KeyError:
+                dest.unlink(missing_ok=True)
                 return
             if not member.isfile() or member.size > 4 * 1024 * 1024:
                 return
@@ -1953,17 +1958,11 @@ def _merge_adult_tsv(tar_path: Path, folder: Path, system: str) -> None:
         return
     incoming = [(s, sh, d) for s, sh, d in adult.parse_adult_tsv(raw, frames._OURS) if s == system]
     if not incoming:
+        dest.unlink(missing_ok=True)
         return
-    dest = Path(folder) / "adult.tsv"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    kept: list[tuple[str, str, str]] = []
-    if dest.is_file():
-        try:
-            kept = [e for e in adult.parse_adult_tsv(dest.read_text(encoding="utf-8"), frames._OURS) if e[0] != system]
-        except (OSError, UnicodeDecodeError):
-            kept = []
-    tmp = dest.with_name("adult.tsv.part")
-    tmp.write_text(adult.format_adult_tsv(kept + incoming), encoding="utf-8")
+    tmp = dest.with_name(dest.name + ".part")
+    tmp.write_text(adult.format_adult_tsv(incoming), encoding="utf-8")
     tmp.replace(dest)
 
 
@@ -2070,7 +2069,9 @@ def _catalog(db, system: str, rows_: list[dict], read: float, sources: dict) -> 
         return None
     dumped = dict(db.execute("SELECT qid, dumped FROM catalog WHERE system = ? AND dumped IS NOT NULL",
                              (system,)).fetchall())
-    db.execute("DELETE FROM catalog WHERE system = ?", (system,))
+    # A pressing never says which adult games it leaves out, so those this install read itself stay.
+    db.execute("DELETE FROM catalog WHERE system = ? AND qid NOT IN "
+               "(SELECT id FROM adult WHERE kind = 'qid' AND system = ?)", (system, system))
     db.executemany(
         "INSERT OR REPLACE INTO catalog(system, qid, label, aliases, year, enwiki, links, kind, released, others, "
         "places, dumped) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2190,6 +2191,7 @@ def _lists(db, system: str, by_table: dict, read_at: dict, sources: dict, rep: d
         rep["skipped"].setdefault("invalid", {})["dumps"] = lone
     if rows["dumps"] and not games:
         return  # nothing whole to put in place of what the install holds
+    games += _adult_games(db, system, {g["grp"] for g in games}, seen)
     files = rows["dump_state"][0]["files"] if rows["dump_state"] else {}
     dumps.keep_into(db, system, games, files, read)
     stale = system not in dumps.FROM_MAME and _older(sources, "libretro-database", "dumps_reading", dumps.READING)
@@ -2197,6 +2199,21 @@ def _lists(db, system: str, by_table: dict, read_at: dict, sources: dict, rep: d
                (system,))
     db.execute("DELETE FROM wiki_failures WHERE kind = ? AND key = ?", (dumps.FAILED, system))
     rep["dumps"] = sum(len(g["dumps"]) for g in games)
+
+
+def _adult_games(db, system: str, given: set[str], seen: set[str]) -> list[dict]:
+    """The install's own adult games of the lists that the pressing leaves out without a word."""
+    out = []
+    for t in [dict(r) for r in db.execute(
+            "SELECT t.* FROM titles t JOIN adult a ON a.kind = 'title' AND a.system = t.system "
+            "AND a.id = CAST(t.id AS TEXT) WHERE t.system = ? AND t.gone_at IS NULL", (system,))]:
+        ds = [dict(d) for d in db.execute("SELECT * FROM dumps WHERE title = ?", (t["id"],)) if d["sha1"] not in seen]
+        if t["grp"] in given or t["grp"].startswith(corrections.APART) or not ds:
+            continue
+        fixed = corrections._json(t["fixed"])
+        out.append({**t, **{k: fixed[k] for k in corrections.TITLE_COLUMNS if k in fixed}, "dumps": ds,
+                    "parts": sorted(r[0] for r in db.execute("SELECT name FROM title_parts WHERE title = ?", (t["id"],)))})
+    return out
 
 
 def _names(db, system: str, rows_: list[dict], read_at: dict, sources: dict, rep: dict) -> None:

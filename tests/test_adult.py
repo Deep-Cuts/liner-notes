@@ -357,9 +357,15 @@ class AdultTest(unittest.TestCase):
         dst_frames = self.root / "install-frames"
         pressing.merge_frames(Store(":memory:"), index, tar_entry, press_dir / tar_entry["name"], dst_frames)
         self.assertEqual(
-            adult.parse_adult_tsv((dst_frames / "adult.tsv").read_text(encoding="utf-8")),
+            adult.parse_adult_tsv((dst_frames / "adult" / "zxspectrum.tsv").read_text(encoding="utf-8")),
             [("zxspectrum", SHA_A, "2026-12-20")],
         )
+        # What was flagged here by hand stays; a flag the next pressing lifts goes.
+        (dst_frames / "adult.tsv").write_text(adult.format_adult_tsv([("zxspectrum", SHA_B, "2026-12-01")]))
+        with tarfile.open(self.root / "bare.tar", "w"):
+            pass
+        pressing._merge_adult_tsv(self.root / "bare.tar", dst_frames, "zxspectrum")
+        self.assertEqual({sh for _s, sh in adult._frames_entries(dst_frames)}, {SHA_B})
 
     def test_modes_filtering_and_direct_pages(self):
         svc = Service(self.cfg, self.store)
