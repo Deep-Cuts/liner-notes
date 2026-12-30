@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 import offline  # noqa: F401
-from linernotes import adult, bands, boxart, corrections, gems, igdb, masters, names, pressbuild, pressing, spotlight
+from linernotes import adult, bands, boxart, corrections, follow, gems, igdb, masters, names, pressbuild, pressing, spotlight
 from linernotes.app import Service
 from linernotes.config import Config
 from linernotes.store import Store
@@ -251,6 +251,30 @@ class AdultTest(unittest.TestCase):
         names_now = [name for _, name in svc._search_lines()[0]]
         self.assertIn("Zorblax30", names_now)
         self.assertNotIn("Zorblax31", names_now)
+
+    def test_a_hidden_game_leaves_the_pages_that_told_of_it(self):
+        svc = Service(self.cfg, self.store)
+        self.addCleanup(svc.close)
+        for n in (30, 31, 32, 33):  # a series, each following the one before
+            chain = {"P155": [{"id": f"Q{n - 1}"}]} if n > 30 else {}
+            chain |= {"P156": [{"id": f"Q{n + 1}"}]} if n < 33 else {}
+            self._add_catalog("nes", f"Q{n}", f"Maze {n}", year=1990, links=50 - n)
+            self.store.run("INSERT INTO items(qid, label, facts, fetched_at) VALUES(?,?,?,0)",
+                           (f"Q{n}", f"Maze {n}", json.dumps({"facts": chain})))
+            self._add_game(f"lib/nes/{n}.nes", "nes", f"Maze {n}", f"{n}.nes", year=1990, qid=f"Q{n}")
+        self._add_game("lib/gb/30.gb", "gb", "Maze 30", "30.gb", year=1990)  # an unmatched one of the same name
+        self.store.run("INSERT INTO adult(kind, system, id, source) VALUES('game', 'gb', 'lib/gb/30.gb', 'test')")
+        self.assertEqual(svc._also({"key": "lib/nes/30.nes", "name": "Maze 30", "year": 1990}, "Q30"), [])
+
+        told = lambda: {g.get("qid") for b in svc.bands(NOW, stale=True)["bands"] for it in b["items"] for g in it["games"]}
+        self.assertIn("Q31", told())
+        stories = svc._year_stories()
+        self.assertIs(svc._year_stories(), stories)
+        svc.correct({"system": "nes", "kind": "adult", "subject": "Q31", "value": "1"})
+        self.assertNotIn("Q31", told())  # the first answer already, not only the next
+        self.assertIsNot(svc._year_stories(), stories)
+        self.assertNotIn("Q31", {r["qid"] for r in self.store.all(follow.games_sql(self.store)[0])})
+        self.assertIn("Q31", {r["qid"] for r in self.store.all(follow.games_sql(self.store, every=True)[0])})
 
     def test_a_new_match_takes_the_mark_of_the_game_it_is_matched_to(self):
         svc = Service(self.cfg, self.store)

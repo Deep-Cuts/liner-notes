@@ -18,7 +18,7 @@ chosen, a server with no games is exploring.
 
 from __future__ import annotations
 
-from . import systems
+from . import adult, systems
 
 SETTING = "followed_systems"
 
@@ -92,21 +92,23 @@ def follow(store, sid: str, on: bool = True) -> list[str]:
     return set_picked(store, now + [sid] if on else now)
 
 
-def games_sql(store) -> tuple[str, list]:
+def games_sql(store, every: bool = False) -> tuple[str, list]:
     """The games the page tells about as yours, as SQL giving ``(system, qid, year)`` rows (a row
     per copy: one qid may come more than once), and its arguments: the library's matched games when there is a library, else the catalogue games of the
     followed systems whose credits have been read (the reading goes best known first, so these are
     the best-known games), less those no dump backs on that system (``catalog.dumped`` 0: filed
-    under a system they never came out on)."""
+    under a system they never came out on). Without adult games while those are hidden, unless `every`:
+    what is read and ranked doesn't follow what is shown."""
     if has_library(store):
         return ("SELECT g.system AS system, m.qid AS qid, g.year AS year FROM matches m JOIN games g "
-                "ON g.key = m.key WHERE g.hidden = 0 AND m.qid IS NOT NULL", [])
+                "ON g.key = m.key WHERE g.hidden = 0 AND m.qid IS NOT NULL"
+                + ("" if every else adult.game_sql(store, "g")), [])
     ids = picked(store)
     if not ids:
         return "SELECT NULL AS system, NULL AS qid, NULL AS year WHERE 0", []
     return (f"""SELECT c.system AS system, c.qid AS qid, c.year AS year FROM catalog c JOIN items i ON i.qid = c.qid
                 WHERE c.system IN ({','.join('?' * len(ids))}) AND COALESCE(c.kind, '') = ''
-                AND c.dumped IS NOT 0 AND i.label IS NOT NULL""", ids)
+                AND c.dumped IS NOT 0 AND i.label IS NOT NULL{"" if every else adult.catalog_sql(store, "c")}""", ids)
 
 
 def view(store) -> dict:

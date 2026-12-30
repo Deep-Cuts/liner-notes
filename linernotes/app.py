@@ -1630,9 +1630,10 @@ class Service:
             "SELECT COUNT(*) AS n FROM catalog", "SELECT MAX(linked_at) AS at FROM dump_state",
             "SELECT COUNT(*) AS n, MAX(seen_at) AS at FROM games WHERE hidden = 0",
             "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches", "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM machines")) + (
-                adult.hiding(self.store), adult.mark(self.store))
+                adult.hiding(self.store), adult.mark(self.store), tuple(follow.picked(self.store)))
         cached = getattr(self, "_stories_cache", None)
-        if cached and (cached[0] == mark or time.time() - cached[2] < STORIES_EVERY):
+        # What the owner chose (the last three) shows at once; what a sync brings may wait.
+        if cached and (cached[0] == mark or (cached[0][-3:] == mark[-3:] and time.time() - cached[2] < STORIES_EVERY)):
             return cached[1]
         told = {"stories": years.stories(self.store), "machines": years.alive(self.store)}
         self._stories_cache = (mark, told, time.time())
@@ -2370,6 +2371,8 @@ class Service:
                                   JOIN games o ON o.key = c.key WHERE m.key = ? AND o.key != m.key""", (g["key"],))
         rows += twins
         out, seen = [], {p["key"] for p in pieces.of_game(self.store, g["key"])}  # those are listed by themselves
+        if adult.hiding(self.store) and not adult.is_adult_game(self.store, g["key"]):
+            seen |= adult.adult_games(self.store, [r["key"] for r in rows])
         first = {r["key"] for r in twins}
         for r in sorted(rows, key=lambda r: (r["key"] not in first, systems.display(r["system"]), r["key"])):
             if r["key"] in seen:
@@ -4316,10 +4319,11 @@ class Service:
         told while they are told again in the background: telling them all takes seconds on a NAS
         (4.5 s on rime, 13 s beside a catalogue read, 2026-12-15), and a sync, a scan or a write
         into the library changes what they read. Only the first, with none told yet, waits. Each
-        card's request is read fresh every time, so a request's progress shows at once."""
+        card's request is read fresh every time, so a request's progress shows at once. What the owner
+        chose (adult games, the systems followed) shows at once too: a game just hidden is never told."""
         day, context, told_mark = self._bands_marks(now)
         told = getattr(self, "_bands_told", None)
-        if told is None or (told[0] != told_mark and not stale):
+        if told is None or (told[0] != told_mark and (not stale or told[0][0][3:6] != told_mark[0][3:6])):
             out = self._tell_bands(day, context, told_mark)
         else:
             out = told[1]
@@ -4336,12 +4340,13 @@ class Service:
         # rerank).
         context = {"canon": {"missing": (self.MISSING_FROM, *self._missing_where())}}  # what counts as missing follows the settings
         mark = (day.isoformat(), tuple(bands.BANDS), repr(context),
-                adult.mode(self.store), adult.mark(self.store), tuple(
+                adult.mode(self.store), adult.mark(self.store), tuple(follow.picked(self.store)), tuple(  # bands(): [3:6]
             tuple((self.store.one(sql) or {}).values()) for sql in (
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM items",
                 "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches",
                 "SELECT COUNT(*) AS n, MAX(added_at) AS at FROM games WHERE hidden = 0",
                 "SELECT COUNT(*) AS n, SUM(rank) AS at FROM ranks",
+                "SELECT COUNT(*) AS n, TOTAL(CAST(substr(qid, 2) AS INTEGER)) AS at FROM ranks WHERE stamp = 'infamous'",  # Famous flops
                 "SELECT COUNT(*) AS n FROM not_interested",
                 "SELECT COUNT(*) AS n FROM catalog",
                 "SELECT MAX(linked_at) AS at FROM dump_state",  # which games a dump backs

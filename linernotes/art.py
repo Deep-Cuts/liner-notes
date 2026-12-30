@@ -613,7 +613,7 @@ def explored(store, kinds) -> list[dict]:
     kinds = [k for k in kinds if k in ITEM_KINDS]
     if not kinds:
         return []
-    sql, args = follow.games_sql(store)
+    sql, args = follow.games_sql(store, every=True)
     read = {(r["system"], r["qid"]) for r in store.all(f"SELECT DISTINCT system, qid FROM ({sql})", args)}
     ids = sorted({s for s, _ in read if s in boxart.REPOS})
     if not ids:

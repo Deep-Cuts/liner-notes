@@ -426,7 +426,7 @@ def rerank(store, only=None) -> dict:
     read = {r["qid"] for r in store.all("SELECT DISTINCT m.qid FROM matches m JOIN games g ON g.key = m.key "
                                         "WHERE m.qid IS NOT NULL")}
     if not follow.has_library(store):  # the explored reading stands in for the library's
-        sql, args = follow.games_sql(store)
+        sql, args = follow.games_sql(store, every=True)
         read |= {r["qid"] for r in store.all(f"SELECT DISTINCT qid FROM ({sql})", args)}
     if only is not None:  # their games' credits and articles are all that is read
         read &= {c["qid"] for c in catalog if c["system"] in only} | {o["qid"] for o in owned if o["system"] in only}
