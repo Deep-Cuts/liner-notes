@@ -3365,7 +3365,7 @@ class Service:
 
         def work(job):
             lib = self.config.library(g["library"])
-            if lib and Path(g["path"]).suffix.lower() in library.INDEX_EXT and not (lib.path / g["folder"]).is_dir():
+            if lib and Path(g["path"]).suffix.lower() in library.INDEX_EXT and not (lib.path / g["folder"] / g["path"]).exists():
                 raise devices.DeviceError(f"The library's {g['folder']} folder can't be read just now, and it says which "
                                           "files go with this game. Nothing was removed.")
             parts = library.referenced(lib.path / g["folder"], g["path"]) if lib else []
@@ -3384,8 +3384,9 @@ class Service:
                 (device_id, f["folder"], f["root"], f["path"])) if r["path"] not in parts)
             self.knulli.remove(d, g["system"], g["folder"], f["path"], device_folder=f["folder"],
                                parts=parts, root=f["root"] or "", pictures=not shared)
-            self.store.run("DELETE FROM device_files WHERE device_id=? AND folder=? AND root IS ? AND path=?",
-                           (device_id, f["folder"], f["root"], f["path"]))
+            self.store.run("DELETE FROM device_files WHERE device_id=? AND folder=? AND root IS ? AND "
+                           "(path=? OR game_key=? AND instr(?, path || '/') = 1)",  # and the folder that held only it
+                           (device_id, f["folder"], f["root"], f["path"], key, f["path"]))
             return {"removed": f["path"]}
         return self.jobs.submit("device", f"remove:{device_id}:{key}",
                                 f"Removing {g['name']} from {d['name']}", work, key=key)

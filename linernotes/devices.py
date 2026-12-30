@@ -661,6 +661,8 @@ class Knulli:
         self.run(device, (f"p={shlex.quote(f'{dest}/images/{name.stem}')};"
                           f" [ -d {game} ] && p={shlex.quote(f'{dest}/images/{name.name}')};"
                           f" rm -rf -- {game} {extra} || exit 1;"
+                          + (f" (cd {shlex.quote(dest)} && rmdir -p -- {shlex.quote(str(name.parent))}) 2>/dev/null || true;"
+                             if "/" in rel else "")
                           + (" rm -f -- \"$p-thumb\".* \"$p-image\".*" if pictures else "")), timeout=60)
         try:
             self.gamelist(device, folder, remove="./" + rel, base=base)

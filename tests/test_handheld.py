@@ -174,9 +174,11 @@ class HandheldTest(unittest.TestCase):
         self.scan()
         self.assertEqual(self.on(key), ["Pocket"])
         self.lib.joinpath("psx").rename(self.lib / "away")
+        self.lib.joinpath("psx").mkdir()  # the place its drive is mounted at
         self.svc.remove_from_device(key, self.dev)
         self.assertEqual(wait_for(self.svc, f"remove:{self.dev}:{key}")["state"], "failed")  # its tracks can't be told
         self.assertEqual(self.on(key), ["Pocket"])
+        self.lib.joinpath("psx").rmdir()
         self.lib.joinpath("away").rename(self.lib / "psx")
         self.svc.remove_from_device(key, self.dev)
         self.assertEqual(wait_for(self.svc, f"remove:{self.dev}:{key}")["state"], "done")
@@ -269,6 +271,25 @@ class HandheldTest(unittest.TestCase):
         self.svc.remove_from_device("lib/psx/Dr. Quest", self.dev)
         wait_for(self.svc, f"remove:{self.dev}:lib/psx/Dr. Quest")
         self.assertEqual(sorted(p.name for p in images.iterdir()), ["Dr-image.png", "Dr-thumb.png"])
+
+    def test_a_folder_in_a_folder_of_its_name_leaves_at_once(self):
+        for n in ("Freddy", "Epic"):
+            self.put(f"amiga/{n}/{n}/disk.adf")
+        self.put("amiga/gamelist.xml", b"<gameList>" + b"".join(
+            b"<game><path>./%s/%s</path></game>" % (n, n) for n in (b"Freddy", b"Epic")) + b"</gameList>")
+        self.read()
+        for n in ("Freddy", "Epic"):
+            self.assertEqual(self.send(f"lib/amiga/{n}/{n}")["state"], "done")
+        there = next(self.roms.rglob("Freddy/Freddy")).parents[1]
+        (there / "Epic" / "notes.txt").write_bytes(b"mine")
+        self.scan()
+        for n in ("Freddy", "Epic"):
+            key = f"lib/amiga/{n}/{n}"
+            self.svc.remove_from_device(key, self.dev)
+            self.assertEqual(wait_for(self.svc, f"remove:{self.dev}:{key}")["state"], "done")
+            self.assertEqual(self.on(key), [])
+        self.assertEqual([p.name for p in there.iterdir() if p.is_dir() and p.name != "images"], ["Epic"])
+        self.assertEqual((there / "Epic" / "notes.txt").read_bytes(), b"mine")
 
     def test_a_removal_leaves_a_track_another_game_plays(self):
         for name in ("Quest (USA)", "Quest (Hack)"):
