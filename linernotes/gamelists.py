@@ -889,7 +889,7 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
         if gl.is_file():
             try:
                 tree = _parse(gl)
-            except ET.ParseError as e:
+            except (ET.ParseError, ValueError, LookupError) as e:
                 raise Unreadable(f"{gl}: {e}") from e
             root = tree.getroot()
             mode = gl.stat().st_mode & 0o777
@@ -1037,7 +1037,7 @@ def _drop_dates(sdir: Path, dates: dict[str, str]) -> int:
     with LOCK:
         try:
             tree = _parse(gl)
-        except ET.ParseError:
+        except (ET.ParseError, ValueError, LookupError):
             return 0
         dropped = 0
         for el in tree.getroot().iter("game"):

@@ -4,8 +4,9 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from linernotes import library, match
+from linernotes import gamelists, library, match
 from linernotes.store import Store
 
 GAMELIST = """<?xml version="1.0"?>
@@ -341,6 +342,55 @@ class LibraryTest(unittest.TestCase):
         library.save(store, "lib", self.root)
         self.assertEqual(store.all("SELECT * FROM games ORDER BY key"), rows)
         self.assertTrue(store.one("SELECT 1 AS x FROM events WHERE message LIKE '%kept what it said%'"))
+
+    def test_a_list_cut_short_or_in_an_unknown_encoding_loses_no_folder(self):
+        store = Store(":memory:")
+        (self.root / "nes" / "Hacks").mkdir(parents=True)
+        (self.root / "nes" / "Hacks" / "Moth.nes").write_bytes(b"x")
+        (self.root / "nes" / "Near.nes").write_bytes(b"x")
+        gl = self.root / "nes" / "gamelist.xml"
+        gl.write_text("<gameList><game><path>./Hacks/Moth.nes</path></game><game><path>./Near.nes</path></game></gameList>")
+        library.save(store, "lib", self.root)
+        rows = store.all("SELECT * FROM games ORDER BY key")
+        self.assertIn("lib/nes/Hacks/Moth.nes", [r["key"] for r in rows])
+        for broken in ("<gameList><game><path>./Near", '<?xml version="1.0" encoding="Shift_JIS"?><gameList/>',
+                       '<?xml version="1.0" encoding="x-unknown"?><gameList/>'):
+            gl.write_text(broken)
+            library.save(store, "lib", self.root)
+            self.assertEqual(store.all("SELECT * FROM games ORDER BY key"), rows, broken)
+            with self.assertRaises(gamelists.Unreadable):
+                gamelists.apply(gl.parent, [gamelists.Fill(path="Near.nes", name="Near", fields={"desc": "d"})])
+
+    def test_a_share_that_drops_during_a_scan_keeps_what_was_not_read(self):
+        store = Store(":memory:")
+        for folder in ("nes", "psx", "snes"):
+            (self.root / folder).mkdir(exist_ok=True)
+            (self.root / folder / "Near.zip").write_bytes(b"x")
+        library.save(store, "lib", self.root)
+        rows = store.all("SELECT * FROM games ORDER BY key")
+        away, real, listdir = self.root.parent / f"{self.root.name}-away", library.scan_system, os.listdir
+
+        def gone():
+            os.rename(self.root, away)
+            self.root.mkdir()
+
+        def between(lib, root, folder):
+            out = real(lib, root, folder)
+            if folder == "nes":
+                gone()
+            return out
+
+        def inside(path):
+            out = listdir(path)
+            if str(path).endswith("nes") and not away.exists():
+                gone()
+            return out
+        for patch in (mock.patch.object(library, "scan_system", between), mock.patch.object(library.os, "listdir", inside)):
+            with patch:
+                library.save(store, "lib", self.root)
+            self.root.rmdir()
+            os.rename(away, self.root)
+            self.assertEqual(store.all("SELECT * FROM games ORDER BY key"), rows)
 
     def test_a_full_path_names_the_file_it_ends_in(self):
         gl = self.root / "gb" / "gamelist.xml"

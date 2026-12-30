@@ -361,7 +361,7 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
     if gl.is_file():
         try:
             tree = ET.parse(gl)
-        except (ET.ParseError, OSError):
+        except (ET.ParseError, OSError, ValueError, LookupError):  # the last two: an encoding expat can't read
             tree, unread = None, True
         if tree is not None:
             # A playlist or cue sheet the gamelist names hides its discs and
@@ -473,6 +473,10 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
         g.cover = f"{folder}/{g.cover}" if g.cover else ""
         g.screenshots = [f"{folder}/{s}" for s in g.screenshots]
         g.unread = unread
+    try:
+        os.listdir(sdir)
+    except OSError:
+        return None  # it went away while it was read: what was found is only part
     return list(games.values())
 
 
@@ -496,7 +500,7 @@ def scan_library(library: str, root: Path):
         sdir = root / folder
         if sdir.is_dir():
             yield folder, _scan(library, root, folder)
-        elif sdir.is_symlink() and not sdir.exists():
+        elif not sdir.is_file():  # a link to nowhere, or listed a moment ago and gone: the share dropped
             yield folder, None
 
 
@@ -543,6 +547,9 @@ def _save(store, library: str, root: Path, progress, folders: list[str] | None) 
             continue
         if games and games[0].unread:
             store.log("library", f"Could not read {root / folder / 'gamelist.xml'}; kept what it said before")
+            if store.one("SELECT 1 AS x FROM games WHERE library=? AND folder=? AND instr(path, '/') > 0 LIMIT 1",
+                         (library, folder)):
+                continue  # which folders hold games and which are one is the list's to say
         found += len(games)
         if progress:
             progress(f"Reading {folder}: {len(games)} games")
