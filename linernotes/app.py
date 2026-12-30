@@ -1799,7 +1799,10 @@ class Service:
         if not g:
             return None
         # A game someone looks at has its article read early by the next sync.
-        self.store.run("INSERT OR REPLACE INTO opened(key, at) VALUES(?,?)", (key, time.time()))
+        # Known to the hour: opening it again doesn't wait for whatever is writing.
+        seen = self.store.one("SELECT at FROM opened WHERE key=?", (key,))
+        if not seen or not 0 <= time.time() - seen["at"] < 3600:
+            self.store.run("INSERT OR REPLACE INTO opened(key, at) VALUES(?,?)", (key, time.time()))
         m = self.store.one("SELECT * FROM matches WHERE key=?", (key,))
         item = article = None
         sysdef = systems.get(g["system"])
