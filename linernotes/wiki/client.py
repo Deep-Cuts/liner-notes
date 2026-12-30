@@ -33,6 +33,7 @@ import collections
 import contextlib
 import datetime
 import email.utils
+import http.client
 import json
 import math
 import random
@@ -243,7 +244,8 @@ class Gate:
         A background caller keeps `interval` seconds between requests (see
         ``pace``) and raises ``Spent`` when today's requests are used up.
         With `patience`, raise ``Busy`` instead of waiting when everyone is
-        held back longer than that (a Retry-After, a back-off)."""
+        held back longer than that (a Retry-After, a back-off), or once that
+        long has gone by behind another request."""
         place = object()
         line = self._now if interactive else self._later
         try:
@@ -253,6 +255,8 @@ class Gate:
             raise
 
     def _claim(self, place, line, interactive, clock, sleep, wall, patience, interval) -> None:
+        # A request in flight says nothing of how long it will take: the caller's patience is timed here.
+        until = None if patience is None else time.monotonic() + patience
         with self.cond:
             line.append(place)
             try:
@@ -262,7 +266,11 @@ class Gate:
                         self._check_budget(wall)
                     _impatient(patience, self.next_at - clock())
                     if self.busy or self._first() is not place:
-                        self.cond.wait()
+                        left = None if until is None else until - time.monotonic()
+                        if left is not None and left <= 0:
+                            raise Busy("Liner Notes is still waiting for Wikimedia's answer to another question. "
+                                       "Try again in a moment.")
+                        self.cond.wait(left)
                         continue
                     delay = self._ready(interactive, interval, clock, wall) - clock()
                     if delay <= 1e-6:
@@ -485,6 +493,10 @@ class Polite:
                                     else self.timeout) as resp:
                         body = resp.read(MAX_BYTES + 1)
                         hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                    # read(n) says nothing of a connection that closed early: the length does.
+                    length = hdrs.get("content-length") or ""
+                    if length.isdigit() and len(body) < min(int(length), MAX_BYTES):
+                        raise ConnectionError(f"got {len(body)} of {length} bytes")
                     if action_api and self._clock() - started > SLOW_REQUEST:
                         everyone = SLOW_PAUSE
                     self.gate.give_ups = 0
@@ -504,6 +516,7 @@ class Polite:
                     asked = e.headers.get("Retry-After") if e.headers else None
                     pause = _retry_after(asked, wait, self._wall)
                     if e.code in SLOWED_BY:
+                        pause = max(pause, BACKOFF)
                         why = "Wikimedia asked for a pause"
                         self.gate.slow_down(pause + SLOW_FOR, self._wall, self._clock)
                     else:
@@ -513,7 +526,7 @@ class Polite:
                         self._close(pause, f"Wikimedia asked Liner Notes to wait {int(pause // 60)} minutes.")
                     if asked:
                         everyone = pause  # Wikimedia's own answer binds every caller
-                except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+                except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
                     last = e
                     pause = wait
                     why = "Wikimedia did not answer"
@@ -612,6 +625,8 @@ def _decoded(body: bytes, headers: dict) -> bytes:
         body = d.decompress(body, MAX_BYTES + 1)
         if len(body) > MAX_BYTES or d.unconsumed_tail:
             raise WikiError("response too large")
+        if not d.eof:
+            raise zlib.error("cut short")
     return body
 
 

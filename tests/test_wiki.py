@@ -114,6 +114,39 @@ class ClientTest(unittest.TestCase):
         c = client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock)
         self.assertEqual(c.json("https://example.org/api"), {"ok": 1})
 
+    def test_an_answer_cut_short_is_asked_for_again(self):
+        import gzip
+        import http.client
+        whole = gzip.compress(b'{"ok": 1}')
+        cut = [lambda: Resp(b'{"ok"', {"Content-Length": "9"}),
+               lambda: Resp(whole[:-12], {"Content-Encoding": "gzip", "Content-Length": str(len(whole))})]
+
+        def broken():
+            raise http.client.IncompleteRead(b"{")
+        cut.append(broken)
+        for first in cut:
+            answers = [first, lambda: Resp(whole, {"Content-Encoding": "gzip", "Content-Length": str(len(whole))})]
+            fc = FakeClock()
+            c = client.Polite("ops@example.org", opener=lambda req, timeout: answers.pop(0)(),
+                              sleep=fc.sleep, clock=fc.clock)
+            self.assertEqual(c.json("https://example.org/api"), {"ok": 1})
+        c = client.Polite("ops@example.org", sleep=fc.sleep, clock=fc.clock, max_tries=1,
+                          opener=lambda req, timeout: Resp(whole[:-12], {"Content-Encoding": "gzip"}))
+        with self.assertRaises(client.WikiError):
+            c.json("https://example.org/api")
+
+    def test_a_short_retry_after_still_waits_five_seconds(self):
+        fc = FakeClock()
+        sent = []
+
+        def opener(req, timeout):
+            sent.append(fc.now)
+            if len(sent) == 1:
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many", {"Retry-After": "0"}, None)
+            return Resp(b"{}")
+        client.Polite("ops@example.org", opener=opener, sleep=fc.sleep, clock=fc.clock).json("https://example.org/api")
+        self.assertGreaterEqual(sent[1] - sent[0], client.BACKOFF)
+
     def test_a_long_retry_after_closes_the_gate(self):
         fc = FakeClock()
         calls = []
@@ -468,6 +501,24 @@ class GateTest(unittest.TestCase):
         self.assertEqual((len(sent), fc.slept), (1, []))
         c.interactive().json("https://example.org/page")  # a page read in the background waits it out
         self.assertEqual(len(sent), 2)
+
+    def test_an_impatient_caller_does_not_wait_out_a_long_answer(self):
+        asked, go = threading.Event(), threading.Event()
+
+        def opener(req, timeout):
+            asked.set()
+            go.wait(10)
+            return Resp(b"{}")
+        c = client.Polite("ops@example.org", opener=opener)
+        t = threading.Thread(target=c.json, args=("https://example.org/query",))
+        t.start()
+        asked.wait(5)
+        try:
+            with self.assertRaises(client.Busy):
+                c.interactive(patience=0.05).json("https://example.org/search")
+        finally:
+            go.set()
+            t.join(10)
 
     def test_interactive_needs_only_the_floor(self):
         fc = FakeClock()
@@ -879,6 +930,16 @@ class WikipediaTest(unittest.TestCase):
         self.assertEqual(doc["lead"], '<p>Hi there<a href="https://en.wikipedia.org/wiki/Pong" '
                                       'data-wiki="Pong">Pong</a></p>')
 
+    def test_text_outside_a_paragraph_is_no_prose(self):
+        page = ("<body><section><h2>Reception</h2><b>Reception</b> <p>Reception was <i>warm</i>.</p>Scores"
+                "<ul><li>One</li></ul></section></body>")
+        good = "<p>Reception was <i>warm</i>.</p><ul><li>One</li></ul>"
+        self.assertEqual(wikipedia.reduce(page)["sections"][0]["html"], good)
+        # As versions before 2027 kept it.
+        self.assertEqual(wikipedia.mend("<p><b>Reception</b> <p>Reception was <i>warm</i>.</p>Scores"
+                                        "<ul><li>One</li></ul>"), good)
+        self.assertEqual(wikipedia.mend(good), good)
+
     def test_text_is_escaped(self):
         doc = wikipedia.reduce("<body><p>a &lt;script&gt; b</p></body>")
         self.assertEqual(doc["lead"], "<p>a &lt;script&gt; b</p>")
@@ -894,6 +955,14 @@ class WikipediaTest(unittest.TestCase):
                               {"title": "Gone", "missing": True}]}}
         revs = wikipedia.revisions(C(), ["tennis for Two", "Spacewar", "Gone"])
         self.assertEqual(revs, {"tennis for Two": 5, "Spacewar": 7, "Gone": None})
+
+        class Same:  # three titles of one page
+            def json(self, url, params, retry=None):
+                return {"query": {"redirects": [{"from": "Spacewar", "to": "Spacewar!"},
+                                                {"from": "Space War", "to": "Spacewar!"}],
+                                  "pages": [{"title": "Spacewar!", "lastrevid": 7}]}}
+        self.assertEqual(wikipedia.revisions(Same(), ["Spacewar", "Space War", "Spacewar!"]),
+                         {"Spacewar": 7, "Space War": 7, "Spacewar!": 7})
 
 
 class WikidataTest(unittest.TestCase):

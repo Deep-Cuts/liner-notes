@@ -588,7 +588,9 @@ class Service:
         what = {"all": "everything", "library": "the library"}.get(scope) or systems.display(system)
 
         def work(job):
-            since = (self._stamps().get(sid) or {}).get("began") or time.time()
+            since = (self._stamps().get(sid) or {}).get("began") or 0
+            if time.time() - since > 7 * 86400:  # an unfinished one this old is not carried on
+                since = time.time()
             self._stamp(sid, began=since)  # before any request, so a stop part way is remembered
             data = self.config.data
             if scope == "library":

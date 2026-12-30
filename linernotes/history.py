@@ -179,6 +179,8 @@ def refresh_catalog(store, client, system_id: str, since: float | None = None) -
         return state["count"] if state else None
     try:
         items = wikidata.catalog(client, list(sysdef.platforms))
+        if not items and state and state["count"]:
+            raise WikiError("the query service listed no games")
     except (Unavailable, Stopped):
         raise
     except Exception as e:

@@ -9,6 +9,7 @@ import offline  # noqa: F401  (before any Service: no downloads, no folder remov
 from linernotes import library, studios
 from linernotes.app import Service
 from linernotes.config import Config, Library
+from linernotes.wiki.client import WikiError
 from test_library import make_library
 
 COMET = "lib/gb/Comet Garden (World).gb"
@@ -119,6 +120,19 @@ class StudiosTest(unittest.TestCase):
         # An owner that is also what it became is told once, as what it became.
         f["owners"].append({"id": "Q101", "start": None, "end": None})
         self.assertTrue(studios.lines(self.st, f).endswith("Owned by U.S. Gold from 1987. It became Rare in 1988."))
+
+    def test_a_studio_whose_names_could_not_be_read_is_read_again(self):
+        self.shelf()
+
+        class Failing(FakeClient):
+            def json(self, url, params):
+                if self.calls:
+                    raise WikiError("gave up")
+                return super().json(url, params)
+        with self.assertRaises(WikiError):
+            studios.read(self.st, Failing())
+        self.assertEqual(self.st.all("SELECT qid FROM studios"), [])
+        self.assertEqual({r["key"] for r in self.st.all("SELECT key FROM wiki_failures")}, {"Q100", "Q101"})
 
     def test_a_studio_tells_a_band_and_a_search_card(self):
         self.shelf()

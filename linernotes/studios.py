@@ -145,14 +145,21 @@ def read(store, client, stop=None, progress=None, todo: list[str] | None = None)
                      *facts["became"], *(o["id"] for o in facts["owners"])}
             rows.append((q, wikidata._label(ent) if ent else None,
                          ((ent.get("sitelinks") or {}).get("enwiki") or {}).get("title"), json.dumps(facts), now))
-        store.many("INSERT OR REPLACE INTO studios(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,?)", rows)
         have = {r["qid"] for r in store.all("SELECT qid FROM labels")}
         missing = sorted(refs - have)
         if missing:
-            labels = wikidata.entities(client, missing, props="labels|sitelinks")
+            try:
+                labels = wikidata.entities(client, missing, props="labels|sitelinks")
+            except (wclient.Unavailable, wclient.Stopped):
+                raise
+            except Exception as e:
+                for q in batch:  # read again whole once the backoff is over, names and all
+                    history.record_failure(store, "studio", q, e)
+                raise
             store.many("INSERT OR REPLACE INTO labels(qid, label, enwiki, fetched_at) VALUES(?,?,?,?)",
                        [(q, wikidata._label(e), ((e.get("sitelinks") or {}).get("enwiki") or {}).get("title"), now)
                         for q, e in labels.items()])
+        store.many("INSERT OR REPLACE INTO studios(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,?)", rows)
         done += len(batch)
     return {"studios": done}
 
