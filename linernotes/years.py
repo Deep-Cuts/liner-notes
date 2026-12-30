@@ -187,7 +187,7 @@ def best(store, year: int, n: int = BEST, owned: set[str] | None = None,
     rows = store.all(f"""SELECT c.system, c.qid, c.links, c.dumped FROM catalog c
                          WHERE c.year = ? AND COALESCE(c.kind, '') = '' AND c.system IN ({marks})
                          {adult.catalog_sql(store, "c")}
-                         ORDER BY c.links DESC LIMIT ?""", (year, *shelf, n * 6))
+                         ORDER BY c.links DESC""", (year, *shelf))
     rows = [r for r in rows if _backed(r, here)]
     rows.sort(key=lambda r: (-(r["links"] or 0), (r["system"], r["qid"]) not in here))
     arcade = {s for s in shelf if systems.get(s) and systems.get(s).kind == "arcade"}
