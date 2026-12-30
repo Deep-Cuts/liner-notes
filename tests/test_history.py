@@ -276,6 +276,15 @@ class CatalogDaysTest(unittest.TestCase):
         self.assertEqual(matched(), "Q1")
         corrections.undo(self.store, c["id"])
         self.assertIsNone(matched())
+        # A line of a file imported keeps its own day, which may be before that of one you made since.
+        day = lambda back: time.strftime("%Y-%m-%d", time.gmtime(time.time() - back * 86400))
+        line = lambda name, back: "\t".join(["nes", "name", "Q1", name, "", "", day(back)])
+        corrections.save(self.store, "nes", "year", "Q1", "1986")
+        for name, back in (("Garden", 30), ("Orbit", 20)):
+            corrections.import_text(self.store, corrections.LIST_HEADER + "\n" + line(name, back) + "\n")
+            self.assertEqual(matched(), {"Garden": None, "Orbit": "Q1"}[name])
+        corrections.undo(self.store, self.store.one("SELECT id FROM corrections WHERE kind = 'name'")["id"])
+        self.assertIsNone(matched())
         wiki.name = "Orbit"
         self.store.run("UPDATE catalog_state SET reread = 1")  # an update asks for more of it, and its age stays
         self.assertEqual(matched(), "Q1")

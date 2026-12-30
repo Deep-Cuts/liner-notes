@@ -779,7 +779,7 @@ def _catalogues(store, client, system_ids, stop, progress, since, report) -> Non
             store.log("history", f"Catalogue for {sysdef.name} failed: {e}")
             continue
         now = store.one("SELECT (SELECT fetched_at FROM catalog_state WHERE system = ?1) AS catalogue, "
-                        "(SELECT COUNT(*) || ' ' || COALESCE(MAX(at), 0) FROM corrections WHERE system = ?1) AS corrected, "
+                        "(SELECT COUNT(*) || ' ' || COALESCE(SUM(at), 0) FROM corrections WHERE system = ?1) AS corrected, "
                         "COUNT(*) AS games, MAX(seen_at) AS seen FROM games WHERE system = ?1", (sid,))
         now = [time.strftime("%Y-%m-%d"), *now.values()]
         res = match_system(store, sid, only_new=not again and whole.get(sid) == now)
