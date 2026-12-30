@@ -4609,7 +4609,8 @@ async function planModal(d) {
         h("td", {}, s.name, h("div", { class: "note" }, `roms/${s.folder}`)),
         h("td", {}, s.games.toLocaleString(), s.awkward ? h("div", { class: "note" }, `${s.awkward.toLocaleString()} awkward`) : null),
         h("td", {}, fmtBytes(s.bytes)),
-        h("td", {}, s.left_out ? s.left_out.toLocaleString() : "", s.why.map((w) => h("div", { class: "note" }, `${w.games.toLocaleString()}: ${w.reason}`))))))),
+        h("td", {}, s.left_out ? s.left_out.toLocaleString() : "", s.why.map((w) => h("div", { class: "note" }, `${w.games.toLocaleString()}: ${w.reason}`)),
+          s.doubles ? h("div", { class: "note" }, `${s.doubles.toLocaleString()} more share a file name with one that goes`) : null))))),
     h("p", { class: "note", style: "margin-top:12px" }, "To fill a card for its second slot in a computer, run this where Liner Notes runs and unpack it onto the card:"),
     h("pre", { class: "key" }, `python3 -m linernotes card ${d.id} | tar -x -C /path/to/card`));
 }
@@ -4951,6 +4952,7 @@ async function fillCard() {
   addEventListener("beforeunload", guard);
   const paint = setInterval(fillPaint, 400);
   let next = 0, full = false;
+  const there = new Set(FILL.files.map(([p]) => p));
   await Promise.all(Array.from({ length: 3 }, async () => {
     while (next < list.length && !FILL.stop && !full) {
       const [path, size] = list[next++];
@@ -4959,10 +4961,21 @@ async function fillCard() {
       try {
         const i = path.lastIndexOf("/");
         const d = await dirFor(path.slice(0, i));
-        const res = await fetch(`/api/cards/file?id=${c.id}&path=${encodeURIComponent(path)}`, { headers: { "X-Poll": "1" } });
-        if (!res.ok) throw new Error(`${res.status}`);
-        const w = await (await d.getFileHandle(path.slice(i + 1), { create: true })).createWritable();
-        await res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) { FILL.bytes += chunk.byteLength; per[f].done += chunk.byteLength; ctl.enqueue(chunk); } })).pipeTo(w);
+        if (rank(path) === 2 && there.has(path)) {
+          // The handheld keeps favourites and play counts in it: the library's entries go into the card's own list.
+          const file = await d.getFileHandle(path.slice(i + 1));
+          const { text } = await api("/api/cards/list", { id: c.id, path, text: await (await file.getFile()).text() });
+          const w = await file.createWritable();
+          await w.write(text);
+          await w.close();
+          FILL.bytes += size;
+          per[f].done += size;
+        } else {
+          const res = await fetch(`/api/cards/file?id=${c.id}&path=${encodeURIComponent(path)}`, { headers: { "X-Poll": "1" } });
+          if (!res.ok) throw new Error(`${res.status}`);
+          const w = await (await d.getFileHandle(path.slice(i + 1), { create: true })).createWritable();
+          await res.body.pipeThrough(new TransformStream({ transform(chunk, ctl) { FILL.bytes += chunk.byteLength; per[f].done += chunk.byteLength; ctl.enqueue(chunk); } })).pipeTo(w);
+        }
         FILL.copied.push(path);
       } catch (e) {
         FILL.failed.push(path);

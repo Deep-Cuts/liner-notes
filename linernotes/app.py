@@ -2930,19 +2930,29 @@ class Service:
     def device_plan(self, device_id: int, skip: tuple[str, ...] = ()) -> dict:
         """What of the library suits a device, by its profile: each game that plays fine or awkwardly
         (with the device folder it goes in), and per system how many games and bytes that is and how
-        many are left out because they won't work. Systems in `skip` are left out whole."""
+        many are left out because they won't work. Systems in `skip` are left out whole. Of games that
+        go to one path there (MAME's sets share a folder), the one whose library folder has that
+        folder's name goes, else the first; `doubles` counts the rest."""
         d = self._device(device_id)
         model = needs.profile(d["profile"])
         found = needs.Found(self.store)
         titles = needs.titles(self.store)
         per: dict[str, dict] = {}
         games_out = []
-        for g in self.store.all("SELECT key, system, folder, path, size, name FROM games WHERE hidden=0 "
-                                "ORDER BY system, sort_name"):
-            s = per.setdefault(g["system"], {"id": g["system"], "name": systems.display(g["system"]),
-                                             "folder": devices.folder_for(d, g["system"], g["folder"]),
-                                             "games": 0, "bytes": 0, "awkward": 0, "left_out": 0,
-                                             "skipped": g["system"] in skip, "why": collections.Counter()})
+        rows = self.store.all("SELECT key, system, folder, path, size, name FROM games WHERE hidden=0 "
+                              "ORDER BY system, sort_name")
+        folders = {where: devices.folder_for(d, *where) for where in {(g["system"], g["folder"]) for g in rows}}
+        spots: dict[tuple[str, str], str] = {}  # (folder, path) on the device -> the game that goes there
+        for g in sorted(rows, key=lambda g: g["folder"] != folders[g["system"], g["folder"]]):
+            spots.setdefault((folders[g["system"], g["folder"]], devices.on_device(g)), g["key"])
+        for g in rows:
+            where = (g["system"], g["folder"])
+            s = per.get(g["system"])
+            if s is None:
+                s = per[g["system"]] = {"id": g["system"], "name": systems.display(g["system"]),
+                                        "folder": folders[where],
+                                        "games": 0, "bytes": 0, "awkward": 0, "left_out": 0, "doubles": 0,
+                                        "skipped": g["system"] in skip, "why": collections.Counter()}
             f = needs.fit(needs.levels(found.for_game(g, titles.get(g["key"]))), g["system"], model)
             verdict = f["verdict"] if f else needs.FINE
             if verdict == needs.NO or s["skipped"]:
@@ -2950,10 +2960,13 @@ class Service:
                 for r in (f or {}).get("reasons", [])[:1]:
                     s["why"][r] += 1
                 continue
+            if spots[folders[where], devices.on_device(g)] != g["key"]:
+                s["doubles"] += 1
+                continue
             s["games"] += 1
             s["bytes"] += g["size"] or 0
             s["awkward"] += verdict == needs.AWKWARD
-            games_out.append({"key": g["key"], "system": g["system"], "folder": s["folder"],
+            games_out.append({"key": g["key"], "system": g["system"], "folder": folders[where],
                               "path": g["path"], "size": g["size"] or 0, "verdict": verdict})
         for s in per.values():
             s["why"] = [{"reason": r, "games": n} for r, n in s["why"].most_common(3)]
@@ -3093,6 +3106,13 @@ class Service:
         if not fill or path not in fill["copy"]:
             raise KeyError(path)
         return self.manifests.get(fill["device"], any_age=True).files[path]
+
+    def card_list(self, card_id: str, path: str, theirs: str) -> dict:
+        """A gamelist.xml a fill copies, with what the card's own (`theirs`) says beyond it."""
+        entry = self.card_source(card_id, path)
+        if entry.kind != "list":
+            raise KeyError(path)
+        return {"text": storage.merged(theirs, entry.src).decode()}
 
     def card_filled(self, card_id: str, body: dict) -> dict:
         """A browser has finished filling a card (or stopped): what it copied is on the card now."""

@@ -87,6 +87,35 @@ def gamelist(entries: list[dict]) -> bytes:
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
 
 
+def merged(theirs: str, ours: bytes) -> bytes:
+    """A card's own gamelist.xml with the library's entries put in. What the handheld keeps in it
+    (favourites, play counts, games only the card has) stays. A list that can't be read is replaced."""
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(theirs, ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+    except ET.ParseError:
+        return ours
+    if root.tag != "gameList":
+        return ours
+
+    def path(g) -> str:
+        return (g.findtext("path") or "").removeprefix("./")
+    there = {path(g): g for g in root.findall("game")}
+    for new in ET.fromstring(ours).findall("game"):
+        g = there.get(path(new))
+        if g is None:
+            root.append(new)
+            continue
+        for el in new:
+            old = g.find(el.tag)
+            if old is None:
+                g.append(el)
+            elif el.tag != "path":
+                old.text = el.text
+    ET.indent(root)
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
+
+
 def bios_files(svc) -> list[tuple[str, Path]]:
     """The library's BIOS folder, as (path on a card, file), from the first library that has one."""
     out = []
@@ -155,7 +184,8 @@ def build(svc, device_id: int, skip: tuple[str, ...] = (), log=None) -> Manifest
             if zf is not None:
                 zf.close()
         m.games[g["key"]] = {"name": row.get("name") or stem, "system": g["system"], "folder": g["folder"],
-                             "main": f"{base}/{rel}", "paths": mine, "size": sum(m.files[p].size for p in mine)}
+                             "main": f"{base}/{rel}", "paths": mine, "size": sum(m.files[p].size for p in mine),
+                             "unpacked": zf is not None}
         m.folders[g["folder"]] = g["system"]
         lists.setdefault(g["folder"], []).append(devices.gamelist_entry(row, rel, stem, art))
         if n % 2000 == 0:
@@ -267,12 +297,16 @@ def diff(m: Manifest, files: dict[str, int], read: bool = True) -> dict:
     """What filling a card holding `files` (path -> size) does: the games it lacks, the games with
     a file that differs (only when the files were just `read`: sizes kept from an earlier read may
     be out of date only because the library changed), the games on it no longer in the plan, and
-    the files to copy."""
+    the files to copy. A game unpacked there (DOS) saves into its own files: once it is all there,
+    they are left as they are."""
     missing, outdated, copy = [], [], []
     for key, g in m.games.items():
         absent = [p for p in g["paths"] if p not in files]
         changed = [p for p in g["paths"] if p in files and files[p] != m.files[p].size]
-        if any(m.files[p].kind == "game" for p in absent):
+        lacks = any(m.files[p].kind == "game" for p in absent)
+        if g["unpacked"] and not lacks:
+            changed = [p for p in changed if m.files[p].kind != "game"]
+        if lacks:
             missing.append(key)
             copy += absent + changed
         elif absent or changed:

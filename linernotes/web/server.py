@@ -45,7 +45,7 @@ MAX_BODY = 64 * 1024
 # A card's file list, posted by the page that reads it: a full card is a hundred thousand files.
 CARD_BODY = 48 * 1024 * 1024
 # And a file of corrections to import (corrections.import_text caps it far lower).
-BIG_BODIES = {"/api/cards/read", "/api/cards/filled", "/api/corrections/import"}
+BIG_BODIES = {"/api/cards/read", "/api/cards/list", "/api/cards/filled", "/api/corrections/import"}
 GZIP_FROM = 1400  # bytes: a shorter answer fits one packet as it is
 
 
@@ -530,6 +530,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/cards/read":
             return self._json(s.read_card(str(b.get("id") or ""), b))
+        if path == "/api/cards/list":
+            return self._json(s.card_list(str(b.get("id") or ""), str(b.get("path") or ""), str(b.get("text") or "")))
         if path == "/api/cards/filled":
             return self._json(s.card_filled(str(b.get("id") or ""), b))
         if path == "/api/needs":

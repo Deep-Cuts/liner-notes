@@ -6,9 +6,10 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import offline  # noqa: F401
-from linernotes import card, library, needs
+from linernotes import card, library, needs, storage
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
@@ -282,6 +283,26 @@ class ServiceTest(unittest.TestCase):
             gl = tar.extractfile("roms/nes/gamelist.xml").read().decode()
         self.assertIn("<path>./Comet Garden (World).nes</path>", gl)
         self.assertIn("<thumbnail>./images/Comet Garden (World)-thumb.png</thumbnail>", gl)
+
+    def test_a_file_that_breaks_off_costs_the_card_only_its_game(self):
+        real = storage.Entry.open
+
+        class Broken(io.BytesIO):
+            def read(self, n=-1):
+                if self.tell() >= 40:
+                    raise OSError("Input/output error")
+                return super().read(40)
+
+        def opened(e):
+            return Broken(b"C" * 100) if e.key == "lib/coleco/Cosmic Avenger (USA).col" else real(e)
+        out = io.BytesIO()
+        with mock.patch.object(storage.Entry, "open", opened):
+            report = card.write(self.svc, self.dev, out)
+        self.assertEqual((report["games"], report["failed"]), (2, ["lib/coleco/Cosmic Avenger (USA).col"]))
+        out.seek(0)
+        with tarfile.open(fileobj=out) as tar:
+            for name in ("roms/nes/Comet Garden (World).nes", "roms/mame/sf2.zip"):
+                self.assertEqual(tar.extractfile(name).read(), b"\0" * 100)
 
     def test_a_hard_linked_picture_goes_on_the_card_as_a_file(self):
         lib = Path(self.tmp.name) / "lib" / "nes"

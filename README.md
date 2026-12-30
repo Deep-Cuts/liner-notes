@@ -972,8 +972,16 @@ label file it writes there, `.liner-notes-card` (it asks first), reads what is
 on the card, and copies straight from the library only what is missing or
 changed: each game with its box art and screenshot, each folder's
 `gamelist.xml`, and the library's BIOS folder as `bios/`. Games on the card
-that are no longer in the library are left alone. Chrome remembers the card,
-so the next fill is one click to allow.
+that are no longer in the library are left alone, and so is what the handheld
+wrote: favourites and play counts stay in its `gamelist.xml`, and a DOS game
+already there keeps its files, saves included (delete its folder to copy it
+afresh). Chrome remembers the card, so the next fill is one click to allow.
+
+Two of your folders can go to one folder on the handheld (`mame`,
+`mame-libretro` and `fba` all become `mame`). Where they hold a file of the
+same name, a card gets the one from the folder with the handheld's name, and a
+send that would replace another library game says so instead. Set another
+folder for a library folder on the Devices page to have both.
 
 On Linux, Chrome refuses any folder under `/run`, and udisks mounts cards at
 `/run/media/<you>/` by default. Have it mount them under `/media` instead with
@@ -985,7 +993,8 @@ ENV{ID_FS_USAGE}=="filesystem|other|crypto", ENV{UDISKS_FILESYSTEM_SHARED}="1"
 ```
 
 Firefox and Safari can't write to a folder. For them, and for a first fill of
-a hundred gigabytes, `linernotes card` writes the same files as a tar:
+a hundred gigabytes, `linernotes card` writes the same files as a tar (whole,
+each `gamelist.xml` too, so a later fill is better done from a browser):
 
 ```sh
 # see what would go on it

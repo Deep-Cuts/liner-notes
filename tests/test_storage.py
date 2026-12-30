@@ -1,5 +1,7 @@
 import json
 import unittest
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 import offline  # noqa: F401
@@ -83,6 +85,36 @@ class StorageTest(unittest.TestCase):
         self.assertEqual([g["name"] for g in p["gone"]["items"]], ["Old Prototype (Proto).nes"])
         self.assertEqual([x for x, _ in r["copy"]], ["roms/mame/sf2.zip"])
         self.assertEqual(self.svc.storage()["cards"][0]["games"], 4)
+
+    def test_a_card_filled_again_keeps_what_the_handheld_wrote(self):
+        lib = Path(self.tmp.name) / "lib"
+        (lib / "dos").mkdir()
+        with zipfile.ZipFile(lib / "dos" / "Cave Crawler.zip", "w") as z:
+            z.writestr("CAVE.EXE", b"M" * 50)
+            z.writestr("SCORES.DAT", b"0" * 10)
+        library.save(self.svc.store, "lib", lib)
+        c = self.card()
+        r = self.svc.read_card(c["id"], {"files": [], "where": "Desktop"})
+        on = dict(map(tuple, r["copy"]))
+        on["roms/dos/Cave Crawler/SCORES.DAT"] = 700
+        gl = "roms/nes/gamelist.xml"
+        on[gl] += 60
+        r = self.svc.read_card(c["id"], {"files": [[p, n] for p, n in on.items()], "where": "Desktop"})
+        self.assertEqual([p for p, _ in r["copy"]], [gl])
+        theirs = ("<gameList><!-- mine --><game><path>./Comet Garden (World).nes</path><name>Old</name>"
+                  "<favorite>true</favorite></game><game><path>Homebrew.nes</path></game></gameList>")
+        root = ET.fromstring(self.svc.card_list(c["id"], gl, theirs)["text"])
+        games = {g.findtext("path"): g for g in root.findall("game")}
+        self.assertEqual(sorted(games), ["./Comet Garden (World).nes", "Homebrew.nes"])
+        comet = games["./Comet Garden (World).nes"]
+        self.assertEqual((comet.findtext("name"), comet.findtext("favorite")), ("Comet Garden", "true"))
+        self.assertIn("Comet Garden", self.svc.card_list(c["id"], gl, "<gameList><game>")["text"])  # a broken one
+        with self.assertRaises(KeyError):
+            self.svc.card_list(c["id"], "roms/nes/Comet Garden (World).nes", theirs)
+        # A copy that broke off is finished whole.
+        del on["roms/dos/Cave Crawler/CAVE.EXE"]
+        r = self.svc.read_card(c["id"], {"files": [[p, n] for p, n in on.items()], "where": "Desktop"})
+        self.assertIn("roms/dos/Cave Crawler/SCORES.DAT", [p for p, _ in r["copy"]])
 
     def test_a_card_for_nothing_is_kept_track_of(self):
         c = self.svc.save_card({"name": "Grey 32"})
