@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 import offline  # noqa: F401  (before any Service: no downloads, no folder removed under a job)
-from linernotes import library, years
+from linernotes import follow, library, years
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.wiki import wikipedia
@@ -116,6 +116,23 @@ class YearsTest(unittest.TestCase):
         self.assertEqual((cal[1]["card"], cal[1]["machine"]), (None, "snes"))  # an event about a machine
         self.assertIn("snes", r["alive"])
         self.assertEqual(r["machines"]["snes"]["short"], "SNES")
+
+    def test_games_on_many_systems_dont_use_up_the_years_best(self):
+        for system in ("gb", "snes", "nes", "gba", "gg", "sms", "lynx", "ngp", "ws"):
+            self.add(system, 3)
+            for n in range(4):
+                self.cat(system, f"Q{n}", f"Everywhere {n}", links=90 - n)
+        for n in range(10, 20):
+            self.cat("gb", f"Q{n}", f"Once {n}", links=20 - n)
+        self.assertEqual([q for _, q in years.best(self.st, 1991, 6)], ["Q0", "Q1", "Q2", "Q3", "Q10", "Q11"])
+
+    def test_with_no_library_a_year_counts_every_game(self):
+        self.st.run("DELETE FROM games")
+        follow.set_picked(self.st, ["gb"])
+        for n in range(1, 206):
+            self.cat("gb", f"Q{n}", f"Game {n}")
+            self.st.run("INSERT INTO items(qid, label, facts, fetched_at) VALUES(?,?,'{}',0)", (f"Q{n}", f"Game {n}"))
+        self.assertEqual(self.svc.year(1991, best=6)["total"], 205)
 
     def test_a_story_is_about_games_first_and_one_machine_at_most(self):
         self.add("snes", years.YEAR_MIN)
