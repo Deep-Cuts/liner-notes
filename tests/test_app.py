@@ -1110,6 +1110,18 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.names(q="final fantasy 7"), [("Final Fantasy VII", "psx")])
         self.assertEqual(self.names(q="final fantasy vii")[0], ("Final Fantasy VII", "psx"))
 
+    def test_a_search_reads_percent_and_underscore_as_written(self):
+        for n, name in enumerate(("100% Dynamite", "1001 Moths", "Up_Down", "Updown")):
+            self.svc.store.run("""INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at)
+                                  VALUES(?, 'lib', 'nes', 'nes', ?, ?, ?, 0, 0)""", (f"lib/nes/{n}.nes", f"{n}.nes", name, name.lower()))
+        self.svc.store.run("INSERT INTO catalog(system, qid, label, aliases, dumped) VALUES('nes', 'Q9', 'Wren 50%', '[]', 1), "
+                           "('nes', 'Q10', 'Wren 500', '[]', 1)")
+        names = lambda q: sorted(g["name"] for g in self.svc.games(q=q)["games"])
+        self.assertEqual(names("0%"), ["100% Dynamite"])
+        self.assertEqual(names("p_d"), ["Up_Down"])
+        self.assertEqual(names("___"), [])
+        self.assertEqual([g["qid"] for g in self.svc.missing("nes", "n 50%")["games"]], ["Q9"])
+
     def test_a_search_that_finds_nothing_says_what_was_meant(self):
         self.add_game("Super Mario Bros.", system="nes")
         self.add_game("Super Mario Bros. 3", system="nes")

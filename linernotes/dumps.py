@@ -40,7 +40,7 @@ import time
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from . import adult, boxart, clones, corrections, dat, library, names, systems
+from . import adult, boxart, clones, corrections, dat, library, match, names, systems
 
 LISTING = "https://api.github.com/repos/libretro/libretro-database/contents/metadat/{folder}"
 RAW = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/{path}"
@@ -794,8 +794,8 @@ def unlisted(store, system_id: str, q: str = "") -> list[dict]:
     args: list = [system_id]
     where = ""
     if q.strip():
-        where = " AND t.name LIKE ?"
-        args.append(f"%{q.strip()}%")
+        where = " AND t.name LIKE ? ESCAPE '\\'"
+        args.append(f"%{match.literal(q.strip())}%")
     # Subqueries, not a join grouped by title, which SQLite plans over every system's titles (12 ms, not 3, on the NES).
     rows = store.all(f"""SELECT t.id, t.name, t.sort_name, t.year, t.developer, t.publisher, t.genre,
                                 (SELECT GROUP_CONCAT(d.langs) FROM dumps d WHERE d.title = t.id) AS langs,

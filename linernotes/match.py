@@ -79,11 +79,16 @@ def searchable(text: str | None) -> str:
     return f" {fold(text or '').lower()} | {' '.join(tokens(text or ''))} "
 
 
+def literal(text: str) -> str:
+    """The text for a ``LIKE ? ESCAPE '\\'`` pattern to find as written: "100%" is not "100" and anything."""
+    return re.sub(r"([\\%_])", r"\\\1", text)
+
+
 def looks_for(word: str) -> list[str]:
-    """The LIKE patterns that find one word of a search in ``searchable``: the word anywhere, and, when it
-    is written another way there (VII and 7, & and and), that at the start of a word."""
+    """The LIKE patterns (``LIKE ? ESCAPE '\\'``) that find one word of a search in ``searchable``: the word
+    anywhere, and, when it is written another way there (VII and 7, & and and), that at the start of a word."""
     plain, words = fold(word).lower(), " ".join(tokens(word))
-    return [f"%{plain}%"] + ([f"% {words}%"] if words and words != plain else [])
+    return [f"%{literal(plain)}%"] + ([f"% {words}%"] if words and words != plain else [])
 
 
 def numbers(toks: list[str]) -> set[str]:

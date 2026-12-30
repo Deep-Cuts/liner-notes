@@ -1393,7 +1393,7 @@ class Service:
     # Wikidata items that credit someone (a person or company) whose name contains the text.
     CREDITED_SQL = """SELECT i.qid FROM items i, json_each(i.facts, '$.facts') p, json_each(p.value) v
                       WHERE p.key IN ({props})
-                        AND json_extract(v.value, '$.id') IN (SELECT qid FROM labels WHERE searchable(label) LIKE ?)"""
+                        AND json_extract(v.value, '$.id') IN (SELECT qid FROM labels WHERE searchable(label) LIKE ? ESCAPE '\\')"""
     CREDIT_PROPS = sorted(PEOPLE | COMPANIES)
     HAS_CREDITS_SQL = "EXISTS (SELECT 1 FROM json_each(i.facts, '$.facts') p WHERE p.key IN ({props}))"
 
@@ -1434,17 +1434,17 @@ class Service:
             by_name = []
             for word in words:
                 asked = match.looks_for(word)
-                named = [f"{self.SEARCHED} LIKE ?"] * len(asked)
+                named = [f"{self.SEARCHED} LIKE ? ESCAPE '\\'"] * len(asked)
                 if len(word) > 2 or not word.isdigit():  # any path has a 7 in it
-                    named.append("(g.path LIKE ? AND EXISTS (SELECT 1 FROM file_names fn WHERE fn.system = g.system AND "
+                    named.append("(g.path LIKE ? ESCAPE '\\' AND EXISTS (SELECT 1 FROM file_names fn WHERE fn.system = g.system AND "
                                  "fn.sha1 = cf.sha1 AND fn.kind != ''))")
-                    asked = asked + [f"%{match.fold(word)}%"]
+                    asked = asked + [f"%{match.literal(match.fold(word))}%"]
                 by_name.append(f"({' OR '.join(named)})")
                 args += asked
             by_name = " AND ".join(by_name)
             if len(q) >= 3:
                 where += f" AND (({by_name}) OR m.qid IN ({self.CREDITED_SQL.format(props=props)}))"
-                args += self.CREDIT_PROPS + [f"%{match.fold(q).lower()}%"]
+                args += self.CREDIT_PROPS + [f"%{match.literal(match.fold(q).lower())}%"]
             else:
                 where += f" AND {by_name}"
         if decade:
@@ -1484,9 +1484,9 @@ class Service:
         if copies.on(self.store):  # of a game's copies, or a collection's disks, the first that passed what was asked for
             lead = ""
             if gather:
-                asked = " AND ".join(["sr.name LIKE ?"] * len(words)) or "sr.lead != ''"
+                asked = " AND ".join(["sr.name LIKE ? ESCAPE '\\'"] * len(words)) or "sr.lead != ''"
                 lead = f"CASE WHEN {asked} THEN g.system || ' ' || sr.name END, "
-                shown += [f"%{w}%" for w in words]
+                shown += [f"%{match.literal(w)}%" for w in words]
             columns.append(f"ROW_NUMBER() OVER (PARTITION BY COALESCE({lead}cp.grp, g.key) "
                            "ORDER BY COALESCE(cp.rank, 0), sr.place, g.key) AS nth")
             only = " WHERE nth = 1"
@@ -1498,11 +1498,12 @@ class Service:
             # The exact title, then titles that start with it, then games with a history.
             key = library.sort_key(q)
             same = " ".join(match.tokens(q)) or q.lower()
-            order = ["CASE WHEN g.sort_name = ? OR lower(g.name) = lower(?) OR searchable(g.name) LIKE ? THEN 0 "
-                     "WHEN g.sort_name LIKE ? OR searchable(g.name) LIKE ? THEN 1 ELSE 2 END",
+            order = ["CASE WHEN g.sort_name = ? OR lower(g.name) = lower(?) OR searchable(g.name) LIKE ? ESCAPE '\\' THEN 0 "
+                     "WHEN g.sort_name LIKE ? ESCAPE '\\' OR searchable(g.name) LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END",
                      "a.title IS NULL", "i.enwiki IS NULL", "m.qid IS NULL",
                      "g.screenshots IN ('', '[]')", "g.cover = ''", "g.sort_name", "g.system"]
-            shown += [key, q, f"%| {same} ", key + "%", f"%| {same}%"]
+            like = match.literal(same)
+            shown += [key, q, f"%| {like} ", match.literal(key) + "%", f"%| {like}%"]
         else:
             order = {"year": ["g.year IS NULL", "g.year", "g.sort_name"],
                      "added": ["g.added_at DESC", "g.rowid DESC"],  # as Discover's Recently added
@@ -3876,8 +3877,9 @@ class Service:
                 args += quiet
         if q.strip():
             asked = match.looks_for(q.strip())
-            where.append("(" + " OR ".join(["searchable(c.label) LIKE ?"] * len(asked)) + " OR c.aliases LIKE ?)")
-            args += asked + [f"%{q.strip()}%"]
+            where.append("(" + " OR ".join(["searchable(c.label) LIKE ? ESCAPE '\\'"] * len(asked))
+                         + " OR c.aliases LIKE ? ESCAPE '\\')")
+            args += asked + [f"%{match.literal(q.strip())}%"]
         if not nodump:
             return " AND ".join(where + ["c.dumped IS NOT 0"]), args
         base = " AND ".join(where)
@@ -4219,16 +4221,16 @@ class Service:
             return []
 
         def find(ws):
-            like = " AND ".join("(lower(c.label) LIKE ? OR lower(c.aliases) LIKE ?)" for _ in ws)
+            like = " AND ".join("(lower(c.label) LIKE ? ESCAPE '\\' OR lower(c.aliases) LIKE ? ESCAPE '\\')" for _ in ws)
             cat = self.store.all(f"""SELECT c.qid, c.label AS name, c.year, c.dumped, c.links FROM catalog c
                                      WHERE c.system = ? AND COALESCE(c.kind, '') NOT IN ('elsewhere', 'not_game')
                                      AND {like} ORDER BY c.links DESC LIMIT 40""",
-                                 (system, *[x for w in ws for x in (f"%{w}%", f"%{w}%")]))
-            tlike = " AND ".join("lower(t.name) LIKE ?" for _ in ws)
+                                 (system, *[x for w in ws for x in [f"%{match.literal(w)}%"] * 2]))
+            tlike = " AND ".join("lower(t.name) LIKE ? ESCAPE '\\'" for _ in ws)
             own = self.store.all(f"""SELECT t.name, t.year, (SELECT MIN(d.sha1) FROM dumps d WHERE d.title = t.id) AS sha1
                                      FROM titles t WHERE t.system = ? AND t.gone_at IS NULL AND t.qid IS NULL
                                      AND t.id != ? AND {tlike} ORDER BY t.sort_name LIMIT 20""",
-                                 (system, t["id"] if t else -1, *[f"%{w}%" for w in ws]))
+                                 (system, t["id"] if t else -1, *[f"%{match.literal(w)}%" for w in ws]))
             return cat, own
         cat, own = find(words)
         if not cat and not own and len(words) > 1:
