@@ -1,6 +1,7 @@
 """Adult-game classification, hide/blur/show filtering, corrections, and masters/pressing checks."""
 
 import datetime as dt
+import hashlib
 import json
 import tarfile
 import tempfile
@@ -9,9 +10,10 @@ import unittest
 from pathlib import Path
 
 import offline  # noqa: F401
-from linernotes import adult, bands, boxart, corrections, follow, gems, igdb, masters, names, pressbuild, pressing, spotlight
+from linernotes import (adult, bands, boxart, corrections, dumps, follow, gems, igdb, library, masters, names,
+                        pressbuild, pressing, spotlight)
 from linernotes.app import Service
-from linernotes.config import Config
+from linernotes.config import Config, Library
 from linernotes.store import Store
 
 NOW = 1_790_000_000.0
@@ -286,6 +288,12 @@ class AdultTest(unittest.TestCase):
         svc.correct({"system": "nes", "kind": "adult", "subject": "Q31", "value": "1"})
         self.assertNotIn("Q31", told())  # the first answer already, not only the next
         self.assertEqual(linked("lib/nes/30.nes"), (set(), set()))
+        # The page of the same game on a system you don't have it on, unless it is an adult game there too.
+        self._add_catalog("snes", "Q31", "Maze 31", year=1990)
+        elsewhere = lambda: [g["key"] for g in svc.item("snes", "Q31")["elsewhere"]]
+        self.assertEqual(elsewhere(), [])
+        svc.correct({"system": "snes", "kind": "adult", "subject": "Q31", "value": "1"})
+        self.assertEqual(elsewhere(), ["lib/nes/31.nes"])
         self.assertIsNot(svc._year_stories(), stories)
         self.assertNotIn("Q31", {r["qid"] for r in self.store.all(follow.games_sql(self.store)[0])})
         self.assertIn("Q31", {r["qid"] for r in self.store.all(follow.games_sql(self.store, every=True)[0])})
@@ -308,6 +316,45 @@ class AdultTest(unittest.TestCase):
         self.assertEqual(marked(), set())
         svc.pin("lib/nes/b (Adult).nes", "Q31")  # the correction that cleared it was about Q32
         self.assertEqual(marked(), {"lib/nes/b (Adult).nes", "lib/nes/a.nes"})
+
+    def test_the_jobs_that_read_or_join_files_mark_them_too(self):
+        rom = b"moth" * 2048
+        sha = hashlib.sha1(rom).hexdigest()
+        (self.root / "lib" / "pcengine").mkdir(parents=True)
+        (self.root / "lib" / "pcengine" / "Night Moth (Japan).pce").write_bytes(rom)
+        frames = self.cfg.data / "frames"
+        frames.mkdir(parents=True)
+        (frames / "adult.tsv").write_text(adult.ADULT_HEADER + "\n" + f"pcengine\t{sha}\t2026-12-20\n", encoding="utf-8")
+        svc = Service(Config(libraries=[Library("lib", self.root / "lib")], data=self.root / "data", dats=None), self.store)
+        self.addCleanup(svc.close)
+        library.save(self.store, "lib", self.root / "lib")
+        svc.settle_ranks()
+        key = "lib/pcengine/Night Moth (Japan).pce"
+        self.assertFalse(adult.is_adult_game(self.store, key))  # known only by its hash, not read yet
+
+        def done(job):
+            until = time.time() + 10
+            while job.state in ("queued", "running") and time.time() < until:
+                time.sleep(0.02)
+            self.assertEqual(job.state, "done", job.error)
+        done(svc.read_cartridges())
+        self.assertTrue(adult.is_adult_game(self.store, key))
+
+        # Which game a dump is, said by hand: joined again, it takes that game's mark, and loses it.
+        self._add_catalog("nes", "Q30", "Marked")
+        self._add_catalog("nes", "Q31", "Plain")
+        self._add_game("lib/nes/a.nes", "nes", "Plain", "a.nes", sha1=SHA_B)
+        d = {"sha1": SHA_B, "name": "Plain (USA)", "crc32": None, "size": None, "serial": "", "region": "USA",
+             "langs": "en", "flags": "", "source": "no-intro"}
+        dumps._keep(self.store, "nes", [{"grp": "plain", "name": "Plain", "sort_name": "plain", "year": None, "month": None,
+                                         "developer": "", "publisher": "", "genre": "", "kind": "", "dumps": [d], "parts": []}], {})
+        svc.correct({"system": "nes", "kind": "adult", "subject": "Q30", "value": "1"})
+        said = corrections.save(self.store, "nes", "is", f"sha1:{SHA_B}", "Q30")["correction"]
+        done(svc.rejoin("nes"))
+        self.assertTrue(adult.is_adult_game(self.store, "lib/nes/a.nes"))
+        corrections.undo(self.store, said["id"])
+        done(svc.rejoin("nes"))
+        self.assertFalse(adult.is_adult_game(self.store, "lib/nes/a.nes"))
 
     def test_masters_check_and_pressing_roundtrip(self):
         tree = self.root / "masters"

@@ -2085,7 +2085,7 @@ class Service:
             "history": self._history_state(m, item, article),
             "fetching": self._read_on_open(m, item, article) if open_
             else self.jobs.pending(read_key(qid), NOW_LANE) is not None,
-            "elsewhere": self._elsewhere(qid),
+            "elsewhere": self._elsewhere(qid, system),
             "facts": facts, "releases": releases, "article": notes, "links": links,
             "further": self._go_further(item, system, name),
             "local_links": self._local_links(notes), "contact": bool(self.contact()),
@@ -2227,11 +2227,12 @@ class Service:
             if found:
                 g["frame"] = found[0]["take"]
 
-    def _elsewhere(self, qid: str) -> list[dict]:
-        """The same Wikidata item in the library on other systems."""
+    def _elsewhere(self, qid: str, system: str) -> list[dict]:
+        """The same Wikidata item in the library on other systems: no hidden adult game, unless it is one here."""
+        shown = "" if adult.is_adult_item(self.store, system, qid) else adult.game_sql(self.store)
         rows = self.store.all(
-            """SELECT g.key, g.name, g.system FROM matches m JOIN games g ON g.key = m.key
-               WHERE m.qid = ? AND g.hidden = 0 ORDER BY g.sort_name, g.key""", (qid,))
+            f"""SELECT g.key, g.name, g.system FROM matches m JOIN games g ON g.key = m.key
+                WHERE m.qid = ? AND g.hidden = 0{shown} ORDER BY g.sort_name, g.key""", (qid,))
         out, seen = [], set()
         for r in rows:
             if r["system"] not in seen:
@@ -2551,8 +2552,8 @@ class Service:
                 for sid in [s for s in history.library_systems(self.store) if s in heads]:
                     matched += history.match_system(self.store, sid, only_new=True).get("dumps", 0)
             named = [] if job.stop.is_set() else self.name_files(job.stop)
-            if matched or named:
-                self.rerank()
+            if done or matched or named:
+                self.settle_ranks()  # and the adult marks: a file may be known for one only by its hash
             return {"read": done, **({"by_dump": matched} if matched else {}), **({"named": named} if named else {})}
         with self._background:
             if self._paused:
@@ -4354,7 +4355,7 @@ class Service:
             names.rejoin(self.store, system)
             if dumps.trusted(system):
                 history.match_system(self.store, system, only_new=True)
-            self.rerank()
+            self.settle_ranks()  # and the adult marks, which spread along the joins
         return self.jobs.submit("corrections", f"rejoin:{system}",
                                 f"Joining the {systems.display(system)}'s games again", work, key=f"rejoin:{system}")
 
