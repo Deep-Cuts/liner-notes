@@ -40,6 +40,7 @@ import hashlib
 import html
 import re
 import zipfile
+import zlib
 from pathlib import Path
 
 from . import library
@@ -121,7 +122,7 @@ def _texts(system: str, lists: dict[str, list[Path]]):
                     base = i.filename.rsplit("/", 1)[-1]
                     if base.lower().endswith(".dat") and _system(base) == system and i.file_size <= MAX_DAT:
                         yield _category(base), z.read(i).decode("utf-8", "replace")
-        except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        except (OSError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError):
             continue
 
 
@@ -141,7 +142,7 @@ def _pressed_rows(system: str, lists: dict[str, list[Path]]):
                     sha1, name, cat = row.get("sha1"), row.get("name"), row.get("category")
                     if isinstance(sha1, str) and len(sha1) == PREFIX and isinstance(name, str) and isinstance(cat, str):
                         yield sha1, name, cat
-        except (OSError, EOFError, ValueError, AttributeError):
+        except (OSError, EOFError, ValueError, AttributeError, zlib.error):
             continue
 
 
