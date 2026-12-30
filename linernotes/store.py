@@ -7,11 +7,12 @@ never use one at the same time. WAL mode lets readers work while a sync writes.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 from . import match
@@ -592,6 +593,7 @@ CREATE TABLE IF NOT EXISTS events (
 MMAP_BYTES = 512 * 1024 * 1024  # the most of the database read through memory mapping
 WAL_BYTES = 64 * 1024 * 1024  # what the write-ahead log is cut back to after a large write
 IDLE = 8  # connections kept open for the next call
+READERS, STRETCH = 4, 1 << 20  # who reads the database ahead, and how much of it at a time
 
 
 class Store:
@@ -607,6 +609,7 @@ class Store:
         self._idle_lock = threading.Lock()
         self._closed = False
         self.used = time.monotonic()  # when a connection was last asked for
+        self._ahead: tuple[tuple, int] | None = None  # the file read ahead, and its handle
         if self.path == ":memory:":
             self._memory = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory.row_factory = sqlite3.Row
@@ -707,7 +710,7 @@ class Store:
                 db.execute("ALTER TABLE titles ADD COLUMN fixed TEXT DEFAULT '{}'")
             self.trigram = _trigram(db)
 
-    @contextmanager
+    @contextlib.contextmanager
     def connect(self):
         if self._memory is not None:
             with self._write_lock:
@@ -761,10 +764,41 @@ class Store:
         for db in idle:
             db.close()
 
+    def read_ahead(self) -> list[threading.Thread]:
+        """Read the whole database, a few stretches at once, so that the operating system has it in
+        memory. After a quiet spell on a busy NAS its pages are only on the disks, and a query asks
+        for them one by one: Discover took 15 s to open, where four readers have all of it in 2
+        (2026-12-30). Left alone where it would fill much of this computer's memory."""
+        try:
+            st = os.stat(self.path)
+            if st.st_size * 4 > os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"):
+                return []
+            with self._idle_lock:
+                # One handle, kept: closing any on this file would drop the locks SQLite holds on it.
+                if not self._ahead or self._ahead[0] != (st.st_dev, st.st_ino):
+                    self._ahead = ((st.st_dev, st.st_ino), os.open(self.path, os.O_RDONLY))
+                fd, pread = self._ahead[1], os.pread
+        except (AttributeError, OSError, ValueError):  # a system without these, or a database in memory
+            return []
+
+        def read(start: int, end: int) -> None:
+            with contextlib.suppress(OSError):
+                for at in range(start, end, STRETCH):
+                    pread(fd, STRETCH, at)
+        part = st.st_size // READERS + 1
+        readers = [threading.Thread(target=read, args=(n * part, (n + 1) * part), daemon=True) for n in range(READERS)]
+        for r in readers:
+            r.start()
+        return readers
+
     def close(self) -> None:
         """Keep no connection open from here on. A call after this one still works, with one of its own."""
         self._closed = True
         self.rest()
+        with self._idle_lock:
+            ahead, self._ahead = self._ahead, None
+        if ahead:
+            os.close(ahead[1])
 
     def __del__(self):
         if hasattr(self, "_idle_lock"):

@@ -1,11 +1,15 @@
 """The database's connections: kept open between calls, one caller at a time."""
 
+import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from linernotes.store import IDLE, Store
 
@@ -65,6 +69,33 @@ class StoreTest(unittest.TestCase):
         shutil.copyfile(copy, path)
         self.assertEqual(self.store.setting("a"), "backed up")
         self.assertEqual(len(self.store._idle), 1)  # and connections are kept again
+
+    def test_reading_ahead_reads_it_all_and_keeps_the_locks(self):
+        self.store.many("INSERT INTO settings(key, value) VALUES(?, ?)", [(f"k{i}", "x" * 1000) for i in range(6000)])
+        self.store.rest()  # all of it in the one file
+        read, pread = [], os.pread
+
+        def seen(fd, n, at):
+            got = pread(fd, n, at)
+            read.append((at, len(got)))
+            return got
+        with mock.patch.object(os, "pread", seen):
+            for t in self.store.read_ahead():
+                t.join()
+        size, reached = os.path.getsize(self.store.path), 0
+        for at, n in sorted(read):
+            self.assertLessEqual(at, reached)
+            reached = max(reached, at + n)
+        self.assertEqual(reached, size)
+        # A handle of ours closed on the file would drop the locks SQLite holds on it, and another
+        # program could then take the database for its own: the shared lock on it is still ours.
+        self.store.set_setting("a", 1)
+        for t in self.store.read_ahead():
+            t.join()
+        took = subprocess.run([sys.executable, "-c", "import fcntl, sys; "
+                               "fcntl.lockf(open(sys.argv[1], 'r+b'), fcntl.LOCK_EX | fcntl.LOCK_NB, 510, 0x40000002)",
+                               self.store.path], capture_output=True, text=True)
+        self.assertIn("BlockingIOError", took.stderr)
 
     def test_a_closed_store_still_answers_and_keeps_nothing_open(self):
         self.store.set_setting("a", 1)

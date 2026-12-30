@@ -43,6 +43,7 @@ ART_FIRST = 600  # and how long after a start it first looks
 EXAMPLE_CONTACT = "you@example.org"  # the contact screen's placeholder, in the User-Agent it shows
 WRITE_EVERY = 600  # how often the schedule looks for pictures and history to write into the library
 WRITE_FIRST = 300  # and how long after a start it first looks
+AWAY = 600  # seconds with nobody on the page, after which what it reads may be on the disks alone
 PEOPLE = {"P170", "P287", "P57", "P162", "P943", "P86"}
 COMPANIES = {"P178", "P123"}
 # Computers whose games MyAbandonware lists (its platform menu, checked 2026-12-14): their pages
@@ -121,6 +122,7 @@ class Service:
         self.dats = dat.Index(config.dats) if config.dats else None
         self._client = None
         self._client_key = None
+        self._touched = float("-inf")  # when somebody last used the page
         # How box art reaches GitHub; tests swap these for fakes. Every request to GitHub, covers for
         # Discover and pictures for the library alike, takes a turn at one gate.
         self.boxart_fetch = boxart.fetch_json
@@ -354,7 +356,11 @@ class Service:
             self.store.log("history", f"Could not start reading for the spotlight: {type(e).__name__}: {e}")
 
     def touch(self) -> None:
-        """Someone is using the page: the history sync slows down for a while."""
+        """Someone is using the page: the history sync slows down for a while. When nobody did for some
+        time, the database is read ahead for them (Store.read_ahead)."""
+        last, self._touched = self._touched, time.monotonic()
+        if self._touched - last > AWAY:
+            self.store.read_ahead()
         client = self._client
         (client.gate if client is not None else wclient.GATE).touch()
 
