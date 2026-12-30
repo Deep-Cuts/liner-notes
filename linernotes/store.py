@@ -1,8 +1,8 @@
 """SQLite storage: the library, the history cache, devices and jobs.
 
-One file under the data directory. Every connection is short-lived and
-opened per call, so the web server's threads and the background workers
-never share one. WAL mode lets readers work while a sync writes.
+One file under the data directory. Each call borrows a connection for itself
+(``Store.connect``), so the web server's threads and the background workers
+never use one at the same time. WAL mode lets readers work while a sync writes.
 """
 
 from __future__ import annotations
@@ -590,6 +590,8 @@ CREATE TABLE IF NOT EXISTS events (
 
 
 MMAP_BYTES = 512 * 1024 * 1024  # the most of the database read through memory mapping
+WAL_BYTES = 64 * 1024 * 1024  # what the write-ahead log is cut back to after a large write
+IDLE = 8  # connections kept open for the next call
 
 
 class Store:
@@ -599,6 +601,9 @@ class Store:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._memory = None
         self._write_lock = threading.RLock()
+        self._idle: list[sqlite3.Connection] = []
+        self._idle_lock = threading.Lock()
+        self._closed = False
         if self.path == ":memory:":
             self._memory = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory.row_factory = sqlite3.Row
@@ -694,19 +699,54 @@ class Store:
                 yield self._memory
                 self._memory.commit()
             return
-        db = sqlite3.connect(self.path, timeout=30)
-        db.row_factory = sqlite3.Row
-        db.create_function("searchable", 1, match.searchable, deterministic=True)
+        db = self._borrow()
         try:
+            yield db
+            db.commit()
+        except BaseException:
+            db.close()  # what it had not committed is undone
+            raise
+        self._give_back(db)
+
+    def _borrow(self) -> sqlite3.Connection:
+        """A connection nobody else is using. They are kept open between calls: opening one reads the
+        whole schema again (0.4 ms, and Discover asks hundreds of small questions), and closing the
+        last one writes the log back into the database and deletes it, a disk wait on every write."""
+        with self._idle_lock:
+            if self._idle:
+                return self._idle.pop()
+        db = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+        try:
+            db.row_factory = sqlite3.Row
+            db.create_function("searchable", 1, match.searchable, deterministic=True)
             db.execute("PRAGMA journal_mode=WAL")
+            db.execute(f"PRAGMA journal_size_limit={WAL_BYTES}")
             db.execute("PRAGMA foreign_keys=ON")
             # Read pages straight from the operating system's cache: on a NAS's ZFS, reading each
             # one with a system call made Discover's queries four times slower (2026-12-14).
             db.execute(f"PRAGMA mmap_size={MMAP_BYTES}")
-            yield db
-            db.commit()
-        finally:
+        except BaseException:
             db.close()
+            raise
+        return db
+
+    def _give_back(self, db: sqlite3.Connection) -> None:
+        with self._idle_lock:
+            if not self._closed and len(self._idle) < IDLE:
+                self._idle.append(db)
+                return
+        db.close()
+
+    def close(self) -> None:
+        """Close the connections kept open. A call after this one still works, with one of its own."""
+        with self._idle_lock:
+            self._closed, idle, self._idle = True, self._idle, []
+        for db in idle:
+            db.close()
+
+    def __del__(self):
+        if hasattr(self, "_idle_lock"):
+            self.close()
 
     # -- small helpers ----------------------------------------------------
 

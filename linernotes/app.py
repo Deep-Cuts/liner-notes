@@ -4873,6 +4873,7 @@ class Service:
         drained = self.jobs.drain(timeout)
         if not self.plugins.close(timeout):  # a plugin's own work, started by the page
             drained = False
+        self.store.close()
         return drained
 
 
