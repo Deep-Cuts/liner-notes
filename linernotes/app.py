@@ -966,7 +966,8 @@ class Service:
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_count,
                   (SELECT group_concat(d.name, ', ') FROM devices d WHERE d.id IN
                      (SELECT f.device_id FROM device_files f WHERE f.game_key = g.key)) AS on_names
-                  FROM games g
+                  """
+    CARD_FROM = """FROM games g
                   LEFT JOIN matches m ON m.key = g.key
                   LEFT JOIN items i ON i.qid = m.qid
                   LEFT JOIN articles a ON a.title = i.enwiki
@@ -977,6 +978,7 @@ class Service:
                   LEFT JOIN copies cp ON cp.key = g.key
                   LEFT JOIN series sr ON sr.key = g.key
                   WHERE g.hidden = 0"""
+    CARD_SQL += CARD_FROM
 
     def home(self, now: float | None = None) -> dict:
         """Discover's shelves, in the order the page shows them, a tile per system, and the
@@ -1023,6 +1025,11 @@ class Service:
                 "setup_done": welcome.done(self.store), "spotlight": spot, "mode": self.mode()}
 
     # -- the spotlight (spotlight.py) ------------------------------------------------------
+
+    def _drawn(self, where: str, n: int) -> list[dict]:
+        """`n` games at random of those that pass `where`: drawn by key, then read as cards."""
+        return self._rows([r["key"] for r in self.store.all(
+            f"SELECT g.key {self.CARD_FROM}{where} ORDER BY RANDOM() LIMIT ?", (n,))])
 
     def _day_shelf(self, day: dt.date, pool: list[dict], also: bool = False) -> dict:
         """The games first released on this day: every one of yours first, then up to DAY_SHELF of
@@ -1405,16 +1412,16 @@ class Service:
         lists the disks of one.
         stamp keeps games with that stamp ("none" for unstamped); tier keeps rank tier or above.
         """
-        sql = self.CARD_SQL + adult.game_sql(self.store, "g")
+        where = adult.game_sql(self.store, "g")
         args: list = []
         props = ",".join("?" * len(self.CREDIT_PROPS))
         if device == "all":
-            sql += " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
+            where += " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
         elif device.isdigit():
-            sql += " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key AND f.device_id = ?)"
+            where += " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key AND f.device_id = ?)"
             args.append(int(device))
         if system:
-            sql += " AND g.system = ?"
+            where += " AND g.system = ?"
             args.append(system)
         q = " ".join(q.split())
         if q:
@@ -1432,82 +1439,85 @@ class Service:
                 args += asked
             by_name = " AND ".join(by_name)
             if len(q) >= 3:
-                sql += f" AND (({by_name}) OR m.qid IN ({self.CREDITED_SQL.format(props=props)}))"
+                where += f" AND (({by_name}) OR m.qid IN ({self.CREDITED_SQL.format(props=props)}))"
                 args += self.CREDIT_PROPS + [f"%{match.fold(q).lower()}%"]
             else:
-                sql += f" AND {by_name}"
+                where += f" AND {by_name}"
         if decade:
-            sql += " AND g.year >= ? AND g.year < ?"
+            where += " AND g.year >= ? AND g.year < ?"
             args += [decade, decade + 10]
         if year:
-            sql += " AND g.year BETWEEN ? AND ?"
+            where += " AND g.year BETWEEN ? AND ?"
             args += [year, max(year, to)]
         if notes:
-            sql += " AND a.title IS NOT NULL"
+            where += " AND a.title IS NOT NULL"
         if shots:
-            sql += " AND g.screenshots NOT IN ('', '[]')"
+            where += " AND g.screenshots NOT IN ('', '[]')"
         if matched:
-            sql += " AND m.qid IS NOT NULL"
+            where += " AND m.qid IS NOT NULL"
         if stamp in ranking.STAMPS:
-            sql += " AND rk.stamp = ?"
+            where += " AND rk.stamp = ?"
             args.append(stamp)
         elif stamp == "none":
-            sql += " AND rk.rank IS NOT NULL AND rk.stamp IS NULL"
+            where += " AND rk.rank IS NOT NULL AND rk.stamp IS NULL"
         if 1 <= tier <= 5:
-            sql += " AND rk.rank >= ?"
+            where += " AND rk.rank >= ?"
             args.append(tier)
         if credits:
-            sql += " AND " + self.HAS_CREDITS_SQL.format(props=props)
+            where += " AND " + self.HAS_CREDITS_SQL.format(props=props)
             args += self.CREDIT_PROPS
         if collection:
-            sql += " AND sr.name = ?"
+            where += " AND sr.name = ?"
             args.append(collection)
         words = q.split()[:6]
         gather = not collection and not device
+        # The whole list is worked out once, as keys in order: the count, the initials and the page
+        # all come from it, and only the page's games are read as cards.
+        columns = ["g.key AS key", "CASE WHEN substr(g.sort_name, 1, 1) BETWEEN 'a' AND 'z' "
+                   "THEN upper(substr(g.sort_name, 1, 1)) ELSE '#' END AS initial"]
+        shown: list = []
+        only = ""
         if copies.on(self.store):  # of a game's copies, or a collection's disks, the first that passed what was asked for
-            lead, named = "NULL", []
+            lead = ""
             if gather:
-                asked = " AND ".join(["series_name LIKE ?"] * len(words)) or "series_lead != ''"
-                lead = f"CASE WHEN {asked} THEN system || ' ' || series_name END"
-                named = [f"%{w}%" for w in words]
-            sql += " AND (cp.grp IS NULL AND sr.key IS NULL OR g.key IN (SELECT key FROM (SELECT key, ROW_NUMBER() OVER " \
-                   f"(PARTITION BY COALESCE({lead}, grp, key) ORDER BY COALESCE(copy_rank, 0), series_place) AS nth FROM ({sql})) " \
-                   "WHERE nth = 1))"
-            args = args + named + args
+                asked = " AND ".join(["sr.name LIKE ?"] * len(words)) or "sr.lead != ''"
+                lead = f"CASE WHEN {asked} THEN g.system || ' ' || sr.name END, "
+                shown += [f"%{w}%" for w in words]
+            columns.append(f"ROW_NUMBER() OVER (PARTITION BY COALESCE({lead}cp.grp, g.key) "
+                           "ORDER BY COALESCE(cp.rank, 0), sr.place, g.key) AS nth")
+            only = " WHERE nth = 1"
             if not device:  # a card for a piece only where it is asked what a device holds
-                sql += copies.PIECES
-        initial = "CASE WHEN substr(g.sort_name, 1, 1) BETWEEN 'a' AND 'z' " \
-                  "THEN upper(substr(g.sort_name, 1, 1)) ELSE '#' END"
-        index = None
-        if letters:
-            index = [r["l"] for r in self.store.all(
-                f"SELECT DISTINCT {initial} AS l FROM ({sql.replace('SELECT g.key', 'SELECT g.sort_name, g.key', 1)}) g "
-                "ORDER BY l = '#', l", args)]
-        letter = (letter or "").strip().upper()[:1]
-        if letter and (letter == "#" or "A" <= letter <= "Z"):
-            sql += f" AND {initial} = ?"
-            args.append(letter)
-        total = self.store.one(f"SELECT COUNT(*) AS n FROM ({sql})", args)["n"]
+                only += copies.PIECES
         if not sort:
             sort = "relevance" if q else "name"
-        order_args: list = []
         if sort == "relevance" and q:
             # The exact title, then titles that start with it, then games with a history.
             key = library.sort_key(q)
             same = " ".join(match.tokens(q)) or q.lower()
-            order = ("CASE WHEN g.sort_name = ? OR lower(g.name) = lower(?) OR searchable(g.name) LIKE ? THEN 0 "
-                     "WHEN g.sort_name LIKE ? OR searchable(g.name) LIKE ? THEN 1 ELSE 2 END, "
-                     "a.title IS NULL, i.enwiki IS NULL, m.qid IS NULL, "
-                     "g.screenshots IN ('', '[]'), g.cover = '', g.sort_name, g.system")
-            order_args = [key, q, f"%| {same} ", key + "%", f"%| {same}%"]
+            order = ["CASE WHEN g.sort_name = ? OR lower(g.name) = lower(?) OR searchable(g.name) LIKE ? THEN 0 "
+                     "WHEN g.sort_name LIKE ? OR searchable(g.name) LIKE ? THEN 1 ELSE 2 END",
+                     "a.title IS NULL", "i.enwiki IS NULL", "m.qid IS NULL",
+                     "g.screenshots IN ('', '[]')", "g.cover = ''", "g.sort_name", "g.system"]
+            shown += [key, q, f"%| {same} ", key + "%", f"%| {same}%"]
         else:
-            order = {"name": "g.sort_name", "year": "g.year IS NULL, g.year, g.sort_name",
-                     "added": "g.added_at DESC",
-                     "rank": "rk.score IS NULL, rk.score DESC, g.sort_name",
-                     "known": f"{self.FAME} DESC, g.sort_name",
-                     "notes": "a.words IS NULL, a.words DESC"}.get(sort, "g.sort_name")
-        rows = self.store.all(sql + f" ORDER BY {order} LIMIT ? OFFSET ?",
-                              args + order_args + [max(1, min(limit, 500)), max(0, offset)])
+            order = {"year": ["g.year IS NULL", "g.year", "g.sort_name"],
+                     "added": ["g.added_at DESC", "g.rowid DESC"],  # as Discover's Recently added
+                     "rank": ["rk.score IS NULL", "rk.score DESC", "g.sort_name"],
+                     "known": [f"{self.FAME} DESC", "g.sort_name"],
+                     "notes": ["a.words IS NULL", "a.words DESC"]}.get(sort, ["g.sort_name"])
+        columns += [f"{o.removesuffix(' DESC')} AS o{n}" for n, o in enumerate(order)]
+        # The key last, so games that tie keep one order from page to page.
+        by = ", ".join([f"o{n}{' DESC' if o.endswith(' DESC') else ''}" for n, o in enumerate(order)] + ["key"])
+        with self.store.connect() as db:
+            found = db.execute(f"SELECT key, initial FROM (SELECT {', '.join(columns)} {self.CARD_FROM}{where}) g"
+                               f"{only} ORDER BY {by}", shown + args).fetchall()
+        index = sorted({r[1] for r in found}, key=lambda l: (l == "#", l)) if letters else None
+        letter = (letter or "").strip().upper()[:1]
+        if letter and (letter == "#" or "A" <= letter <= "Z"):
+            found = [r for r in found if r[1] == letter]
+        total = len(found)
+        page = [r[0] for r in found[max(0, offset):max(0, offset) + max(1, min(limit, 500))]]
+        rows = self._rows(page)
         out = {"total": total, "games": self._cards(self._gather(rows, words) if gather else rows)}
         if index is not None:
             out["letters"] = index
@@ -1517,6 +1527,15 @@ class Service:
                                    device, stamp, tier, collection, year, to, suggest=False)["total"]:
                 out["meant"] = near
         return out
+
+    def _rows(self, keys: list[str]) -> list[dict]:
+        """The CARD_SQL rows of these games, in this order."""
+        got = {}
+        for i in range(0, len(keys), 500):
+            part = keys[i:i + 500]
+            got.update({r["key"]: r for r in self.store.all(
+                f"{self.CARD_SQL} AND g.key IN ({','.join('?' * len(part))})", part)})
+        return [got[k] for k in keys if k in got]
 
     # How many Wikipedias write about a game.
     FAME = "COALESCE((SELECT kn.links FROM catalog kn WHERE kn.system = g.system AND kn.qid = m.qid), 0)"
