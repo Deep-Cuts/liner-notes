@@ -995,16 +995,11 @@ class Service:
         spot = self.spotlight(now, pool)
         once = copies.shown_sql(self.store) + adult.game_sql(self.store, "g")
         recent = self.store.all(self.CARD_SQL + once + " ORDER BY g.added_at DESC LIMIT 30")
-        rich = self.store.all(self.CARD_SQL + once + " AND a.words > 1500 ORDER BY RANDOM() LIMIT 30")
-        random_ = self.store.all(self.CARD_SQL + once + " AND g.cover != '' ORDER BY RANDOM() LIMIT 30")
+        rich = self._drawn(once + " AND a.words > 1500", 30)
+        random_ = self._drawn(once + " AND g.cover != ''", 30)
         on_dev = self.store.all(self.CARD_SQL + adult.game_sql(self.store, "g")
                                 + " AND EXISTS (SELECT 1 FROM device_files f WHERE f.game_key = g.key)"
                                 " ORDER BY g.sort_name LIMIT 30")
-        counts = self.store.one(
-            f"""SELECT COUNT(*) AS games, COUNT(DISTINCT g.system) AS systems,
-                      SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes
-               FROM games g LEFT JOIN matches m ON m.key=g.key LEFT JOIN items i ON i.qid=m.qid
-               LEFT JOIN articles a ON a.title=i.enwiki WHERE g.hidden=0{once}""")
         od = self.on_devices_summary()
         holders = [d for d in od["devices"] if d["games"]]
         shelves = [
@@ -1017,10 +1012,13 @@ class Service:
              "link": "#/all?sort=notes"},
             {"id": "random", "title": "Pulled from the shelf", "games": self._shelf_cards(self._gather(random_))},
         ]
-        tiles = sorted(self.systems_list(), key=lambda t: -t["games"])
+        by_system, lacking = self._missing_tally()
+        tiles = sorted(self.systems_list(by_system), key=lambda t: -t["games"])
+        counts = {"games": sum(t["games"] for t in tiles), "systems": sum(1 for t in tiles if t["games"]),
+                  "notes": sum(t["notes"] for t in tiles)}
         want = self.missing(sort="mixed", limit=30, covers_only=True)
         return {"shelves": [s for s in shelves if s["games"]], "systems": tiles,
-                "missing": {"games": want["games"], "total": self.missing(limit=1)["total"]} if want["catalog"] else None,
+                "missing": {"games": want["games"], "total": lacking} if want["catalog"] else None,
                 "counts": counts, "needs_contact": not self.contact(), "on_devices": od,
                 "setup_done": welcome.done(self.store), "spotlight": spot, "mode": self.mode()}
 
@@ -1346,7 +1344,8 @@ class Service:
                JOIN games g ON g.key = f.game_key WHERE g.hidden = 0""")["n"]
         return {"games": total, "devices": per}
 
-    def systems_list(self) -> list[dict]:
+    def systems_list(self, missing: dict[str, int] | None = None) -> list[dict]:
+        """A tile per system. `missing`: ``missing_counts``, when the caller has them."""
         rows = self.store.all(
             f"""SELECT g.system, COUNT(*) AS games,
                       SUM(CASE WHEN a.title IS NOT NULL THEN 1 ELSE 0 END) AS notes,
@@ -1358,7 +1357,7 @@ class Service:
         have = {r["system"] for r in rows}
         picked = follow.picked(self.store)
         rows += [{"system": sid, "games": 0, "notes": 0, "sample": None} for sid in picked if sid not in have]
-        missing = self.missing_counts()
+        missing = self.missing_counts() if missing is None else missing
         out = []
         for r in rows:
             s = systems.get(r["system"])
@@ -3886,12 +3885,17 @@ class Service:
 
     def missing_counts(self) -> dict[str, int]:
         """For each system whose catalogue has been read: the games on it the library has nowhere."""
+        return self._missing_tally()[0]
+
+    def _missing_tally(self) -> tuple[dict[str, int], int]:
+        """(``missing_counts``, how many games that is in all, each once): one look at the catalogues."""
         where, args = self._missing_where()
-        rows = self.store.all(f"SELECT c.system, COUNT(*) AS n {self.MISSING_FROM} WHERE {where} "
-                              "GROUP BY c.system", args)
         counts = {r["system"]: 0 for r in self.store.all("SELECT system FROM catalog_state")}
-        counts.update({r["system"]: r["n"] for r in rows})
-        return counts
+        games = set()
+        for r in self.store.all(f"SELECT c.system, c.qid {self.MISSING_FROM} WHERE {where}", args):
+            counts[r["system"]] = counts.get(r["system"], 0) + 1
+            games.add(r["qid"])
+        return counts, len(games)
 
     def missing(self, sid: str = "", q: str = "", offset: int = 0, sort: str = "mixed",
                 limit: int = 120, covers_only: bool = False, stamp: str = "", nodump: bool = False) -> dict:
@@ -3922,11 +3926,12 @@ class Service:
                            rk.rank, rk.score, rk.stamp, rk.rank_reason, rk.stamp_reason,
                            MAX(b.name IS NOT NULL) AS has_box
                     {self.MISSING_FROM} WHERE {where} GROUP BY c.qid"""
-        total = self.store.one(f"SELECT COUNT(*) AS n FROM ({inner})", args)["n"]
-        ranked = f"""SELECT *, ROW_NUMBER() OVER (PARTITION BY system
-                                ORDER BY score DESC, links DESC, label COLLATE NOCASE) AS rk FROM ({inner})"""
-        rows = self.store.all(f"SELECT * FROM ({ranked}) c ORDER BY {order} LIMIT ? OFFSET ?",
+        ranked = f"""SELECT *, COUNT(*) OVER () AS total, ROW_NUMBER() OVER (PARTITION BY system
+                                ORDER BY score DESC, links DESC, label COLLATE NOCASE, qid) AS rk FROM ({inner})"""
+        rows = self.store.all(f"SELECT * FROM ({ranked}) c ORDER BY {order}, c.qid LIMIT ? OFFSET ?",
                               args + [max(1, min(limit, 200)), max(0, offset)])
+        total = rows[0]["total"] if rows else \
+            self.store.one(f"SELECT COUNT(*) AS n FROM ({inner})", args)["n"] if offset > 0 else 0  # a page past the end
         games = [self._want_card(r) for r in rows]
         a_qids = adult.adult_qid_pairs(self.store, [(g["system"], g["qid"]) for g in games])
         for g in games:
