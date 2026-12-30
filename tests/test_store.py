@@ -1,5 +1,6 @@
 """The database's connections: kept open between calls, one caller at a time."""
 
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -39,6 +40,19 @@ class StoreTest(unittest.TestCase):
             t.join()
         self.assertEqual(wrong, [])
         self.assertLessEqual(len(self.store._idle), IDLE)
+
+    def test_a_database_from_before_the_catalogues_links_opens(self):
+        path = Path(self.store.path).with_name("old.sqlite")
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE catalog(system TEXT, qid TEXT, label TEXT, aliases TEXT, year INTEGER, "
+                         "enwiki TEXT, PRIMARY KEY(system, qid)); CREATE TABLE catalog_state(system TEXT PRIMARY KEY, "
+                         "fetched_at REAL, count INTEGER); INSERT INTO catalog VALUES('gb', 'Q1', 'A', '[]', 1990, ''); "
+                         "INSERT INTO catalog_state VALUES('gb', 5, 1);")
+        db.close()
+        store = Store(path)
+        self.addCleanup(store.close)
+        self.assertEqual(store.one("SELECT links, kind FROM catalog")["links"], 0)
+        self.assertEqual(store.one("SELECT fetched_at FROM catalog_state")["fetched_at"], 0)  # read again
 
     def test_a_closed_store_still_answers_and_keeps_nothing_open(self):
         self.store.set_setting("a", 1)

@@ -610,6 +610,12 @@ class Store:
             self._memory.create_function("searchable", 1, match.searchable, deterministic=True)
         with self.connect() as db:
             regions = db.execute("SELECT 1 FROM sqlite_master WHERE name = 'boxart_regions'").fetchone()
+            cols = {r[1] for r in db.execute("PRAGMA table_info(catalog)")}
+            if cols and "links" not in cols:  # before SCHEMA, whose index is on links
+                db.execute("ALTER TABLE catalog ADD COLUMN links INTEGER DEFAULT 0")
+                db.execute("ALTER TABLE catalog ADD COLUMN kind TEXT DEFAULT ''")
+                # Read every catalogue again at the next history sync, for the new columns.
+                db.execute("UPDATE catalog_state SET fetched_at = 0")
             db.executescript(SCHEMA)
             if not regions:
                 # The covers around the world come from the names already listed: list them again
@@ -632,11 +638,6 @@ class Store:
                 db.execute("ALTER TABLE device_files_new RENAME TO device_files")
                 db.execute("CREATE INDEX IF NOT EXISTS device_files_game ON device_files(game_key)")
             cols = {r[1] for r in db.execute("PRAGMA table_info(catalog)")}
-            if "links" not in cols:
-                db.execute("ALTER TABLE catalog ADD COLUMN links INTEGER DEFAULT 0")
-                db.execute("ALTER TABLE catalog ADD COLUMN kind TEXT DEFAULT ''")
-                # Read every catalogue again at the next history sync, for the new columns.
-                db.execute("UPDATE catalog_state SET fetched_at = 0")
             if "reread" not in {r[1] for r in db.execute("PRAGMA table_info(catalog_state)")}:
                 db.execute("ALTER TABLE catalog_state ADD COLUMN reread INTEGER DEFAULT 0")
             if "released" not in cols:
