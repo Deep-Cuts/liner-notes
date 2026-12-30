@@ -5,4 +5,4 @@
 # must not: run them bare, or with LOWPRIO_HERE=1 or `yard exec --here`.
 [remote]
 image = "docker/yard.Dockerfile"
-places = ["hoarfrost", "rime", "here"]
+places = ["hoarfrost", "spindrift", "whiteout", "rime", "here"]
