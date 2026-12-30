@@ -129,6 +129,25 @@ def settle_catalogues(store) -> None:
         store.set_setting("catalog_reading", wikidata.CATALOG_READING)
 
 
+def settle_articles(store) -> None:
+    """Take out of the articles read before 2027 what isn't their prose (``wikipedia.mend``), once: an
+    article is read again only when it is edited."""
+    if store.setting("articles_mended"):
+        return
+    titles = [r["title"] for r in store.all("SELECT title FROM articles")]
+    for i in range(0, len(titles), 200):  # not every article's text in memory at once
+        rows = []
+        for a in store.all(f"SELECT title, lead, sections FROM articles WHERE title IN "
+                           f"({','.join('?' * len(titles[i:i + 200]))})", titles[i:i + 200]):
+            lead, was = wikipedia.mend(a["lead"] or ""), json.loads(a["sections"] or "[]")
+            sections = [{**s, "html": wikipedia.mend(s["html"])} for s in was]
+            if lead != (a["lead"] or "") or sections != was:
+                words = wikipedia.word_count(lead) + sum(wikipedia.word_count(s["html"]) for s in sections)
+                rows.append((lead, json.dumps(sections, ensure_ascii=False), words, a["title"]))
+        store.many("UPDATE articles SET lead=?, sections=?, words=? WHERE title=?", rows)
+    store.set_setting("articles_mended", True)
+
+
 def catalog_due(state: dict | None, since: float | None = None) -> bool:
     """Whether a system's catalogue wants reading: never read (or marked for a new column), or,
     for a refresh that began at `since`, last read before it."""

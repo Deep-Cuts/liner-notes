@@ -415,8 +415,8 @@ def _parsoid(stored: str) -> str:
 def again(lead: str, sections: list[dict]) -> dict:
     """An article as a pressing carries it, reduced again by the app's own rules
     (wikipedia.reduce): {lead, sections, words}. A stored article comes back unchanged."""
-    page = _parsoid(lead) + "".join(
-        f"<h{s['level']}>{html.escape(s['title'], quote=False)}</h{s['level']}>" + _parsoid(s["html"])
+    page = _parsoid(wikipedia.mend(lead)) + "".join(
+        f"<h{s['level']}>{html.escape(s['title'], quote=False)}</h{s['level']}>" + _parsoid(wikipedia.mend(s["html"]))
         for s in sections)
     return wikipedia.reduce(page)
 

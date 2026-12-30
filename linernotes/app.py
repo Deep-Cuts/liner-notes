@@ -97,6 +97,7 @@ class Service:
         welcome.settle(self.store)  # before anything is read: an install in use never sees the welcome
         names.settle(self.store)  # names read by an older reading of their tags are read again
         history.settle_catalogues(self.store)  # catalogues read by an older query are read again
+        history.settle_articles(self.store)  # and articles kept with a box's title are mended
         self._refilled = self._settle_mirror()  # before the page can save one: a new database's corrections
         _frames_dir = self.config.data / "frames"
         if (not self.store.one("SELECT 1 AS x FROM adult LIMIT 1")

@@ -20,6 +20,8 @@ import re
 import urllib.parse
 from html.parser import HTMLParser
 
+from .client import WikiError
+
 REST = "https://en.wikipedia.org/w/rest.php/v1/page/{}/html"
 API = "https://en.wikipedia.org/w/api.php"
 WIKI = "https://en.wikipedia.org/wiki/"
@@ -67,7 +69,7 @@ class _Reducer(HTMLParser):
         self.heading_level = 0
         self.skip_section = False
         self.skip_level = 0
-        self.open_out: list[str] = []
+        self.blocks = 0  # paragraphs, lists and quotes open around the text
 
     # -- helpers --
     @property
@@ -136,6 +138,7 @@ class _Reducer(HTMLParser):
             return
         if out_tag:
             self.out.append(f"<{out_tag}>")
+            self.blocks += out_tag in BLOCK
             self.stack.append((tag, False, out_tag))
             return
         self.stack.append((tag, False, None))
@@ -169,6 +172,7 @@ class _Reducer(HTMLParser):
                 continue
             if emitted:
                 self.out.append(f"</{emitted}>")
+                self.blocks -= emitted in BLOCK
 
     def handle_data(self, data):
         if self.skip_depth:
@@ -176,7 +180,7 @@ class _Reducer(HTMLParser):
         if self.heading is not None:
             self.heading.append(data)
             return
-        if self.skip_section:
+        if self.skip_section or not self.blocks:  # loose text is a box's title, not prose
             return
         self.out.append(html.escape(data, quote=False))
 
@@ -203,7 +207,28 @@ def _tidy(parts: list[str]) -> str:
     return s.strip()
 
 
-def _words(html_text: str) -> int:
+def mend(body: str) -> str:
+    """A section kept by a version before 2027, without the text it kept from outside any paragraph
+    or list: a review box's title ("<p>Reception <p>Reception for Mega Man X2 was")."""
+    out, depth, begun = [], 0, 0
+    for token in re.findall(r"<[^>]+>|[^<]+", body):
+        m = re.match(r"<(/?)(\w+)", token)
+        block = m is not None and m[2] in BLOCK
+        if block and not m[1]:
+            if depth == 1 and out[begun] == "<p>":  # nothing opens inside a paragraph: this one was made up
+                del out[begun:]
+                depth = 0
+            if not depth:
+                begun = len(out)
+            depth += 1
+        if depth:
+            out.append(token)
+        if block and m[1] and depth:
+            depth -= 1
+    return "".join(out)
+
+
+def word_count(html_text: str) -> int:
     return len(re.sub(r"<[^>]+>", " ", html_text).split())
 
 
@@ -223,7 +248,7 @@ def reduce(page_html: str) -> dict:
         has_children = any(s["level"] > sec["level"] for s in sections[i + 1:i + 2])
         if sec["html"] or has_children:
             kept.append(sec)
-    words = _words(lead) + sum(_words(s["html"]) for s in kept)
+    words = word_count(lead) + sum(word_count(s["html"]) for s in kept)
     return {"lead": lead, "sections": kept, "words": words}
 
 
@@ -309,6 +334,8 @@ def fetch(client, title: str, with_infobox: bool = False) -> dict:
     if not revid:
         m = re.search(r'about="[^"]*/revision/(\d+)"', page[:4000])
         revid = m.group(1) if m else None
+    if not revid:
+        raise WikiError(f"no article in the answer for {title}")
     m = re.search(r'<link rel="dc:isVersionOf" href="//en\.wikipedia\.org/wiki/([^"]+)"', page[:6000])
     final = urllib.parse.unquote(m.group(1)).replace("_", " ") if m else title
     doc = reduce(page)
@@ -329,14 +356,14 @@ def revisions(client, titles: list[str]) -> dict[str, int | None]:
             "action": "query", "format": "json", "formatversion": "2", "prop": "info",
             "titles": "|".join(batch), "redirects": "1", "maxlag": "5"})
         q = doc.get("query", {})
-        back: dict[str, str] = {t: t for t in batch}
+        back: dict[str, list[str]] = {t: [t] for t in batch}  # a page -> the titles that lead to it
         for n in q.get("normalized", []):
-            back[n["to"]] = back.get(n["from"], n["from"])
+            back.setdefault(n["to"], []).extend(back.get(n["from"], [n["from"]]))
         for rd in q.get("redirects", []):
-            back[rd["to"]] = back.get(rd["from"], rd["from"])
+            back.setdefault(rd["to"], []).extend(back.get(rd["from"], [rd["from"]]))
         for p in q.get("pages", []):
-            src = back.get(p.get("title"), p.get("title"))
-            out[src] = None if p.get("missing") or p.get("invalid") else p.get("lastrevid")
+            for src in back.get(p.get("title"), [p.get("title")]):
+                out[src] = None if p.get("missing") or p.get("invalid") else p.get("lastrevid")
         for t in batch:
             out.setdefault(t, None)
     return out
