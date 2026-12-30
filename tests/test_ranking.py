@@ -170,6 +170,41 @@ class RerankTest(unittest.TestCase):
         self.assertIsNone(st.one("SELECT stamp FROM ranks WHERE system='snes' AND qid='Q189784'")["stamp"])
 
 
+    def test_ranking_only_what_a_change_moves_ends_as_ranking_everything_does(self):
+        st = Store(":memory:")
+        for sid in ("nes", "snes", "dos", "gb"):
+            st.many("INSERT INTO catalog(system, qid, label, links, year, enwiki) VALUES(?, ?, ?, ?, 1990, ?)",
+                    [(sid, f"Q{sid}{i}", f"{sid} {i}", i % 37, f"{sid} {i}") for i in range(60)])
+        # Doom is on two systems, and a Game Boy game is based on it.
+        st.many("INSERT INTO catalog(system, qid, label, links, year, enwiki) VALUES(?, ?, ?, ?, ?, ?)",
+                [("snes", "Q1", "Doom", 30, 1993, "Doom"), ("dos", "Q1", "Doom", 30, 1993, "Doom"),
+                 ("gb", "Q2", "Doomlet", 12, 1998, "Doomlet"), ("nes", "Q3", "Other", 9, 1988, "Other")])
+        for qid, title, facts, lead in (("Q1", "Doom", {}, "It has a cult following."),
+                                        ("Q2", "Doomlet", {"P144": [{"id": "Q1"}]}, "Doomlet is a 1998 remake of Doom."),
+                                        ("Q3", "Other", {}, "It was one of the worst games ever made.")):
+            st.run("INSERT INTO items(qid, label, enwiki, facts, fetched_at) VALUES(?,?,?,?,0)",
+                   (qid, title, title, json.dumps({"facts": facts})))
+            st.run("INSERT INTO articles(title, lead, words, fetched_at, checked_at) VALUES(?,?,5000,0,0)", (title, lead))
+        for key, sid, qid in (("a", "dos", "Q1"), ("b", "gb", "Q2"), ("c", "nes", None)):
+            st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                   "VALUES(?, 'lib', ?, ?, ?, ?, ?, 0, 0)", (key, sid, sid, key, key, key))
+            st.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?, ?, 'title', 0)", (key, qid))
+        ranks = lambda: st.all("SELECT * FROM ranks ORDER BY system, qid")
+        ranking.rerank(st)
+        for change, sid, qids in (("UPDATE matches SET qid = 'Q3' WHERE key = 'a'", "dos", ["Q1", "Q3"]),
+                                  ("UPDATE matches SET qid = 'Q1' WHERE key = 'c'", "nes", ["Q1"]),
+                                  ("UPDATE catalog SET year = 1999 WHERE qid = 'Q1'", "snes", ["Q1"]),
+                                  ("UPDATE catalog SET kind = 'hack' WHERE qid = 'Q1' AND system = 'dos'", "dos", ["Q1"]),
+                                  ("INSERT INTO stamp_overrides(system, qid, stamp, at) VALUES('gb', 'Q2', 'cult', 0)", "gb", [])):
+            with self.subTest(change):
+                before = ranks()
+                st.run(change)
+                ranking.rerank(st, ranking.moved(st, sid, qids))
+                quick = ranks()
+                ranking.rerank(st)
+                self.assertEqual(quick, ranks())
+                self.assertNotEqual(quick, before)
+
     def test_reading_a_game_you_dont_have_moves_no_rank_or_stamp(self):
         st = Store(":memory:")
         now = time.time()

@@ -1160,6 +1160,17 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.names(letter="#", **zx), [("1942", "zxspectrum")])
         self.assertNotIn("letters", self.svc.games(**zx))
 
+    def test_games_that_tie_are_each_on_one_page_whatever_the_sort(self):
+        st = self.svc.store
+        for i, sid in enumerate(("nes", "snes", "gba", "c64", "psx", "amiga", "msx")):
+            st.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, year, added_at, seen_at) "
+                   "VALUES(?, 'lib', ?, ?, 'Tie', 'Tie', 'tie', 1990, 5, 5)", (f"lib/{sid}/{(i * 5) % 7}", sid, sid))
+        for sort in ("", "name", "year", "added", "rank", "known", "notes"):
+            every = [g["key"] for g in self.svc.games(sort=sort)["games"]]
+            paged = [g["key"] for i in range(0, len(every), 2) for g in self.svc.games(sort=sort, offset=i, limit=2)["games"]]
+            self.assertEqual(paged, every, sort)
+            self.assertEqual(len(set(paged)), self.svc.games(sort=sort)["total"])
+
     def test_a_run_of_quiet_years_loads_together(self):
         self.add_game("Early", year=1972)
         self.add_game("Later", year=1975)
