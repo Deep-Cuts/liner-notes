@@ -1,4 +1,7 @@
+import os
+import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -271,6 +274,82 @@ class LibraryTest(unittest.TestCase):
         r = library.save(store, "lib", self.root)
         self.assertEqual(r["removed"], 1)
         self.assertEqual(r["added"], 0)
+
+    def test_a_scan_that_finds_nothing_new_writes_nothing(self):
+        store = Store(":memory:")
+        library.save(store, "lib", self.root)
+        rows = store.all("SELECT * FROM games ORDER BY key")
+        r = library.save(store, "lib", self.root)
+        self.assertEqual((r["added"], r["updated"], r["removed"]), (0, 5, 0))
+        self.assertEqual(store.all("SELECT * FROM games ORDER BY key"), rows)  # seen_at too: what is kept from it stays
+        (self.root / "gb" / "Orbit, The (USA).gb").write_bytes(b"\0" * 65)
+        library.save(store, "lib", self.root)
+        changed = [g["path"] for g, old in zip(store.all("SELECT * FROM games ORDER BY key"), rows) if g != old]
+        self.assertEqual(changed, ["Orbit, The (USA).gb"])
+
+    def test_two_scans_at_once_remove_no_game(self):
+        store = Store(self.root / "db.sqlite")
+        self.addCleanup(store.close)
+        n = library.save(store, "lib", self.root)["added"]
+        short, stop = [], threading.Event()
+
+        def scan(folders):
+            while not stop.is_set():
+                library.save(store, "lib", self.root, folders=folders)
+        threads = [threading.Thread(target=scan, args=(f,)) for f in (None, ["gb"])]
+        for t in threads:
+            t.start()
+        for _ in range(200):
+            short += [c for r in store.all("SELECT COUNT(*) AS n FROM games") if (c := r["n"]) != n]
+        stop.set()
+        for t in threads:
+            t.join()
+        self.assertEqual(short, [])
+
+    def test_a_name_that_is_not_utf8_stops_no_scan(self):
+        store = Store(":memory:")
+        try:
+            (self.root / "gb" / os.fsdecode(b"Pok\xe9mon.gb")).write_bytes(b"x")
+            (self.root / "gb" / "images" / os.fsdecode(b"Orbit, The (USA)-screenshot\xe9.png")).write_bytes(b"x")
+        except OSError:
+            self.skipTest("this file system takes only UTF-8 names")
+        self.assertEqual(library.save(store, "lib", self.root)["added"], 5)
+
+    def test_a_drive_that_is_away_keeps_its_games(self):
+        store = Store(":memory:")
+        drive = self.root.parent / f"{self.root.name}-drive"
+        drive.mkdir()
+        self.addCleanup(shutil.rmtree, drive, True)
+        (drive / "Far.nes").write_bytes(b"x")
+        (self.root / "nes").symlink_to(drive)
+        (self.root / "snes").mkdir()
+        (self.root / "snes" / "Near.sfc").write_bytes(b"x")
+        self.assertEqual(library.save(store, "lib", self.root)["added"], 7)
+        shutil.rmtree(drive)  # a link to nowhere
+        (self.root / "snes" / "Near.sfc").unlink()  # an empty mount point
+        self.assertEqual(library.save(store, "lib", self.root)["removed"], 0)
+        (self.root / "nes").unlink()
+        (self.root / "snes").rmdir()
+        self.assertEqual(library.save(store, "lib", self.root)["removed"], 2)
+
+    def test_a_gamelist_cut_short_wipes_nothing(self):
+        store = Store(":memory:")
+        library.save(store, "lib", self.root)
+        rows = store.all("SELECT * FROM games ORDER BY key")
+        gl = self.root / "gb" / "gamelist.xml"
+        gl.write_text(gl.read_text()[:-20])
+        library.save(store, "lib", self.root)
+        self.assertEqual(store.all("SELECT * FROM games ORDER BY key"), rows)
+        self.assertTrue(store.one("SELECT 1 AS x FROM events WHERE message LIKE '%kept what it said%'"))
+
+    def test_a_full_path_names_the_file_it_ends_in(self):
+        gl = self.root / "gb" / "gamelist.xml"
+        gl.write_text(gl.read_text().replace("./Comet", "/home/pi/RetroPie/roms/gb/Comet", 1)
+                      .replace("./Hidden", "~/RetroPie/roms/gb/Hidden", 1))
+        games = self.games()
+        self.assertEqual(games["Comet Garden (World).gb"].name, "Comet Garden")
+        self.assertTrue(games["Hidden Thing (World).gb"].hidden)
+        self.assertIsNone(library.entry_path("/home/pi/roms/gb/../../etc/passwd", self.root / "gb"))
 
     def test_dates(self):
         self.assertEqual(library.parse_date("19700101T000000"), ("", None))

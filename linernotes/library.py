@@ -18,8 +18,10 @@ Nothing here writes to the library.
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -27,7 +29,10 @@ from pathlib import Path, PurePosixPath
 
 from . import systems
 
+SAVING = threading.Lock()  # one read of the library is stored at a time
+
 NOT_ROM_EXT = {
+    ".part",
     ".xml", ".txt", ".nfo", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".pdf",
     ".srm", ".sav", ".state", ".eep", ".rtc", ".sra", ".fla", ".mpk", ".cfg", ".db",
     ".ini", ".log", ".json", ".tsv", ".csv", ".bak", ".auto", ".lnk", ".url", ".html",
@@ -63,6 +68,7 @@ class Game:
     size: int = 0
     mtime: float = 0.0
     hidden: bool = False
+    unread: bool = False  # its folder's gamelist could not be read: all but the file is only a guess
 
 
 # -- names ------------------------------------------------------------------
@@ -128,9 +134,32 @@ def _inside(rel: str) -> str | None:
     return "/".join(parts) if parts else None
 
 
+def _utf8(name: str) -> bool:
+    try:
+        name.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def entry_path(text: str, sdir: Path) -> str | None:
+    """The game a gamelist entry names, in its system folder: a full path (Skyscraper writes them, for
+    the device) by what follows the system folder's name in it, when that is here."""
+    rel = _inside(text)
+    if rel or not text:
+        return rel
+    parts = text.strip().replace("\\", "/").split("/")
+    for i, p in enumerate(parts):
+        if p.lower() == sdir.name.lower() and (r := _inside("/".join(parts[i + 1:]))) and (sdir / r).exists():
+            return r
+    return None
+
+
 def is_rom_name(name: str) -> bool:
     if name.startswith(".") or name.lower() in ("gamelist.xml", "gamelist.xml.old"):
         return False
+    if not _utf8(name):
+        return False  # not UTF-8 on disk: SQLite and a gamelist can hold no such name
     low = name.lower()
     ext = os.path.splitext(low)[1]
     if ext in NOT_ROM_EXT or STATE_RE.search(low):
@@ -158,7 +187,7 @@ def _images_index(system_dir: Path) -> dict[str, list[str]]:
             continue
         for n in names:
             stem, ext = os.path.splitext(n)
-            if ext.lower() not in IMAGE_EXT:
+            if ext.lower() not in IMAGE_EXT or not _utf8(n):
                 continue
             base, _, suffix = stem.rpartition("-")
             if base and suffix.rstrip("0123456789").lower() in SHOT_SUFFIXES + COVER_SUFFIXES + ("marquee", "wheel", "fanart", "map", "manual", "video"):
@@ -328,22 +357,22 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
     def exists(rel: str) -> bool:
         return (sdir / rel).is_file()
 
-    gl = sdir / "gamelist.xml"
+    gl, unread = sdir / "gamelist.xml", False
     if gl.is_file():
         try:
             tree = ET.parse(gl)
         except (ET.ParseError, OSError):
-            tree = None
+            tree, unread = None, True
         if tree is not None:
             # A playlist or cue sheet the gamelist names hides its discs and
             # tracks, wherever they sit and in whatever order they appear.
             for g in tree.getroot().iter("game"):
-                rel = _inside(_text(g, "path"))
+                rel = entry_path(_text(g, "path"), sdir)
                 if rel and os.path.splitext(rel)[1].lower() in INDEX_EXT and rel not in parts:
                     parts[rel] = referenced(sdir, rel)
                     hidden_parts.update(parts[rel])
             for g in tree.getroot().iter("game"):
-                rel = _inside(_text(g, "path"))
+                rel = entry_path(_text(g, "path"), sdir)
                 if not rel or rel in games or rel in hidden_parts:
                     continue
                 if not (sdir / rel).exists():
@@ -443,30 +472,55 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
     for g in games.values():
         g.cover = f"{folder}/{g.cover}" if g.cover else ""
         g.screenshots = [f"{folder}/{s}" for s in g.screenshots]
+        g.unread = unread
     return list(games.values())
 
 
+def _scan(library: str, root: Path, folder: str) -> list[Game] | None:
+    try:
+        return scan_system(library, root, folder)
+    except OSError:  # Python 3.11 and 3.12 raise what 3.14 answers False to (a folder with no x)
+        return None
+
+
 def scan_library(library: str, root: Path):
-    """Yield (folder, games) for each system folder under `root`."""
+    """Yield (folder, games) for each system folder under `root`; None for the games of one that can't
+    be read, a link to a drive that is away included."""
     try:
         folders = sorted(os.listdir(root))
     except OSError:
         return
     for folder in folders:
-        if (root / folder).is_dir() and systems.canonical(folder):
-            yield folder, scan_system(library, root, folder)  # None: unreadable
+        if not systems.canonical(folder):
+            continue
+        sdir = root / folder
+        if sdir.is_dir():
+            yield folder, _scan(library, root, folder)
+        elif sdir.is_symlink() and not sdir.exists():
+            yield folder, None
+
+
+# What a scan reads of a game: from its gamelist or its file's name, and in all.
+SAID = ("name", "sort_name", "description", "released", "year", "developer", "publisher", "genre", "players",
+        "cover", "screenshots", "hidden")
+KEPT = ("folder", "system", "size", "mtime", *(c for c in SAID if c != "screenshots"))
 
 
 def save(store, library: str, root: Path, progress=None, folders: list[str] | None = None) -> dict:
-    """Scan `root` into the store, or only the system `folders` named.
-    Returns counts."""
+    """Scan `root` into the store, or only the system `folders` named: what is new or changed since,
+    with ``seen_at`` the time of that scan, and out with what is gone. Returns counts."""
+    with SAVING:
+        return _save(store, library, root, progress, folders)
+
+
+def _save(store, library: str, root: Path, progress, folders: list[str] | None) -> dict:
     from . import tosec  # it names by this module's rules
     started = time.time()
     added = updated = 0
     present: list[str] = []
     found = gone = 0
     if folders is not None:
-        scanned = [(f, scan_system(library, root, f)) for f in folders
+        scanned = [(f, _scan(library, root, f)) for f in folders
                    if systems.canonical(f) and (root / f).is_dir()]
     else:
         scanned = list(scan_library(library, root))
@@ -482,20 +536,37 @@ def save(store, library: str, root: Path, progress=None, folders: list[str] | No
         if games is None:
             store.log("library", f"Could not read {root / folder}; kept its games")
             continue
+        if not games and not os.listdir(root / folder) and store.one(
+                "SELECT 1 AS x FROM games WHERE library=? AND folder=? LIMIT 1", (library, folder)):
+            store.log("library", f"{root / folder} is empty, as a drive that isn't mounted is; kept its games. "
+                                 "If they are gone for good, remove the folder.")
+            continue
+        if games and games[0].unread:
+            store.log("library", f"Could not read {root / folder / 'gamelist.xml'}; kept what it said before")
         found += len(games)
         if progress:
             progress(f"Reading {folder}: {len(games)} games")
-        before = {r["key"] for r in store.all(
-            "SELECT key FROM games WHERE library=? AND folder=?", (library, folder))}
+        before = {r["key"]: r for r in store.all("SELECT * FROM games WHERE library=? AND folder=?", (library, folder))}
+        named = tosec.names_in(store, library, folder)
         # A folder seen for the first time: date its games by their files,
         # so "recently added" means something from day one.
         first = not before
         rows = []
         for g in games:
+            old = before.get(g.key)
+            if old and g.unread:
+                for col in SAID:
+                    setattr(g, col, json.loads(old[col] or "[]") if col == "screenshots" else old[col])
+            elif g.key in named and tosec.from_file(g.name, g.path):
+                g.name, g.sort_name = named[g.key], sort_key(named[g.key])
+            if old and not g.released and not old["released"]:
+                g.year = old["year"]  # borrowed: borrow_years settles it
+            if old and all(getattr(g, col) == old[col] for col in KEPT) and _json(g.screenshots) == old["screenshots"]:
+                continue  # as it was: most of a library, at every scan
             rows.append((g.key, g.library, g.folder, g.system, g.path, g.name, g.sort_name,
                          g.description, g.released, g.year, g.developer, g.publisher, g.genre,
                          g.players, g.cover, _json(g.screenshots), g.size, g.mtime,
-                         int(g.hidden), (g.mtime or started) if first else started, started))
+                         int(g.hidden), min(g.mtime or started, started) if first else started, started))
         store.many(
             """INSERT INTO games(key, library, folder, system, path, name, sort_name, description,
                    released, year, developer, publisher, genre, players, cover, screenshots,
@@ -510,13 +581,14 @@ def save(store, library: str, root: Path, progress=None, folders: list[str] | No
                    screenshots=excluded.screenshots, size=excluded.size,
                    mtime=excluded.mtime, hidden=excluded.hidden, seen_at=excluded.seen_at""",
             rows)
-        tosec.apply(store, library_=library, folder=folder)
-        borrow_years(store, library, folder)
-        keys = {r[0] for r in rows}
-        added += len(keys - before)
-        updated += len(keys & before)
-        gone += store.run("DELETE FROM games WHERE library=? AND folder=? AND seen_at < ?",
-                          (library, folder, started)) or 0
+        if tosec.apply(store, library_=library, folder=folder) + borrow_years(store, library, folder) and not rows:
+            store.run("UPDATE games SET seen_at=? WHERE key=(SELECT key FROM games WHERE library=? AND folder=? "
+                      "ORDER BY hidden LIMIT 1)", (started, library, folder))  # a name or a year changed
+        keys = {g.key for g in games}
+        added += len(keys - before.keys())
+        updated += len(keys & before.keys())
+        store.many("DELETE FROM games WHERE key=?", [(k,) for k in before.keys() - keys])
+        gone += len(before.keys() - keys)
     # System folders that are gone altogether.
     if present and folders is None:
         marks = ",".join("?" * len(present))
@@ -554,5 +626,4 @@ def borrow_years(store, library: str | None = None, folder: str | None = None, s
 
 
 def _json(v) -> str:
-    import json
     return json.dumps(v, ensure_ascii=False)

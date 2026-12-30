@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS games (
     mtime REAL DEFAULT 0,
     hidden INTEGER DEFAULT 0,
     added_at REAL NOT NULL,
-    seen_at REAL NOT NULL
+    seen_at REAL NOT NULL            -- the scan that last found something new about it
 );
 CREATE INDEX IF NOT EXISTS games_system ON games(system, sort_name);
 CREATE INDEX IF NOT EXISTS games_added ON games(added_at);

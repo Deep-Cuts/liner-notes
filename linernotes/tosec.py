@@ -394,17 +394,27 @@ def apply(store, system: str | None = None, library_: str | None = None, folder:
         if v is not None:
             where += f" AND {col} = ?"
             args.append(v)
-    rows = []
+    rows = [(name, library.sort_key(name), key) for key, (path, now, name) in _names(store, where, args).items()
+            if now != name and from_file(now, path)]
+    store.many("UPDATE games SET name = ?, sort_name = ? WHERE key = ?", rows)
+    return len(rows)
+
+
+def names_in(store, library_: str, folder: str) -> dict[str, str]:
+    """The names ``apply`` gives the games of a library's folder, where theirs are only their files'."""
+    return {key: name for key, (_path, _now, name) in
+            _names(store, " AND g.library = ? AND g.folder = ?", [library_, folder]).items()}
+
+
+def _names(store, where: str, args: list) -> dict[str, tuple[str, str, str]]:
+    """{game key: (path, the name it has, the one TOSEC gives it)}"""
+    out = {}
     for r in store.all("SELECT g.key, g.path, g.name AS now, n.name, n.part, n.kind, "
                        "EXISTS (SELECT 1 FROM folder_files ff WHERE ff.key = g.key) AS whole, "
                        f"(SELECT m.qid FROM matches m WHERE m.key = g.key) AS qid {_KNOWN} WHERE 1{where}", args):
-        if r["kind"] and r["qid"]:
-            continue
-        name = r["name"] if r["whole"] else shown(r)  # a folder holds all the game's disks
-        if r["now"] != name and from_file(r["now"], r["path"]):
-            rows.append((name, library.sort_key(name), r["key"]))
-    store.many("UPDATE games SET name = ?, sort_name = ? WHERE key = ?", rows)
-    return len(rows)
+        if not (r["kind"] and r["qid"]):
+            out[r["key"]] = r["path"], r["now"], r["name"] if r["whole"] else shown(r)  # a folder holds all the game's disks
+    return out
 
 
 def from_file(name: str, path: str) -> bool:
