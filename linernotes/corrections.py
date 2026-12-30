@@ -37,6 +37,7 @@ import calendar
 import collections
 import json
 import re
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -1594,6 +1595,8 @@ def settle_mirror(store, folder: Path) -> dict | None:
     if not path.is_file():
         return None
     out = import_text(store, path.read_text(encoding="utf-8", errors="replace"))
+    if out["skipped"] or out["unknown"]:  # the next save writes the mirror without what this version can't read
+        shutil.copyfile(path, path.with_name(MIRROR + ".bak"))
     if not out["lines"]:
         return None
     store.log("corrections", f"Brought back your corrections from {MIRROR} in the data folder, "

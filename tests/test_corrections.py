@@ -462,6 +462,18 @@ class MirrorTest(unittest.TestCase):
         self.assertFalse(svc._refilled)
         self.assertEqual(svc.export_corrections(), before[1])
 
+    def test_lines_a_newer_version_wrote_are_kept_aside(self):
+        svc = self.service()
+        svc.correct({"system": "psp", "kind": "year", "subject": LUMINES, "value": "2005"})
+        text = self.mirror.read_text() + "psp\tnot yet known\tQ1\tx\t\t\t2026-02-01\n"
+        self.mirror.write_text(text)
+        for p in self.cfg.data.glob("liner-notes.sqlite*"):
+            p.unlink()
+        svc = Service(self.cfg)  # an older version, with a database made anew
+        svc.correct({"system": "psp", "kind": "not_on", "subject": PVZ})
+        self.assertNotIn("not yet known", self.mirror.read_text())
+        self.assertEqual(self.mirror.with_name(corrections.MIRROR + ".bak").read_text(), text)
+
     def test_the_first_start_writes_it(self):
         svc = self.service()
         corrections.save(svc.store, "psp", "not_on", PVZ)  # as an older version saved it: no mirror
