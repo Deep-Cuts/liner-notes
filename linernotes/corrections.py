@@ -1582,6 +1582,14 @@ def write_mirror(store, folder: Path) -> None:
     tmp.replace(path)
 
 
+def _keep_mirror(path: Path) -> None:
+    """Copy the mirror aside, beside any copy kept before: the older one may be the better."""
+    data, n = path.read_bytes(), 0
+    while (to := path.with_name(MIRROR + ".bak" + (f".{n}" if n else ""))).exists() and to.read_bytes() != data:
+        n += 1
+    to.write_bytes(data)
+
+
 def settle_mirror(store, folder: Path) -> dict | None:
     """At start: with no corrections of yours (a database made anew) and a mirror in the data
     folder, bring them back from it, and say so in the events log; with corrections of yours and
@@ -1597,10 +1605,10 @@ def settle_mirror(store, folder: Path) -> dict | None:
     try:
         out = import_text(store, path.read_text(encoding="utf-8", errors="replace"))
     except ValueError:  # a newer format, or no file of corrections: the next save writes over it
-        shutil.copyfile(path, path.with_name(MIRROR + ".bak"))
+        _keep_mirror(path)
         raise
     if out["skipped"] or out["unknown"]:  # the next save writes the mirror without what this version can't read
-        shutil.copyfile(path, path.with_name(MIRROR + ".bak"))
+        _keep_mirror(path)
     if not out["lines"]:
         return None
     store.log("corrections", f"Brought back your corrections from {MIRROR} in the data folder, "

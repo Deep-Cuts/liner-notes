@@ -480,7 +480,7 @@ class MirrorTest(unittest.TestCase):
             p.unlink()
         svc = Service(self.cfg)
         svc.correct({"system": "psp", "kind": "not_on", "subject": PVZ})
-        self.assertEqual(self.mirror.with_name(corrections.MIRROR + ".bak").read_text(), text)
+        self.assertEqual(self.mirror.with_name(corrections.MIRROR + ".bak.1").read_text(), text)  # beside the first
 
     def test_the_first_start_writes_it(self):
         svc = self.service()
