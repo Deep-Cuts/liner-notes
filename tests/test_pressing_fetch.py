@@ -227,12 +227,15 @@ class FetchTest(unittest.TestCase):
         pressing.fetch(whole, str(self.folder), ["gb"], self.downloads)
         matched = "SELECT qid FROM matches"
         self.assertTrue(whole.one(matched)["qid"])
+        self.fetch(value=str(self.folder), followed=())  # this month's turn: the system is followed after it
         with mock.patch.object(pressing, "settle_merged", side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):  # a restart between the last file and the joins
                 pressing.fetch(self.store, str(self.folder), ["gb"], self.downloads)
         self.assertIsNone(self.store.one(matched))
+        self.assertTrue(pressing.due(self.store, str(self.folder), ["gb"]))
         pressing.fetch(self.store, str(self.folder), ["gb"], self.downloads)
         self.assertEqual(self.store.one(matched), whole.one(matched))
+        self.assertFalse(pressing.due(self.store, str(self.folder), ["gb"]))
 
     def withdraw(self, entries):
         index = json.loads((self.folder / "index.json").read_text())

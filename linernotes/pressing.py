@@ -2453,7 +2453,7 @@ def due(store, value: str | None, followed: list[str], now: float | None = None)
         return False
     now = time.time() if now is None else now
     st = _fetch_state(store)
-    if now >= next_check(st):
+    if now >= next_check(st) or (store.setting(SETTING) or {}).get("owed"):  # files merged and not joined yet
         return True
     built = st.get("built")
     if not isinstance(built, (int, float)) or now - built > FRESH_DAYS * 86400:
