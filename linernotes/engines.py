@@ -215,7 +215,7 @@ def told(store, eid: str, every: dict | None = None) -> dict | None:
     names = bands._Names(store)
     picked = _spread(gs, SHOWN)
     names.load([g["qid"] for g in picked])
-    owned = bands._owned(store)
+    owned = bands._owned(store, [g["qid"] for g in picked])
     years = [g["first"] for g in gs if g["first"]]
     known = ((store.setting(STATE, {}) or {}).get("known") or {}).get(eid)
     return {"id": eid, "name": e["name"], "maker": e["maker"], "year": e["year"], "text": e["text"], "title": e["title"],

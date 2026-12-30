@@ -64,7 +64,7 @@ def fit(store, key: str) -> dict:
         names.load([qid])
         chain = bands._chain(names, qid)
         if len(chain) >= 2:
-            owned = bands._owned(store)
+            owned = bands._owned(store, chain)
             sids = bands._ids(names.facts(qid), "P179")
             names.load(sids)
             series = next((names.label(s) for s in sids), "")
@@ -158,7 +158,7 @@ def person(store, q: str) -> dict | None:
     r, games = max(found, key=lambda x: len(x[1]))
     roles = [role for x in games for role in x["roles"]]
     role = max(dict.fromkeys(roles), key=roles.count)
-    owned = bands._owned(store)
+    owned = bands._owned(store, [x["qid"] for x in games])
     names = bands._Names(store)
     names.load(x["qid"] for x in games)
     years = [x["year"] for x in games if x["year"]]

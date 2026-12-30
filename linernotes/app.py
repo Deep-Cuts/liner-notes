@@ -4402,16 +4402,28 @@ class Service:
         """Cards for (system, qid) pairs, in order: your copy on that system (a library card, with
         ``qid``), else the catalogue's game there (a want card, with its request), else a bare
         ``{qid, name, year}`` for a game no catalogue of yours lists."""
+        pairs = [tuple(p) for p in pairs]
+        yours: dict[tuple, str] = {}  # (system, qid) -> your copy there, the first by name
+        listed: dict[tuple, dict] = {}  # and the catalogue's game there
+        qids = list(dict.fromkeys(q for s, q in pairs if s and q))
+        for i in range(0, len(qids), 400):
+            part = qids[i:i + 400]
+            marks = ",".join("?" * len(part))
+            for r in self.store.all("SELECT g.key, g.system, m.qid FROM matches m JOIN games g ON g.key = m.key "
+                                    f"WHERE g.hidden = 0 AND m.qid IN ({marks}) ORDER BY g.sort_name, g.key", part):
+                yours.setdefault((r["system"], r["qid"]), r["key"])
+            for r in self.store.all(f"SELECT * FROM catalog WHERE qid IN ({marks})", part):
+                listed[(r["system"], r["qid"])] = r
+        mine = [p for p in dict.fromkeys(pairs) if p in yours]
+        rows = {r["key"]: r for r in self._rows([yours[p] for p in mine])}
+        mine = [p for p in mine if yours[p] in rows]
+        cards = {p: {**c, "qid": p[1]} for p, c in zip(mine, self._cards([rows[yours[p]] for p in mine]))}
+        want = [p for p in dict.fromkeys(pairs) if p not in cards and p in listed]
+        cards.update(zip(want, self._want_cards([{**listed[p], "systems": [p[0]]} for p in want])))
         out: list[dict] = []
         for system, qid in pairs:
-            row = self.store.one(self.CARD_SQL + " AND m.qid = ? AND g.system = ? ORDER BY g.sort_name LIMIT 1",
-                                 (qid, system)) if system else None
-            if row:
-                out.append({**self._cards([row])[0], "qid": qid})
-                continue
-            cat = self.store.one("SELECT * FROM catalog WHERE system = ? AND qid = ?", (system, qid)) if system else None
-            if cat:
-                out.append(self._want_cards([{**cat, "systems": [system]}])[0])
+            if (system, qid) in cards:
+                out.append(dict(cards[(system, qid)]))  # a card each: the same game may be told of twice
                 continue
             label = (self.store.one("SELECT label FROM items WHERE qid = ?", (qid,))
                      or self.store.one("SELECT label FROM labels WHERE qid = ?", (qid,)) or {}).get("label")

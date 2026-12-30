@@ -290,7 +290,7 @@ def told(store, qid: str, shelf: list[dict] | None = None) -> dict | None:
     names = bands._Names(store)
     picked = _spread(mine, SHOWN)
     names.load([g["qid"] for g in picked])
-    owned = bands._owned(store)
+    owned = bands._owned(store, [g["qid"] for g in picked])
     years = [g["year"] for g in mine if g["year"]]
     return {"qid": qid, "name": short(row["label"]), "title": row["enwiki"], "founded": f.get("founded"), "closed": f.get("closed"),
             "count": len(mine), "text": lines(store, f), "links": links, "moves": _moves(store, qid, mine, shelf, _family(store, qid, f)),

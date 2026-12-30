@@ -86,12 +86,11 @@ def behind(store, key: str) -> dict:
 
     made = _section(sections, MAKING, avoid=re.compile(f"{ART.pattern}|{MUSIC.pattern}", re.I))
     works = []
-    owned = None
     for prop, label in WORKS:
         ids = [q for q in bands._ids(facts, prop) if q != qid]
         if ids:
             names.load(ids)
-            owned = bands._owned(store) if owned is None else owned
+            owned = bands._owned(store, ids)
             works.append({"label": label, "pairs": [(bands._place(names, owned, q, g["system"]), q) for q in ids]})
     used_tech = techniques.of_article(store, title)
     built = engines.of_game(store, key)

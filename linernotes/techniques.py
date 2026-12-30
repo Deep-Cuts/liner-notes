@@ -137,7 +137,7 @@ def told(store, tid: str) -> dict | None:
     names = bands._Names(store)
     picked = _spread(gs, SHOWN)
     names.load([g["qid"] for g in picked])
-    owned = bands._owned(store)
+    owned = bands._owned(store, [g["qid"] for g in picked])
     years = [g["first"] for g in gs if g["first"]]
     return {"id": tid, "name": t["name"], "year": t["year"], "text": t["text"], "count": len(gs),
             "first": min(years) if years else None, "last": max(years) if years else None,

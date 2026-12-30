@@ -78,14 +78,23 @@ class _Names:
         return _facts(it["facts"]) if it else {}
 
 
-def _owned(store) -> dict[str, list[str]]:
+def _owned(store, qids=None) -> dict[str, list[str]]:
     """qid -> the systems you have it on: with no library, the systems you follow that it was read
-    for (follow.games_sql)."""
+    for (follow.games_sql). `qids`: only these are asked about, for the few games of one card; the
+    whole shelf is tens of thousands of rows."""
     out: dict[str, list[str]] = {}
     sql, args = follow.games_sql(store)
-    for r in store.all(f"SELECT DISTINCT o.qid, o.system FROM ({sql}) o ORDER BY o.system", args):
-        out.setdefault(r["qid"], []).append(r["system"])
+    ask = [None] if qids is None else [c for c in _chunks(list(dict.fromkeys(q for q in qids if q)))]
+    for chunk in ask:
+        only = "" if chunk is None else f" WHERE o.qid IN ({','.join('?' * len(chunk))})"
+        for r in store.all(f"SELECT DISTINCT o.qid, o.system FROM ({sql}) o{only} ORDER BY o.system", [*args, *(chunk or [])]):
+            out.setdefault(r["qid"], []).append(r["system"])
     return out
+
+
+def _chunks(values: list, size: int = 400):
+    for i in range(0, len(values), size):
+        yield values[i:i + size]
 
 
 def _place(names: _Names, owned: dict[str, list[str]], qid: str, prefer: str = "") -> str:
