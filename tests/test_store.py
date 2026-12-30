@@ -1,5 +1,6 @@
 """The database's connections: kept open between calls, one caller at a time."""
 
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -53,6 +54,17 @@ class StoreTest(unittest.TestCase):
         self.addCleanup(store.close)
         self.assertEqual(store.one("SELECT links, kind FROM catalog")["links"], 0)
         self.assertEqual(store.one("SELECT fetched_at FROM catalog_state")["fetched_at"], 0)  # read again
+
+    def test_a_store_at_rest_is_one_file_that_can_be_put_back(self):
+        path, copy = Path(self.store.path), Path(self.store.path).with_name("copy")
+        self.store.set_setting("a", "backed up")
+        self.store.rest()
+        shutil.copyfile(path, copy)
+        self.store.set_setting("a", "later")
+        self.store.rest()
+        shutil.copyfile(copy, path)
+        self.assertEqual(self.store.setting("a"), "backed up")
+        self.assertEqual(len(self.store._idle), 1)  # and connections are kept again
 
     def test_a_closed_store_still_answers_and_keeps_nothing_open(self):
         self.store.set_setting("a", 1)

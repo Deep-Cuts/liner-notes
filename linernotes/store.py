@@ -604,6 +604,7 @@ class Store:
         self._idle: list[sqlite3.Connection] = []
         self._idle_lock = threading.Lock()
         self._closed = False
+        self.used = time.monotonic()  # when a connection was last asked for
         if self.path == ":memory:":
             self._memory = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory.row_factory = sqlite3.Row
@@ -724,6 +725,7 @@ class Store:
         """A connection nobody else is using. They are kept open between calls: opening one reads the
         whole schema again (0.4 ms, and Discover asks hundreds of small questions), and closing the
         last one writes the log back into the database and deletes it, a disk wait on every write."""
+        self.used = time.monotonic()
         with self._idle_lock:
             if self._idle:
                 return self._idle.pop()
@@ -749,12 +751,18 @@ class Store:
                 return
         db.close()
 
-    def close(self) -> None:
-        """Close the connections kept open. A call after this one still works, with one of its own."""
+    def rest(self) -> None:
+        """Close the connections kept open, until the next call: the database is then one whole file,
+        with no log beside it, as a copy of it made or put back while the server runs expects."""
         with self._idle_lock:
-            self._closed, idle, self._idle = True, self._idle, []
+            idle, self._idle = self._idle, []
         for db in idle:
             db.close()
+
+    def close(self) -> None:
+        """Keep no connection open from here on. A call after this one still works, with one of its own."""
+        self._closed = True
+        self.rest()
 
     def __del__(self):
         if hasattr(self, "_idle_lock"):

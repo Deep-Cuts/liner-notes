@@ -4955,11 +4955,14 @@ class Service:
             except Exception as e:
                 self.store.log("schedule", f"The story bands could not be told: {type(e).__name__}: {e}")
         while not self._stop.wait(60):
+            quiet = time.monotonic() - self.store.used > 30  # no page open and no job at work
             try:
                 self._tick()
             except Exception as e:  # the schedule must outlive any one bad pass
                 self.store.log("schedule", f"Scheduled work failed: {type(e).__name__}: {e}")
             self.plugins.tick()  # each plugin's own work, each in its own try
+            if quiet:
+                self.store.rest()
 
     def _tick(self) -> None:
         # Times live on self, so a pass that fails half way still counts.
