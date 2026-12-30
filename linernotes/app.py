@@ -885,6 +885,9 @@ class Service:
             raise KeyError(key)
         if not row["qid"]:
             raise ValueError("Match this game to Wikidata first: only matched games carry stamps.")
+        ranked = lambda: (self.store.one("SELECT stamp FROM ranks WHERE system=? AND qid=?", (row["system"], row["qid"]))
+                          or {}).get("stamp")
+        had = ranked()
         stamp = (stamp or "").strip().lower()
         if stamp == "auto":
             self.store.run("DELETE FROM stamp_overrides WHERE system=? AND qid=?", (row["system"], row["qid"]))
@@ -894,6 +897,10 @@ class Service:
         else:
             raise ValueError("Not a stamp: " + stamp)
         self.rerank(row["system"])
+        told = getattr(self, "_bands_told", None)
+        if "infamous" in (had, ranked()) or (told and any(  # the one stamp a band picks its games by
+                g.get("qid") == row["qid"] for b in told[1] for it in b["items"] for g in it.get("games") or ())):
+            self._stamped = time.time()  # Discover tells of it, so its next answer waits (bands)
         return {"ok": True}
 
     def _gather(self, rows: list[dict], words: tuple[str, ...] | list[str] = ()) -> list[dict]:
@@ -4478,7 +4485,7 @@ class Service:
         context = {"canon": {"missing": (self.MISSING_FROM, *self._missing_where())}}  # what counts as missing follows the settings
         mark = (day.isoformat(), tuple(bands.BANDS), repr(context),
                 adult.mode(self.store), adult.mark(self.store), tuple(follow.picked(self.store)),
-                tuple(self.store.one("SELECT COUNT(*), MAX(at) FROM stamp_overrides").values()), tuple(  # bands(): [3:7]
+                getattr(self, "_stamped", 0), tuple(  # bands(): [3:7]
             tuple((self.store.one(sql) or {}).values()) for sql in (
                 "SELECT COUNT(*) AS n, MAX(fetched_at) AS at FROM items",
                 "SELECT COUNT(*) AS n, MAX(matched_at) AS at FROM matches",
