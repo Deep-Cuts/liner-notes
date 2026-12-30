@@ -80,7 +80,9 @@ WARM_TRIES = 3  # games setup's warm-up reads, best known first, until one is re
 # hidden gems' search and warm-up. Reads a person waits on (NOW_LANE, pins, searches, pictures fetched
 # on view) never stop.
 BACKGROUND = {"wiki": ("history", "today", "spotlight"), "art": ("pictures",), "gems": ("gems",),
-              "names": ("names",), "needs": ("needs",), "write": ("write",), "cartridges": ("cartridges",)}
+              "names": ("names", "pressing"), "needs": ("needs",), "write": ("write",),
+              "cartridges": ("cartridges",), "years": ("years",), "machines": ("machines",),
+              "engines": ("engines",), "studios": ("studios",)}
 
 
 class Paused(ValueError):
@@ -427,7 +429,7 @@ class Service:
     def start_pressing(self) -> None:
         """Merge this month's pressing now, in the background, when it is due: setup has ended, or
         its owner chose Leave for now. It needs no contact and sends Wikimedia nothing."""
-        if self._paused or self.jobs.busy("names") or not self._pressing_due():
+        if self._paused or not self._pressing_due():
             return
         try:
             with self._background:
@@ -779,10 +781,8 @@ class Service:
         return {"stopped": self._paused}
 
     def _restart(self, name: str) -> None:
-        """Start the background job `name` ("history", "today", "spotlight", "pictures", "gems", "names", "needs",
-        "write" or "cartridges")
-        now, or hold it for resume while stopped; one step under the lock, so it is never lost between
-        the two."""
+        """Start the background job `name` (one of BACKGROUND's) now, or hold it for resume while
+        stopped; one step under the lock, so it is never lost between the two."""
         with self._background:
             if self._paused:
                 self._held.add(name)
@@ -807,6 +807,16 @@ class Service:
                     self.write_library()
                 elif name == "cartridges":
                     self._read_cartridges_soon()
+                elif name == "pressing":
+                    self.start_pressing()
+                elif name == "years":
+                    self._read_years_soon()
+                elif name == "machines":
+                    self._read_machines_soon()
+                elif name == "engines":
+                    self._read_engines_soon()
+                elif name == "studios":
+                    self._read_studios_soon()
                 else:
                     self.fill_pictures()
             except wclient.ContactMissing:
@@ -2602,7 +2612,7 @@ class Service:
     def _read_engines_soon(self) -> None:
         """Start ``read_engines`` when the engines are due and background reading may run."""
         if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
-                or not self.contact() or self.paused or self.jobs.busy("engines"):
+                or not self.contact() or self.paused or self.jobs.going("engines"):
             return
         if engines.due(self.store):
             try:
@@ -2629,7 +2639,7 @@ class Service:
     def _read_studios_soon(self) -> None:
         """Start ``read_studios`` when a studio is due and background reading may run."""
         if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
-                or not self.contact() or self.paused or self.jobs.busy("studios"):
+                or not self.contact() or self.paused or self.jobs.going("studios"):
             return
         if studios.due(self.store):
             try:
@@ -2648,7 +2658,7 @@ class Service:
     def _read_years_soon(self) -> None:
         """Start ``read_years`` when a year is due and background reading may run."""
         if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
-                or not self.contact() or self.paused or self.jobs.busy("years"):
+                or not self.contact() or self.paused or self.jobs.going("years"):
             return
         if years.due(self.store):
             try:
@@ -2659,7 +2669,7 @@ class Service:
     def _read_machines_soon(self) -> None:
         """Start ``read_machines`` when a machine is due and background reading may run."""
         if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
-                or not self.contact() or self.paused or self.jobs.busy("machines"):
+                or not self.contact() or self.paused or self.jobs.going("machines"):
             return
         if machines.due(self.store):
             try:
@@ -2703,7 +2713,7 @@ class Service:
 
     def _read_cartridges_soon(self) -> None:
         """Start ``read_cartridges`` when some cartridge is unread and background work may run."""
-        if self.paused or self.jobs.busy("cartridges") or not welcome.done(self.store):
+        if self.paused or self.jobs.going("cartridges") or not welcome.done(self.store):
             return
         heads = _hashed_systems(self.config.data, self.config.dats)
         marks = ",".join("?" * len(heads))
@@ -4636,7 +4646,7 @@ class Service:
         """Start ``warm_gems`` when it has something to do and background reading may run: setup
         done, a contact, the history sync switched on, nothing stopped for now."""
         if not welcome.done(self.store) or not self.store.setting("auto_history", True) \
-                or not self.contact() or self.paused or self.jobs.busy("gems") or self._forgetting():
+                or not self.contact() or self.paused or self.jobs.going("gems") or self._forgetting():
             return
         try:
             if gems.due(self.store, self.config.data, ready):

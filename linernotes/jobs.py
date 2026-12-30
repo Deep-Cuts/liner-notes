@@ -153,6 +153,13 @@ class Runner:
             time.sleep(0.01)
         return True
 
+    def going(self, lane: str) -> bool:
+        """Whether `lane` has a job that wasn't told to stop. One that was may take a while to end, and
+        a job started now waits its turn behind it."""
+        with self._lock:
+            return any(j.lane == lane and j.state in ("queued", "running") and not j.stop.is_set()
+                       for j in self._jobs)
+
     def busy(self, lane: str | None = None) -> bool:
         with self._lock:
             return any(j.state in ("queued", "running") and (lane is None or j.lane == lane)
