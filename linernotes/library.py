@@ -474,7 +474,8 @@ def scan_system(library: str, root: Path, folder: str) -> list[Game] | None:
         g.screenshots = [f"{folder}/{s}" for s in g.screenshots]
         g.unread = unread
     try:
-        os.listdir(sdir)
+        if entries and not os.listdir(sdir):
+            return None  # its own drive's mount point, left empty
     except OSError:
         return None  # it went away while it was read: what was found is only part
     return list(games.values())

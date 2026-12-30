@@ -218,6 +218,20 @@ class DiscAndFolderTest(unittest.TestCase):
         self.assertEqual(report["removed"], 0)
         self.assertEqual(store.one("SELECT COUNT(*) n FROM games")["n"], first["added"])
 
+        # A system on a drive of its own that drops while its files are read: an empty mount point is left.
+        games = lambda: store.all("SELECT key, size, name FROM games WHERE folder = 'gb' ORDER BY key")
+        before, text = games(), library._text
+
+        def drop(*a):
+            for p in (self.root / "gb").glob("*.*"):
+                p.unlink()
+            shutil.rmtree(self.root / "gb")
+            (self.root / "gb").mkdir()
+            return text(*a)
+        with mock.patch.object(library, "_text", side_effect=drop):
+            library.save(store, "lib", self.root)
+        self.assertEqual(games(), before)
+
 
 class LibraryTest(unittest.TestCase):
     def setUp(self):
