@@ -610,6 +610,7 @@ class Store:
         self._closed = False
         self.used = time.monotonic()  # when a connection was last asked for
         self._ahead: tuple[tuple, int] | None = None  # the file read ahead, and its handle
+        self._readers: list[threading.Thread] = []
         if self.path == ":memory:":
             self._memory = sqlite3.connect(":memory:", check_same_thread=False)
             self._memory.row_factory = sqlite3.Row
@@ -768,7 +769,10 @@ class Store:
         """Read the whole database, a few stretches at once, so that the operating system has it in
         memory. After a quiet spell on a busy NAS its pages are only on the disks, and a query asks
         for them one by one: Discover took 15 s to open, where four readers have all of it in 2
-        (2026-12-30). Left alone where it would fill much of this computer's memory."""
+        (2026-12-30). Left alone where it would fill much of this computer's memory, and while the
+        last read still runs."""
+        if any(r.is_alive() for r in self._readers):
+            return self._readers
         try:
             st = os.stat(self.path)
             if st.st_size * 4 > os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"):
@@ -789,6 +793,7 @@ class Store:
         readers = [threading.Thread(target=read, args=(n * part, (n + 1) * part), daemon=True) for n in range(READERS)]
         for r in readers:
             r.start()
+        self._readers = readers
         return readers
 
     def close(self) -> None:
