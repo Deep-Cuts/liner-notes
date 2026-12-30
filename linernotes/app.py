@@ -3282,6 +3282,8 @@ class Service:
                                (f"Waiting for {d['name']} to come online ({e})", time.time(), tid))
                 return {"waiting": True}
             except devices.Cancelled:
+                if self._stop.is_set():
+                    return {"waiting": True}  # cut off by a restart: left as sending, so the next start sends it again
                 # Stopped from the jobs list too, not only through cancel_transfer.
                 self.store.run("UPDATE transfers SET state='failed', detail='Cancelled', updated_at=? "
                                "WHERE id=? AND state IN ('queued','waiting','sending')",

@@ -287,6 +287,18 @@ class HandheldTest(unittest.TestCase):
         wait_for(self.svc, f"transfer:{tid}")
         self.assertEqual(self.svc.transfers()[0]["state"], "failed")
 
+    def test_a_send_cut_off_by_a_restart_is_sent_after_it(self):
+        self.put("psx/Quest (USA).chd", b"1" * 3_000_000)
+        self.read()
+        self.link = 'case "$*" in *-xf*) head -c 500000 >/dev/null; exec sleep 5;; esac; eval "$*"'
+        tid = self.svc.send("lib/psx/Quest (USA).chd", self.dev)["id"]
+        row = lambda: self.svc.store.one("SELECT state FROM transfers WHERE id=?", (tid,))["state"]
+        deadline = time.monotonic() + 5
+        while row() != "sending" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.svc.close(5))
+        self.assertEqual(row(), "sending")  # which the next start takes up (__main__._recover)
+
     def test_a_forgotten_device_gets_nothing_more(self):
         for i in range(3):
             self.put(f"gb/Game {i}.gb")
