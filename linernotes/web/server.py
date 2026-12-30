@@ -79,7 +79,10 @@ class Handler(BaseHTTPRequestHandler):
         if os.environ.get("LINER_NOTES_ACCESS_LOG"):
             super().log_message(fmt, *args)
 
+    _answered = False  # whether an answer has begun
+
     def _headers(self, status: int, ctype: str, length: int, extra: dict | None = None):
+        self._answered = True
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
@@ -233,6 +236,9 @@ class Handler(BaseHTTPRequestHandler):
             self.service.touch()
 
     def _fail(self, e: Exception):
+        if self._answered:  # cut short is told from whole by its length; more words would fill it up
+            traceback.print_exc()
+            return
         if isinstance(e, KeyError):
             return self._error(404, "Not found.")
         if isinstance(e, ContactMissing):
@@ -442,6 +448,8 @@ class Handler(BaseHTTPRequestHandler):
     def _card_file(self, entry):
         """One file for a browser filling a card, streamed from the library as it is read."""
         with entry.open() as fh:
+            if isinstance(entry.src, Path) and os.fstat(fh.fileno()).st_size != entry.size:
+                return self._error(409, "That file changed since the card was read. Read the card again.")
             self._headers(200, "application/octet-stream", entry.size, {"Cache-Control": "no-store"})
             left = entry.size
             while left > 0:
