@@ -1328,7 +1328,7 @@ class Service:
         online = sum(1 for d in self.store.all("SELECT status FROM devices")
                      if (d["status"] or "").startswith("{") and json.loads(d["status"]).get("online"))
         return {"requests": open_["n"], "devices": online, "setup": not welcome.done(self.store),
-                **self.mode()}
+                "adult_content": adult.mode(self.store), **self.mode()}
 
     def mode(self) -> dict:
         """How the page presents itself: ``library`` (the server has games of its own), ``send``
@@ -3856,7 +3856,7 @@ class Service:
             g.pop("fan_langs", None)
             g["language"] = names.language_note(who, got["langs"], got["fan"]) if got else ""
 
-    def _missing_where(self, sid: str = "", q: str = "", nodump: bool = False) -> tuple[str, list]:
+    def _missing_where(self, sid: str = "", q: str = "", nodump: bool = False, passed: bool = False) -> tuple[str, list]:
         """The catalogue games that count as missing: not owned on any system, a real release,
         not passed on, in a language you read unless the settings ask for every game (names.
         unreadable_sql), and backed by a dump on that system (``catalog.dumped``; NULL, a system
@@ -3864,9 +3864,11 @@ class Service:
         only the systems switched on for suggestions; a system's own page lists all of its games.
 
         `nodump`: the "No known dump" group instead, the same games that no dump backs there: across
-        all systems, those no dump backs on any of them, so a game is in one group or the other."""
-        where = [f"c.qid NOT IN ({self.OWNED_SQL})", "COALESCE(c.kind, '') = ''",
-                 "c.qid NOT IN (SELECT qid FROM not_interested)"]
+        all systems, those no dump backs on any of them, so a game is in one group or the other.
+        `passed`: the games passed on too."""
+        where = [f"c.qid NOT IN ({self.OWNED_SQL})", "COALESCE(c.kind, '') = ''"]
+        if not passed:
+            where.append("c.qid NOT IN (SELECT qid FROM not_interested)")
         hide_adult = adult.catalog_sql(self.store, "c")
         if hide_adult:
             where.append(hide_adult.removeprefix(" AND "))
@@ -3925,7 +3927,7 @@ class Service:
         sysdef = systems.get(sid) if sid else None
         if sid and not sysdef:
             raise KeyError(sid)
-        where, args = self._missing_where(sid, q, nodump)
+        where, args = self._missing_where(sid, q, nodump, passed=True)
         if covers_only:
             where += " AND b.name IS NOT NULL"
         if stamp in ranking.STAMPS:
@@ -3940,14 +3942,16 @@ class Service:
         # Grouped by item: a game on three systems is one card, shown where it has a cover.
         inner = f"""SELECT c.qid, c.label, c.year, c.enwiki, c.links, c.system, c.dumped, b.name AS box,
                            rk.rank, rk.score, rk.stamp, rk.rank_reason, rk.stamp_reason,
-                           MAX(b.name IS NOT NULL) AS has_box
+                           MAX(b.name IS NOT NULL) AS has_box,
+                           c.qid IN (SELECT qid FROM not_interested) AS passed
                     {self.MISSING_FROM} WHERE {where} GROUP BY c.qid"""
-        ranked = f"""SELECT *, COUNT(*) OVER () AS total, ROW_NUMBER() OVER (PARTITION BY system
+        # A game passed on keeps its turn, so the rest keep their places and the next page starts where this one ended.
+        ranked = f"""SELECT *, SUM(NOT passed) OVER () AS total, ROW_NUMBER() OVER (PARTITION BY system
                                 ORDER BY score DESC, links DESC, label COLLATE NOCASE, qid) AS rk FROM ({inner})"""
-        rows = self.store.all(f"SELECT * FROM ({ranked}) c ORDER BY {order}, c.qid LIMIT ? OFFSET ?",
+        rows = self.store.all(f"SELECT * FROM ({ranked}) c WHERE NOT c.passed ORDER BY {order}, c.qid LIMIT ? OFFSET ?",
                               args + [max(1, min(limit, 200)), max(0, offset)])
         total = rows[0]["total"] if rows else \
-            self.store.one(f"SELECT COUNT(*) AS n FROM ({inner})", args)["n"] if offset > 0 else 0  # a page past the end
+            self.store.one(f"SELECT COUNT(*) AS n FROM ({inner}) WHERE NOT passed", args)["n"] if offset > 0 else 0  # a page past the end
         games = [self._want_card(r) for r in rows]
         a_qids = adult.adult_qid_pairs(self.store, [(g["system"], g["qid"]) for g in games])
         for g in games:

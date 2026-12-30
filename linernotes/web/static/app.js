@@ -201,6 +201,7 @@ function toast(msg) {
 // requests); whether the setup chose to explore; and the systems followed. Kept current by pollBadges.
 const MODE = { library: true, send: true, request: true, exploring: false, followed: [], picked: [] };
 function applyMode(b) {
+  if (b.adult_content) ADULT_MODE = b.adult_content;
   for (const k of Object.keys(MODE)) if (k in b) MODE[k] = b[k];
   for (const a of $$(".rail nav a")) {
     const nav = a.dataset.nav;
@@ -513,13 +514,14 @@ const drawnBefore = (list) => (drawing && (place().drawn || {})[list]) || 0;
 const keepDrawn = (list, n, grid) => { if (grid.isConnected) keepPlace({ drawn: { ...place().drawn, [list]: n } }); };
 
 // Scrolls to where the reader was, and again as the page grows to that height, until they scroll themselves.
+const ENDS = ["wheel", "touchstart", "keydown", "pointerdown", "hashchange"];
 function goBackTo(y) {
   window.scrollTo(0, y);
   if (Math.abs(window.scrollY - y) < 2) return;
-  const stop = () => { grows.disconnect(); clearTimeout(limit); for (const e of ["wheel", "touchstart", "keydown"]) window.removeEventListener(e, stop); };
+  const stop = () => { grows.disconnect(); clearTimeout(limit); for (const e of ENDS) window.removeEventListener(e, stop); };
   const grows = new ResizeObserver(() => { window.scrollTo(0, y); if (Math.abs(window.scrollY - y) < 2) stop(); });
   const limit = setTimeout(stop, 4000);
-  for (const e of ["wheel", "touchstart", "keydown"]) window.addEventListener(e, stop, { passive: true });
+  for (const e of ENDS) window.addEventListener(e, stop, { passive: true });
   grows.observe($("#main"));
 }
 
@@ -545,7 +547,7 @@ const editing = () => {
 };
 const refresh = () => { if (!editing()) render({ quiet: true }); };
 // The same, when nobody asked for it just now.
-const refreshUnasked = () => { if (!editing()) render({ quiet: true, poll: true }); };
+const refreshUnasked = (at = "") => { if (!editing() && location.hash.startsWith(at)) render({ quiet: true, poll: true }); };
 
 // -- router -----------------------------------------------------------------------------------
 const routes = [];
@@ -558,6 +560,7 @@ async function render({ quiet = false, poll = false } = {}) {
   return draw(quiet);
 }
 
+let tab = "Liner Notes"; // the title of the page on screen
 async function draw(quiet) {
   if (location.hash && !location.hash.startsWith("#/")) return; // an in-page anchor, not a route
   closeOverlays();
@@ -582,12 +585,14 @@ async function draw(quiet) {
     if (m) {
       // The welcome's column stays empty while its next screen loads: no shelf of skeletons there.
       const mine = drawing = {};
-      main.replaceChildren(path.startsWith("/game/") || path.startsWith("/item/") ? gameSkeleton() : path.startsWith("/welcome") ? h("div", { class: "welcome-flow" }) : loading());
+      if (!quiet) main.replaceChildren(path.startsWith("/game/") || path.startsWith("/item/") ? gameSkeleton() : path.startsWith("/welcome") ? h("div", { class: "welcome-flow" }) : loading());
       try {
         const view = await fn(m.slice(1).map((x) => x && decodeURIComponent(x)), params);
         if (back) await settled(3000); // its lists and late parts are in before the page shows, so nothing moves under the reader
-        if (location.hash !== asked) return; // the reader moved on while this loaded
+        if (location.hash !== asked) { document.title = tab; return; } // the reader moved on while this loaded
+        const y = window.scrollY;
         main.replaceChildren(view);
+        if (quiet) window.scrollTo(0, y);
       } catch (e) {
         if (location.hash !== asked) return;
         main.replaceChildren(lost("That did not load", String(e.message || e)));
@@ -595,9 +600,10 @@ async function draw(quiet) {
         if (drawing === mine) drawing = false;
       }
       nameTab(path);
+      tab = document.title;
       if (!quiet) {
         goBackTo(back);
-        main.focus({ preventScroll: true }); // tells a screen reader the page changed
+        if (document.activeElement !== $("#q")) main.focus({ preventScroll: true }); // tells a screen reader the page changed
       }
       return;
     }
@@ -1755,12 +1761,15 @@ route(/^\/system\/([^/]+)\/dumps$/, async ([id]) => {
   const search = h("input", { class: "text", type: "search", placeholder: "Filter by name", "aria-label": "Filter by name" });
   const title = h("h1", { class: "page-title" }, "Known from the dump lists");
   const lede = h("p", { class: "lede" });
-  let offset = 0, seq = 0;
+  let offset = 0, seq = 0, anew = true; // anew: a first page is owed until one arrives, whatever failed on the way
   async function load(reset) {
     const mine = ++seq;
-    if (reset) offset = 0;
+    anew = anew || reset;
+    offset = anew ? 0 : $$(".card", grid).length; // a game passed on has left the server's list too
     const d = await api(`/api/dump_only?system=${encodeURIComponent(id)}&q=${encodeURIComponent(search.value)}&offset=${offset}`);
     if (mine !== seq) return;
+    reset = anew;
+    anew = false;
     const name = d.system.name;
     title.textContent = `${name}: known from the dump lists`;
     lede.replaceChildren(`Games that came out on the ${name}, going by verified dumps of real copies, that Wikidata has no entry for yet. `,
@@ -2673,7 +2682,7 @@ function spread(g, poster, frames, start, onBox, src = media(g)) {
   const img = h("img", { alt: "", class: "fade" });
   const stage = h("button", { class: "stage", "aria-label": "Show larger", onclick: () => {
     if (isAdultBlurred(g)) { revealAdult(g); return; }
-    lightbox(g.name, frames, at, g);
+    lightbox(g.name, [...frames], at, g);
   } }, img);
   markAdultMedia(stage, g);
   const fit = () => fitPixels(img, stage.clientWidth, stage.clientHeight);
@@ -3933,9 +3942,10 @@ async function newItem(query, name) {
 // opening a game does. A game the library has on this system opens its own page instead.
 route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
   // open=1: this is the page, so its history is read now if it is missing or stale. A card's preview leaves it out.
+  const here = location.hash;
   const g = await api(`/api/item?system=${encodeURIComponent(system)}&qid=${encodeURIComponent(qid)}&open=1`);
   if (g.owned) {
-    location.replace(gameHref(g.owned)); // in place, so Back doesn't land here and bounce again
+    if (location.hash === here) location.replace(gameHref(g.owned)); // in place, so Back doesn't land here and bounce again
     return gameSkeleton();
   }
   if (g.adult_content) ADULT_MODE = g.adult_content;
@@ -4018,9 +4028,10 @@ route(/^\/item\/([^/]+)\/(Q\d+)$/, async ([system, qid]) => {
 // on a Wikidata game's. Once it joins a Wikidata game the page gives way to that one's; once a library file
 // is one of its dumps, to the file's.
 route(/^\/item\/([^/]+)\/(d-[0-9a-fA-F]{12,40})$/, async ([system, ref]) => {
+  const here = location.hash;
   const g = await api(`/api/dump_item?system=${encodeURIComponent(system)}&ref=${encodeURIComponent(ref)}`);
   if (g.owned || g.item) {
-    location.replace(g.owned ? gameHref(g.owned) : itemHref(system, g.item));
+    if (location.hash === here) location.replace(g.owned ? gameHref(g.owned) : itemHref(system, g.item));
     return gameSkeleton();
   }
   if (g.adult_content) ADULT_MODE = g.adult_content;
@@ -4235,6 +4246,7 @@ route(/^\/requests$/, async (_m, params) => {
     ask);
   const listBox = h("div", {});
   const panelsBox = h("div", {});
+  let shown = []; // the rows on the page: {id, says, tr}
   async function reload(rows) {
     rows = rows || await api("/api/requests");
     // What plugins show under the list, each {node, busy}; one that fails is left out.
@@ -4243,10 +4255,22 @@ route(/^\/requests$/, async (_m, params) => {
       return null;
     })))).filter(Boolean);
     panelsBox.replaceChildren(...panels.map((p) => p.node).filter(Boolean));
-    listBox.replaceChildren(rows.length ? h("table", { class: "list" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, ""))),
-      h("tbody", {}, rows.map((r) => requestRow(r, reload)))) :
-      h("p", { class: "muted" }, "Nothing requested yet."));
+    // Only the rows that changed are drawn again, so what the reader has open or focused in the others stays.
+    const now = rows.map((r) => ({ id: r.id, says: JSON.stringify(r), r }));
+    if (now.length && now.length === shown.length && now.every((n, i) => n.id === shown[i].id)) {
+      now.forEach((n, i) => {
+        if (n.says === shown[i].says) { n.tr = shown[i].tr; return; }
+        n.tr = requestRow(n.r, reload);
+        shown[i].tr.replaceWith(n.tr);
+      });
+    } else {
+      for (const n of now) n.tr = requestRow(n.r, reload);
+      listBox.replaceChildren(now.length ? h("table", { class: "list" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Game"), h("th", {}, "State"), h("th", {}, ""))),
+        h("tbody", {}, now.map((n) => n.tr))) :
+        h("p", { class: "muted" }, "Nothing requested yet."));
+    }
+    shown = now;
     clearTimeout(requestsTimer);
     if (rows.some(requestBusy) || panels.some((p) => p.busy)) watchRequests(reload);
   }
@@ -4321,6 +4345,7 @@ async function wantPage(system, params) {
     h("div", { class: "shelf-head" }, h("h2", {}, "No known dump"), noCount), noLede, noGrid, noMore);
   const query = (offset) => `/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`;
   let offset = 0, seq = 0, noOffset = 0, noSeq = 0, igdbOn = false;
+  let anew = true; // a first page is owed until one arrives, whatever failed on the way
   const before = drawnBefore("missing"), noBefore = drawnBefore("nodump");
   // The filters are kept in the address, as a shelf's are.
   function changed() {
@@ -4333,7 +4358,7 @@ async function wantPage(system, params) {
   }
   async function loadNo(reset) {
     const mine = ++noSeq;
-    if (reset) noOffset = 0;
+    noOffset = reset ? 0 : $$(".card:not(.set-off)", noGrid).length;
     const d = await api(`${query(noOffset)}&nodump=1`);
     if (mine !== noSeq) return;
     if (reset) noGrid.replaceChildren();
@@ -4356,12 +4381,15 @@ async function wantPage(system, params) {
   async function load(reset) {
     const mine = ++seq;
     if (reset) {
-      offset = 0;
       ++noSeq;
       noBox.style.display = "none";
     }
+    anew = anew || reset;
+    offset = anew ? 0 : $$(".card", grid).length; // a game passed on has left the server's list too
     const d = await api(query(offset));
     if (mine !== seq) return;
+    reset = anew;
+    anew = false;
     const after = " Games no verified dump backs on their console, handheld or arcade board wait at the end, in a group of their own.";
     if (d.system && !MODE.library) {
       title.textContent = `${d.system.name}: its games`;
@@ -4445,7 +4473,7 @@ function deviceCard(d) {
     : st.error ? h("span", { class: "status off" }, h("i", {}), st.error)
     : h("span", { class: "status" }, h("i", {}), "Not checked yet");
   const act = (path, label) => async () => {
-    try { await api(path, { id: d.id }); toast(label); pollJobs(true); setTimeout(refreshUnasked, 2500); }
+    try { await api(path, { id: d.id }); toast(label); pollJobs(true); setTimeout(refreshUnasked, 2500, "#/devices"); }
     catch (e) { toast(e.message); }
   };
   const here = d.systems.reduce((n, x) => n + x.games, 0), others = here - d.systems.reduce((n, x) => n + x.known, 0);
@@ -4522,8 +4550,11 @@ function deviceForm(d, key, done) {
       data.folders = data.folders.trim() ? JSON.parse(data.folders) : {};
     } catch (err) { return toast("Folder overrides must be JSON, like {\"arcade\": \"fbneo\"}"); }
     if (d.id) data.id = d.id;
+    if (form.dataset.saving) return;
+    form.dataset.saving = "1";
     try { await api("/api/devices", data); toast("Saved"); if (done) done(); render(); }
     catch (err) { toast(err.message); }
+    finally { form.dataset.saving = ""; }
   } },
     f("name", "Name", d.name, { required: true, placeholder: "RG35XX Plus" }),
     f("host", "Address", d.host, { required: true, placeholder: "192.168.1.40 or knulli.local" }),
@@ -5747,9 +5778,11 @@ function followPanel(s) {
 // Reading and pictures: what Wikimedia and libretro-thumbnails have given so far, what goes first,
 // which pictures to fetch, and a way to pause the background or take back the room pictures use.
 let refreshOpen = false; // kept while the panel is drawn again
+// A settings field: what is typed in it and not saved yet stays when the page is drawn again around it.
+const settingsField = (id, value, attrs) => h("input", { class: "text", id, value: $(`#${id}`)?.value ?? value, ...attrs });
 function readingPanel(s, r, save) {
-  const contact = h("input", { class: "text", value: s.contact, placeholder: "you@example.org or https://example.org/about", style: "width:100%" });
-  const interval = h("input", { class: "text", type: "number", min: "0.5", step: "0.5", value: s.interval, style: "width:100px" });
+  const contact = settingsField("set-contact", s.contact, { placeholder: "you@example.org or https://example.org/about", style: "width:100%" });
+  const interval = settingsField("set-interval", s.interval, { type: "number", min: "0.5", step: "0.5", style: "width:100px" });
   const auto = h("input", { type: "checkbox", checked: s.auto_history });
   auto.addEventListener("change", () => save({ auto_history: auto.checked }));
   const again = () => render({ quiet: true });
@@ -5951,8 +5984,8 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
   const follows = followPanel(s);
   // #/settings/follow (Discover's "Follow more") opens on the systems you follow.
   if (part === "follow") setTimeout(() => { if (follows.isConnected) follows.scrollIntoView({ block: "start" }); }, 0);
-  const discord = h("input", { class: "text", type: "url", placeholder: s.discord ? "Saved (paste a new one to replace it)" : "https://discord.com/api/webhooks/…", style: "width:100%" });
-  const hours = h("input", { class: "text", type: "number", min: "0", value: s.auto_library_hours, style: "width:100px" });
+  const discord = settingsField("set-discord", "", { type: "url", placeholder: s.discord ? "Saved (paste a new one to replace it)" : "https://discord.com/api/webhooks/…", style: "width:100%" });
+  const hours = settingsField("set-hours", s.auto_library_hours, { type: "number", min: "0", style: "width:100px" });
   const others = h("input", { type: "checkbox", checked: s.other_languages });
   others.addEventListener("change", () => save({ other_languages: others.checked }));
   const fan = h("input", { type: "checkbox", checked: s.fan_translations });
@@ -5966,7 +5999,9 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
     box.addEventListener("change", () => save({ suggest: { [sy.id]: box.checked } }, box.checked ? `Suggesting ${sy.name} games` : `No more ${sy.name} suggestions`));
     return h("label", { class: "toggle" }, box, sy.name);
   });
-  const save = async (body, msg) => {
+  let last = Promise.resolve(); // one at a time: the later choice must land last
+  const save = (body, msg) => (last = last.then(() => send(body, msg)));
+  const send = async (body, msg) => {
     try {
       const updated = await api("/api/settings", body);
       if (updated && updated.adult_content) ADULT_MODE = updated.adult_content;
@@ -6161,11 +6196,10 @@ const gameOnScreen = () => {
 };
 
 // A quiet re-render that leaves the reader where they were on the page.
+let owed = null;
 async function refreshInPlace() {
-  if (editing()) return;
-  const y = window.scrollY;
-  await render({ quiet: true, poll: true });
-  window.scrollTo(0, y);
+  owed = editing() ? location.hash : null; // held back while the reader types; pollJobs tries again
+  if (owed === null) await render({ quiet: true, poll: true });
 }
 
 // The counts beside Requests and Devices in the sidebar.
@@ -6205,7 +6239,7 @@ async function pollJobs(soon) {
     const keys = gameOnScreen();
     // Any end, not only "done": a read that failed (the gate closed mid-read) must not leave
     // the page saying it is reading.
-    if (ended.some((j) => j.key && keys.includes(j.key))) refreshInPlace();
+    if (ended.some((j) => j.key && keys.includes(j.key)) || (owed === location.hash && !editing())) refreshInPlace();
     else if (pollJobs.wasLive && !live.length && location.hash.startsWith("#/devices")) refreshUnasked();
     else if (ended.some((j) => (j.name || "").startsWith("refresh:")) && location.hash.startsWith("#/settings")) refreshUnasked();
     pollJobs.wasLive = live.length > 0;
@@ -6239,7 +6273,7 @@ placeholder();
 $("#search").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = $("#q").value.trim();
-  if (q) location.hash = `#/search?q=${encodeURIComponent(q)}`;
+  if (q) { $("#q").blur(); location.hash = `#/search?q=${encodeURIComponent(q)}`; }
 });
 $("#menu").addEventListener("click", (e) => {
   e.stopPropagation();
@@ -6254,7 +6288,7 @@ document.addEventListener("click", (e) => {
   if ($("#rail").classList.contains("open") && !e.target.closest("#rail")) setRail(false);
 });
 $(".skip").addEventListener("click", (e) => { e.preventDefault(); $("#main").focus(); });
-window.addEventListener("hashchange", () => { document.title = "Liner Notes"; render(); });
+window.addEventListener("hashchange", () => { document.title = tab = "Liner Notes"; render(); });
 // -- plugins ----------------------------------------------------------------------------------------
 // A plugin's script comes from this same server, out of the folder its owner put it in, and registers
 // hooks by name: requestState(r, where), requestActions(r, ctx), requestDetail(r, reload),

@@ -69,7 +69,7 @@ class WantTest(unittest.TestCase):
         every = [g["qid"] for g in self.svc.missing()["games"]]
         shown = [g["qid"] for g in self.svc.missing(limit=9)["games"]]
         self.assertEqual(shown, every[:9])
-        for qid in shown[:3]:
+        for qid in [q for q in shown if q.startswith("Q1")]:  # three of one system, whose others would move up a turn
             self.svc.not_interested(qid)
         rest = self.svc.missing(limit=20, offset=6)  # six of the nine are still on the page
         self.assertEqual([g["qid"] for g in rest["games"]], every[9:])
