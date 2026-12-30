@@ -4775,9 +4775,11 @@ class Service:
                         touched += gamelists.apply(sdir, fills)
                     except gamelists.Unreadable as e:
                         self.store.log("library", f"Left {e} alone: it isn't a gamelist Liner Notes can read.")
+                        gamelists.discard(sdir, fills)
                         break
                     except OSError as e:
                         report.update(stopped="cannot write", error=f"{sdir}: {e}")
+                        gamelists.discard(sdir, fills)
                     else:
                         gamelists.remember(self.store, done)
                     if report["stopped"]:

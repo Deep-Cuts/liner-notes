@@ -70,6 +70,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import threading
 import time
@@ -700,12 +701,22 @@ class Pictures:
 
 def plan(store, g: dict, sdir: Path, art_root: Path, pictures: Pictures | None,
          folder: Path | None = None) -> Fill:
+    """``_plan``, whose pictures are taken back when it fails half way (IGDB out of reach, a stop)."""
+    fill = Fill(path=g["path"], name=g["name"])
+    try:
+        return _plan(store, g, sdir, art_root, pictures, folder, fill)
+    except BaseException:
+        discard(sdir, [fill])
+        raise
+
+
+def _plan(store, g: dict, sdir: Path, art_root: Path, pictures: Pictures | None,
+          folder: Path | None, fill: Fill) -> Fill:
     """What to write for one game, its pictures already saved in `sdir`/images. `pictures` None: no
     IGDB (not set up). `folder` is Picture Disc's, for the game's ``takes`` (todo)."""
     rel = g["path"]
     is_dir = (sdir / rel).is_dir()
     stem = PurePosixPath(rel).name if is_dir else PurePosixPath(rel).stem
-    fill = Fill(path=rel, name=g["name"])
     written = pictures_of(g)
     try:
         shown = {g["cover"], *json.loads(g["screenshots"] or "[]")}
@@ -836,6 +847,22 @@ def _text(el: ET.Element, tag: str) -> str:
     return v.strip() if v else ""
 
 
+NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")  # characters XML 1.0 can't hold
+
+
+def _parse(gl: Path) -> ET.ElementTree:
+    """A gamelist with its owner's comments."""
+    return ET.parse(gl, ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True)))
+
+
+def discard(sdir: Path, fills: list[Fill]) -> None:
+    """Take back the pictures `plan` saved for a gamelist that could not be written."""
+    for f in fills:
+        for name, src in f.pictures.items():
+            if _ours(sdir / name, src["hash"]):
+                (sdir / name).unlink(missing_ok=True)
+
+
 def _set(el: ET.Element, tag: str, value: str) -> None:
     sub = el.find(tag)
     if sub is None:
@@ -852,6 +879,8 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
     """Write `fills` into the system folder's gamelist.xml, filling only what is empty there.
     Returns how many entries changed. Raises ``Unreadable`` for a gamelist that isn't XML."""
     fills = [f for f in fills if not f.empty()]
+    for f in fills:
+        f.fields = {tag: NOT_XML.sub("", text) for tag, text in f.fields.items()}
     if not fills:
         return 0
     gl = sdir / "gamelist.xml"
@@ -859,7 +888,7 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
         mode = None
         if gl.is_file():
             try:
-                tree = ET.parse(gl)
+                tree = _parse(gl)
             except ET.ParseError as e:
                 raise Unreadable(f"{gl}: {e}") from e
             root = tree.getroot()
@@ -869,7 +898,7 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
             tree = ET.ElementTree(root)
         entries = {}
         for el in root.iter("game"):
-            rel = library._inside(_text(el, "path"))
+            rel = library.entry_path(_text(el, "path"), sdir)
             if rel:
                 entries.setdefault(rel, el)
         changed = 0
@@ -939,12 +968,16 @@ def apply(sdir: Path, fills: list[Fill]) -> int:
             return 0
         _save(tree, gl, mode)
         for p in doomed:  # after the gamelist stops naming them
-            p.unlink(missing_ok=True)
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass  # the gamelist is written: what `fills` brought is in it
         return changed
 
 
 def _save(tree: ET.ElementTree, gl: Path, mode: int | None) -> None:
     """Write a gamelist whole: to a temporary file, given the old one's mode, renamed into place."""
+    gl = Path(os.path.realpath(gl))  # through a symlink: the file it names, not the link
     ET.indent(tree, space="\t")
     tmp = gl.with_name(gl.name + ".part")
     try:
@@ -1003,7 +1036,7 @@ def _drop_dates(sdir: Path, dates: dict[str, str]) -> int:
         return 0
     with LOCK:
         try:
-            tree = ET.parse(gl)
+            tree = _parse(gl)
         except ET.ParseError:
             return 0
         dropped = 0

@@ -650,6 +650,29 @@ class WriteTest(unittest.TestCase):
             gamelists.apply(self.gb, [gamelists.Fill(path="x.gb", name="x", fields={"desc": "y"})])
         self.assertEqual((self.gb / "gamelist.xml").read_text(), "<gameList><game>")
 
+    def test_pictures_for_a_gamelist_that_cannot_be_written_are_taken_back(self):
+        (self.gb / "gamelist.xml").write_text("<gameList><game>")
+        had = sorted(p.name for p in (self.gb / "images").iterdir())
+        for _ in range(2):
+            self.run_write()
+            self.assertEqual(sorted(p.name for p in (self.gb / "images").iterdir()), had)
+
+    def test_a_write_keeps_comments_links_and_full_paths(self):
+        gl, real = self.gb / "gamelist.xml", self.gb.parent.parent / "real.xml"
+        real.write_text(gl.read_text().replace("<gameList>", "<gameList>\n<!-- mine -->", 1)
+                        .replace("./Kept", "/home/pi/RetroPie/roms/gb/Kept", 1))
+        gl.unlink()
+        gl.symlink_to(real)
+        self.assertEqual(self.run_write()["state"], "done")
+        self.assertTrue(gl.is_symlink())
+        self.assertIn("<!-- mine -->", real.read_text())
+        self.assertIn("is a 2019 puzzle game", real.read_text())
+        self.assertEqual(sum("Kept" in p for p in self.entries()), 1)
+
+    def test_text_no_xml_can_hold_leaves_the_gamelist_readable(self):
+        gamelists.apply(self.gb, [gamelists.Fill(path="Comet Garden (World).gb", name="x", fields={"desc": "one\x0b two\nthree"})])
+        self.assertEqual(self.entries()["./Comet Garden (World).gb"].findtext("desc"), "one two\nthree")
+
     def test_switched_off_or_read_only_writes_nothing(self):
         self.svc.update_settings({"write_library": False})
         self.svc._last = {"scan": time.time(), "retry": time.time(), "art": time.time(), "write": 0.0}
