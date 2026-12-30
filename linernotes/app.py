@@ -3125,7 +3125,8 @@ class Service:
             self._fills[c["id"]] = {"device": c["device_id"], "copy": set(plan["_copy"]), "lists": {}}
             out = self.card(c["id"])
             out["plan"] = plan
-            out["copy"] = [[p, m.files[p].size] for p in plan.pop("_copy")]
+            out["copy"] = [[p, m.files[p].size] for p in plan.pop("_copy")
+                           if library._utf8(p)]  # a page can neither be told nor write such a name
             out["folders"] = {f: systems.display(sid) for f, sid in m.folders.items()}
         return out
 

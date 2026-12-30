@@ -4865,7 +4865,10 @@ async function listCard(dir, tick) {
   }
   for (const top of ["roms", "bios"]) {
     let d = null;
-    try { d = await dir.getDirectoryHandle(top); } catch (e) { continue; }
+    try { d = await dir.getDirectoryHandle(top); } catch (e) {
+      for await (const [name] of dir.entries()) if (name === top) throw e; // and this throws when the card is gone
+      continue;
+    }
     await walk(d, `${top}/`);
   }
   const out = new Array(handles.length);
@@ -4873,11 +4876,12 @@ async function listCard(dir, tick) {
   await Promise.all(Array.from({ length: 24 }, async () => {
     while (next < handles.length) {
       const i = next++;
-      try { out[i] = [handles[i][0], (await handles[i][1].getFile()).size]; } catch (e) { out[i] = null; }
+      out[i] = [handles[i][0], 0]; // one that can't be read is there all the same: no save is copied over as missing
+      try { out[i][1] = (await handles[i][1].getFile()).size; } catch (e) { /* 0 */ }
       if (++done % 500 === 0) tick(handles.length, done);
     }
   }));
-  return out.filter(Boolean);
+  return out;
 }
 
 // While copying, only the gauge and the progress are drawn again, so the Stop button stays put under the pointer.
