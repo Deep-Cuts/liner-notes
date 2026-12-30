@@ -208,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urllib.parse.urlparse(self.path)
         if url.path.startswith(("/api/", "/media")) and not self._from_page(url.path):
-            return self._error(403, "Only this page can use the API.")
+            return self._error(403, "Only Liner Notes' own page can use this. If you are on it, reload it: it was opened before an update.")
         self._active(url.path)
         q = {k: v[-1] for k, v in urllib.parse.parse_qs(url.query).items()}
         try:

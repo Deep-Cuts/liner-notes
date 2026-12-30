@@ -594,7 +594,7 @@ async function draw(quiet) {
         main.replaceChildren(view);
         if (quiet) window.scrollTo(0, y);
       } catch (e) {
-        if (location.hash !== asked) return;
+        if (location.hash !== asked || quiet) return; // a redraw nobody waits on leaves the page as it was
         main.replaceChildren(lost("That did not load", String(e.message || e)));
       } finally {
         if (drawing === mine) drawing = false;
@@ -1907,7 +1907,14 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
     if (reset && letters) p.set("letters", "1");
     let d;
     try { d = await api("/api/games?" + p); }
-    finally { if (mine === seq) more.disabled = false; }
+    catch (e) {
+      if (mine !== seq) return;
+      if (reset) {
+        more.style.display = "none";
+        count.textContent = "";
+      }
+      throw e;
+    } finally { if (mine === seq) more.disabled = false; }
     if (mine !== seq) return;
     if (reset) grid.replaceChildren();
     if (d.letters) paintLetters(d.letters);
@@ -1947,6 +1954,7 @@ function browse({ title, sub, system = "", q = "", notes: noteCount = 0, params,
       steps.length ? h("div", { class: "row next" }, steps) : null);
   }
   function changed() {
+    if (!grid.isConnected) return; // the reader left within the wait after a key
     const p = query();
     const path = collection ? collectionHref(system, collection).slice(1) : system ? `/system/${encodeURIComponent(system)}` : devices ? "/on-devices" : every ? "/all" : years ? `/year/${yearSpan(...years)}` : "/search";
     history.replaceState(history.state, "", `#${path}${p.toString() ? "?" + p : ""}`);
@@ -4344,11 +4352,12 @@ async function wantPage(system, params) {
   const noBox = h("section", { class: "nodump", style: "display:none" },
     h("div", { class: "shelf-head" }, h("h2", {}, "No known dump"), noCount), noLede, noGrid, noMore);
   const query = (offset) => `/api/missing?system=${encodeURIComponent(system)}&q=${encodeURIComponent(search.value)}&sort=${sort.value}&stamp=${stampSel.value}&offset=${offset}`;
-  let offset = 0, seq = 0, noOffset = 0, noSeq = 0, igdbOn = false;
+  let offset = 0, seq = 0, noOffset = 0, noSeq = 0, noOff = 0, noShown = new Set(), igdbOn = false;
   let anew = true; // a first page is owed until one arrives, whatever failed on the way
   const before = drawnBefore("missing"), noBefore = drawnBefore("nodump");
   // The filters are kept in the address, as a shelf's are.
   function changed() {
+    if (!grid.isConnected) return; // the reader left within the wait after a key
     const p = new URLSearchParams();
     if (search.value.trim()) p.set("q", search.value.trim());
     if (stampSel.value) p.set("stamp", stampSel.value);
@@ -4358,21 +4367,29 @@ async function wantPage(system, params) {
   }
   async function loadNo(reset) {
     const mine = ++noSeq;
-    noOffset = reset ? 0 : $$(".card:not(.set-off)", noGrid).length;
-    const d = await api(`${query(noOffset)}&nodump=1`);
-    if (mine !== noSeq) return;
+    // A game said not to be on its system leaves the list, and where systems take turns the rest of its
+    // system moves up: look again from the top for what isn't here yet.
+    const off = reset ? 0 : $$(".set-off", noGrid).length;
+    const shown = new Set(reset ? [] : noShown), games = [];
+    let at = off === noOff && !reset ? noOffset : 0, d;
+    do {
+      d = await api(`${query(at)}&nodump=1`);
+      if (mine !== noSeq) return;
+      at += d.games.length;
+      for (const g of d.games) if (!shown.has(g.qid)) { shown.add(g.qid); games.push(g); }
+    } while (d.games.length && at < d.total && games.length < 60);
     if (reset) noGrid.replaceChildren();
+    [noOffset, noOff, noShown] = [at, off, shown];
     const where = d.system ? `the ${d.system.name}` : "your systems";
     noLede.textContent = `Wikidata files these under ${where}, but no verified dump of them is known there. Most came out on another system or never came out at all; a few go by another name in the dump lists, or only came out on a compilation. They aren't suggested, and can't be requested. When you know one never came out ${d.system ? "here" : "on its system"}, say so under its cover and it leaves this list.`;
     if (igdbOn) noLede.append(igdbLede(d.system));
-    const cards = d.games.map(noDumpCard);
+    const cards = games.map(noDumpCard);
     noGrid.append(...cards);
-    markIgdb(d.games, cards, () => {
+    markIgdb(games, cards, () => {
       if (igdbOn || mine !== noSeq) return;
       igdbOn = true;
       noLede.append(igdbLede(d.system));
     });
-    noOffset += d.games.length;
     keepDrawn("nodump", noOffset, noGrid);
     noCount.textContent = plural(d.total, "game");
     noMore.style.display = noOffset < d.total ? "flex" : "none";
@@ -5567,9 +5584,9 @@ const TWITCH_CONSOLE = "https://dev.twitch.tv/console/apps";
 
 // IGDB's keys inputs, for setup and Settings: the secret is never sent back to the page.
 function igdbFields(ig) {
-  const id = h("input", { class: "text", type: "text", autocomplete: "off", spellcheck: "false",
+  const id = settingsField("igdb-id", "", { type: "text", autocomplete: "off", spellcheck: "false",
     placeholder: ig.on ? `Saved (${ig.client_id}): paste new keys to replace them` : "Client ID", style: "width:100%" });
-  const secret = h("input", { class: "text", type: "password", autocomplete: "off", placeholder: ig.on ? "Saved" : "Client Secret", style: "width:100%" });
+  const secret = settingsField("igdb-secret", "", { type: "password", autocomplete: "off", placeholder: ig.on ? "Saved" : "Client Secret", style: "width:100%" });
   return { id, secret,
     body: [h("label", { class: "field" }, "Client ID", id), h("label", { class: "field" }, "Client Secret", secret)] };
 }
@@ -5996,7 +6013,7 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
   if (s && s.adult_content) ADULT_MODE = s.adult_content;
   const follows = followPanel(s);
   // #/settings/follow (Discover's "Follow more") opens on the systems you follow.
-  if (part === "follow") setTimeout(() => { if (follows.isConnected) follows.scrollIntoView({ block: "start" }); }, 0);
+  if (part === "follow" && !$(".settings")) setTimeout(() => { if (follows.isConnected) follows.scrollIntoView({ block: "start" }); }, 0);
   const discord = settingsField("set-discord", "", { type: "url", placeholder: s.discord ? "Saved (paste a new one to replace it)" : "https://discord.com/api/webhooks/…", style: "width:100%" });
   const hours = settingsField("set-hours", s.auto_library_hours, { type: "number", min: "0", style: "width:100px" });
   const others = h("input", { type: "checkbox", checked: s.other_languages });
@@ -6053,6 +6070,7 @@ route(/^\/settings(?:\/(follow))?$/, async ([part]) => {
           }) : null,
           busyButton({ class: "btn" }, "Save", async () => {
             await api("/api/settings", { igdb_id: igf.id.value, igdb_secret: igf.secret.value });
+            igf.id.value = igf.secret.value = "";
             toast("IGDB is set up");
             render({ quiet: true });
           }))]);
