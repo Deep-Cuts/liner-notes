@@ -3807,14 +3807,14 @@ class Service:
         progress("Looking for this month's pressing")
         try:
             out = pressing.fetch(self.store, self.config.pressings, followed, self.config.data / "pressing",
-                                 self.pressing_fetch, self.github, progress=progress,
+                                 self.pressing_fetch, self.github, progress=progress, stop=getattr(job, "stop", None),
                                  frames_dir=self.config.data / "frames")
         except boxart.NotNow:  # the gate is closed: the next pass asks again
             return None
         except Exception as e:  # a bug, never the host's trouble (fetch keeps that): said, and the sync goes on
             self.store.log("pressing", f"Merging the pressing failed: {type(e).__name__}: {e}")
             return None
-        if out and any(not r.get("already") for r in out.get("files", ())):
+        if out and (out.get("joined") or any(not r.get("already") for r in out.get("files", ()))):
             self.rerank()
             adult.rebuild(self.store, self.config.data / "frames")
         return out

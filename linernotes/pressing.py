@@ -104,6 +104,10 @@ class Refused(Exception):
     """A pressing or a file of one that is not merged at all, with why."""
 
 
+class Unread(Refused):
+    """What came is no pressing's index at all: half a file, a sign-in page, a folder not mounted."""
+
+
 # -- what a row may hold -----------------------------------------------------------------------
 # Each check returns the value as the store keeps it, or BAD. A bad key refuses the row; any other
 # bad field takes its default.
@@ -1513,7 +1517,7 @@ def read_index(folder: Path) -> dict:
     try:
         index = json.loads((Path(folder) / INDEX).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
-        raise Refused(f"No pressing here: {e}") from None
+        raise Unread(f"No pressing here: {e}") from None
     return index_of(index)
 
 
@@ -1522,7 +1526,7 @@ def index_of(index) -> dict:
     this version reads, one per system and part."""
     if not isinstance(index, dict) or not isinstance(index.get("pressing"), int) \
             or not isinstance(index.get("files"), list) or not _TAG.fullmatch(str(index.get("tag", ""))):
-        raise Refused("Not a pressing's index.")
+        raise Unread("Not a pressing's index.")
     if index["pressing"] > FORMAT:
         raise Refused(f"The {index['tag']} pressing is format {index['pressing']}; this Liner Notes reads "
                       f"format {FORMAT} and older. It needs a newer Liner Notes.")
@@ -1677,13 +1681,9 @@ def settle_merged(store, index: dict, reports: list[dict], progress=None, frames
     catalogue, dumps or names moved joined again, the library's games matched again, MAME's
     reading marked once it all came from the pressing, and the rows the index withdraws taken out.
     Returns {tag, files, systems: [catalogues replaced], joined: [systems joined again]}."""
-    moved, joined = [], []
-    for rep in reports:
-        sid = rep.get("system")
-        if rep.get("catalog"):
-            moved.append(sid)
-        if rep.get("catalog") or rep.get("dumps") is not None or rep.get("names") is not None:
-            joined.append(sid)
+    owed = (store.setting(SETTING) or {}).get("owed") or {}
+    joined = [s for s in owed if systems.get(s)]
+    moved = [s for s in joined if owed[s]]
     for sid in joined:
         if progress:
             progress(f"Joining {systems.display(sid)}'s games to its catalogue")
@@ -1693,6 +1693,8 @@ def settle_merged(store, index: dict, reports: list[dict], progress=None, frames
             history.match_system(store, sid)
         elif dumps.trusted(sid):
             history.match_system(store, sid, only_new=True)
+    if owed:
+        store.set_setting(SETTING, {k: v for k, v in store.setting(SETTING).items() if k != "owed"})
     _mame_read(store, index)
     withdraw(store, index, frames_dir)
     return {"tag": index["tag"], "files": reports, "systems": moved, "joined": joined}
@@ -1842,6 +1844,9 @@ def merge_file(store, index: dict, entry: dict, path: Path, force: bool = False,
             if done.get("tag") != tag:
                 done["tag"] = tag
             done.setdefault("lists" if lists_only else "files", {})[name] = entry["sha256"]
+            if rep.get("catalog") or rep.get("dumps") is not None or rep.get("names") is not None:
+                owed = done.setdefault("owed", {})  # joined by settle_merged, here or after a stop
+                owed[system] = bool(rep.get("catalog")) or owed.get(system, False)
             done["merged_at"] = now
             db.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = "
                        "excluded.value", (SETTING, json.dumps(done)))
@@ -1874,7 +1879,13 @@ def _frames(db, tag: str, system: str, takes: list[dict], folder: Path) -> int:
     pre = system + "/"
     old = {r[0] for r in db.execute("SELECT key FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?",
                                     (len(pre), pre))}
-    new = {frames.key(t): t for t in takes}
+    try:
+        text = (Path(folder) / "index.tsv").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    here = frames.parse("\n".join(x for x in text.splitlines() if x.startswith(system + "\t")))
+    mine = {frames.key(t) for found in here.values() for t in found if not t["tag"]} - old  # put here by hand: no tag
+    new = {k: t for t in takes if (k := frames.key(t)) not in mine}
     db.execute("DELETE FROM pressed WHERE kind = 'frame' AND substr(key, 1, ?) = ?", (len(pre), pre))
     _pressed(db, tag, [("frame", k, t["bytes"]) for k, t in new.items()])
     if old or new:
@@ -2406,7 +2417,7 @@ def next_check(state: dict) -> float:
     """When the index is next read: at once if it never was, else this install's day and hour of
     the month after the last reading (of the same month, when that came before the turn)."""
     at = state.get("at")
-    if not isinstance(at, (int, float)) or at <= 0:
+    if not isinstance(at, (int, float)) or at <= 0 or state.get("refused_by", __version__) != __version__:
         return 0.0
     day, hour = state.get("day"), state.get("hour")
     day = day if isinstance(day, int) and 3 <= day <= 6 else 4
@@ -2463,6 +2474,7 @@ def _checked(store, now: float, index: dict | None = None) -> None:
     if not isinstance(st.get("day"), int):
         st["day"], st["hour"] = random.randint(3, 6), random.randint(0, 23)
     st["at"] = now
+    st.pop("refused_by", None)
     if index is not None:
         st["tag"], st["built"] = index["tag"], _built(index)
         st["files"] = {f["name"]: [f.get("system"), f["part"], f["sha256"]] for f in index["files"]}
@@ -2500,7 +2512,7 @@ def cap(entry: dict) -> int:
 
 
 def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_bytes=None, gate=None,
-          progress=None, now: float | None = None, frames_dir: Path | None = None) -> dict | None:
+          progress=None, now: float | None = None, frames_dir: Path | None = None, stop=None) -> dict | None:
     """Read the pressing's index from `value`'s source (``source``), then download, check and merge
     each wanted file (``wanted``) whose sha256 isn't merged yet, one at a time through the gate,
     each merged as soon as it arrives (a folder's are merged where they are). What was merged is
@@ -2541,9 +2553,13 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
             index = read_index(folder)
     except boxart.NotNow:
         raise
+    except Unread as e:
+        _failed_once(store, e)
+        return {"error": str(e)}
     except Refused as e:  # a newer format, or one that needs a newer Liner Notes: asked again next month
         store.log("pressing", f"{e} Liner Notes reads the sources itself until it is updated.")
         _checked(store, now)
+        store.set_setting(FETCH, {**_fetch_state(store), "refused_by": __version__})
         return {"error": str(e)}
     except Exception as e:
         _failed_once(store, e)
@@ -2552,8 +2568,11 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
     todo = [(f, lists) for f, lists in wanted(index, followed) if not merged(store, f, lists)]
     reports: list[dict] = []
     order = list(dict.fromkeys(f.get("system") for f, _ in todo if f.get("system")))
+    refused: Refused | None = None
     try:
         for f, lists in todo:
+            if stop is not None and stop.is_set():
+                return {"stopped": True, "files": reports}  # still due: the next pass merges the rest and joins them all
             if progress:
                 progress(merging(f, order))
             path = base / f["name"]
@@ -2564,6 +2583,8 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
                     if digest != f["sha256"]:
                         raise Refused(f"{f['name']} is not the file the index names (its sha256 differs).")
                 reports.append(merge_entry(store, index, f, path, lists_only=lists, frames_dir=frames_dir))
+            except Refused as e:  # this file alone: the others are whole
+                refused = refused or e
             finally:
                 if remote:
                     path.unlink(missing_ok=True)
@@ -2575,6 +2596,9 @@ def fetch(store, value: str | None, followed: list[str], folder: Path, fetch_byt
         _failed_once(store, e)
         return {"error": str(e)}
     out = settle_merged(store, index, reports, progress, frames_dir)
+    if refused is not None:
+        _failed_once(store, refused)
+        return {**out, "error": str(refused)}
     _checked(store, now, index)
     done = [r for r in reports if not r.get("already")]
     if done:

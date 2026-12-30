@@ -173,6 +173,16 @@ class FramesTest(unittest.TestCase):
         self.assertEqual(self.kept(shots), {(sha(1), take(1)), (sha(1), take(3)), (UNLISTED, take(7)),
                                             (sha(7), take(8))})
 
+    def test_a_take_put_there_by_hand_outlives_the_pressings_that_gave_it(self):
+        self.build("first", release(self.root / "rel"))
+        self.build("second", release(self.root / "rel2", takes=TAKES[1:], tag="frames-2027.02"))
+        shots, dst = self.root / "frames", self.store()
+        lay_out(shots, [("gb", sha(1), "title", 9, take(1))])
+        pressing.merge(dst, self.root / "first", frames_dir=shots)
+        self.assertIn((sha(1), take(1)), self.kept(shots))
+        pressing.merge(dst, self.root / "second", frames_dir=shots)
+        self.assertIn((sha(1), take(1)), self.kept(shots))
+
     def test_a_release_that_doesnt_match_its_sums_leaves_the_previous_frames(self):
         self.build("first", release(self.root / "rel"))
         bad = release(self.root / "rel2", tag="frames-2027.02")

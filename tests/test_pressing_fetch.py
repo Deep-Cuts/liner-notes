@@ -10,14 +10,16 @@ import hashlib
 import json
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 
 import offline  # noqa: F401  (no downloads)
 import test_pressbuild
-from linernotes import boxart, follow, pressbuild, pressing
+from linernotes import adult, boxart, follow, pressbuild, pressing
 from linernotes.app import Service
 from linernotes.config import Config, Library
 from linernotes.store import Store
@@ -134,18 +136,20 @@ class FetchTest(unittest.TestCase):
 
     def test_a_bad_file_is_refused_said_once_and_waited_out(self):
         (self.folder / "gb.jsonl.gz").write_bytes(gzip.compress(b'{"pressing": 1}\n'))
-        out = self.fetch(host=GitHub(self.folder))
+        host = GitHub(self.folder)
+        out = self.fetch(host=host)
         self.assertIn("sha256", out["error"])
         self.assertEqual(count(self.store, "SELECT COUNT(*) AS n FROM catalog"), 0)
         self.assertTrue(self.store.one("SELECT 1 AS x FROM gems"))  # shared came first and stays merged
-        self.assertEqual(len(self.events()), 2)  # shared's merge, then the trouble
+        self.assertIn(RELEASE + "gb.articles.jsonl.gz", host.urls)  # one bad file holds back no other
+        self.assertEqual(len(self.events()), 3)  # what merged, then the trouble
         self.assertFalse(pressing.due(self.store, "", ["gb"]))  # waiting
         self.store.run("UPDATE wiki_failures SET retry_at = 0 WHERE kind = ?", (pressing.FAILED,))
         self.assertTrue(pressing.due(self.store, "", ["gb"]))
         host = GitHub(self.folder)
         self.fetch(host=host)
         self.assertNotIn(RELEASE + "shared.jsonl.gz", host.urls)  # merged already
-        self.assertEqual(len(self.events()), 2)  # said once
+        self.assertEqual(len(self.events()), 3)  # said once
         self.assertEqual(self.store.one("SELECT tries FROM wiki_failures WHERE kind = ?", (pressing.FAILED,)),
                          {"tries": 2})
 
@@ -173,6 +177,62 @@ class FetchTest(unittest.TestCase):
         self.assertIn("newer Liner Notes", out["error"])
         self.assertIsNone(self.store.one("SELECT 1 AS x FROM wiki_failures"))
         self.assertFalse(pressing.due(self.store, "", ["gb"]))
+        with mock.patch.object(pressing, "__version__", "99.0"):  # updated since: looked at again
+            self.assertTrue(pressing.due(self.store, "", ["gb"]))
+
+    def test_stop_for_now_stops_a_merge_between_files(self):
+        stop = threading.Event()
+        stop.set()
+        out = pressing.fetch(self.store, str(self.folder), ["gb"], self.downloads, stop=stop)
+        self.assertEqual(out, {"stopped": True, "files": []})
+        self.assertTrue(pressing.due(self.store, str(self.folder), ["gb"]))
+
+    def test_a_merge_brings_no_hidden_adult_game_back(self):
+        s = self.store
+        for key, name in (("lib/gb/n.gb", "Naughty Moth"), ("lib/gb/l.gb", "Lewd Moth")):
+            s.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                  "VALUES(?, 'lib', 'gb', 'gb', ?, ?, ?, 1, 1)", (key, key[7:], name, name.lower()))
+        s.run("INSERT INTO catalog(system, qid, label, aliases) VALUES('gb', 'Q666', 'Naughty Moth', '[\"Naughty Moth\"]')")
+        s.run("INSERT INTO catalog_state(system, fetched_at, count) VALUES('gb', 1, 1)")
+        s.run("INSERT INTO matches(key, qid, method, matched_at) VALUES('lib/gb/n.gb', 'Q666', 'title', 1)")
+        s.run("INSERT INTO items(qid, facts, fetched_at) VALUES('Q666', ?, 1)",
+              (json.dumps({"facts": {"P136": [{"id": "Q999"}]}}),))
+        s.run("INSERT INTO labels(qid, label, fetched_at) VALUES('Q999', ?, 1)", (min(adult.ADULT_LABELS),))
+        t = s.insert("INSERT INTO titles(system, grp, name, sort_name, genre, seen_at) "
+                     "VALUES('gb', 'Lewd Moth', 'Lewd Moth', 'lewd moth', 'Adult', 1)")
+        s.run("INSERT INTO dumps(system, sha1, name, title, grp, source) VALUES('gb', ?, 'Lewd Moth (USA)', ?, 'Lewd Moth', 'no-intro')", ("e" * 40, t))
+        s.run("INSERT INTO cartridge(key, sha1) VALUES('lib/gb/l.gb', ?)", ("e" * 40,))
+
+        def hidden():
+            adult.rebuild(s)
+            return {r["id"] for r in s.all("SELECT id FROM adult WHERE kind = 'game'")}
+        self.assertEqual(hidden(), {"lib/gb/n.gb", "lib/gb/l.gb"})
+        self.fetch(value=str(self.folder))
+        self.assertGreater(count(s, "SELECT COUNT(*) AS n FROM catalog"), 1)
+        self.assertGreater(count(s, "SELECT COUNT(*) AS n FROM dumps"), 1)
+        self.assertEqual(hidden(), {"lib/gb/n.gb", "lib/gb/l.gb"})
+
+    def test_a_sign_in_page_is_not_taken_for_a_pressing(self):
+        (self.folder / "index.json").write_text("<html>Sign in</html>")
+        self.fetch(host=GitHub(self.folder))
+        self.assertTrue(self.store.one("SELECT 1 AS x FROM wiki_failures WHERE kind = ?", (pressing.FAILED,)))
+        self.assertEqual(self.store.setting(pressing.FETCH, {}), {})  # not read this month
+
+    def test_a_merge_stopped_part_way_joins_what_it_merged_next_time(self):
+        whole = Store(":memory:")
+        self.addCleanup(whole._memory.close)
+        for s in (whole, self.store):
+            s.run("INSERT INTO games(key, library, folder, system, path, name, sort_name, added_at, seen_at) "
+                  "SELECT 'lib/gb/a', 'lib', 'gb', 'gb', 'a.gb', 'Lantern Moth', 'lantern moth', 1, 1")
+        pressing.fetch(whole, str(self.folder), ["gb"], self.downloads)
+        matched = "SELECT qid FROM matches"
+        self.assertTrue(whole.one(matched)["qid"])
+        with mock.patch.object(pressing, "settle_merged", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):  # a restart between the last file and the joins
+                pressing.fetch(self.store, str(self.folder), ["gb"], self.downloads)
+        self.assertIsNone(self.store.one(matched))
+        pressing.fetch(self.store, str(self.folder), ["gb"], self.downloads)
+        self.assertEqual(self.store.one(matched), whole.one(matched))
 
     def withdraw(self, entries):
         index = json.loads((self.folder / "index.json").read_text())
