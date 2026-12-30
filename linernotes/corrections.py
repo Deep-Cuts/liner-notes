@@ -1594,7 +1594,11 @@ def settle_mirror(store, folder: Path) -> dict | None:
         return None
     if not path.is_file():
         return None
-    out = import_text(store, path.read_text(encoding="utf-8", errors="replace"))
+    try:
+        out = import_text(store, path.read_text(encoding="utf-8", errors="replace"))
+    except ValueError:  # a newer format, or no file of corrections: the next save writes over it
+        shutil.copyfile(path, path.with_name(MIRROR + ".bak"))
+        raise
     if out["skipped"] or out["unknown"]:  # the next save writes the mirror without what this version can't read
         shutil.copyfile(path, path.with_name(MIRROR + ".bak"))
     if not out["lines"]:

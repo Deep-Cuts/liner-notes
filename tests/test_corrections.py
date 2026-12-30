@@ -473,6 +473,14 @@ class MirrorTest(unittest.TestCase):
         svc.correct({"system": "psp", "kind": "not_on", "subject": PVZ})
         self.assertNotIn("not yet known", self.mirror.read_text())
         self.assertEqual(self.mirror.with_name(corrections.MIRROR + ".bak").read_text(), text)
+        # A whole file in a newer format, too.
+        text = text.replace("format 1", "format 9")
+        self.mirror.write_text(text)
+        for p in self.cfg.data.glob("liner-notes.sqlite*"):
+            p.unlink()
+        svc = Service(self.cfg)
+        svc.correct({"system": "psp", "kind": "not_on", "subject": PVZ})
+        self.assertEqual(self.mirror.with_name(corrections.MIRROR + ".bak").read_text(), text)
 
     def test_the_first_start_writes_it(self):
         svc = self.service()
