@@ -1,5 +1,6 @@
 import json
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -112,6 +113,28 @@ class BandsTest(unittest.TestCase):
         self.item("Q4", "Comet Four", {"P155": [{"id": "Q3"}]})
         self.svc.set_stamp(COMET, "cult")
         self.assertEqual(lineage()["count"], 4)  # one on a game that Discover shows is there at once
+
+    def test_a_stamp_chosen_while_the_bands_are_told_is_not_lost(self):
+        self.item("Q1", "Comet One", {"P156": [{"id": "Q2"}]})
+        self.item("Q2", "Comet Garden", {"P155": [{"id": "Q1"}], "P156": [{"id": "Q3"}]})
+        self.item("Q3", "Comet Three", {"P155": [{"id": "Q2"}]})
+        self.own(COMET, "Q2")
+        real, carded, stamped = self.svc._band_cards, threading.Event(), threading.Event()
+
+        def cards(pairs):
+            out = real(pairs)
+            carded.set()
+            stamped.wait(10)
+            return out
+        self.svc._band_cards = cards
+        telling = threading.Thread(target=lambda: self.svc.bands(TODAY, stale=True))
+        telling.start()
+        carded.wait(10)
+        self.svc.set_stamp(COMET, "cult")
+        stamped.set()
+        telling.join()
+        self.assertEqual({g.get("stamp") for b in self.svc.bands(TODAY, stale=True)["bands"] for it in b["items"]
+                          for g in it["games"] if g.get("key") == COMET}, {"cult"})
 
     # -- The people behind ----------------------------------------------------------------------
 

@@ -903,8 +903,9 @@ class Service:
         else:
             raise ValueError("Not a stamp: " + stamp)
         self.rerank(row["system"])
+        telling = self._bands_lock.locked()  # asked first: one that ends after this is in what was told
         told = getattr(self, "_bands_told", None)
-        if "infamous" in (had, ranked()) or (told and any(  # the one stamp a band picks its games by
+        if telling or "infamous" in (had, ranked()) or (told and any(  # the one stamp a band picks its games by
                 g.get("qid") == row["qid"] for b in told[1] for it in b["items"] for g in it.get("games") or ())):
             self._stamped = time.time()  # Discover tells of it, so its next answer waits (bands)
         return {"ok": True}
