@@ -148,10 +148,6 @@ def press(folder: Path, drop: set[str], add: list[dict], pictures: dict[str, byt
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     p = folder / "index.tsv"
-    try:
-        text = p.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        text = ""
     new = {key(t): t for t in add}
     for k in drop - set(new):
         (folder / f"{k}.png").unlink(missing_ok=True)
@@ -164,14 +160,18 @@ def press(folder: Path, drop: set[str], add: list[dict], pictures: dict[str, byt
         tmp.write_bytes(data)
         os.replace(tmp, dest)
     if not drop and not add:
-        return
-    kept = []
+        return  # pictures alone: the index, megabytes of it, isn't read for each
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        text = ""
+    kept, gone = [], drop | set(new)
     for raw in text.splitlines():
         cells = raw.split("\t")
         if raw.startswith("#") or not raw.strip():
             continue
         if len(cells) >= 6 and f"{cells[0].strip()}/{cells[1].strip().lower()}/{cells[5].strip().lower()}" \
-                in drop | set(new):
+                in gone:
             continue
         kept.append(raw)
     rows = [line(t) for t in new.values()]
