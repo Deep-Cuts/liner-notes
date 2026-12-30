@@ -47,7 +47,7 @@ BIG_BODIES = {"/api/cards/read", "/api/cards/filled", "/api/corrections/import"}
 
 def _number(text: str | None) -> int:
     """A number from the address, 0 for none or for anything else."""
-    return int(text) if text and text.isdigit() else 0
+    return min(int(text), 10**12) if text and text.isdecimal() else 0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -120,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self, limit: int = MAX_BODY) -> dict:
         raw_n = (self.headers.get("Content-Length") or "").strip()
-        if not raw_n.isdigit():
+        if not raw_n.isdecimal():
             raise ValueError("a write needs a Content-Length")
         n = int(raw_n)
         if n > limit:
@@ -258,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.systems_list())
         if path == "/api/year_review":
             y = q.get("year", "")
-            return self._json(s.year_review(int(y))) if y.isdigit() else self._error(400, "Which year?")
+            return self._json(s.year_review(_number(y))) if y.isdecimal() else self._error(400, "Which year?")
         if path == "/api/fit":
             return self._json(s.fit(q.get("key", "")))
         if path == "/api/covers":
@@ -274,25 +274,23 @@ class Handler(BaseHTTPRequestHandler):
             m = s.machine(q.get("system", ""))
             return self._json(m) if m is not None else self._error(404, "No such system.")
         if path == "/api/games":
-            decade = q.get("decade")
             return self._json(s.games(
                 system=q.get("system", ""), q=q.get("q", "")[:120],
-                decade=int(decade) if decade and decade.isdigit() else None,
+                decade=_number(q.get("decade")) or None,
                 notes=q.get("notes") == "1", sort=q.get("sort", ""),
-                offset=int(q.get("offset", "0") or 0), limit=int(q.get("limit", "120") or 120),
+                offset=_number(q.get("offset")), limit=_number(q.get("limit") or "120"),
                 shots=q.get("shots") == "1", credits=q.get("credits") == "1",
                 matched=q.get("matched") == "1", letter=q.get("letter", ""),
                 letters=q.get("letters") == "1", device=q.get("device", "")[:12],
-                stamp=q.get("stamp", "")[:12], tier=int(q.get("tier", "0") or 0)
-                if q.get("tier", "0").isdigit() else 0, collection=q.get("collection", "")[:200],
+                stamp=q.get("stamp", "")[:12], tier=_number(q.get("tier")),
+                collection=q.get("collection", "")[:200],
                 year=_number(q.get("year")), to=_number(q.get("to"))))
         if path == "/api/best_known":
             return self._json(s.best_known(q.get("system", ""), _number(q.get("n")) or 18))
         if path == "/api/timeline":
             return self._json(s.timeline())
         if path == "/api/year":
-            to = q.get("to", "")
-            return self._json(s.year(int(q.get("year", "0")), int(to) if to.isdigit() else None, _number(q.get("best"))))
+            return self._json(s.year(_number(q.get("year")), _number(q.get("to")) or None, _number(q.get("best"))))
         if path == "/api/game":
             g = s.game(q.get("key", ""))
             return self._json(g) if g else self._error(404, "No such game.")
@@ -325,10 +323,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.share_correction(q.get("id", "")))
         if path == "/api/corrections/system":
             # A system page's corrections: with limit=0 how many, else a page of them (corrections.of_system).
-            offset, limit = q.get("offset", "0"), q.get("limit", "50")
             return self._json(s.system_corrections(q.get("system", "")[:40], q.get("who", "")[:10], q.get("q", "")[:120],
-                                                   int(offset) if offset.isdigit() else 0,
-                                                   int(limit) if limit.isdigit() else 50))
+                                                   _number(q.get("offset")), _number(q.get("limit", "50"))))
         if path == "/api/corrections/same":
             # The games a dump-only game may be the same as, for its Something wrong? (Service.same_game).
             return self._json(s.same_game(q.get("system", "")[:40], q.get("ref", "")[:44], q.get("q", "")[:120]))
@@ -353,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(s.device_models())
         if path == "/api/devices/plan":
             skip = tuple(x for x in q.get("skip", "").split(",") if x)
-            return self._json(s.device_plan(int(q.get("id", "0") or 0), skip))
+            return self._json(s.device_plan(_number(q.get("id")), skip))
         if path == "/api/storage":
             return self._json(s.storage())
         if path == "/api/card":
@@ -369,15 +365,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/requests/systems":
             return self._json(s.requestable_systems())
         if path == "/api/known":
-            return self._json(s.known(q.get("q", "")[:120], int(q.get("offset", "0") or 0)
-                                      if q.get("offset", "0").isdigit() else 0))
+            return self._json(s.known(q.get("q", "")[:120], _number(q.get("offset"))))
         if path == "/api/dump_only":
             return self._json(s.dump_only(q.get("system", ""), q.get("q", "")[:120],
-                                          int(q.get("offset", "0")) if q.get("offset", "0").isdigit() else 0,
-                                          int(q.get("limit", "60")) if q.get("limit", "60").isdigit() else 60))
+                                          _number(q.get("offset")), _number(q.get("limit", "60"))))
         if path == "/api/missing":
             return self._json(s.missing(q.get("system", ""), q.get("q", "")[:120],
-                                        int(q.get("offset", "0") or 0), q.get("sort", "mixed"),
+                                        _number(q.get("offset")), q.get("sort", "mixed"),
                                         stamp=q.get("stamp", "")[:12], nodump=q.get("nodump") == "1"))
         if path == "/api/igdb_hint":
             # Which games of the "No known dump" group IGDB lists on their system (igdb_hint.py).
