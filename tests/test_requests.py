@@ -133,6 +133,13 @@ class WantTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.svc.want({"system": "gb", "title": "The Orbit"})
 
+    def test_another_game_of_the_same_name_is_not_the_one_wanted(self):
+        key = "lib/gb/Comet Garden (World).gb"
+        self.svc.store.run("INSERT INTO matches(key, qid, method, matched_at) VALUES(?, 'Q100', 'title', 0)", (key,))
+        self.assertEqual(self.svc._in_library("gb", "Comet Garden", "Q100"), key)
+        self.assertEqual(self.svc._in_library("gb", "Comet Garden", None), key)
+        self.assertIsNone(self.svc._in_library("gb", "Comet Garden", "Q200"))
+
     def test_wanted_games_are_done_once_they_turn_up(self):
         by_name = self.svc.want({"system": "gb", "title": "Lantern Moth"})["id"]
         by_item = self.svc.want({"system": "gb", "title": "Moth of Lanterns", "qid": "Q300"})["id"]

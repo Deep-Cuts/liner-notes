@@ -3380,9 +3380,9 @@ class Service:
         want = names.name_key(title)
         if not want:
             return None
-        for g in self.store.all("SELECT key, name FROM games WHERE system=? AND hidden=0 ORDER BY added_at",
-                                (sid,)):
-            if names.name_key(g["name"]) == want:
+        for g in self.store.all("SELECT g.key, g.name, m.qid FROM games g LEFT JOIN matches m ON m.key=g.key "
+                                "WHERE g.system=? AND g.hidden=0 ORDER BY g.added_at", (sid,)):
+            if names.name_key(g["name"]) == want and not (qid and g["qid"] and g["qid"] != qid):
                 return g["key"]
         return None
 
