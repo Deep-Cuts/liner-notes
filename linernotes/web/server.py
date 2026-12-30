@@ -20,6 +20,8 @@ import json
 import mimetypes
 import os
 import re
+import signal
+import socket
 import sys
 import threading
 import time
@@ -657,18 +659,29 @@ def check_exposure(cfg) -> None:
 SWITCH_INTERVAL = 0.0005
 
 
+class _Server(ThreadingHTTPServer):
+    def __init__(self, address, handler):
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
+        super().__init__(address, handler)
+
+
+def _terminated(*_) -> None:
+    raise KeyboardInterrupt
+
+
 def serve(service: Service) -> None:
     cfg = service.config
     check_exposure(cfg)
     sys.setswitchinterval(SWITCH_INTERVAL)
     Handler.service = service
-    httpd = ThreadingHTTPServer((service.config.host, service.config.port), Handler)
-    httpd.daemon_threads = True
-    print(f"Liner Notes on http://{service.config.host}:{service.config.port}", flush=True)
+    httpd = _Server((cfg.host, cfg.port), Handler)
+    print(f"Liner Notes on http://{f'[{cfg.host}]' if ':' in cfg.host else cfg.host}:{cfg.port}", flush=True)
     try:
+        signal.signal(signal.SIGTERM, _terminated)  # docker stop: end as Ctrl-C does
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        service.stop()
         httpd.server_close()
+        service.close(5)  # Docker waits ten seconds
