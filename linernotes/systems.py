@@ -42,8 +42,9 @@ SYSTEMS: tuple[System, ...] = (
     System("fds", "Famicom Disk System", "Nintendo", 1986, ("Q135321", "Q172742"), "fds", "",
            "Nintendo - Family Computer Disk System"),
     System("snes", "Super Nintendo Entertainment System", "Nintendo", 1990, ("Q183259",), "snes", "snes",
-           "Nintendo - Super Nintendo Entertainment System", ("sfc", "superfamicom", "snesh")),
-    System("n64", "Nintendo 64", "Nintendo", 1996, ("Q184839",), "n64", "n64", "Nintendo - Nintendo 64"),
+           "Nintendo - Super Nintendo Entertainment System", ("sfc", "superfamicom", "snesh", "satellaview", "sufami")),
+    System("n64", "Nintendo 64", "Nintendo", 1996, ("Q184839",), "n64", "n64", "Nintendo - Nintendo 64",
+           ("n64dd",)),
     System("gb", "Game Boy", "Nintendo", 1989, ("Q186437",), "gb", "gb", "Nintendo - Game Boy",
            ("gameboy", "gbh"), "handheld"),
     System("gbc", "Game Boy Color", "Nintendo", 1998, ("Q203992", "Q186437"), "gbc", "gb",
@@ -84,7 +85,7 @@ SYSTEMS: tuple[System, ...] = (
     System("xbox", "Xbox", "Microsoft", 2001, ("Q132020",), "xbox", "", ""),
     System("xbox360", "Xbox 360", "Microsoft", 2005, ("Q48263",), "xbox360", "", "", ("x360",)),
     System("pcengine", "PC Engine / TurboGrafx-16", "NEC", 1987, ("Q1057377",), "pcengine", "",
-           "NEC - PC Engine - TurboGrafx-16", ("tg16", "turbografx16", "pce")),
+           "NEC - PC Engine - TurboGrafx-16", ("tg16", "turbografx16", "pce", "pcenginecd", "supergrafx")),
     System("atari2600", "Atari 2600", "Atari", 1977, ("Q206261",), "atari2600", "", "Atari - 2600",
            ("a2600",)),
     System("atari5200", "Atari 5200", "Atari", 1982, ("Q743222",), "atari5200", "", "Atari - 5200"),
@@ -118,15 +119,27 @@ SYSTEMS: tuple[System, ...] = (
            ("mame", "fba", "fbneo", "mame-libretro", "mame-advmame", "mame-mame4all", "cps1",
             "cps2", "cps3", "naomi", "naomi2", "atomiswave", "systemsp", "model2", "model3",
             "triforce", "aleck64"), "arcade"),
+    System("channelf", "Fairchild Channel F", "Fairchild", 1976, ("Q1053294",), "channelf", "",
+           "Fairchild - Channel F"),
+    System("pico", "Sega Pico", "Sega", 1993, ("Q1374482",), "pico", "", "Sega - PICO"),
+    System("pokemini", "Pok\u00e9mon Mini", "Nintendo", 2001, ("Q1759168",), "pokemini", "",
+           "Nintendo - Pokemon Mini", (), "handheld"),
+    System("supervision", "Watara Supervision", "Watara", 1992, ("Q732683",), "supervision", "",
+           "Watara - Supervision", (), "handheld"),
+    System("megaduck", "Mega Duck", "Welback Holdings", 1993, ("Q733136",), "megaduck", "", "",
+           (), "handheld"),
+    System("gx4000", "Amstrad GX4000", "Amstrad", 1990, ("Q981935",), "gx4000", "", ""),
+    System("neogeocd", "Neo Geo CD", "SNK", 1994, ("Q2703883",), "neogeocd", "", ""),
+    System("pcfx", "PC-FX", "NEC", 1994, ("Q1136902",), "pcfx", "", ""),
     System("zxspectrum", "ZX Spectrum", "Sinclair", 1982, ("Q23882",), "zxspectrum", "", "",
            ("zx", "spectrum"), "computer"),
     System("c64", "Commodore 64", "Commodore", 1982, ("Q99775",), "c64", "", "", (), "computer"),
     System("amiga", "Amiga", "Commodore", 1985, ("Q100047",), "amiga500", "", "",
-           ("amiga500", "amiga1200", "amigacd32"), "computer"),
+           ("amiga500", "amiga1200", "amigacd32", "amigacdtv"), "computer"),
     System("amstradcpc", "Amstrad CPC", "Amstrad", 1984, ("Q478829",), "amstradcpc", "", "",
            ("cpc",), "computer"),
     System("msx", "MSX", "Microsoft / ASCII", 1983, ("Q853547",), "msx1", "", "",
-           ("msx1", "msx2"), "computer"),
+           ("msx1", "msx2", "msx2+", "msxturbor"), "computer"),
     System("apple2", "Apple II", "Apple", 1977, ("Q3017175",), "apple2", "", "", (), "computer"),
     System("samcoupe", "SAM Coupé", "Miles Gordon Technology", 1989, ("Q1188778",), "samcoupe", "",
            "", (), "computer"),
@@ -201,6 +214,8 @@ SHORT = {
     "odyssey2": "O²", "ngp": "NGP", "ngpc": "NGPC", "wonderswan": "WS", "wonderswancolor": "WSC",
     "neogeo": "NEO GEO", "arcade": "ARCADE", "zxspectrum": "ZX", "c64": "C64", "amiga": "AMIGA",
     "amstradcpc": "CPC", "msx": "MSX", "apple2": "APPLE II", "samcoupe": "SAM", "coco": "COCO",
+    "channelf": "CH F", "pico": "PICO", "pokemini": "POKEMINI", "supervision": "SV", "megaduck": "DUCK",
+    "gx4000": "GX4000", "neogeocd": "NG CD", "pcfx": "PC-FX",
     "dragon": "DRAGON", "dos": "DOS", "macintosh": "MAC", "pdp1": "PDP-1",
 }
 
@@ -220,4 +235,10 @@ KNULLI_FOLDERS = frozenset("""
     msx2+ msxturbor n64 n64dd naomi naomi2 nds neogeo neogeocd nes ngp ngpc o2em pcengine
     pcenginecd pcfx pdp1 ps2 psp psx samcoupe satellaview saturn sega32x segacd sg1000
     snes sufami supergrafx systemsp triforce vectrex virtualboy wswan wswanc zxspectrum
+    channelf
+    pico
+    pokemini
+    supervision
+    megaduck
+    gx4000
 """.split())

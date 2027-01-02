@@ -18,6 +18,13 @@ class SystemsTest(unittest.TestCase):
             self.assertEqual(systems.canonical(folder), "arcade", folder)
             self.assertIn(folder, systems.KNULLI_FOLDERS, folder)
 
+    def test_variants_picture_disc_captures_live_under_their_machine(self):
+        # check-masters refused a month's publish for ids no system or folder named (2027-01-01)
+        for folder, sid in {"msx2+": "msx", "msxturbor": "msx", "n64dd": "n64", "satellaview": "snes",
+                            "sufami": "snes", "supergrafx": "pcengine", "pcenginecd": "pcengine",
+                            "amigacdtv": "amiga"}.items():
+            self.assertEqual(systems.canonical(folder), sid, folder)
+
 
 if __name__ == "__main__":
     unittest.main()

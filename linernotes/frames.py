@@ -72,12 +72,14 @@ PICTURE_DISC_IDS = {
     "zxspectrum": "zx", "atari5200": "a5200", "atari7800": "a7800", "gamegear": "gg",
     "wonderswan": "ws", "wonderswancolor": "wsc", "colecovision": "coleco",
     "mastersystem": "sms", "atari2600": "a2600", "megadrive": "md", "sega32x": "32x",
-    "pcenginecd": "pcecd", "supergrafx": "sgx", "virtualboy": "vb",
-    "odyssey2": "videopac", "intellivision": "intv", "msx2+": "msx2p",
-    "msxturbor": "msxtr", "supervision": "sv", "satellaview": "bsx",
-    "amigacdtv": "cdtv", "dreamcast": "dc", "gamecube": "gc",
+    "virtualboy": "vb",
+    "odyssey2": "videopac", "intellivision": "intv", "supervision": "sv", "dreamcast": "dc", "gamecube": "gc",
 }
-_OURS = {v: k for k, v in PICTURE_DISC_IDS.items()}
+# Machines Picture Disc captures by themselves that Liner Notes keeps under another: Picture Disc's id ->
+# Liner Notes'. A pressing's lines already use Liner Notes' id; a folder made by hand may use these.
+PICTURE_DISC_FOLDED = {"pcecd": "pcengine", "sgx": "pcengine", "msx2p": "msx", "msxtr": "msx", "bsx": "snes",
+                       "cdtv": "amiga"}
+_OURS = {v: k for k, v in PICTURE_DISC_IDS.items()} | PICTURE_DISC_FOLDED
 
 _lock = threading.Lock()
 _read: dict[Path, tuple[tuple, dict]] = {}  # index file -> (its size and time, what it said)
@@ -225,8 +227,9 @@ def takes(folder: Path, system: str, sha1: str | None, wrong: dict | None = None
         return []
     idx = index(folder)
     found = idx.get((system, sha1.lower()), [])
-    if system in PICTURE_DISC_IDS:
-        found = found + idx.get((PICTURE_DISC_IDS[system], sha1.lower()), [])
+    for ours, theirs in [(v, k) for k, v in PICTURE_DISC_IDS.items()] + list(PICTURE_DISC_FOLDED.items()):
+        if theirs == system:
+            found = found + idx.get((ours, sha1.lower()), [])
     return keep([t for t in found if path(folder, t).is_file()], system, wrong)
 
 
