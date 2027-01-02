@@ -77,8 +77,15 @@ PICTURE_DISC_IDS = {
 }
 # Machines Picture Disc captures by themselves that Liner Notes keeps under another: Picture Disc's id ->
 # Liner Notes'. A pressing's lines already use Liner Notes' id; a folder made by hand may use these.
-PICTURE_DISC_FOLDED = {"pcecd": "pcengine", "sgx": "pcengine", "msx2p": "msx", "msxtr": "msx", "bsx": "snes",
-                       "cdtv": "amiga"}
+PICTURE_DISC_FOLDED = {
+    "msx2": "msx", "msx2p": "msx", "msxtr": "msx",
+    "aleck64": "arcade", "atomiswave": "arcade", "model2": "arcade", "model3": "arcade",
+    "naomi": "arcade", "naomi2": "arcade", "systemsp": "arcade", "triforce": "arcade",
+    "n64dd": "n64",
+    "bsx": "snes", "sufami": "snes",
+    "pcecd": "pcengine", "sgx": "pcengine",
+    "cdtv": "amiga",
+}
 _OURS = {v: k for k, v in PICTURE_DISC_IDS.items()} | PICTURE_DISC_FOLDED
 
 _lock = threading.Lock()

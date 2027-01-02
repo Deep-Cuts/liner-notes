@@ -1,6 +1,6 @@
 import unittest
 
-from linernotes import systems
+from linernotes import frames, systems
 
 
 class SystemsTest(unittest.TestCase):
@@ -24,6 +24,19 @@ class SystemsTest(unittest.TestCase):
                             "sufami": "snes", "supergrafx": "pcengine", "pcenginecd": "pcengine",
                             "amigacdtv": "amiga"}.items():
             self.assertEqual(systems.canonical(folder), sid, folder)
+
+    def test_all_folded_picture_disc_ids_map_in_frames(self):
+        expected = {
+            "msx2": "msx", "msx2p": "msx", "msxtr": "msx",
+            "aleck64": "arcade", "atomiswave": "arcade", "model2": "arcade", "model3": "arcade",
+            "naomi": "arcade", "naomi2": "arcade", "systemsp": "arcade", "triforce": "arcade",
+            "n64dd": "n64",
+            "bsx": "snes", "sufami": "snes",
+            "pcecd": "pcengine", "sgx": "pcengine",
+            "cdtv": "amiga",
+        }
+        for pd_id, ln_id in expected.items():
+            self.assertEqual(frames._OURS.get(pd_id), ln_id, pd_id)
 
 
 if __name__ == "__main__":
