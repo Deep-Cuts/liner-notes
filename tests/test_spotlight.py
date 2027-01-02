@@ -371,8 +371,11 @@ class WarmUpTest(unittest.TestCase):
         library.save(st, "lib", root / "lib")
         st.set_setting("setup_done", False)
         st.set_setting("contact", "ops@example.org")
-        today = f"1992-{time.strftime('%m-%d')}"
-        elsewhen = "1990-01-01" if time.strftime("%m-%d") != "01-01" else "1990-06-01"
+        p = mock.patch.object(history, "_day", return_value="2026-06-10")
+        p.start()
+        self.addCleanup(p.stop)
+        today = "1992-06-10"
+        elsewhen = "1990-03-15"
         self.games = [("Q900", "Day Star", today, 90), ("Q901", "Day Game", today, 10),
                       ("Q100", "Comet Garden", elsewhen, 50)]
         self.wiki = DayNow(self.games)

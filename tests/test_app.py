@@ -1301,32 +1301,33 @@ class AppTest(unittest.TestCase):
         self.svc._last = {"scan": now, "retry": now, "art": now, "machines": now, "day": day}
 
     def test_the_first_sync_reads_and_pictures_the_games_on_this_day_first(self):
-        self.on_this_day(n=0)
-        today = f"1992-{time.strftime('%m-%d')}"
-        elsewhen = "1990-01-01" if time.strftime("%m-%d") != "01-01" else "1990-06-01"
-        wiki = DayNow([("Q100", "Comet Garden", elsewhen, 50), ("Q901", "Day Game", today, 10)])
-        self.svc.client = lambda: wiki
-        names = []
-        self.svc.boxart_fetch = lambda url: names.append(url) or {"tree": [
-            {"path": "Day Game (USA).png", "type": "blob"}, {"path": "Comet Garden (World).png", "type": "blob"}]}
-        github = FakeGitHub([(GB, f"Named_{k}/Day Game (USA).png", PNG) for k in ("Boxarts", "Titles", "Snaps")])
-        self.svc.boxart_bytes = github
-        self.svc.github = app.boxart.Gate(sleep=lambda s: None)
-        self.svc.store.run("UPDATE games SET screenshots = '[]'")  # the library wants pictures too
-        self.svc.sync_history(["gb"])
-        self.assertEqual(wait_for(self.svc, "history")["state"], "done")
-        self.assertEqual(wait_for(self.svc, "pictures")["state"], "done")
-        # Wikimedia: the catalogue, then the day's game, then the library.
-        self.assertEqual(wiki.asked, [("catalogue",), ("credits", ["Q901"]), ("article", "Day Game"),
-                                      ("credits", ["Q100"]), ("article", "Comet Garden")])
-        # GitHub: the cover names, then the day's game's three pictures, then the library's.
-        self.assertTrue(names)
-        pictures = [urllib.parse.unquote(u).rsplit("/", 2)[-2:] for u in github.urls]
-        self.assertEqual(pictures[:3], [["Named_Boxarts", "Day Game (USA).png"],
-                                        ["Named_Titles", "Day Game (USA).png"],
-                                        ["Named_Snaps", "Day Game (USA).png"]])
-        self.assertTrue(any("Comet Garden" in name for _, name in pictures[3:]), pictures)
-        self.assertEqual(self.svc.item("gb", "Q901")["fill"], ["title", "snap"])
+        with mock.patch.object(history, "_day", return_value="2026-06-10"):
+            self.on_this_day(n=0)
+            today = "1992-06-10"
+            elsewhen = "1990-03-15"
+            wiki = DayNow([("Q100", "Comet Garden", elsewhen, 50), ("Q901", "Day Game", today, 10)])
+            self.svc.client = lambda: wiki
+            names = []
+            self.svc.boxart_fetch = lambda url: names.append(url) or {"tree": [
+                {"path": "Day Game (USA).png", "type": "blob"}, {"path": "Comet Garden (World).png", "type": "blob"}]}
+            github = FakeGitHub([(GB, f"Named_{k}/Day Game (USA).png", PNG) for k in ("Boxarts", "Titles", "Snaps")])
+            self.svc.boxart_bytes = github
+            self.svc.github = app.boxart.Gate(sleep=lambda s: None)
+            self.svc.store.run("UPDATE games SET screenshots = '[]'")  # the library wants pictures too
+            self.svc.sync_history(["gb"])
+            self.assertEqual(wait_for(self.svc, "history")["state"], "done")
+            self.assertEqual(wait_for(self.svc, "pictures")["state"], "done")
+            # Wikimedia: the catalogue, then the day's game, then the library.
+            self.assertEqual(wiki.asked, [("catalogue",), ("credits", ["Q901"]), ("article", "Day Game"),
+                                          ("credits", ["Q100"]), ("article", "Comet Garden")])
+            # GitHub: the cover names, then the day's game's three pictures, then the library's.
+            self.assertTrue(names)
+            pictures = [urllib.parse.unquote(u).rsplit("/", 2)[-2:] for u in github.urls]
+            self.assertEqual(pictures[:3], [["Named_Boxarts", "Day Game (USA).png"],
+                                            ["Named_Titles", "Day Game (USA).png"],
+                                            ["Named_Snaps", "Day Game (USA).png"]])
+            self.assertTrue(any("Comet Garden" in name for _, name in pictures[3:]), pictures)
+            self.assertEqual(self.svc.item("gb", "Q901")["fill"], ["title", "snap"])
 
     def test_the_daily_job_comes_at_the_first_tick_after_midnight(self):
         wiki = self.on_this_day()
